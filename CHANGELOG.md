@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.0.0-experimental.13
+
+- Unreal: the aimed-strike wheel pauses the single-player game in first and third person too, as it does in the tactical view. [#246](https://github.com/TheWWWorm/CursedLands/issues/246)
+- Unreal: co-op host and guest run one shared implementation of the gamepad's field controls (candidate lists, target markers, forced targets, the ring, the wheel pages, world labels and its casts on the leader), the direct view (taking and releasing its leader, its cursor, control guide, strikes, interactions and covered state), the Esc menu, the options screen, the end-of-game box and credits, the village click, the Use/Steal tip, the revive target, the party face and spell column clicks, order marks, enemy bars, says and acknowledgements, the shop screen, the tutorial cards and the topic list. Other players' units are named in their player's colour, and a pause keeps the direct view and its mouse look.
+- Unreal: the action strip shows in the direct view on every seat.
+- Unreal: combat follows the original more closely: the striker turns toward its target during the wind-up, the backstab test uses the units' feet positions, a corpse another unit is already looting refuses a second loot, a frozen unit whose effect runs out is woken first, and the run says out of stamina only once the pool is empty.
+- Unreal: saves keep more of the running game: a cast held on its hit frame, a fireball in flight with its light, a tornado's age, an entry trap's earlier targets, a unit's recovery clock, alarms, a resting villager, a pet's spells, enemy bars of a paid cast or committed blow, and a fallen hero's recharging gear.
+- Unreal: scripts get the original's eight remaining condition builtins and its RemoveObject, GroupAdd and GroupSub commands. A wait inside a For body ends that member's turn, variable commands for a missing player do nothing, and a script-hidden unit stays a trap target.
+- Unreal: in the network game, a side quest on its campaign zone takes the multiplayer map's bindings and lever states, characters speak with their chosen voices, a held quest plays on the session's campaign variables, and a party leaving a held quest goes home as a guest does. Each fallen player pays one departure toll.
+- Unreal: show hit result off drops hit and experience numbers, and Show blood off still keeps blood pools in the save while hiding them. Enemy bars drop rows of units that left or whose id was taken by a new unit.
+- Unreal: the heat haze no longer pulls the bank or lake bed over water, see-through trees no longer vanish for a few frames on a fresh start, the Russian GOG base's films get widescreen loading sides, the minimap centres on the direct view's subject, and a direct view hears from its subject.
+- Unreal: the shipped game computes with the same floating-point rules as the editor, and a music track that cannot be decoded is not left playing.
+
+Unreal co-op uses protocol 1038 and online Arena uses protocol 1009. See [the release notes](docs/releases/2.0.0-experimental.13.md).
+
 ## 2.0.0-experimental.12
 
 - Unreal: the original camera uses the original CD 1.06 release's settings instead of the executable's built-in defaults: a tilt of 30 to 60 degrees (40 to 60 in villages), the disc release's pan, turn, tilt and zoom speeds, and its distance limits, with a view beyond the far limit springing back. New profiles start with the disc release's 1-pixel edge scroll band, 30-pixel selection threshold and keyboard camera power; saved preferences keep their values. Units and map objects are lit with the disc release's lighting coefficient. [#285](https://github.com/TheWWWorm/CursedLands/issues/285)

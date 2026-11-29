@@ -35,3 +35,7 @@ export_credentials.cfg
 private_inputs/
 # The exported Web build is committed for static hosting.
 !public/**
+
+# Files attached to issue board entries (crash reports, logs, archives) are tracked with board.json.
+!tools/issue_board/files/
+!tools/issue_board/files/**
