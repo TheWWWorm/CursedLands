@@ -1,0 +1,26 @@
+{
+  "contexts": 6,
+  "validation_cases": 174,
+  "file_scenarios": 72,
+  "actual_save_types": 18,
+  "code": 0,
+  "error": null,
+  "profile_removed": true,
+  "source_methods": [
+    "WikiLibrary._clean",
+    "WikiLibrary.read",
+    "WikiLibrary.save",
+    "WikiLibrary.remove",
+    "WikiLibrary._write"
+  ],
+  "oracle_lf_sha256": "0e3678959b120fe3c3f569007600b3fac327cb7fe61ea11423370e63295ac9e6",
+  "script_lf_sha256": "b88cb23dd525f772a5db5a37601cfb3df2648a16a7ee2e00f0c86482d574353a",
+  "source_sha256": {
+    "game/src/game/wiki_library.gd": "54fecb7199e1bf641f25988e7df931a15ec9a789674a38668d680235b2a32f30",
+    "game/src/game/wiki_plan.gd": "dc231753018fa72bbb43aae5a2464e36dbfdaefc6027e6311aa79f8697dbb614",
+    "game/src/ei/remake_text.gd": "f26f809e0643fe45e9f4346699e9a81a180ecb7b2cca5029665dab29426fd1b9"
+  },
+  "first_fixture_failure": "Record helper shared the item plan with an intentionally invalid multiple-row case; corrected helper deep-copies input plans. First failed log/profile retained.",
+  "final_capture": "godot-original4",
+  "second_fixture_correction": "sorted_records input array was later reused for100limit; explicit deep-copied input now recorded at action time. Six original cross-platform comparison failures retained; expected outputs/assertions not weakened."
+}

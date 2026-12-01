@@ -1,0 +1,184 @@
+{
+  "godot": {
+    "distances": [
+      1,
+      3,
+      99,
+      1,
+      2,
+      1,
+      0
+    ],
+    "engine": {
+      "build": "official",
+      "hash": "5b4e0cb0fd279832bbdd69fed5354d4e5ad26f88",
+      "hex": 263936,
+      "major": 4,
+      "minor": 7,
+      "patch": 0,
+      "status": "stable",
+      "string": "4.7-stable (official)",
+      "timestamp": 0
+    },
+    "natural": [
+      -1,
+      0,
+      0,
+      -1,
+      0,
+      1,
+      1,
+      -1
+    ],
+    "normalize": [
+      "grun strasse cafe",
+      "черная броня",
+      "fire arrow ",
+      "ä",
+      "e",
+      "é",
+      "й",
+      "й",
+      "е",
+      "елка меч",
+      " two  words ",
+      "𐐨 a",
+      "각",
+      "ἄλφα",
+      "οσ",
+      "﻿test",
+      "testword"
+    ],
+    "profile": "godot",
+    "queries": [
+      [
+        "character/hero",
+        "item/hero"
+      ],
+      [
+        "character/hero"
+      ],
+      [
+        "character/hero"
+      ],
+      [
+        "item/hero",
+        "item/sword2",
+        "item/sword10"
+      ],
+      [
+        "item/boot"
+      ],
+      [
+        "item/sword2",
+        "item/sword10"
+      ],
+      []
+    ],
+    "scores": [
+      70,
+      1000,
+      600,
+      1000,
+      1000,
+      1000,
+      -1,
+      40,
+      -1,
+      100,
+      70,
+      70,
+      -1,
+      70,
+      70,
+      -1,
+      0,
+      -1
+    ]
+  },
+  "web": {
+    "profile": "web",
+    "node": "v26.13.0",
+    "unicode": "17.0",
+    "normalize": [
+      "grun strasse cafe",
+      "черная броня",
+      "fire arrow ",
+      "a",
+      "e",
+      "e",
+      "и",
+      "и",
+      "е",
+      "елка меч",
+      " two words ",
+      "𐐨 a",
+      "각",
+      "αλφα",
+      "ος",
+      " test",
+      "testword"
+    ],
+    "scores": [
+      70,
+      1000,
+      600,
+      1000,
+      1000,
+      1000,
+      -1,
+      40,
+      -1,
+      100,
+      1000,
+      1000,
+      1000,
+      -1,
+      70,
+      -1,
+      0,
+      -1
+    ],
+    "distances": [
+      1,
+      3,
+      99,
+      2,
+      99,
+      1,
+      0
+    ],
+    "natural": {
+      "en": [
+        1,
+        -1,
+        -1,
+        -1,
+        -1,
+        1,
+        1,
+        1
+      ],
+      "ru": [
+        1,
+        -1,
+        -1,
+        -1,
+        -1,
+        1,
+        1,
+        1
+      ],
+      "de": [
+        1,
+        -1,
+        -1,
+        -1,
+        -1,
+        1,
+        1,
+        1
+      ]
+    }
+  }
+}

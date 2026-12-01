@@ -1,0 +1,912 @@
+#include "EIMods.h"
+#include "EINativePath.h"
+#include "EICoopBroadcast.h"
+#include "EILmp.h"
+#include "EIPlayGameMode.h"
+#include "EIPlayGameState.h"
+#include "EICampaignViewController.h"
+#include "GameFramework/PlayerController.h"
+#include "Engine/World.h"
+
+#include "EIFormats.h"
+#include "EIGameData.h"
+#include "EIModDriver.h"
+#include "EIBriefings.h"
+#include "EIMovieSubsystem.h"
+#include "EIRulesProfiles.h"
+#include "EISaveGame.h"
+#include "EIText.h"
+#include "Async/Async.h"
+#include "HAL/FileManager.h"
+#include "HAL/PlatformMisc.h"
+#include "HAL/PlatformProcess.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#include "Misc/CoreDelegates.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Guid.h"
+#include "Misc/Paths.h"
+
+#include <filesystem>
+
+namespace EIMods
+{
+namespace
+{
+namespace ModsNs = ei::modstore;
+
+struct FModsState
+{
+	TUniquePtr<ModsNs::Store> Store;
+	TUniquePtr<ModsNs::SettingsFile> Settings;
+	ModsNs::Mounted Current;
+	FString StartupError, Campaign, MountedProfile;
+	std::map<std::string, double> RunValues;
+	bool bRunValues = false;
+	FString SaveError;
+	std::vector<ModsNs::CatalogEntry> Catalog;
+	bool bCatalog = false;
+	bool bRestarting = false;
+	// Session.mod_script_failed and the hooks' invocation count (this process).
+	bool bFormulaStopped = false;
+	int32 FormulaCalls = 0;
+};
+FModsState& ModsState()
+{
+	static FModsState State;
+	return State;
+}
+std::filesystem::path ModsPath(const FString& Path)
+{
+	return std::filesystem::path(*EINativePath(Path));
+}
+TArray<FString>& ModsPendingPackages()
+{
+	static TArray<FString> Pending;
+	return Pending;
+}
+FString ModsSettingsFile() { return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("EIModProfiles.json")); }
+FString ModsActiveProfile(const FString& Campaign)
+{
+	const FString Suffix = EIRulesProfiles::StorageSuffix(Campaign);
+	if (Suffix.IsEmpty() || Suffix == TEXT("invalid-profile")) return TEXT("default");
+	return FPaths::GetCleanFilename(Suffix);
+}
+}
+
+FString RootFolder() { return EINativePath(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("mods"))); }
+
+ModsNs::Store& Store()
+{
+	FModsState& S = ModsState();
+	if (!S.Store)
+	{
+		S.Store = MakeUnique<ModsNs::Store>(ModsPath(RootFolder()));
+		S.Store->rescan();
+	}
+	return *S.Store;
+}
+
+ModsNs::SettingsFile& Settings()
+{
+	FModsState& S = ModsState();
+	if (!S.Settings) S.Settings = MakeUnique<ModsNs::SettingsFile>(ModsPath(ModsSettingsFile()));
+	return *S.Settings;
+}
+
+FString ToF(const std::string& Utf8) { return UTF8_TO_TCHAR(Utf8.c_str()); }
+std::string ToUtf8(const FString& Text) { return TCHAR_TO_UTF8(*Text); }
+
+std::string Language() { return ToUtf8(EIText::Language()); }
+
+FString Text(const ModsNs::Msg& Message)
+{
+	FString Out = EIText::T(*ToF(Message.key));
+	for (const std::string& Arg : Message.args)
+	{
+		int32 At = Out.Find(TEXT("%s"), ESearchCase::CaseSensitive);
+		if (At == INDEX_NONE) At = Out.Find(TEXT("%d"), ESearchCase::CaseSensitive);
+		if (At == INDEX_NONE) break;
+		// A nested message arrives in English; its own table entry when it has one.
+		Out = Out.Left(At) + EIText::T(*ToF(Arg)) + Out.Mid(At + 2);
+	}
+	return Out;
+}
+
+uint64& MountRevisionValue()
+{
+	static uint64 Revision = 1;
+	return Revision;
+}
+
+void Mount(const FString& Campaign, ei::GameData& Game)
+{
+	EIModDriver::Start();  // a test's script, whichever mode opened the game first
+	++MountRevisionValue();
+	FModsState& S = ModsState();
+	S.Campaign = Campaign;
+	S.MountedProfile = ModsActiveProfile(Campaign);
+	S.StartupError.Reset();
+	const ModsNs::ProfileMods& Profile = Settings().of(ToUtf8(S.MountedProfile));
+	ModsNs::Mounted Mounted = ModsNs::mount(Store().catalog(), Profile, ToUtf8(Campaign));
+	if (Mounted.error)
+	{
+		S.StartupError = Text(Mounted.error);
+		S.Current = ModsNs::Mounted{};
+		return;
+	}
+	// CL-208: an override whose file is missing is left out; the rest of the mod loads.
+	for (const std::string& Skipped : Mounted.skipped) UE_LOG(LogTemp, Warning, TEXT("MOD_OVERRIDE_MISSING: %s"), *ToF(Skipped));
+	// ModFormula.mount's activation: every formula package configures and declares its hooks.
+	for (const ei::modlua::Bundle& Bundle : Mounted.formulas)
+	{
+		const ei::modlua::Result Checked = ei::modlua::activate(Bundle);
+		if (!Checked.ok)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("MOD_FORMULA_START: %s: %s"), *ToF(Bundle.id), *ToF(Checked.error));
+			S.StartupError = EIText::T(TEXT("A formula mod could not start. See the game log for details."));
+			S.Current = ModsNs::Mounted{};
+			return;
+		}
+	}
+	S.bFormulaStopped = false;
+	// ModStore.patch_database: every patch checked before any is applied.
+	if (Game.db)
+	{
+		for (const ModsNs::Patch& Patch : Mounted.patches)
+		{
+			if (Patch.multiplayer) continue;
+			const ei::DbRow* Row = Game.db->find(Patch.table, Patch.record);
+			const auto Column = Row ? Row->find(Patch.field) : ei::DbRow::const_iterator();
+			if (!Row || Column == Row->end() || Column->second.kind != ei::DbValue::Kind::Number)
+			{
+				S.StartupError = Text(ModsNs::Msg("Cannot patch %s: %s", {Patch.package, Patch.table + "/" + Patch.record + "/" + Patch.field}));
+				S.Current = ModsNs::Mounted{};
+				return;
+			}
+			if (ModsNs::patchFieldWhole(Patch.table, Patch.field) && Patch.value != std::floor(Patch.value))
+			{
+				S.StartupError = Text(ModsNs::Msg("This database field requires a whole number: %s", {Patch.field}));
+				S.Current = ModsNs::Mounted{};
+				return;
+			}
+		}
+		for (const ModsNs::Patch& Patch : Mounted.patches)
+		{
+			if (!Patch.multiplayer) Game.db->patchNumber(Patch.table, Patch.record, Patch.field, Patch.value);
+		}
+	}
+	S.Current = MoveTemp(Mounted);
+	Overlay("textures.res", *Game.textures);
+	if (Game.redress) Overlay("redress.res", *Game.redress);
+	if (Game.menus) Overlay("menus.res", *Game.menus);
+}
+
+namespace
+{
+void OverlayFrom(const ModsNs::Mounted& Mounted, const char* Archive, ei::ResArchive& Target)
+{
+	const auto It = Mounted.overrides.find(Archive);
+	Target.overrides = It == Mounted.overrides.end() ? nullptr : std::make_shared<const std::map<std::string, std::string>>(It->second);
+	const auto Flip = Mounted.flipped.find(Archive);
+	Target.flipped = Flip == Mounted.flipped.end() || Flip->second.empty() ? nullptr : std::make_shared<const std::set<std::string>>(Flip->second);
+}
+}
+
+void Overlay(const char* Archive, ei::ResArchive& Target)
+{
+	OverlayFrom(ModsState().Current, Archive, Target);
+}
+
+bool MountCopy(const FString& Campaign, ei::GameData& Game)
+{
+	const ModsNs::ProfileMods& Profile = Settings().of(ToUtf8(ModsActiveProfile(Campaign)));
+	const ModsNs::Mounted Mounted = ModsNs::mount(Store().catalog(), Profile, ToUtf8(Campaign));
+	if (Mounted.error) return false;
+	// ModStore.patch_database: every patch checked before any is applied, as Mount.
+	if (Game.db)
+	{
+		for (const ModsNs::Patch& Patch : Mounted.patches)
+		{
+			if (Patch.multiplayer) continue;
+			const ei::DbRow* Row = Game.db->find(Patch.table, Patch.record);
+			const auto Column = Row ? Row->find(Patch.field) : ei::DbRow::const_iterator();
+			if (!Row || Column == Row->end() || Column->second.kind != ei::DbValue::Kind::Number) return false;
+			if (ModsNs::patchFieldWhole(Patch.table, Patch.field) && Patch.value != std::floor(Patch.value)) return false;
+		}
+		for (const ModsNs::Patch& Patch : Mounted.patches)
+			if (!Patch.multiplayer) Game.db->patchNumber(Patch.table, Patch.record, Patch.field, Patch.value);
+	}
+	if (Game.textures) OverlayFrom(Mounted, "textures.res", *Game.textures);
+	if (Game.redress) OverlayFrom(Mounted, "redress.res", *Game.redress);
+	if (Game.menus) OverlayFrom(Mounted, "menus.res", *Game.menus);
+	return true;
+}
+
+void ApplyMounted(ei::GameData& Game)
+{
+	++MountRevisionValue();
+	// Checked when they were mounted (Mount): a patch that does not fit stopped the mount.
+	if (Game.db)
+	{
+		for (const ModsNs::Patch& Patch : ModsState().Current.patches)
+		{
+			if (!Patch.multiplayer) Game.db->patchNumber(Patch.table, Patch.record, Patch.field, Patch.value);
+		}
+	}
+	if (Game.textures) Overlay("textures.res", *Game.textures);
+	if (Game.redress) Overlay("redress.res", *Game.redress);
+	if (Game.menus) Overlay("menus.res", *Game.menus);
+}
+
+const ModsNs::Mounted& Current() { return ModsState().Current; }
+uint64 MountRevision() { return MountRevisionValue(); }
+FString StartupError() { return ModsState().StartupError; }
+FString MountedCampaign() { return ModsState().Campaign; }
+
+float Capability(const char* Binding)
+{
+	const FModsState& S = ModsState();
+	if (S.bRunValues)
+	{
+		// The save's own values, through the options that bind this capability.
+		for (const ModsNs::OptionDef& Def : ModsNs::optionDefinitions(Store().catalog(), S.Current.order, "en"))
+		{
+			if (Def.binding != Binding) continue;
+			const auto Value = S.RunValues.find(Def.key);
+			if (Value != S.RunValues.end()) return float(Value->second);
+		}
+	}
+	const auto It = S.Current.capabilities.find(Binding);
+	return float(It == S.Current.capabilities.end() ? ModsNs::capabilityDefault(Binding) : It->second);
+}
+
+bool NeedsRestart()
+{
+	const FModsState& S = ModsState();
+	if (S.Campaign.IsEmpty()) return false;
+	const ModsNs::ProfileMods& Now = Settings().of(ToUtf8(ModsActiveProfile(S.Campaign)));
+	std::vector<std::string> Wanted = Now.packages, Have = S.Current.order;
+	std::sort(Wanted.begin(), Wanted.end());
+	std::sort(Have.begin(), Have.end());
+	return Wanted != Have;
+}
+
+void FollowProfile()
+{
+	FModsState& S = ModsState();
+	if (S.Campaign.IsEmpty() || NeedsRestart()) return;
+	S.MountedProfile = ModsActiveProfile(S.Campaign);
+	if (const ModsNs::Msg Problem = ModsNs::bindValues(S.Current, Store().catalog(), Settings().of(ToUtf8(S.MountedProfile)).values))
+		UE_LOG(LogTemp, Warning, TEXT("MOD_OPTIONS_REFUSED: %s"), *Text(Problem));
+}
+
+FString WithoutDataRoot(const FString& CommandLine)
+{
+	// Split on the spaces outside quotes; every other argument is kept as written.
+	TArray<FString> Args;
+	FString Arg;
+	bool bQuoted = false;
+	for (const TCHAR C : CommandLine)
+	{
+		if (C == TEXT('"')) bQuoted = !bQuoted;
+		if (!bQuoted && FChar::IsWhitespace(C))
+		{
+			if (!Arg.IsEmpty()) Args.Add(MoveTemp(Arg));
+			Arg.Reset();
+			continue;
+		}
+		Arg.AppendChar(C);
+	}
+	if (!Arg.IsEmpty()) Args.Add(Arg);
+	Args.RemoveAll([](const FString& A) { return A.Replace(TEXT("\""), TEXT("")).StartsWith(TEXT("-EIRoot="), ESearchCase::IgnoreCase); });
+	return FString::Join(Args, TEXT(" "));
+}
+
+void Restart(bool bDropDataRoot)
+{
+	FModsState& S = ModsState();
+	if (S.bRestarting) return;
+	S.bRestarting = true;
+	// A phone cannot start a second copy of the app (CreateProc is a fatal error on Android): it quits, and the
+	// player opens it again.
+	if (PLATFORM_DESKTOP && !FParse::Param(FCommandLine::Get(), TEXT("EIModNoRelaunch")))
+	{
+		FProcHandle Handle = FPlatformProcess::CreateProc(FPlatformProcess::ExecutablePath(), bDropDataRoot ? *WithoutDataRoot(FCommandLine::GetOriginal()) : FCommandLine::GetOriginal(), true, false, false, nullptr, 0, nullptr, nullptr);
+		if (!Handle.IsValid()) UE_LOG(LogTemp, Warning, TEXT("EI mods: the game could not start again"));
+		FPlatformProcess::CloseProc(Handle);
+	}
+	FPlatformMisc::RequestExit(false);
+}
+
+bool RestartRequested() { return ModsState().bRestarting; }
+
+bool ApplyPackages(const TArray<FString>& Keys, FString& Error)
+{
+	Error.Reset();
+	if (EIRulesProfiles::Running())
+	{
+		Error = EIText::T(TEXT("Return to the main menu to change packages."));
+		return false;
+	}
+	std::vector<std::string> Packages;
+	for (const FString& Key : Keys) Packages.push_back(ToUtf8(Key));
+	const FString Campaign = ModsState().Campaign;
+	const ModsNs::Resolved Checked = ModsNs::resolve(Store().catalog(), Packages, ToUtf8(Campaign));
+	if (Checked.error)
+	{
+		Error = Text(Checked.error);
+		return false;
+	}
+	FString Profile = ModsActiveProfile(Campaign);
+	ModsNs::Settings Next = Settings().data();
+	if (Profile == TEXT("default"))
+	{
+		if (Packages.empty()) return true;
+		// Validated above, so a failed choice cannot switch the profile. The new
+		// profile's saves are seeded for these packages (ConfigForNewProfile), and
+		// Create records them (RecordNewProfile) before it selects the profile, so
+		// a failed write leaves the default profile selected (AUD-07558f2).
+		ModsPendingPackages() = Keys;
+		const bool bCreated = EIRulesProfiles::Create(EIText::T(TEXT("Modded game")), EIRulesProfiles::PreferenceRules(), Error);
+		ModsPendingPackages().Reset();
+		return bCreated;
+	}
+	else
+	{
+		ModsNs::ProfileMods Mods = Settings().of(ToUtf8(Profile));
+		Mods.packages = Packages;
+		// Disabled mods' preferences are dropped from the run; their defaults come back.
+		const auto Definitions = ModsNs::optionDefinitions(Store().catalog(), Checked.order, "en");
+		std::map<std::string, double> Valid;
+		for (const ModsNs::OptionDef& Def : Definitions)
+		{
+			const auto Value = Mods.values.find(Def.key);
+			if (Value != Mods.values.end()) Valid[Def.key] = Value->second;
+		}
+		Mods.values = MoveTemp(Valid);
+		Next.profiles[ToUtf8(Profile)] = MoveTemp(Mods);
+	}
+	if (const ModsNs::Msg Problem = Settings().commit(MoveTemp(Next), uint64(FDateTime::UtcNow().ToUnixTimestamp())))
+	{
+		Error = Text(Problem);
+		return false;
+	}
+	return true;
+}
+
+bool ApplyValues(const std::map<std::string, double>& Values, FString& Error)
+{
+	Error.Reset();
+	if (EIRulesProfiles::Running())
+	{
+		Error = EIText::T(TEXT("Return to the main menu to change packages."));
+		return false;
+	}
+	const auto Definitions = ProfileOptions();
+	if (const ModsNs::Msg Problem = ModsNs::valuesError(Definitions, Values))
+	{
+		Error = Text(Problem);
+		return false;
+	}
+	const std::string Profile = ToUtf8(ModsActiveProfile(ModsState().Campaign));
+	ModsNs::Settings Next = Settings().data();
+	ModsNs::ProfileMods& Mods = Next.profiles[Profile];
+	for (const auto& [Key, Value] : Values) Mods.values[Key] = Value;
+	if (const ModsNs::Msg Problem = Settings().commit(MoveTemp(Next), uint64(FDateTime::UtcNow().ToUnixTimestamp())))
+	{
+		Error = Text(Problem);
+		return false;
+	}
+	// Bound and formula values are read through the mount (AUD-13d9da4: formula options too).
+	ModsNs::bindValues(ModsState().Current, Store().catalog(), Settings().of(Profile).values);
+	return true;
+}
+
+std::vector<ModsNs::OptionDef> ProfileOptions()
+{
+	return ModsNs::optionDefinitions(Store().catalog(), ModsState().Current.order, Language());
+}
+
+FString ModeError(const char* Mode)
+{
+	const FModsState& S = ModsState();
+	if (!S.StartupError.IsEmpty()) return S.StartupError;
+	const ModsNs::Msg Problem = ModsNs::modeError(Store().catalog(), S.Current.order, Mode);
+	return Problem ? Text(Problem) : FString();
+}
+
+bool AllowsMultiplayer(bool bOriginalMultiplayer)
+{
+	if (!EIRulesProfiles::Ready()) return false;
+	if (EIRulesProfiles::IsDefaultProfile()) return true;
+	const auto& Profiles = EIRulesProfiles::Document().profiles;
+	const auto Selected = Profiles.find(ToUtf8(EIRulesProfiles::SelectedId()));
+	const FModsState& Mods = ModsState();
+	return Selected != Profiles.end() && Selected->second.unsupported.empty() && !Selected->second.sandbox.on &&
+		Mods.StartupError.IsEmpty() && ModsNs::allowsCosmeticMultiplayer(Store().catalog(), Mods.Current.order,
+			bOriginalMultiplayer ? "original_multiplayer" : "campaign_coop");
+}
+
+FString ConfigForNewProfile(const FString& ProfileId)
+{
+	const TArray<FString>& Pending = ModsPendingPackages();
+	if (Pending.IsEmpty()) return FString();
+	std::vector<std::string> Packages;
+	for (const FString& Key : Pending) Packages.push_back(ToUtf8(Key));
+	const FString Campaign = ModsState().Campaign;
+	const ModsNs::Resolved Checked = ModsNs::resolve(Store().catalog(), Packages, ToUtf8(Campaign));
+	if (Checked.error) return FString();
+	return ToF(ei::modjson::canonical(ModsNs::snapshot(Store().catalog(), Checked.order, {}, ToUtf8(Campaign), ToUtf8(ProfileId))));
+}
+
+bool RecordNewProfile(const FString& ProfileId, FString& Error)
+{
+	Error.Reset();
+	const TArray<FString>& Pending = ModsPendingPackages();
+	if (Pending.IsEmpty()) return true;
+	ModsNs::Settings Next = Settings().data();
+	ModsNs::ProfileMods Mods;
+	for (const FString& Key : Pending) Mods.packages.push_back(ToUtf8(Key));
+	Next.profiles[ToUtf8(ProfileId)] = MoveTemp(Mods);
+	if (const ModsNs::Msg Problem = Settings().commit(MoveTemp(Next), uint64(FDateTime::UtcNow().ToUnixTimestamp())))
+	{
+		Error = Text(Problem);
+		return false;
+	}
+	return true;
+}
+
+namespace
+{
+// mod_store.gd effective(): the run's own values when it has them, else the active profile's.
+const std::map<std::string, double>& ModsBaseValues()
+{
+	const FModsState& S = ModsState();
+	return S.bRunValues ? S.RunValues : Settings().of(ToUtf8(ModsActiveProfile(S.Campaign))).values;
+}
+
+ModsNs::Json ModsCurrentConfig()
+{
+	const FModsState& S = ModsState();
+	const std::string Profile = ToUtf8(ModsActiveProfile(S.Campaign));
+	return ModsNs::snapshot(Store().catalog(), S.Current.order, ModsBaseValues(), ToUtf8(S.Campaign), Profile);
+}
+}
+
+std::map<std::string, double> EffectiveValues()
+{
+	return ModsNs::runValues(ProfileOptions(), ModsBaseValues(), {});
+}
+
+bool ApplyRunValues(const std::map<std::string, double>& Values, UWorld* World, FString& Error)
+{
+	Error.Reset();
+	const auto Definitions = ProfileOptions();
+	ModsNs::Msg Problem = ModsNs::valuesError(Definitions, Values);
+	if (!Problem)
+	{
+		const AEIPlayGameMode* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
+		const UEIMovieSubsystem* Movie = World ? UEIMovieSubsystem::Get(World) : nullptr;
+		const bool bBusy = !Mode || Mode->HasPendingTravel() || Mode->IsGameOver() || (Movie && Movie->IsPlaying());
+		Problem = ModsNs::campEditError(World && World->GetNetMode() != NM_Client, EILmp::Active(World), bBusy,
+			UEIBriefingSubsystem::IsVillage(World));
+	}
+	if (Problem)
+	{
+		Error = Text(Problem);
+		return false;
+	}
+	FModsState& S = ModsState();
+	S.RunValues = ModsNs::runValues(Definitions, ModsBaseValues(), Values);
+	S.bRunValues = true;
+	ModsNs::bindValues(S.Current, Store().catalog(), S.RunValues);
+	return true;
+}
+
+bool HasFormula(const char* Hook)
+{
+	for (const ei::modlua::Bundle& Bundle : ModsState().Current.formulas)
+	{
+		for (const std::string& Declared : Bundle.hooks)
+		{
+			if (Declared == Hook) return true;
+		}
+	}
+	return false;
+}
+
+bool FormulaStopped() { return ModsState().bFormulaStopped; }
+void ClearFormulaStop() { ModsState().bFormulaStopped = false; }
+int32 FormulaCalls() { return ModsState().FormulaCalls; }
+
+bool Formula(const UObject* Context, const char* Hook, float& Value, const std::map<std::string, double>& Numbers, const char* Source)
+{
+	FModsState& S = ModsState();
+	UWorld* World = Context ? Context->GetWorld() : nullptr;
+	// ModFormula.transform: nothing mounted, or not the host, keeps the value.
+	if (S.Current.formulas.empty() || !World || World->GetNetMode() == NM_Client) return true;
+	if (S.bFormulaStopped) return false;
+	if (!HasFormula(Hook)) return true;
+	ei::modjson::Value Input = ei::modjson::Value::makeObject();
+	for (const auto& [Key, Number] : Numbers) Input.object[Key] = ei::modjson::Value::makeNumber(Number);
+	if (Source) Input.object["source"] = ei::modjson::Value::makeString(Source);
+	// A loaded save's own option values (session.mod_config), as Capability.
+	std::vector<ei::modlua::Bundle> Bundles = S.Current.formulas;
+	if (S.bRunValues)
+	{
+		for (const ModsNs::OptionDef& Def : ModsNs::optionDefinitions(Store().catalog(), S.Current.order, "en"))
+		{
+			if (!Def.binding.empty()) continue;
+			const auto Saved = S.RunValues.find(Def.key);
+			if (Saved == S.RunValues.end()) continue;
+			for (ei::modlua::Bundle& Bundle : Bundles)
+			{
+				if (Bundle.id == Def.modId) Bundle.options[Def.id] = Saved->second;
+			}
+		}
+	}
+	const UGameInstance* Instance = World->GetGameInstance();
+	const UEILmpSubsystem* Lmp = Instance ? Instance->GetSubsystem<UEILmpSubsystem>() : nullptr;
+	const char* Mode = Lmp && Lmp->Active() ? "original_multiplayer" : World->GetNetMode() != NM_Standalone ? "campaign_coop" : "single_player";
+	const ei::modlua::Transform Result = ei::modlua::transform(Bundles, Hook, double(Value), MoveTemp(Input), ToUtf8(S.Campaign), Mode);
+	S.FormulaCalls += Result.invocations;
+	if (!Result.ok)
+	{
+		StopFormulas(Context, ToF(Result.error));
+		return false;
+	}
+	Value = float(Result.value);
+	return true;
+}
+
+void StopFormulas(const UObject* Context, const FString& Diagnostic)
+{
+	FModsState& S = ModsState();
+	if (S.bFormulaStopped) return;
+	S.bFormulaStopped = true;
+	UE_LOG(LogTemp, Warning, TEXT("MOD_FORMULA_STOP: %s"), *Diagnostic);
+	UWorld* World = Context ? Context->GetWorld() : nullptr;
+	if (!World) return;
+	// Session._on_event "mod_script_failed": message.emit on every peer. The host's run and a guest's FormulaStop event
+	// (EICoopBroadcast::ReadEvent) both come here; the line is this seat's own field line (FieldSeatMessage, as "msg"),
+	// once (CL-376).
+	const FString Line = EIText::T(TEXT("A formula mod failed. Simulation and saving have stopped. Return to the main menu and load a valid save. See the game log for details."));
+	if (auto* Seat = Cast<AEICampaignViewController>(World->GetFirstPlayerController())) Seat->FieldSeatMessage(Line);
+	else if (auto* GS = World->GetGameState<AEIPlayGameState>()) GS->AddSeatMessage(Line);
+	EICoopBroadcast::FormulaStop(Context);
+	// world.process_mode = DISABLED: a pause whose CanUnpause stays false until the menu.
+	AEIPlayGameMode* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+	APlayerController* Host = World->GetFirstPlayerController();
+	if (Mode && Host)
+	{
+		Mode->bSessionHold = true;
+		Mode->SetPause(Host, FCanUnpause::CreateLambda([] { return !FormulaStopped(); }));
+		Mode->bSessionHold = false;
+	}
+}
+
+FString CaptureConfig()
+{
+	return ToF(ei::modjson::canonical(ModsCurrentConfig()));
+}
+
+FString SavedError(const FString& Config)
+{
+	const FModsState& S = ModsState();
+	if (!S.StartupError.IsEmpty()) return S.StartupError;
+	const ModsNs::Msg Problem = ModsNs::savedError(ToUtf8(Config), ModsCurrentConfig(), ModsNs::optionDefinitions(Store().catalog(), S.Current.order, "en"));
+	return Problem ? Text(Problem) : FString();
+}
+
+void RestoreRun(const FString& Config)
+{
+	FModsState& S = ModsState();
+	std::map<std::string, double> Values;
+	if (Config.IsEmpty() || ModsNs::savedError(ToUtf8(Config), ModsCurrentConfig(), ModsNs::optionDefinitions(Store().catalog(), S.Current.order, "en"), &Values))
+	{
+		S.bRunValues = false;
+		return;
+	}
+	S.RunValues = MoveTemp(Values);
+	S.bRunValues = true;
+	S.bFormulaStopped = false;  // a valid save loads into a running formula run again
+}
+
+void EndRun()
+{
+	ModsState().bRunValues = false;
+}
+
+void KeepSaveError(const FString& Message) { ModsState().SaveError = Message; }
+
+FString TakeSaveError()
+{
+	FString Out = ModsState().SaveError;
+	ModsState().SaveError.Reset();
+	return Out;
+}
+
+namespace
+{
+FString ModsCampaignSaves()
+{
+	return ModsState().Campaign == TEXT("lost_in_astral") ? FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SaveGames/lost_in_astral")) : FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("SaveGames"));
+}
+}
+
+TArray<FString> DefaultSaveSlots()
+{
+	TArray<FString> Files, Out;
+	IFileManager::Get().FindFiles(Files, *FPaths::Combine(ModsCampaignSaves(), TEXT("*.sav")), true, false);
+	for (const FString& File : Files)
+	{
+		if (!File.EndsWith(TEXT(".info.sav"))) Out.Add(FPaths::GetBaseFilename(File));
+	}
+	Out.Sort();
+	return Out;
+}
+
+FString CopyDefaultSave(const FString& Slot)
+{
+	const FString Campaign = ModsState().Campaign;
+	const FString Profile = ModsActiveProfile(Campaign);
+	if (EIRulesProfiles::Running() || Profile == TEXT("default")) return EIText::T(TEXT("Choose a named profile from the main menu first."));
+	if (!ModsNs::identifier(ToUtf8(Slot))) return EIText::T(TEXT("Invalid save name."));
+	if (!ModsState().StartupError.IsEmpty()) return ModsState().StartupError;
+	const bool bAstral = Campaign == TEXT("lost_in_astral");
+	const FString Source = bAstral ? FPaths::Combine(TEXT("lost_in_astral"), Slot) : Slot;
+	UEISaveGame* Save = Cast<UEISaveGame>(UGameplayStatics::LoadGameFromSlot(Source, 0));
+	if (!Save || Save->Version != UEISaveGame::CurrentVersion) return EIText::T(TEXT("The source save cannot be read."));
+	// Only an unmodded save: its record names no package, gameplay or otherwise.
+	ei::modjson::Value Config;
+	if (!Save->ModConfig.IsEmpty())
+	{
+		const ModsNs::Json* Packages = ei::modjson::parse(ToUtf8(Save->ModConfig), Config) ? Config.get("packages") : nullptr;
+		if (!Packages || !Packages->array.empty()) return EIText::T(TEXT("Copy only an unmodded, non-sandbox save from Current defaults."));
+	}
+	Save->ModConfig = CaptureConfig();
+	ei::ruleprofiles::Snapshot Snapshot;
+	if (ei::ruleprofiles::decode(ToUtf8(Save->RulesSnapshot), Snapshot) || Save->RulesSnapshot.IsEmpty())
+	{
+		if (Save->RulesSnapshot.IsEmpty())
+		{
+			Snapshot = {ToUtf8(Campaign), "default", EIRulesProfiles::PreferenceRules()};
+			Snapshot.rules["difficulty"] = FMath::Clamp(Save->Difficulty, 0, 1);
+		}
+		Snapshot.profile = ToUtf8(Profile);
+		Save->RulesSnapshot = ToF(ei::ruleprofiles::encode(Snapshot));
+	}
+	const FString NewSlot = TEXT("copy_") + FGuid::NewGuid().ToString(EGuidFormats::Digits).Left(12).ToLower();
+	const FString Folder = FPaths::Combine(TEXT("mods"), Profile, NewSlot);
+	const FString Target = bAstral ? FPaths::Combine(TEXT("lost_in_astral"), Folder) : Folder;
+	if (!UGameplayStatics::SaveGameToSlot(Save, Target, 0)) return EIText::T(TEXT("Could not create the save copy."));
+	for (const TCHAR* Extension : {TEXT(".info.sav"), TEXT(".shot.png")})
+	{
+		const FString From = FPaths::Combine(ModsCampaignSaves(), Slot + Extension), To = FPaths::Combine(ModsCampaignSaves(), Folder + Extension);
+		if (IFileManager::Get().FileExists(*From) && IFileManager::Get().Copy(*To, *From, false) != COPY_OK)
+		{
+			// mod_store.gd: a half copy is removed (AUD-28a2460).
+			UGameplayStatics::DeleteGameInSlot(Target, 0);
+			for (const TCHAR* Written : {TEXT(".info.sav"), TEXT(".shot.png")}) IFileManager::Get().Delete(*FPaths::Combine(ModsCampaignSaves(), Folder + Written), false, true, true);
+			return EIText::T(TEXT("Could not finish the save copy."));
+		}
+	}
+	return EIText::T(TEXT("Save copied to this profile: %s")).Replace(TEXT("%s"), *NewSlot);
+}
+
+const std::vector<ModsNs::CatalogEntry>& CatalogEntries()
+{
+	FModsState& S = ModsState();
+	if (!S.bCatalog)
+	{
+		S.bCatalog = true;
+		S.Catalog = ModsNs::catalogEntries();
+#if !UE_BUILD_SHIPPING
+		// A developer's local stand-in, loopback only: a test never contacts the real sources.
+		FString File;
+		if (FParse::Value(FCommandLine::Get(), TEXT("EIModCatalogFile="), File))
+		{
+			FString Json;
+			std::vector<ModsNs::CatalogEntry> Local;
+			if (FFileHelper::LoadFileToString(Json, *File) && ModsNs::parseStandInCatalog(ToUtf8(Json), Local)) S.Catalog = MoveTemp(Local);
+			else S.Catalog.clear();
+		}
+#endif
+	}
+	return S.Catalog;
+}
+
+// -------------------------------------------------------------- Package jobs ---
+struct FPackageJobs::FWorker
+{
+	ModsNs::DownloadStatus Status;
+	ModsNs::DownloadResult Result;
+	TFuture<void> Future;
+};
+
+FPackageJobs& PackageJobs()
+{
+	static FPackageJobs Jobs;
+	return Jobs;
+}
+
+FPackageJobs::FPackageJobs()
+{
+	FCoreDelegates::OnPreExit.AddRaw(this, &FPackageJobs::Shutdown);
+}
+
+FPackageJobs::~FPackageJobs()
+{
+	if (Worker) Shutdown();
+}
+
+void FPackageJobs::StartTicker()
+{
+	Completion.Reset();
+	TickHandle = FTSTicker::GetCoreTicker().AddTicker(TEXT("EIModPackageJobs"), 0.0f, [this](float)
+	{
+		Tick();
+		if (Busy()) return true;
+		TickHandle.Reset();
+		return false;
+	});
+}
+
+void FPackageJobs::Shutdown()
+{
+	FTSTicker::RemoveTicker(TickHandle);
+	TickHandle.Reset();
+	if (!Worker) return;
+	Cancel();
+	Worker->Future.Wait();
+	ClearWorker();
+}
+
+FString FPackageJobs::StartDownload(const FString& Id)
+{
+	if (Busy()) return EIText::T(TEXT("A package installation is already running."));
+	if (EIRulesProfiles::Running()) return EIText::T(TEXT("Return to the main menu to import mods."));
+	const ModsNs::CatalogEntry* Found = ModsNs::findCatalogEntry(CatalogEntries(), ToUtf8(Id));
+	if (!Found) return EIText::T(TEXT("Unknown download."));
+	if (const ModsNs::Msg Problem = ModsNs::unavailable(*Found, ToUtf8(MountedCampaign()), HttpAvailable())) return Text(Problem);
+	const FString Root = RootFolder();
+	const FString Target = FPaths::Combine(Root, ToF(Found->key()));
+	if (IFileManager::Get().DirectoryExists(*Target)) return EIText::T(TEXT("This version is already installed. Use a new version to preserve existing saves."));
+	if (!ModsNs::urlAllowed(*Found, Found->primary.url, Found->primary.hosts)) return EIText::T(TEXT("The download source is not allowed."));
+	Item = *Found;
+	Work = FPaths::Combine(Root, TEXT(".download-") + FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	if (!IFileManager::Get().MakeDirectory(*Work, true)) return EIText::T(TEXT("Could not create the mod storage folder."));
+	uint64 Total = 0, Free = 0;
+	const uint64 Needed = Item.space ? Item.space : Item.bytes * 3;
+	if (FPlatformMisc::GetDiskTotalAndFreeSpace(Work, Total, Free) && Free > 0 && Free < Needed)
+	{
+		IFileManager::Get().DeleteDirectory(*Work, false, true);
+		return EIText::T(TEXT("Not enough free space for this download."));
+	}
+	Worker = MakeShared<FWorker>();
+	const TSharedPtr<FWorker> Job = Worker;
+	const ModsNs::CatalogEntry Copy = Item;
+	const std::filesystem::path WorkPath(*Work), Installed(*Root);
+	const ModsNs::Fetcher Fetch = HttpFetcher();
+	Job->Future = Async(EAsyncExecution::Thread, [Job, Copy, WorkPath, Installed, Fetch]
+	{
+		Job->Result = ModsNs::downloadAndPrepare(Copy, WorkPath, Installed, Fetch, Job->Status);
+	});
+	StartTicker();
+	return FString();
+}
+
+FString FPackageJobs::StartImport(TArray<FString> Files)
+{
+	if (Files.IsEmpty()) return FString();
+	if (Busy()) return EIText::T(TEXT("A package installation is already running."));
+	if (EIRulesProfiles::Running()) return EIText::T(TEXT("Return to the main menu to import mods."));
+	Imports = MoveTemp(Files);
+	ImportErrors.Reset();
+	ImportIndex = InstalledCount = 0;
+	StartImportFile();
+	StartTicker();
+	return FString();
+}
+
+void FPackageJobs::StartImportFile()
+{
+	const FString Root = RootFolder();
+	Work = FPaths::Combine(Root, TEXT(".import-") + FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	const std::filesystem::path Zip = ModsPath(Imports[ImportIndex]);
+	const std::filesystem::path Staging(*Work), Installed(*Root);
+	Worker = MakeShared<FWorker>();
+	const TSharedPtr<FWorker> Job = Worker;
+	Job->Future = Async(EAsyncExecution::Thread, [Job, Zip, Staging, Installed]
+	{
+		ModsNs::DownloadResult& Result = Job->Result;
+		ModsNs::Staged Stage = ModsNs::stagePackage(Zip, Staging, Installed, &Job->Status.cancel);
+		Result.error = std::move(Stage.error);
+		if (Result.error) return;
+		Result.manifest = std::move(Stage.manifest);
+		Result.staged = Staging;
+		Result.inspected = ModsNs::inspectPackage(Staging, Result.manifest, &Job->Status.cancel);
+	});
+}
+
+void FPackageJobs::Cancel()
+{
+	if (Worker) Worker->Status.cancel = true;
+}
+
+void FPackageJobs::ClearWorker()
+{
+	IFileManager::Get().DeleteDirectory(*Work, false, true);
+	Worker.Reset();
+}
+
+void FPackageJobs::Tick()
+{
+	if (!Worker->Future.IsReady()) return;
+	FString Error;
+	const ModsNs::DownloadResult& Result = Worker->Result;
+	const bool bCancelled = Worker->Status.cancel.load();
+	if (bCancelled) Error = EIText::T(Importing() ? TEXT("Import cancelled.") : TEXT("Download cancelled."));
+	else if (Result.error) Error = Text(Result.error);
+	else if (!Importing() && (Result.manifest.get("id")->string != Item.id || Result.manifest.get("version")->string != Item.version)) Error = EIText::T(TEXT("The package does not match this catalog entry."));
+	else if (const ModsNs::Msg Problem = Store().publish(Result.staged, Result.manifest, &Result.inspected)) Error = Text(Problem);
+	ClearWorker();
+	if (Importing()) FinishImport(Error, bCancelled);
+	else Completion = Error.IsEmpty() ? EIText::T(TEXT("Installed. Turn the mod on, then apply and restart.")) : Error;
+}
+
+void FPackageJobs::FinishImport(const FString& Error, bool bCancelled)
+{
+	if (Imports.Num() == 1)
+	{
+		Completion = Error.IsEmpty() ? EIText::T(TEXT("Installed. Turn the mod on, then apply and restart.")) : Error;
+		Imports.Reset();
+		return;
+	}
+	if (Error.IsEmpty()) ++InstalledCount;
+	else if (bCancelled) ImportErrors.Add(Error);
+	else ImportErrors.Add(FPaths::GetCleanFilename(Imports[ImportIndex]) + TEXT(" — ") + Error);
+	++ImportIndex;
+	if (!bCancelled && ImportIndex < Imports.Num())
+	{
+		StartImportFile();
+		return;
+	}
+	Completion = FText::Format(FText::FromString(EIText::T(TEXT("Installed {0} of {1} packages."))), InstalledCount, Imports.Num()).ToString();
+	if (InstalledCount > 0) Completion += TEXT(" ") + EIText::T(TEXT("Turn installed mods on, then apply and restart."));
+	for (const FString& Problem : ImportErrors) Completion += TEXT("\n") + Problem;
+	Imports.Reset();
+	ImportErrors.Reset();
+}
+
+FString FPackageJobs::TakeResult()
+{
+	FString Result = MoveTemp(Completion);
+	Completion.Reset();
+	return Result;
+}
+
+FString FPackageJobs::Title() const
+{
+	return Importing() ? FPaths::GetCleanFilename(Imports[ImportIndex]) : ToF(Item.title);
+}
+
+FString FPackageJobs::Status() const
+{
+	if (!Worker) return FString();
+	if (Worker->Status.cancel.load()) return EIText::T(TEXT("Cancelling…"));
+	if (Importing()) return FText::Format(FText::FromString(EIText::T(TEXT("Installing package {0} of {1}…"))), ImportIndex + 1, Imports.Num()).ToString();
+	return EIText::T(*ToF(Worker->Status.get()));
+}
+
+TOptional<float> FPackageJobs::Progress() const
+{
+	if (!Worker || Importing()) return {};
+	const std::string Text = Worker->Status.get();
+	const double Size = double(FMath::Max<uint64>(Item.bytes, 1));
+	if (Text.rfind("Downloading", 0) == 0) return float(FMath::Clamp(double(Worker->Status.received.load()) / Size, 0.0, 1.0));
+	if (Text.rfind("Verifying download", 0) == 0) return float(FMath::Clamp(double(Worker->Status.hashed.load()) / Size, 0.0, 1.0));
+	return Worker->Status.fraction.load();
+}
+}

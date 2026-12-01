@@ -1,16 +1,6 @@
 {
-  "version": "1.38.0",
-  "game_tree": "c9bd98f6c09746a8568dde3f6b0e9fe414bcdcce",
-  "protocol": 23,
+  "version": "2.0.0",
   "platform": "web",
-  "engine": "Godot 4.7.stable.official.5b4e0cb0f",
-  "threads": false,
-  "extensions": false,
-  "compiled_scripts": 464,
-  "resource_count": 1530,
-  "all_pck_resource_md5_valid": true,
-  "original_game_data_bundled": false,
-  "pck_sha256": "ad3624ce82d44bf3c640b04fcdb486b4422839c59bebf62ac07c1beb210a1f0c",
-  "wasm_sha256": "7eda98958eb09135a1acb54a4323a00b1a55af1997f15fa1cdc2b93e3df46656",
-  "source_commit": "f6b4492338da83e7e51c472631c5448cf8ab23a0"
+  "content": "browser version discontinued notice and public wiki",
+  "original_game_data_bundled": false
 }

@@ -1,0 +1,119 @@
+{
+    "FileVersion": 3,
+    "EngineAssociation": "5.8",
+    "Category": "",
+    "Description": "Cursed Lands Unreal Engine prototype: original-data map import and rendering benchmark.",
+    "Modules": [
+        {
+            "Name": "CursedLandsUE",
+            "Type": "Runtime",
+            "LoadingPhase": "Default"
+        },
+        {
+            "Name": "CursedLandsShaders",
+            "Type": "Runtime",
+            "LoadingPhase": "PostConfigInit"
+        },
+        {
+            "Name": "CursedLandsEarly",
+            "Type": "Runtime",
+            "LoadingPhase": "PostConfigInit"
+        },
+        {
+            "Name": "CursedLandsStartup",
+            "Type": "ClientOnlyNoCommandlet",
+            "LoadingPhase": "PostSplashScreen"
+        },
+        {
+            "Name": "EILua",
+            "Type": "Runtime",
+            "LoadingPhase": "Default"
+        }
+    ],
+    "Plugins": [
+        {
+            "Name": "PythonScriptPlugin",
+            "Enabled": true
+        },
+        {
+            "Name": "EditorScriptingUtilities",
+            "Enabled": true
+        },
+        {
+            "Name": "AndroidFileServer",
+            "Enabled": false
+        },
+        {
+            "Name": "NNEDenoiser",
+            "Enabled": true,
+            "SupportedTargetPlatforms": [
+                "Win64",
+                "Linux",
+                "Mac"
+            ]
+        },
+        {
+            "Name": "ProceduralMeshComponent",
+            "Enabled": true
+        },
+        {
+            "Name": "GameInput",
+            "Enabled": true,
+            "PlatformAllowList": [
+                "Win64"
+            ]
+        },
+        {
+            "Name": "ModelContextProtocol",
+            "Enabled": true,
+            "TargetAllowList": [
+                "Editor"
+            ]
+        },
+        {
+            "Name": "EditorToolset",
+            "Enabled": true,
+            "TargetAllowList": [
+                "Editor"
+            ]
+        },
+        {
+            "Name": "LiveCodingToolset",
+            "Enabled": true,
+            "TargetAllowList": [
+                "Editor"
+            ]
+        },
+        {
+            "Name": "AutomationTestToolset",
+            "Enabled": true,
+            "TargetAllowList": [
+                "Editor"
+            ]
+        },
+        {
+            "Name": "DLSS",
+            "Enabled": true,
+            "Optional": true,
+            "SupportedTargetPlatforms": [
+                "Win64"
+            ]
+        },
+        {
+            "Name": "NRD",
+            "Enabled": true,
+            "Optional": true,
+            "SupportedTargetPlatforms": [
+                "Win64"
+            ]
+        },
+        {
+            "Name": "FSR",
+            "Enabled": true,
+            "Optional": true,
+            "SupportedTargetPlatforms": [
+                "Win64"
+            ]
+        }
+    ]
+}

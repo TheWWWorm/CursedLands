@@ -1,0 +1,411 @@
+#include "EIUnitView.h"
+#include "EIUnit.h"
+#include "EIUnitAI.h"
+#include "EIFigureComponent.h"
+#include "EIPlayerController.h"
+#include "EICoopReplica.h"
+#include "EIGameData.h"
+#include "EIFormats_fog.h"
+#include "EIFormats_wounds.h"
+#include "Components/CapsuleComponent.h"
+#include "EngineUtils.h"
+
+namespace EIUnitView
+{
+int32 ApplyWoundLevels(const ei::unitview::Record& View, UEIFigureComponent& Figure)
+{
+    ei::play::Body Body{};
+    Body.empty = !View.hasBody;
+    Body.maxHp = View.maxHealth;
+    int32 Severed = 0;
+    if (View.hasBody)
+    {
+        for (size_t I = 0; I < View.body.size(); ++I)
+        {
+            const auto& In = View.body[I];
+            auto& Out = Body.parts[I];
+            Out.type = In.type;
+            Out.sever = In.sever;
+            Out.lethal = In.lethal;
+            Out.cur = In.current;
+            Out.max = In.maximum;
+            Out.state = In.state;
+            if (In.state == 1) Severed |= int32(In.sever);
+        }
+    }
+    const auto Levels = ei::wounds::levels(Body, Figure.WoundCharacter(), Figure.WoundCover());
+    Figure.SetWounds(Levels.data());
+    return Severed;
+}
+
+bool ApplyCharacterRecord(AEIUnit& Unit, const FEISavedUnit& Record, bool Incremental)
+{
+    bool Changed = false;
+    // A record's voice is the character's (AUD-5a0db2b); a record without one keeps the unit's.
+    if (!Record.Voice.IsEmpty() && Unit.SpawnRecord.Voice != Record.Voice) {Unit.SpawnRecord.Voice = Record.Voice;Changed = true;}
+    if (!Record.DisplayName.IsEmpty())
+    {
+        Changed |= Unit.DisplayName != Record.DisplayName;
+        RestoreName(Unit, Record);
+    }
+    if (Record.bSpells && (!Incremental || Unit.Spells != Record.Spells))
+    {
+        Unit.Spells = Record.Spells;Changed = true;
+    }
+    const bool Items = Record.bItems && (!Incremental || Unit.QuickItems != Record.QuickItems || Unit.QuestItems != Record.QuestItems);
+    if (Items)
+    {
+        Unit.QuickItems = Record.QuickItems;Unit.QuestItems = Record.QuestItems;Changed = true;
+    }
+    const bool Gear = Record.bGear && (!Incremental || Unit.Armors != Record.Armors || Unit.Weapons != Record.Weapons);
+    if (Record.bGear)
+    {
+        Changed |= Gear || Unit.ArmorWear != Record.ArmorWear || Unit.WeaponWear != Record.WeaponWear
+            || Unit.WeaponSlots != Record.WeaponSlots || Unit.WeaponInstances != Record.WeaponInstances
+            || Unit.WeaponCellInstances != Record.WeaponCellInstances;
+        if (Gear) {Unit.Armors = Record.Armors;Unit.Weapons = Record.Weapons;}
+        Unit.ArmorWear = Record.ArmorWear;Unit.WeaponWear = Record.WeaponWear;
+        Unit.ArmorWear.SetNum(Unit.Armors.Num());Unit.WeaponWear.SetNum(Unit.Weapons.Num());
+        if (Incremental) Unit.RestoreWeaponCellInstances(Record);
+        else
+        {
+            Unit.WeaponInstances.Reset();Unit.WeaponCellInstances.Reset();
+            Unit.WeaponSlots = Record.WeaponSlots;Unit.EnsureWeaponCellInstances();
+        }
+    }
+    const bool HasSkills = Record.Skills.Num() == ei::play::SkillCount;
+    const bool HasGrants = Record.Grants.Num() == 3;
+    const bool Training = (HasSkills || HasGrants) && (!Incremental
+        || (HasSkills && (Unit.Skills != Record.Skills || Unit.TrainedPerks != Record.TrainedPerks))
+        || (HasGrants && (Unit.GrantStr != Record.Grants[0] || Unit.GrantDex != Record.Grants[1] || Unit.GrantInt != Record.Grants[2]))
+        || Unit.TotalExperience != Record.TotalExperience);
+    if (Training)
+    {
+        ei::play::Training Value;
+        const auto& Skills = HasSkills ? Record.Skills : Unit.Skills;
+        const auto& Perks = HasSkills ? Record.TrainedPerks : Unit.TrainedPerks;
+        for (int32 I = 0; I < ei::play::SkillCount && I < Skills.Num(); ++I) Value.skills[size_t(I)] = Skills[I];
+        for (const FString& Perk : Perks) Value.perks.emplace_back(TCHAR_TO_UTF8(*Perk));
+        if (HasGrants) {Value.str = Record.Grants[0];Value.dex = Record.Grants[1];Value.intel = Record.Grants[2];}
+        Unit.TotalExperience = Record.TotalExperience;Unit.Stats.TotalExperience = Record.TotalExperience;
+        Unit.ExperienceDebt = Record.ExperienceDebt;
+        // Training recomputes equipment too. Apply both domains exactly once.
+        Unit.ApplyTraining(Value, Record.Experience);Changed = true;
+    }
+    else
+    {
+        if (Gear) Unit.RefreshEquipment();
+        else if (Items) Unit.RefreshLoad();
+        if (HasSkills || HasGrants)
+        {
+            Changed |= Unit.Experience != Record.Experience || Unit.ExperienceDebt != Record.ExperienceDebt;
+            Unit.Experience = Record.Experience;Unit.ExperienceDebt = Record.ExperienceDebt;
+        }
+    }
+    if (Incremental) {Unit.HP = Record.HP;Unit.Mana = Record.Mana;}
+    return Changed;
+}
+
+FVector Presentation::FigurePointFromCentre(const FVector& Local) const
+{
+    return Figure->GetRelativeTransform().TransformPosition(Local)
+        - Actor->GetActorTransform().InverseTransformPosition(Centre());
+}
+bool Presentation::PartPoint(const TCHAR* Name, FVector& Point) const
+{
+    float RadiusCm=0;return Figure && Figure->PartPoint(Name,Point,RadiusCm);
+}
+FString Presentation::EyeIdleClip() const
+{
+    if (const auto* Unit = Cast<AEIUnit>(Actor)) return Unit->EyeIdleClip();
+    if (const auto* Replica = Cast<AEICoopReplica>(Actor)) return Replica->EyeIdleClip;
+    return {};
+}
+namespace
+{
+// A prototype's race type, read once per database (a replica carries only its prototype's name).
+int32 PrototypeRace(const UObject* Context, const FString& Prototype)
+{
+    UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(Context);
+    if (!Data || !Data->IsOpen() || Prototype.IsEmpty()) return 0;
+    static const void* Db = nullptr;
+    static TMap<FString, int32> Races;
+    if (Db != Data->Game().db.get()) {Races.Reset();Db = Data->Game().db.get();}
+    if (const int32* Known = Races.Find(Prototype)) return *Known;
+    return Races.Add(Prototype, Data->UnitStats(Prototype).RaceType);
+}
+}
+
+bool BonePoint(const AActor* Actor, int32 Bone, FVector& OutLocation, float* OutRadiusM)
+{
+    if (const auto* Unit = Cast<AEIUnit>(Actor))
+    {
+        if (Bone != INDEX_NONE) return Unit->BonePoint(Bone, OutLocation, OutRadiusM);
+        OutLocation = Unit->FeetLocation();
+        return true;
+    }
+    Presentation View;
+    if (!ReadPresentation(const_cast<AActor*>(Actor), View)) return false;
+    if (Bone == INDEX_NONE) {OutLocation = View.Feet;return true;}
+    return FigureBonePoint(View.Figure, PrototypeRace(Actor, View.Prototype()), Bone, OutLocation, OutRadiusM);
+}
+
+bool CastPoint(const AActor* Actor, FVector& OutLocation)
+{
+    struct FCastPart
+    {
+        const TCHAR* Rig;
+        const TCHAR* Part;
+        FVector Extent;  // EI axes
+    };
+    static const FCastPart Parts[] = {
+        {TEXT("unmodg"), TEXT("hd"), FVector(0, -0.25, 1)}, {TEXT("unmoto"), TEXT("jaw-bone"), FVector(0, -1, 1)},
+        {TEXT("unanwiba"), TEXT("chelust"), FVector(0, -1, 1)}, {TEXT("unmobe0"), TEXT("bd"), FVector(0, -1, 0.25)},
+        {TEXT("unmobe1"), TEXT("bd"), FVector(0, -1, 0.25)}, {TEXT("unmosh"), TEXT("hd"), FVector(0, -1, 0)},
+        {TEXT("unmoun"), TEXT("hd"), FVector(0, -1, 1)}, {TEXT("unmoba1"), TEXT("diamond00"), FVector::ZeroVector},
+        {TEXT("unmori"), TEXT("rh3.staff00"), FVector(0, -1, 0)}, {TEXT("unmodr"), TEXT("rh3.tube00"), FVector(0, 1, 0)},  // the rig's dotted names (AUD-a78cd8c)
+        {TEXT("unmosu"), TEXT("rh3"), FVector::ZeroVector}, {TEXT("unmomi"), TEXT("lh3"), FVector::ZeroVector},
+        {TEXT("unmocu"), TEXT("rh4"), FVector(-1, 0, 0)}, {TEXT("unmowi"), TEXT("bd01"), FVector::ZeroVector},
+    };
+    Presentation View;
+    if (!ReadPresentation(const_cast<AActor*>(Actor), View)) return false;
+    if (const UEIFigureComponent* Figure = View.Figure)
+    {
+        const FString Rig = Figure->Template().ToLower();
+        for (const FCastPart& P : Parts)
+        {
+            if (Rig == P.Rig && Figure->PartBoxPoint(P.Part, P.Extent, OutLocation))
+            {
+                return true;
+            }
+        }
+    }
+    return BonePoint(Actor, 0, OutLocation);
+}
+
+FVector FeetOf(const AActor* Actor)
+{
+    if (const auto* Unit = Cast<AEIUnit>(Actor)) return Unit->FeetLocation();
+    return Actor ? Actor->GetActorLocation() : FVector::ZeroVector;
+}
+
+void FogFadeStep(AActor& Body, UEIFigureComponent* Figure, float& Shown, bool bFogged, float SpellStealth, float Dt)
+{
+    const float Was = Shown;
+    Shown = ei::fog::fadeStep(Shown, bFogged, Dt);
+    if (bFogged && Shown <= 0.0f && Was > 0.0f && !Body.IsHidden()) Body.SetActorHiddenInGame(true);
+    // The fully fogged body draws no pixels. Apply the current dither when the body first becomes visible.
+    if (bFogged && Shown <= 0.f && Body.IsHidden()) return;
+    if (Figure) Figure->SetStealth(FMath::Max(SpellStealth, 1.0f - Shown));
+}
+
+void SetFogVisibility(AActor& Body, UEIFigureComponent* Figure, float& Shown, bool bFogged,
+    bool bScriptHidden, bool bWasFogged, bool bCanFade, float SpellStealth)
+{
+    if (bScriptHidden || !bCanFade)
+    {
+        Shown = bFogged ? 0.f : 1.f;
+        Body.SetActorHiddenInGame(bScriptHidden || bFogged);
+        if (!bScriptHidden || !bCanFade) FogFadeStep(Body, Figure, Shown, bFogged, SpellStealth, 0.f);
+    }
+    else if (bFogged && Shown <= 0.f && !Body.IsHidden())
+    {
+        // Sight can be lost on the same frame the reveal began.
+        Body.SetActorHiddenInGame(true);
+    }
+    else if (!bFogged && Body.IsHidden())
+    {
+        Shown = bWasFogged ? 0.f : 1.f;
+        Body.SetActorHiddenInGame(false);
+        FogFadeStep(Body, Figure, Shown, false, SpellStealth, 0.f);
+    }
+}
+
+FString Presentation::Prototype() const
+{
+    if (const auto* Unit = Cast<AEIUnit>(Actor)) return Unit->Prototype;
+    if (const auto* Replica = Cast<AEICoopReplica>(Actor))
+        if (const auto* View = Replica->ReadView()) return UTF8_TO_TCHAR(View->appearance.prototype.c_str());
+    return {};
+}
+FString Presentation::VoicePrototype() const
+{
+    // One rule for a unit and a guest's replica (ei::unitview::voicePrototype, AUD-5a0db2b).
+    if (const auto* Unit = Cast<AEIUnit>(Actor)) return Unit->VoicePrototype();
+    if (const auto* Replica = Cast<AEICoopReplica>(Actor))
+        if (const auto* View = Replica->ReadView()) return UTF8_TO_TCHAR(ei::unitview::voicePrototype(View->appearance).c_str());
+    return {};
+}
+bool Presentation::InActionClip() const
+{
+    if (const auto* Unit = Cast<AEIUnit>(Actor)) return Unit->InActionClip();
+    if (const auto* Replica = Cast<AEICoopReplica>(Actor)) return Replica->bInActionClip;
+    return false;
+}
+ei::unitview::Combat ReadCombat(const AEIUnit& Unit)
+{
+    const auto* AI=Cast<AEIUnitAI>(Unit.GetController());
+    ei::unitview::Combat Value;
+    Value.range=Unit.Stats.Range;Value.reach=Unit.Stats.Reach;Value.ranged=Unit.Stats.bRanged;
+    Value.ready=AI && Unit.IsAlive() && !AI->DirectInputBusy();
+    Value.contacts=AI?uint32(AI->DirectContacts):0;
+    return Value;
+}
+ei::unitview::Combat Presentation::CombatState() const
+{
+    if(const auto* Unit=Cast<AEIUnit>(Actor))return ReadCombat(*Unit);
+    if(const auto* Replica=Cast<AEICoopReplica>(Actor))if(const auto* View=Replica->ReadView())return View->combat;
+    return {};
+}
+bool ReadPresentation(AActor* Actor, Presentation& Out)
+{
+    Out = {};
+    if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) return false;
+    if (auto* Unit = Cast<AEIUnit>(Actor))
+    {
+
+        Out.Actor = Unit;Out.Figure = Unit->Figure;
+        Out.Feet = Unit->FeetLocation();
+        Out.HalfHeight = Unit->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+        Out.Alive = Unit->IsAlive();
+        Out.Visible = !Unit->IsHidden() && !Unit->bScriptHidden && !Unit->bFogged;
+        Out.PlayerUnit = Unit->bPlayerUnit;
+        Out.Radius = Unit->BodyRadius();Out.Stance = uint8(Unit->Stance);
+        Out.Moving = Unit->GetVelocity().Size2D() > 10.0;
+        Out.Silenced = ei::spells::buffSilenced(Unit->Buffs);
+        Out.Ground = {Unit->Stats.LegSegment,Unit->Stats.FootprintType,Unit->Stats.bFirstStepRight,Unit->Stats.Detonation};
+        return true;
+    }
+    if (auto* Replica = Cast<AEICoopReplica>(Actor))
+    {
+        const auto* View = Replica->ReadView();
+        if (!View) return false;
+        Out.Actor = Replica;Out.Figure = Replica->Figure;
+        // Read shown transforms, not the newest received pose ahead of playback.
+        Out.Feet = Replica->GetActorLocation();Out.HalfHeight = Replica->VisualHalfHeight();
+        Out.Alive = View->alive;Out.Visible = View->visible && !Replica->IsHidden();
+        Out.PlayerUnit = View->party || View->identity.owner >= 0;
+        Out.Radius = View->radius;Out.Stance = View->stance;Out.Ground = View->ground;
+        Out.Moving = Replica->IsMoving();
+        Out.Silenced = ei::spells::buffSilenced(Replica->Effects);  // the host's effect ledger, read by the same rule
+        return true;
+    }
+    return false;
+}
+
+void ForEachPresentation(UWorld& World, TFunctionRef<void(const Presentation&)> Visit)
+{
+    Presentation View;
+    for (TActorIterator<AEIUnit> It(&World); It; ++It)
+        if (ReadPresentation(*It, View)) Visit(View);
+    for (TActorIterator<AEICoopReplica> It(&World); It; ++It)
+        if (ReadPresentation(*It, View)) Visit(View);
+}
+namespace
+{
+std::array<float, 3> UnitViewFloatArray(const FVector& Value)
+{
+    return {float(Value.X), float(Value.Y), float(Value.Z)};
+}
+std::vector<std::string> UnitViewStrings(const TArray<FString>& Values)
+{
+    std::vector<std::string> Result;
+    Result.reserve(Values.Num());
+    for (const FString& Value : Values)
+        Result.emplace_back(TCHAR_TO_UTF8(*Value));
+    return Result;
+}
+}
+ei::unitview::Record ReadLocalPortrait(const AEIUnit& Unit)
+{
+    return ReadNative(Unit, {uint64(Unit.GetUniqueID()), 1, 1, -1},
+        {ei::unitview::NameKind::Literal, TCHAR_TO_UTF8(*Unit.DisplayName)}, true);
+}
+
+ei::unitview::Record ReadNative(const AEIUnit& Unit, ei::unitview::Identity Identity,
+                               ei::unitview::Name Name, bool VisibleToViewer)
+{
+    using namespace ei::unitview;
+    Record View;
+    View.identity = Identity;
+    View.name = MoveTemp(Name);
+    View.party = Unit.bPlayerUnit;
+    View.combat = ReadCombat(Unit);
+    View.targetTraits = (Unit.IsLootable()?trait(TargetTrait::Lootable):0)
+        | (Unit.IsPartyHero()?trait(TargetTrait::PartyHero):0);
+    View.alive = Unit.IsAlive();
+    // Camera/render-only hiding must not remove an owned hero's HUD portrait.
+    // World hit tests separately respect render visibility; this is knowledge.
+    View.visible = VisibleToViewer && !Unit.bScriptHidden && !Unit.bFogged;
+    View.health = Unit.HP < 0 ? 0.f : Unit.HP;
+    View.maxHealth = Unit.Stats.MaxHP;
+    View.stamina = Unit.Mana < 0 ? 0.f : Unit.Mana;
+    View.maxStamina = Unit.Stats.MaxMana;
+    View.radius = Unit.BodyRadius(); // Native presentation/picking is in cm.
+    View.hasPanelScale = FMath::IsFinite(Unit.Stats.InfoScale) && Unit.Stats.InfoScale > 0 && FMath::IsFinite(Unit.Stats.Altitude);
+    View.infoScale = View.hasPanelScale ? Unit.Stats.InfoScale : 1;
+    View.altitude = View.hasPanelScale ? Unit.Stats.Altitude : 0;
+    const FVector Feet = Unit.FeetLocation();
+    View.feet = {Feet.X, Feet.Y, Feet.Z};
+    View.yaw = Unit.GetActorRotation().Yaw;
+    View.stance = uint8(Unit.Stance);
+    View.run = Unit.bGaitRun;View.aggressive = Unit.bAggressive;
+    View.ground ={Unit.Stats.LegSegment,Unit.Stats.FootprintType,Unit.Stats.bFirstStepRight,Unit.Stats.Detonation};
+    View.hasBody = !Unit.Body.empty;
+    if (View.hasBody)
+        for (size_t I = 0; I < View.body.size(); ++I)
+        {
+            const auto& Part = Unit.Body.parts[I];
+            View.body[I] = {Part.cur, Part.max, Part.lethal, Part.state, Part.type, Part.sever};
+        }
+    auto Available = [&](Action ActionValue, const char* Order)
+    {
+        if (View.party && View.alive && AEIPlayerController::Obeys(&Unit, Order))
+            View.enabledActions |= bit(ActionValue);
+    };
+    Available(Action::Move, "move");
+    Available(Action::Stop, "stop");
+    Available(Action::Attack, "attack");
+    if (!Unit.CannotCast())
+        Available(Action::Cast, "cast");
+    for (int32 I = 0; I < FMath::Min(8, Unit.Spells.Num()); ++I)
+    {
+        const bool bUsable = Unit.CanUseSpell(Unit.Spells[I]);
+        // What is missing travels with an unusable party spell, so a guest's refusal says it as the host's.
+        View.spells.push_back({TCHAR_TO_UTF8(*Unit.Spells[I]), bUsable,
+            bUsable || !View.party ? std::vector<ei::unitview::SpellNeed>() : Unit.SpellNeeds(Unit.Spells[I])});
+    }
+    for (int32 I = 0; I < FMath::Min(8, Unit.QuickItems.Num()); ++I)
+        View.belt.emplace_back(TCHAR_TO_UTF8(*Unit.QuickItems[I]));
+    View.appearance.prototype = TCHAR_TO_UTF8(*Unit.Prototype);
+    View.appearance.voice = TCHAR_TO_UTF8(*Unit.SpawnRecord.Voice);
+    View.appearance.model = TCHAR_TO_UTF8(*Unit.SpawnRecord.Template);
+    View.appearance.texture = TCHAR_TO_UTF8(*Unit.SpawnRecord.Texture);
+    View.appearance.complexion = UnitViewFloatArray(Unit.FigureComplexion());
+    View.appearance.parts = UnitViewStrings(Unit.SpawnRecord.Parts);
+    // Project the outfit the figure is using, including scripted and pet figures.
+    if (const auto* Armors = Unit.ShownArmors())
+    {
+        View.appearance.ownArmors = true;
+        View.appearance.armors = UnitViewStrings(*Armors);
+    }
+    if (const auto* Weapons = Unit.ShownWeapons())
+    {
+        View.appearance.ownWeapons = true;
+        View.appearance.weapons = UnitViewStrings(*Weapons);
+    }
+    // What the host's figure shows: a guest's replica draws the same peaceful village look (AUD-d1e0c1b).
+    View.appearance.peaceful = Unit.Figure && Unit.Figure->bPeacefulGear;
+    // And its head fit (AEIUnit::SetupGear): a guest's replica fits the face as this figure does (CL-394).
+    View.appearance.preserveFace = Unit.Figure && Unit.Figure->bPreserveFace;
+    if (Unit.Figure)
+    {
+        if (!Unit.Figure->Template().IsEmpty())
+            View.appearance.model = TCHAR_TO_UTF8(*Unit.Figure->Template());
+        View.appearance.portraitModel = TCHAR_TO_UTF8(*Unit.Figure->PortraitFigure);
+        View.appearance.portraitTexture = TCHAR_TO_UTF8(*Unit.Figure->PortraitTexture);
+        View.appearance.portraitComplexion = UnitViewFloatArray(Unit.Figure->PortraitComplexion);
+    }
+    return View;
+}
+}

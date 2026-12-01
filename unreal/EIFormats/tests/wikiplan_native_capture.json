@@ -1,0 +1,15 @@
+{
+  "code": 0,
+  "error": null,
+  "script_sha256": "caba5d857d162ecfefb1f0b21314a2d18b95895fdba6477249c6818aa520966c",
+  "profile_removed": true,
+  "contexts": 6,
+  "states": 60,
+  "actual_hook": "WikiPanel._add_current_to_plan",
+  "oracle_normalized_sha256": "218ef346d22dd1494f63c5acd84e3543fcb1206fc35f0a366968dbd230ebeb11",
+  "script_normalized_sha256": "7b2a8d92f2e6bf756ab34dd1b7039aaabc7bf031f0781fe43b63857ea25f69ed",
+  "source_sha256": {
+    "game/src/ui/wiki_panel.gd": "99bda17307ce38bec7309bf9dde40cf58d6967687c671124a4d95c202d4d7226",
+    "game/src/game/wiki_plan.gd": "dc231753018fa72bbb43aae5a2464e36dbfdaefc6027e6311aa79f8697dbb614"
+  }
+}

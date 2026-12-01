@@ -1,8 +1,6 @@
-# Serves the prepared Web export in public/ as Workers static assets.
-# Cloudflare deploys it from this repository on every push; public/ is the
-# committed, already built export. worker.js streams engine files that were
-# split to stay under the asset size limit (see parts.json) and adds the
-# headers the engine needs.
+# Serves public/ (the browser-version notice and the public wiki) as Workers static assets.
+# Cloudflare deploys it from the public repository on every push. worker.js adds
+# the security headers and the wiki redirect.
 name = "cursedlands"
 main = "worker.js"
 compatibility_date = "2026-10-02"

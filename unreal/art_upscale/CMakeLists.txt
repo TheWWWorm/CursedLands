@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(CursedLandsArtUpscale LANGUAGES CXX)
+find_package(ncnn CONFIG REQUIRED)
+add_library(CursedLandsArtUpscale SHARED ArtUpscale.cpp)
+target_compile_features(CursedLandsArtUpscale PRIVATE cxx_std_17)
+target_link_libraries(CursedLandsArtUpscale PRIVATE ncnn)

@@ -1,0 +1,36 @@
+{
+  "normalize": ["GRÜN Straße Café", "ЧЁРНАЯ броня", "fire\t arrow\r\n", "ä", "é", "é", "й", "й", "Ё", "Ёлка–меч", "  two  words  ", "𐐀 A", "각", "ἄλφα", "ΟΣ", "\ufefftest", "test\u0085word"],
+  "scores": [
+    ["swrod", "Long sword", ""],
+    ["schwert", "Schwert", ""],
+    ["schwert", "Bronzeschwert", ""],
+    ["grun", "Grün", ""],
+    ["черная", "Чёрная", ""],
+    ["fire\t arrow", "Fire arrow", ""],
+    ["zz", "Long sword", ""],
+    ["brnoze swrod", "Bronze sword", ""],
+    ["axe", "Axle", ""],
+    ["sword", "Equipment", "A sword is equipped"],
+    ["café", "Café", ""],
+    ["воин", "Войн", ""],
+    ["αλφα", "ἄλφα", ""],
+    ["😀sword", "😃sword", ""],
+    ["skelton", "Skeleton", ""],
+    ["aurevior", "Au revoir", ""],
+    [" ", "Any page", ""],
+    ["Ос", "ΟΣ", ""]
+  ],
+  "distances": [["swrod", "sword"], ["kitten", "sitting"], ["abc", "abcdef"], ["😀x", "x"], ["😀😀x", "x"], ["й", "и"], ["same", "same"]],
+  "natural": [["Rune 2", "Rune 10"], ["Rune 02", "Rune 2"], ["a", "A"], [".a", "a"], ["A 0", "A 00"], ["A 9b", "A 9a"], ["Öl", "Ofen"], ["Меч 2", "Меч 10"]],
+  "documents": [
+    {"key":"item/hero","title":"Hero","text":"","category":"Items","subcategory":"weapon_sword","kind":"item","aliases":[],"listed":true},
+    {"key":"character/hero","title":"Hero","text":"","category":"Characters","subcategory":"","kind":"character","aliases":["Mira","Мира"],"listed":true},
+    {"key":"item/sword10","title":"Sword 10","text":"","category":"Items","subcategory":"weapon_sword","kind":"item","aliases":[],"listed":true},
+    {"key":"item/sword2","title":"Sword 2","text":"","category":"Items","subcategory":"weapon_sword","kind":"item","aliases":[],"listed":true},
+    {"key":"item/boot","title":"Boots","text":"","category":"Items","subcategory":"armor_boots","kind":"item","aliases":[],"listed":true},
+    {"key":"item/hidden","title":"Secret sword","text":"","category":"Items","subcategory":"weapon_sword","kind":"item","aliases":[],"listed":false},
+    {"key":"spell/arrow{e1}","title":"Fire arrow variant","text":"","category":"Spells","subcategory":"","kind":"spell","aliases":[],"listed":true},
+    {"key":"spell/arrow%7Be1%7D","title":"Encoded fire arrow variant","text":"","category":"Spells","subcategory":"","kind":"spell","aliases":[],"listed":true}
+  ],
+  "queries": [["hero","All pages",""], ["Mira","All pages",""], ["Мира","All pages",""], ["","Items","weapon_sword"], ["","Items","armor_boots"], ["swrod","All pages",""], ["","Spells",""]]
+}

@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Android document picker (EIDocumentPicker.cpp): ACTION_OPEN_DOCUMENT for the
+  player's installer, data pack or Lost in Astral disc images. A content URI has no
+  path the importer can read, so the chosen documents are copied on a worker thread
+  into <external files>/import-picked/ and their paths go back through
+  nativeEIDocumentsPicked; the importer removes the copies when it is done.
+-->
+<root xmlns:android="http://schemas.android.com/apk/res/android">
+	<gameActivityImportAdditions>
+		<insert>
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.OpenableColumns;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.util.ArrayList;
+		</insert>
+	</gameActivityImportAdditions>
+	<gameActivityClassAdditions>
+		<insert>
+	private static final int EI_PICK_REQUEST = 0x4549;
+
+	public native void nativeEIDocumentsPicked(String[] paths, String error);
+
+	public void AndroidThunkJava_EIPickDocuments(String[] mimes, boolean multiple)
+	{
+		final Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+		intent.addCategory(Intent.CATEGORY_OPENABLE);
+		intent.setType("*/*");
+		if (mimes != null &amp;&amp; mimes.length &gt; 0)
+		{
+			intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes);
+		}
+		intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple);
+		runOnUiThread(new Runnable()
+		{
+			public void run()
+			{
+				try
+				{
+					startActivityForResult(intent, EI_PICK_REQUEST);
+				}
+				catch (Exception e)
+				{
+					nativeEIDocumentsPicked(new String[0], e.toString());
+				}
+			}
+		});
+	}
+
+	private void eiCopyPicked(final ArrayList&lt;Uri&gt; uris)
+	{
+		new Thread(new Runnable()
+		{
+			public void run()
+			{
+				// One answer per request, whatever fails (AUD-08035d4): a provider that declines the name query or a
+				// document that cannot be read ends the copy with its error, and the copies made so far are removed.
+				ArrayList&lt;String&gt; out = new ArrayList&lt;String&gt;();
+				String error = "";
+				try
+				{
+					// One folder per document of this pick (AUD-c2d2afd): two discs both named disc.iso in different
+					// folders stay two files. The display name stays the file's name for the screen.
+					File dir = new File(getExternalFilesDir(null), "import-picked");
+					String session = Long.toString(System.currentTimeMillis());
+					for (Uri uri : uris)
+					{
+						File slot = new File(dir, session + "-" + out.size());
+						slot.mkdirs();
+						String name = "picked-" + out.size();
+						try (Cursor cursor = getContentResolver().query(uri, null, null, null, null))
+						{
+							if (cursor != null)
+							{
+								int column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+								if (column &gt;= 0 &amp;&amp; cursor.moveToFirst() &amp;&amp; cursor.getString(column) != null)
+								{
+									name = cursor.getString(column);
+								}
+							}
+						}
+						catch (Exception e)
+						{
+							// The name is only a label: the copy keeps picked-N.
+						}
+						name = name.replace('/', '_').replace('\\', '_');
+						File file = new File(slot, name);
+						try (InputStream in = getContentResolver().openInputStream(uri); OutputStream copy = new FileOutputStream(file))
+						{
+							if (in == null)
+							{
+								throw new java.io.FileNotFoundException(uri.toString());
+							}
+							byte[] buffer = new byte[1 &lt;&lt; 20];
+							int read;
+							while ((read = in.read(buffer)) &gt; 0)
+							{
+								copy.write(buffer, 0, read);
+							}
+							out.add(file.getAbsolutePath());
+						}
+						catch (Exception e)
+						{
+							file.delete();
+							slot.delete();
+							error = e.toString();
+							break;
+						}
+					}
+				}
+				catch (Throwable e)
+				{
+					error = e.toString();
+				}
+				if (!error.isEmpty())
+				{
+					for (String path : out)
+					{
+						File copied = new File(path);
+						copied.delete();
+						copied.getParentFile().delete();
+					}
+					out.clear();
+				}
+				nativeEIDocumentsPicked(out.toArray(new String[0]), error);
+			}
+		}).start();
+	}
+		</insert>
+	</gameActivityClassAdditions>
+	<gameActivityOnActivityResultAdditions>
+		<insert>
+		if (requestCode == EI_PICK_REQUEST)
+		{
+			ArrayList&lt;Uri&gt; eiPicked = new ArrayList&lt;Uri&gt;();
+			if (resultCode == RESULT_OK &amp;&amp; data != null)
+			{
+				if (data.getClipData() != null)
+				{
+					for (int i = 0; i &lt; data.getClipData().getItemCount(); ++i)
+					{
+						eiPicked.add(data.getClipData().getItemAt(i).getUri());
+					}
+				}
+				else if (data.getData() != null)
+				{
+					eiPicked.add(data.getData());
+				}
+			}
+			if (eiPicked.isEmpty())
+			{
+				nativeEIDocumentsPicked(new String[0], "");
+			}
+			else
+			{
+				eiCopyPicked(eiPicked);
+			}
+		}
+		</insert>
+	</gameActivityOnActivityResultAdditions>
+</root>

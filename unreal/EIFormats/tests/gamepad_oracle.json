@@ -1,0 +1,51 @@
+{
+  "method": "verbatim source bodies with narrow option/input/output spies; dt16ms; no gameplay/rendering/hardware acceptance",
+  "sources": {
+    "game/src/platform/pad_input.gd": "96a4df46d70cdaec0af574182dcb1a8ebe35e318c337e3d4e9e2c29a3e1f43d6",
+    "game/src/platform/pad_ui.gd": "20bae75447885d8039b98982e30546bbdc1e5f3a613521da58cbb3741e8c48d5",
+    "game/src/game/direct_control.gd": "57fa5040abf73482bd18b8276ad230d2c09af469237b8740e38a96ad9006cc9c",
+    "game/src/ui/pad_wheel.gd": "105f9336c0de04a3ded7fe7cb2740cad92478a86192b6e840270b279e7a0d5f9"
+  },
+  "bodies": {
+    "game/src/platform/pad_input.gd:enabled": "b9e7e31d6cb55d1028adc443418774585b7a07485245e0a32c5e9b486343f3a7",
+    "game/src/platform/pad_input.gd:deadzone": "0bc2891120cb6c4995a7f1f4ae8019325bb0cc81f882709ff7893e01b38cad96",
+    "game/src/platform/pad_input.gd:stick": "d2d5b1ffa5cf75c63bf5d49b4722b267ac26eca798252e0f90cb3ec6c6381829",
+    "game/src/platform/pad_input.gd:_motion": "c64fd1839ebaa9d943b986b2b3c13c0f443175e1b9fde9f7695f013417b1201e",
+    "game/src/platform/pad_input.gd:family": "7900a191487fc5caaaa008dacf75be93f516609f44fae7820afaaa53e636e82e",
+    "game/src/platform/pad_input.gd:rumble": "1428abf0dfe6b003a93e13bb2650582862a95f2936331d6484bc127a981850c0",
+    "game/src/game/direct_control.gd:look_gain": "3583a50a2e427a73868f6bc66a5495bbd98302500cd3af4a6a4a262470df18ee",
+    "game/src/game/direct_control.gd:look": "ce6907461a49864ec8867c0320b71b7616bd5baf196313124ca36c46559f51dd",
+    "game/src/game/direct_control.gd:pad_step": "8f549dd0eae0280fe358e140cd496919bdd59f24bf4689eb5d8ad2158215ff54",
+    "game/src/platform/pad_ui.gd:move_pointer": "b78a3e8acaa3cbbc7ed82d598372655176d15aad9d2ffcebeebe7f2fd700db1c",
+    "game/src/ui/pad_wheel.gd:angle_of": "b7386d86dd3b065873a99e0b4077a9c27d391d4d7edc7433dab9ee8684e06f2c",
+    "game/src/ui/pad_wheel.gd:flick": "803ab8bef9350d7d44a43c10ec7415f67ba331f20315bbab4a44a5d0ad5cff8a"
+  },
+  "profile": {
+    "confine_mouse": 0,
+    "show_fps": 1,
+    "volume_sfx": 0,
+    "volume_stream": 0,
+    "volume_voice": 0
+  },
+  "exit": 0,
+  "engine": {
+    "build": "official",
+    "hash": "ed1daf0bf001b61586d9930840f2f1394092c079",
+    "hex": 263938,
+    "major": 4,
+    "minor": 7,
+    "patch": 2,
+    "status": "stable",
+    "string": "4.7.2-stable (official)",
+    "timestamp": 0
+  },
+  "counts": {
+    "families": 60,
+    "looks": 144,
+    "pointers": 144,
+    "rumbles": 8,
+    "sectors": 1080,
+    "sticks": 384,
+    "triggers": 9
+  }
+}

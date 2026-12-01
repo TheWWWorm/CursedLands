@@ -1,0 +1,237 @@
+#if WITH_DEV_AUTOMATION_TESTS
+#include "EIPortraits.h"
+#include "EIUnit.h"
+#include "EICoopReplica.h"
+#include "EIUnitView.h"
+#include "EISaveGame.h"
+#include "EIFigureComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
+#include "Engine/TextureRenderTarget2D.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
+#include "Engine/GameInstance.h"
+#include "EngineUtils.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+#include <limits>
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopPortraitViewTest, "CursedLands.Coop.Player.ReadOnlyPortrait",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |
+     EAutomationTestFlags::ServerContext | EAutomationTestFlags::CommandletContext) |
+     EAutomationTestFlags::EngineFilter)
+bool FEICoopPortraitViewTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto W = Context.World(); W && W->GetGameInstance())
+            {
+                GI = W->GetGameInstance();
+                break;
+            }
+    if (!TestNotNull(TEXT("real native instance"), GI)) return false;
+    auto Data = GI->GetSubsystem<UEIGameDataSubsystem>();
+    if (!TestTrue(TEXT("real base campaign database"), Data && Data->IsOpen())) return false;
+    const auto Stats = Data->UnitStats(TEXT("Human Hero"));
+    if (!TestTrue(TEXT("actual protagonist prototype"), Stats.bFound && !Stats.Figure.IsEmpty())) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr,
+        true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("actual isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    auto Unit = World->SpawnActor<AEIUnit>();
+    auto Subject = World->SpawnActor<AActor>();
+    auto Portraits = World->SpawnActor<AEIPortraits>();
+    if (!TestTrue(TEXT("actual native source and plain presentation actor"), Unit && Subject && Portraits)) return false;
+    Unit->bPlayerUnit = true;
+    Unit->Prototype = TEXT("Human Hero");
+    Unit->DisplayName = TEXT("Portrait fixture");
+    Unit->ApplyStats(Stats);
+    FEIUnitSpawn Look;
+    Look.Prototype = Unit->Prototype;
+    Look.Template = Stats.Figure;
+    Look.Complexion = Stats.Complexion;
+    if (!TestTrue(TEXT("real original gear/model setup"), Unit->SetupGear(Look))) return false;
+    auto View = EIUnitView::ReadNative(*Unit, {50, 1, 1, 1},
+        {ei::unitview::NameKind::Literal, "Portrait fixture"}, true);
+    auto Count = [&]() { int32 N = 0; for (TActorIterator<AEIUnit> It(World); It; ++It) ++N; return N; };
+    const int32 UnitsBefore = Count();
+    // AUD-79333a8: the stage's kept meshes (a released face's static mesh stayed in Keep).
+    const auto KeptMeshes = [&Portraits] { int32 N = 0; for (const TObjectPtr<UObject>& O : Portraits->Keep) N += Cast<UStaticMesh>(O) ? 1 : 0; return N; };
+    const int32 MeshesBefore = KeptMeshes();
+    const ei::hud::Rect Cell{0, 0, 32, 32};
+    TestNotNull(TEXT("normal native wrapper renders through shared view"), Portraits->Face(Unit, Cell, 1));
+    auto Invalid = View;
+    Invalid.feet[0] = std::numeric_limits<double>::quiet_NaN();
+    TestNull(TEXT("invalid host values never publish a portrait"), Portraits->FaceView(Subject, Invalid, Cell, 1));
+    TestEqual(TEXT("invalid record does not allocate a cache subject"), Portraits->NumFaces(), 1);
+    TestNotNull(TEXT("plain actor renders identical copied look without a fake unit"), Portraits->FaceView(Subject, View, Cell, 1));
+    TestEqual(TEXT("native and plain subjects retain separate caches"), Portraits->NumFaces(), 2);
+    TestEqual(TEXT("presentation path constructs no gameplay units"), Count(), UnitsBefore);
+    for(const float Scale:{1.f,2.4f,3.6f})
+    {
+        const ei::hud::Rect Foreign{400,525,34,57};
+        TestNotNull(TEXT("foreign hero uses the same readonly face renderer at actual resolution"),Portraits->FaceView(Subject,View,Foreign,Scale,.2f,557.f));
+        const auto Face=Portraits->Faces.FindByPredicate([Subject](const auto& Value){return Value.Subject.Get()==Subject;});
+        if(!TestNotNull(TEXT("actual generic face cache exists"),Face))return false;
+        TestEqual(TEXT("foreign portrait keeps source model scale"),Face->ModelScale,.2f);
+        TestEqual(TEXT("foreign portrait uses source center Y"),Face->CenterY,557.f);
+        TestTrue(TEXT("actual render target rasterizes at displayed width"),Face->Target && Face->Target->SizeX==FMath::RoundToInt(Foreign.w*Scale));
+    }
+    TestNotNull(TEXT("native defaults restore own placement on same subject"),Portraits->FaceView(Subject,View,Cell,1));
+    const auto OwnFace=Portraits->Faces.FindByPredicate([Subject](const auto& Value){return Value.Subject.Get()==Subject;});
+    TestTrue(TEXT("foreign cache cannot leak its scale into own portraits"),OwnFace && OwnFace->ModelScale==.3f && OwnFace->CenterY==548.f);
+    // Campaign save8 from Suslanger. The body was trained across the thin-face threshold.
+    Look.bUsePrototypeFace = true;
+    if (!TestTrue(TEXT("campaign hero starts with the authored prototype"), Unit->SetupGear(Look))) return false;
+    FEISavedUnit Agility;
+    Unit->SaveState(Agility);
+    Agility.Grants = {0, 0, 0};
+    Agility.Build = FVector(0.0, 0.55, 0.90);
+    Unit->RestoreState(Agility);
+    const auto Trained = EIUnitView::ReadNative(*Unit, {50, 1, 1, 1},
+        {ei::unitview::NameKind::Literal, "Portrait fixture"}, true);
+    TestTrue(TEXT("restoring the Agility save keeps its trained body"), Unit->SpawnRecord.Complexion.Equals(Agility.Build));
+    TestEqual(TEXT("trained campaign Zak still uses the original normal face"), Unit->Figure->PortraitFigure, FString(TEXT("infaunhumame2face")));
+    TestTrue(TEXT("campaign face keeps the prototype morph values"), Unit->Figure->PortraitComplexion.Equals(Stats.Complexion));
+    TestTrue(TEXT("read-only co-op portrait receives the same authored face"), Trained.appearance.portraitModel == "infaunhumame2face");
+    TestTrue(TEXT("published body complexion stays independent of the face"), FMath::IsNearlyEqual(Trained.appearance.complexion[0], 0.0f)
+        && FMath::IsNearlyEqual(Trained.appearance.complexion[1], 0.55f));
+    for (const float Scale : {2.4f, 3.6f})
+    {
+        const auto Rect = ei::hud::faceRect(ei::hud::faceCell(0, 1));
+        if (!TestNotNull(TEXT("campaign portrait draws"), Portraits->FaceView(Subject, Trained, Rect, Scale))) return false;
+        const auto* Face = Portraits->Faces.FindByPredicate([Subject](const auto& Value) { return Value.Subject.Get() == Subject; });
+        TestEqual(TEXT("normal face uses the authored projection at both resolutions"), Face->Capture->CustomProjectionMatrix.M[1][1],
+            double(ei::hud::frustum(Rect).sy));
+    }
+    Look.bUsePrototypeFace = false;
+    Look.Complexion = Agility.Build;
+    if (!TestTrue(TEXT("noncampaign thin figure builds"), Unit->SetupGear(Look))) return false;
+    TestEqual(TEXT("noncampaign thin figure retains its authored face"), Unit->Figure->PortraitFigure, FString(TEXT("infaunhumath2face")));
+    TestTrue(TEXT("noncampaign face retains its chosen complexion"), Unit->Figure->PortraitComplexion.Equals(Look.Complexion));
+    TestNotNull(TEXT("restore the native portrait before animation checks"), Portraits->FaceView(Subject, View, Cell, 1));
+    auto PanelView=View;PanelView.hasPanelScale=true;PanelView.infoScale=1.37f;PanelView.altitude=.42f;
+    PanelView.appearance.ownArmors=false;PanelView.appearance.armors.clear();PanelView.appearance.ownWeapons=false;PanelView.appearance.weapons.clear();
+    PanelView.hasBody=true;PanelView.body[2]={-4,10,.1f,2,2,7};
+    const auto BeforePanelTransform=Unit->GetActorTransform();const auto BeforePanelHP=Unit->HP;
+    Unit->Figure->SetSpeaking(true);
+    if (!TestNotNull(TEXT("host inspector draws the selected unit"), Portraits->PanelFigure(Unit, 2.4f, 1))) return false;
+    TestTrue(TEXT("host preview copies the speaking unit's pose and mouth"),
+        Portraits->PanelDoll.Figure->FollowsPose() && Portraits->PanelDoll.Figure->IsSpeaking());
+    auto* Replica = World->SpawnActor<AEICoopReplica>();
+    if (!TestNotNull(TEXT("guest has a displayed replica"), Replica)) return false;
+    if (!TestTrue(TEXT("replica has the same figure as the published look"), Replica->Figure->SetupGear(
+        Look.Template, Look.Prototype, Look.Texture, Look.Complexion, Look.Parts))) return false;
+    Replica->Figure->SetSpeaking(true);
+    const uint8 ShownWounds[6] = {0, 2, 0, 0, 0, 0};
+    Replica->Figure->SetWounds(ShownWounds);
+    if (!TestNotNull(TEXT("guest inspector draws the displayed replica"),
+        Portraits->PanelFigureView(Replica, PanelView, Replica->Figure, 2.4f, 1))) return false;
+    TestTrue(TEXT("the guest inspector follows the shown body's per-part pose"), Portraits->PanelDoll.Figure->FollowsPose());
+    TestTrue(TEXT("guest preview copies speech"), Portraits->PanelDoll.Figure->IsSpeaking());
+    TestEqual(TEXT("guest preview copies the displayed wound"), Portraits->PanelDoll.Figure->WoundLevelsShown()[1], uint8(2));
+    Replica->Figure->SetSpeaking(false);
+    Portraits->PanelFigureView(Replica, PanelView, Replica->Figure, 2.4f, 1);
+    TestFalse(TEXT("guest preview ends speech with its source"), Portraits->PanelDoll.Figure->IsSpeaking());
+    TestTrue(TEXT("actual runtime ruler/altitude used without prototype inference"),Portraits->PanelViewInfo==1.37f && Portraits->PanelViewAltitude==.42f);
+    const int32 PanelBuilt=Portraits->PanelFiguresBuilt;
+    PanelView.appearance.ownArmors=true;PanelView.appearance.armors.clear();PanelView.appearance.ownWeapons=true;PanelView.appearance.weapons.clear();
+    TestNotNull(TEXT("explicitly bare panel look is supported"),Portraits->PanelFigureView(Subject,PanelView,Unit->Figure,3.6f,.5f));
+    TestTrue(TEXT("display resize updates actual panel target without gameplay mutation"),Portraits->PanelDoll.K==3.6f && Unit->GetActorTransform().Equals(BeforePanelTransform) && Unit->HP==BeforePanelHP);
+    TestEqual(TEXT("gear-semantic panel cache cannot reuse prototype equipment"),Portraits->PanelFiguresBuilt,PanelBuilt+1);
+    // The exact plate from the Suslanger replay spends regeneration charges while worn.
+    // Its read-only equipment panel must keep the render target as the host sends those updates.
+    PanelView.appearance.armors = {"uniquegipathadagan plate.adamantium|regeneration{ic;e2;e2;e2}@0~198.0"};
+    PanelView.appearance.weapons = {"spiked club.meteoric@3186.375"};
+    auto* Equipped = Portraits->PanelFigureView(Subject, PanelView, Unit->Figure, 3.6f, 1.0f);
+    if (!TestNotNull(TEXT("equipped guest preview builds"), Equipped)) return false;
+    const auto* EquippedTarget = Portraits->PanelDoll.Target;
+    const int32 EquippedBuilds = Portraits->PanelFiguresBuilt;
+    PanelView.appearance.armors[0] = "uniquegipathadagan plate.adamantium|regeneration{ic;e2;e2;e2}@0~196.5";
+    PanelView.appearance.weapons[0] = "spiked club.meteoric@3192.125";
+    TestTrue(TEXT("wear and spent charges keep the live preview and render target"),
+        Portraits->PanelFigureView(Subject, PanelView, Unit->Figure, 3.6f, 1.0f) == Equipped
+            && Portraits->PanelDoll.Target == EquippedTarget);
+    TestEqual(TEXT("equipment state updates do not rebuild the guest preview"), Portraits->PanelFiguresBuilt, EquippedBuilds);
+    const int32 BeforeReplacement = Portraits->PanelFiguresBuilt;
+    PanelView.appearance.armors[0] = "hadagan highest plate.steel";
+    TestNotNull(TEXT("changing layers still draws the updated preview"),
+        Portraits->PanelFigureView(Subject, PanelView, Unit->Figure, 3.6f, 1.0f));
+    TestEqual(TEXT("changing the worn plate rebuilds the guest preview"), Portraits->PanelFiguresBuilt, BeforeReplacement + 1);
+    PanelView.hasPanelScale=false;
+    TestNull(TEXT("missing host display metadata cannot invent a prototype ruler"),Portraits->PanelFigureView(Subject,PanelView,nullptr,1,1));
+    TestNull(TEXT("unavailable panel releases its actual capture"),Portraits->PanelDoll.Figure);
+    Portraits->AnimateView(Subject, View, true, .016f);
+    const int32 Nods = Portraits->MotionsBegun[0];
+    Portraits->AcknowledgeView(Subject, 1);
+    TestEqual(TEXT("read-only subject uses normal acknowledgement motion"), Portraits->MotionsBegun[0], Nods + 1);
+    TestTrue(TEXT("no HP mutation from portrait expression"), Unit->HP == View.health);
+    // Body fallback keys must preserve explicit gear/fallback semantics too.
+    View.appearance.portraitModel.clear();
+    View.appearance.portraitTexture.clear();
+    View.appearance.ownWeapons = false;
+    View.appearance.weapons.clear();
+    TestNotNull(TEXT("actual full body portrait fallback"), Portraits->FaceView(Subject, View, Cell, 1));
+    const int32 Built = Portraits->BodyFacesBuilt;
+    View.appearance.ownWeapons = true;
+    TestNotNull(TEXT("explicitly bare look rebuilds"), Portraits->FaceView(Subject, View, Cell, 1));
+    TestEqual(TEXT("empty override does not reuse prototype gear portrait"), Portraits->BodyFacesBuilt, Built + 1);
+    Portraits->RetainViews({Subject});
+    TestEqual(TEXT("generic retain drops only unshown subject"), Portraits->NumFaces(), 1);
+    Subject->Destroy();
+    Portraits->RetainViews({});
+    TestEqual(TEXT("dead presentation actor cache released"), Portraits->NumFaces(), 0);
+    TestEqual(TEXT("released faces leave no kept mesh behind (before: one per face built)"), KeptMeshes(), MeshesBefore);
+    TestEqual(TEXT("all view-only operations avoid gameplay spawning"), Count(), UnitsBefore);
+    return true;
+}
+// CL-520: the revive prompt names a unit as its view does on every seat. The host read the actor's DisplayName, the
+// guest LocalizedName of its view; a unit named from its prototype (DisplayName the anchor of that source, as at spawn)
+// is now named by the same LocalizedName on both: the host through ReadNative of its unit, the guest through the record
+// the wire sends (EICoopViewWire ReadNative with the same name source).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopRevivePromptNameTest, "CursedLands.Coop.Architecture.RevivePromptName",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+bool FEICoopRevivePromptNameTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto W = Context.World(); W && W->GetGameInstance())
+            {
+                GI = W->GetGameInstance();
+                break;
+            }
+    if (!TestNotNull(TEXT("real native instance"), GI)) return false;
+    auto Data = GI->GetSubsystem<UEIGameDataSubsystem>();
+    if (!TestTrue(TEXT("real base campaign database"), Data && Data->IsOpen())) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    AEIUnit* Unit = World->SpawnActor<AEIUnit>();
+    if (!TestNotNull(TEXT("a unit"), Unit)) return false;
+    Unit->Prototype = TEXT("Human Hero");
+    // Named from its prototype; the shown text is the anchor the spawn wrote (here not the title itself).
+    Unit->SetNameSource(TEXT("stale label"), {ei::unitview::NameKind::PrototypeTitle, "Human Hero"});
+    const FString Title = Data->UnitTitle(TEXT("Human Hero"));
+    if (!TestFalse(TEXT("the title is known"), Title.IsEmpty())) return false;
+    const FString Host = EIUnitView::RevivePrompt(EIUnitView::ReadNative(*Unit, {}, Unit->ReadNameSource(), true), World);
+    const FString Guest = EIUnitView::RevivePrompt(EIUnitView::ReadNative(*Unit, {7, 1, 1, 1}, Unit->ReadNameSource(), true), World);
+    TestEqual(TEXT("host and guest prompts name the unit alike"), Host, Guest);
+    TestTrue(TEXT("by the unit's localized title"), Host.Contains(Title));
+    TestFalse(TEXT("not the actor's stale DisplayName (before: the host's prompt)"), Host.Contains(TEXT("stale label")));
+    // A name the unit was given (DisplayName moved off its anchor) is a literal on both seats.
+    Unit->DisplayName = TEXT("Given name");
+    TestTrue(TEXT("a given name shows on both"), EIUnitView::RevivePrompt(EIUnitView::ReadNative(*Unit, {}, Unit->ReadNameSource(), true), World).Contains(TEXT("Given name")));
+    return !HasAnyErrors();
+}
+
+#endif

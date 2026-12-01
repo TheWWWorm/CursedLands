@@ -1,0 +1,12 @@
+{
+  "method": "verbatim bodies with drawing and collaborator spies; no native game/rendered acceptance",
+  "sources": {
+    "game/src/game/direct_control.gd": "57fa5040abf73482bd18b8276ad230d2c09af469237b8740e38a96ad9006cc9c",
+    "game/src/ui/game_cursor.gd": "6a7b104d77c425b321749276843d7a3f7ef33dff08c445886aa726df78351c78"
+  },
+  "draw_body_sha256": "84aff57da8fb90af00404e875c037b223b23e411dde708e5bbf731d651343fee",
+  "cursor_body_sha256": "64b9aab2b997be19a5deb2dae8c621df98a39842f4b044e9e05d5c85fbadcb1c",
+  "exit": 0,
+  "context_cases": 96,
+  "captured_calls": 1152
+}

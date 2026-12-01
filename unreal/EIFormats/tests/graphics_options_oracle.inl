@@ -1,0 +1,43 @@
+// Generated from actual Godot4.7.2 headless source oracle; see adjacent JSON.
+struct CloudRow {int requested;bool volumes;int sourceMode;};
+constexpr CloudRow Clouds[] = {
+{-1,false,0},
+{-1,true,0},
+{0,false,0},
+{0,true,0},
+{1,false,1},
+{1,true,1},
+{2,false,1},
+{2,true,2},
+{3,false,1},
+{3,true,3},
+{4,false,1},
+{4,true,3},
+};
+struct AORow {bool mobile,ao,contact,rayGI,sourceAO,sourceContact;};
+constexpr AORow Occlusion[] = {
+{false,false,false,false,false,false},
+{false,false,false,true,false,false},
+{false,false,true,false,false,true},
+{false,false,true,true,false,false},
+{false,true,false,false,true,false},
+{false,true,false,true,false,false},
+{false,true,true,false,true,true},
+{false,true,true,true,false,false},
+{true,false,false,false,false,false},
+{true,false,false,true,false,false},
+{true,false,true,false,false,true},
+{true,false,true,true,false,false},
+{true,true,false,false,false,false},
+{true,true,false,true,false,false},
+{true,true,true,false,false,true},
+{true,true,true,true,false,false},
+{false,false,false,false,false,false},
+{false,false,false,true,false,false},
+{false,false,true,false,false,true},
+{false,false,true,true,false,false},
+{false,true,false,false,true,false},
+{false,true,false,true,false,false},
+{false,true,true,false,true,true},
+{false,true,true,true,false,false},
+};

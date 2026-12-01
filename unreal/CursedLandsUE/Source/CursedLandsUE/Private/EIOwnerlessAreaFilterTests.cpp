@@ -1,0 +1,65 @@
+#if WITH_DEV_AUTOMATION_TESTS
+// AUD-6b2b134: an ownerless area spell (a script's Acid Column) applied its race exclusions at the impact: with the
+// human rune (filter bit 4) a human in it took nothing. The original tests the filter only with a caster (683570), as
+// Hit does; a living caster's filtered area still spares the excluded race.
+#include "EIGameData.h"
+#include "EIFigureComponent.h"
+#include "EISpells.h"
+#include "EIUnit.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIOwnerlessAreaFilterTest, "CursedLands.Campaign.Spells.OwnerlessAreaIgnoresRaces",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIOwnerlessAreaFilterTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* W = Context.World(); W && W->GetGameInstance()) { GI = W->GetGameInstance(); break; }
+    if (!TestNotNull(TEXT("game instance"), GI)) return false;
+    auto* Data = GI->GetSubsystem<UEIGameDataSubsystem>();
+    if (!TestTrue(TEXT("campaign database"), Data && Data->IsOpen())) return false;
+    const auto Stats = Data->UnitStats(TEXT("Human Hero"));
+    if (!TestTrue(TEXT("a human prototype"), Stats.bFound && !Stats.Figure.IsEmpty())) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    const auto Spawn = [&](const FVector& At) -> AEIUnit*
+    {
+        auto* Unit = World->SpawnActor<AEIUnit>(At, FRotator::ZeroRotator);
+        if (!Unit) return nullptr;
+        Unit->Prototype = TEXT("Human Hero");
+        Unit->ApplyStats(Stats);
+        FEIUnitSpawn Look;
+        Look.Prototype = Unit->Prototype;
+        Look.Template = Stats.Figure;
+        Look.Complexion = Stats.Complexion;
+        return Unit->SetupGear(Look) && Unit->Figure ? Unit : nullptr;
+    };
+    AEIUnit* Human = Spawn(FVector(0.0, 0.0, 100.0));
+    AEIUnit* Caster = Spawn(FVector(3000.0, 0.0, 100.0));
+    UEISpellSubsystem* Spells = UEISpellSubsystem::Get(World);
+    if (!TestTrue(TEXT("a human, a caster and the spells"), Human && Caster && Spells)) return false;
+    if (!TestTrue(TEXT("the human's figure is a human's"), Human->Figure->Template().Equals(TEXT("unhuma"), ESearchCase::IgnoreCase)
+        || Human->Figure->Template().Equals(TEXT("unhufe"), ESearchCase::IgnoreCase))) return false;
+
+    // A 6 m area on the human with the human exclusion (the fh rune's filter bit 4).
+    ei::spells::Spell Area;
+    Area.radius = 6.0f;
+    Area.filter = 4u;
+    TestEqual(TEXT("an ownerless area strikes the human (before: spared by the race rune)"), Spells->AreaHit(nullptr, Area, FVector(0.0, 0.0, 0.0)), 1);
+    TestEqual(TEXT("a living caster's filtered area spares it"), Spells->AreaHit(Caster, Area, FVector(0.0, 0.0, 0.0)), 0);
+    Area.filter = 0u;
+    TestEqual(TEXT("an unfiltered one strikes it either way"), Spells->AreaHit(Caster, Area, FVector(0.0, 0.0, 0.0)), 1);
+    return !HasAnyErrors();
+}
+#endif

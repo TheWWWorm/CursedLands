@@ -1,0 +1,15 @@
+{
+  "code": 0,
+  "error": null,
+  "seconds": 37.937999999994645,
+  "script_sha256": "01fd222fc4b8869ab60d6d2d3745fbe40ca0f03215973ef1c7876eb7cf8787f3",
+  "profile_removed": true,
+  "contexts": 6,
+  "states": 60,
+  "actual_name_dialogs": 6,
+  "oracle_lf_sha256": "e14eba5555b9623c05775a52c9fa736414fc254ac54ee7acbe3223a70c0f6c93",
+  "script_lf_sha256": "744aa801f5fe9e8577b160305d3378505202c3b8fc208b21495288869e5a1205",
+  "dialogs": 6,
+  "scope": "Actual original callbacks/API; native pointer and fresh-process UI qualification remain separate",
+  "cross_campaign_switch_not_covered": true
+}

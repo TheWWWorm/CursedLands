@@ -1,0 +1,242 @@
+{
+	"cursed_lands:de": {
+		"actual_calls": [
+			"WikiCatalog.search",
+			"WikiCatalog.display_item_title",
+			"WikiSearch.score"
+		],
+		"scope": "Actual original search API; not pointer or visual evidence",
+		"states": [
+			{
+				"base_title": "Steinaxt",
+				"caption_and_base_score": 100,
+				"caption_only_score": -1,
+				"key": "item/stone%20axe",
+				"selected_caption": "Stein-Axt",
+				"selected_variant": "stone axe.rock",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Gipather leichter Brustpanzer",
+				"caption_and_base_score": 800,
+				"caption_only_score": 800,
+				"key": "item/gipat%20low%20shirt",
+				"selected_caption": "Gipather leichter Brustpanzer aus dünnem Leder · Dünnes Leder",
+				"selected_variant": "gipat low shirt.thin",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Feuerpfeil",
+				"caption_and_base_score": 1000,
+				"caption_only_score": 1000,
+				"key": "spell/arrow",
+				"selected_caption": "Feuerpfeil",
+				"selected_variant": "",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			}
+		]
+	},
+	"cursed_lands:en": {
+		"actual_calls": [
+			"WikiCatalog.search",
+			"WikiCatalog.display_item_title",
+			"WikiSearch.score"
+		],
+		"scope": "Actual original search API; not pointer or visual evidence",
+		"states": [
+			{
+				"base_title": "Stone axe",
+				"caption_and_base_score": 1000,
+				"caption_only_score": 1000,
+				"key": "item/stone%20axe",
+				"selected_caption": "Stone axe",
+				"selected_variant": "stone axe.rock",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Light Gipath breastplate",
+				"caption_and_base_score": 100,
+				"caption_only_score": 100,
+				"key": "item/gipat%20low%20shirt",
+				"selected_caption": "Gipath light breastplate of thin leather",
+				"selected_variant": "gipat low shirt.thin",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Fire arrow",
+				"caption_and_base_score": 1000,
+				"caption_only_score": 1000,
+				"key": "spell/arrow",
+				"selected_caption": "Fire arrow",
+				"selected_variant": "",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			}
+		]
+	},
+	"cursed_lands:ru": {
+		"actual_calls": [
+			"WikiCatalog.search",
+			"WikiCatalog.display_item_title",
+			"WikiSearch.score"
+		],
+		"scope": "Actual original search API; not pointer or visual evidence",
+		"states": [
+			{
+				"base_title": "Каменный топор",
+				"caption_and_base_score": 800,
+				"caption_only_score": 800,
+				"key": "item/stone%20axe",
+				"selected_caption": "Каменный топор · Камень",
+				"selected_variant": "stone axe.rock",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Гипатский легкий нагрудник",
+				"caption_and_base_score": 800,
+				"caption_only_score": 800,
+				"key": "item/gipat%20low%20shirt",
+				"selected_caption": "Гипатский легкий нагрудник из тонкой кожи · Тонкая кожа",
+				"selected_variant": "gipat low shirt.thin",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Огненная стрела",
+				"caption_and_base_score": 1000,
+				"caption_only_score": 1000,
+				"key": "spell/arrow",
+				"selected_caption": "Огненная стрела",
+				"selected_variant": "",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			}
+		]
+	},
+	"lost_in_astral:de": {
+		"actual_calls": [
+			"WikiCatalog.search",
+			"WikiCatalog.display_item_title",
+			"WikiSearch.score"
+		],
+		"scope": "Actual original search API; not pointer or visual evidence",
+		"states": [
+			{
+				"base_title": "Steinaxt",
+				"caption_and_base_score": 1000,
+				"caption_only_score": 1000,
+				"key": "item/stone%20axe",
+				"selected_caption": "Steinaxt",
+				"selected_variant": "stone axe.rock",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Gipather leichter Brustpanzer",
+				"caption_and_base_score": 800,
+				"caption_only_score": 800,
+				"key": "item/gipat%20low%20shirt",
+				"selected_caption": "Gipather leichter Brustpanzer aus dünnem Leder · Dünnes Leder",
+				"selected_variant": "gipat low shirt.thin",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Feuerpfeil",
+				"caption_and_base_score": 1000,
+				"caption_only_score": 1000,
+				"key": "spell/arrow",
+				"selected_caption": "Feuerpfeil",
+				"selected_variant": "",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			}
+		]
+	},
+	"lost_in_astral:en": {
+		"actual_calls": [
+			"WikiCatalog.search",
+			"WikiCatalog.display_item_title",
+			"WikiSearch.score"
+		],
+		"scope": "Actual original search API; not pointer or visual evidence",
+		"states": [
+			{
+				"base_title": "Stone axe",
+				"caption_and_base_score": 1000,
+				"caption_only_score": 1000,
+				"key": "item/stone%20axe",
+				"selected_caption": "Stone axe",
+				"selected_variant": "stone axe.rock",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Light Gipath breastplate",
+				"caption_and_base_score": 100,
+				"caption_only_score": 100,
+				"key": "item/gipat%20low%20shirt",
+				"selected_caption": "Gipath light breastplate of thin leather",
+				"selected_variant": "gipat low shirt.thin",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Fire arrow",
+				"caption_and_base_score": 1000,
+				"caption_only_score": 1000,
+				"key": "spell/arrow",
+				"selected_caption": "Fire arrow",
+				"selected_variant": "",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			}
+		]
+	},
+	"lost_in_astral:ru": {
+		"actual_calls": [
+			"WikiCatalog.search",
+			"WikiCatalog.display_item_title",
+			"WikiSearch.score"
+		],
+		"scope": "Actual original search API; not pointer or visual evidence",
+		"states": [
+			{
+				"base_title": "Каменный топор",
+				"caption_and_base_score": 800,
+				"caption_only_score": 800,
+				"key": "item/stone%20axe",
+				"selected_caption": "Каменный топор · Камень",
+				"selected_variant": "stone axe.rock",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Гипатский легкий нагрудник",
+				"caption_and_base_score": 800,
+				"caption_only_score": 800,
+				"key": "item/gipat%20low%20shirt",
+				"selected_caption": "Гипатский легкий нагрудник из тонкой кожи · Тонкая кожа",
+				"selected_variant": "gipat low shirt.thin",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			},
+			{
+				"base_title": "Огненная стрела",
+				"caption_and_base_score": 1000,
+				"caption_only_score": 1000,
+				"key": "spell/arrow",
+				"selected_caption": "Огненная стрела",
+				"selected_variant": "",
+				"source_rank": 0,
+				"source_search_contains_key": true
+			}
+		]
+	}
+}

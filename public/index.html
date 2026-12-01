@@ -1,82 +1,119 @@
 <!doctype html>
-<html lang="en"><head>
+<html lang="en">
+<head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Cursed Lands">
-<meta name="theme-color" content="#17130e">
-<link rel="manifest" href="manifest.webmanifest">
-<title>Cursed Lands</title>
-<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
-<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
-
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cursed Lands has moved to Unreal Engine</title>
+<meta name="description" content="The browser version of Cursed Lands is discontinued. Cursed Lands 2.0 runs on Unreal Engine for Windows, Linux and Android.">
+<link rel="icon" href="/index.icon.png">
+<link rel="apple-touch-icon" href="/index.apple-touch-icon.png">
 <style>
-html,body{margin:0;position:fixed;inset:0;overflow:hidden;background:#17130e;color:#e4d7a7;font:16px system-ui;overscroll-behavior:none}
-#canvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
-#start{position:fixed;inset:0;display:grid;place-content:center;text-align:center;padding:24px;gap:16px;background:#17130e;z-index:4;overflow:auto}
-#start h1{display:flex;align-items:center;justify-content:center;gap:16px;margin:0;font-size:clamp(24px,5vw,32px)}#start h1 img{flex:none}
-button{font:inherit;color:inherit;background:#372e20;border:1px solid #8a734c;padding:12px 20px;border-radius:5px;min-height:48px}
-button:disabled{opacity:.6}#bar{height:6px;background:#372e20;border-radius:3px;overflow:hidden}#bar>div{height:100%;width:0;background:#c9a95c;transition:width .2s}#bar[hidden]{display:none}
-#notice{max-width:38em;white-space:pre-wrap}#safe-probe{position:fixed;visibility:hidden;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-#runtime-error{position:fixed;bottom:env(safe-area-inset-bottom);left:10%;right:10%;background:#421e18;color:white;z-index:5}#runtime-error:empty{display:none}
-#public-wiki{color:#e4d7a7;text-underline-offset:4px;font-size:14px}
-#rotate{display:none;position:fixed;inset:0;background:#17130eeb;z-index:6;align-content:center;text-align:center;padding:32px}
-#start,#rotate{padding-left:max(24px,env(safe-area-inset-left),env(safe-area-inset-right));padding-right:max(24px,env(safe-area-inset-left),env(safe-area-inset-right));padding-top:max(24px,env(safe-area-inset-top));padding-bottom:max(24px,env(safe-area-inset-bottom))}
-@media(orientation:portrait) and (pointer:coarse){#rotate{display:block}}
-</style><meta name="cursed-lands-source" content="cf5378461b7f3a3b62151203f9fb9ef62d69bb0c">
-<meta name="cursed-lands-source" content="f6b4492338da83e7e51c472631c5448cf8ab23a0">
-</head><body>
-<canvas id="canvas" tabindex="0">This game requires WebGL 2.</canvas>
-<div id="safe-probe"></div><div id="runtime-error" role="alert"></div>
-<div id="rotate">Turn your device sideways to play.<p><button onclick="this.parentElement.parentElement.style.display='none'">Continue upright</button></p></div>
-<div id="start"><h1><img src="icon-192.png" width="72" height="72" alt="">Cursed Lands</h1><div id="notice">Preparing…</div><div id="bar" hidden><div></div></div><button id="play">Play</button><button onclick="CursedFiles.fullscreen()">Fullscreen / Home Screen</button><a id="public-wiki" href="/wiki/">Public wiki · no game files required</a></div>
-<script src="storage.js"></script><script src="files.js"></script><script src="index.js"></script>
-<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":true,"fileSizes":{"index.pck":21966536,"index.wasm":39509339},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
-const wikiLanguage = ['en', 'ru', 'de'].includes(navigator.language.slice(0, 2)) ? navigator.language.slice(0, 2) : 'en';
-document.getElementById('public-wiki').textContent = {en: 'Public wiki · no game files required', ru: 'Открытая вики · файлы игры не нужны', de: 'Öffentliches Wiki · keine Spieldateien nötig'}[wikiLanguage];
-document.getElementById('public-wiki').href = '/wiki/?lang=' + wikiLanguage;
-const notice = document.getElementById('notice'), play = document.getElementById('play'), bar = document.getElementById('bar');
-const WELCOME = 'Use your own Evil Islands data. Your files stay on this device.\nOn iPhone or iPad: Share → Add to Home Screen → Open as Web App.';
-// Play is accepted at any time: pressed early, it waits (with progress) until
-// the engine is downloaded and loaded, then starts. It never returns to the
-// Play state; a failure offers a reload instead.
-let ready = false, wanted = false, starting = false, failed = false, label = 'Preparing', percent = null;
-function show() {
-  if (failed) return;
-  const text = label + '…' + (percent === null ? '' : ' ' + percent + '%');
-  const idle = ready && !starting;
-  bar.hidden = idle || percent === null; bar.firstChild.style.width = (percent || 0) + '%';
-  notice.textContent = idle ? WELCOME : text;
-  if (starting) play.textContent = 'Starting…';
-  else if (wanted) play.textContent = text;
+@font-face { font-family: "Field Serif"; src: url("/wiki/FieldSerif.ttf") format("truetype"); font-display: swap; }
+@font-face { font-family: "Field Sans"; src: url("/wiki/FieldSans.ttf") format("truetype"); font-display: swap; }
+@font-face { font-family: "Field Sans"; font-weight: 700; src: url("/wiki/FieldSans-Bold.ttf") format("truetype"); font-display: swap; }
+:root {
+  --ink: #efe6d2; --dim: #b9ad95; --gold: #d8a94b; --gold-hi: #f0c76c; --line: rgba(216, 169, 75, .28);
+  --card: rgba(22, 17, 12, .82); --bg0: #0b0806; --bg1: #1d140c;
 }
-function progress(text, loaded, total) {
-  label = text; percent = total > 0 ? Math.min(100, Math.floor(loaded / total * 100)) : null; show();
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  font: 17px/1.6 "Field Sans", "Segoe UI", system-ui, sans-serif; color: var(--ink);
+  background: radial-gradient(ellipse 120% 80% at 50% 0%, #3a2714 0%, var(--bg1) 38%, var(--bg0) 100%) fixed;
+  display: flex; flex-direction: column; align-items: center; min-height: 100vh; padding: 28px 18px;
 }
-function fail(error) {
-  failed = true; bar.hidden = true;
-  notice.textContent = (error && error.message) || String(error);
-  play.textContent = 'Reload'; play.disabled = false;
+.lang { align-self: flex-end; display: flex; gap: 6px; margin-bottom: 12px; }
+.lang button {
+  font: inherit; font-size: 14px; color: var(--dim); background: transparent; border: 1px solid var(--line);
+  border-radius: 999px; padding: 3px 12px; cursor: pointer;
 }
-const engine = new Engine(Object.assign({}, GODOT_CONFIG, {onProgress: (loaded, total) => progress('Loading the engine', loaded, total)}));
-function start() {
-  starting = true; play.disabled = true; label = 'Loading'; percent = null; show();
-  engine.startGame({onProgress: (loaded, total) => progress('Loading', loaded, total)})
-    .then(() => { document.getElementById('start').remove(); document.getElementById('canvas').focus(); })
-    .catch(fail);
+.lang button[aria-pressed="true"] { color: var(--bg0); background: var(--gold); border-color: var(--gold); }
+main {
+  width: min(720px, 100%); background: var(--card); border: 1px solid var(--line); border-radius: 18px;
+  padding: 40px clamp(20px, 6vw, 56px) 36px; text-align: center; box-shadow: 0 30px 80px rgba(0, 0, 0, .55);
 }
-CursedFiles.initialize((loaded, total) => progress('Downloading the game', loaded, total))
-  .then(() => { progress('Loading the engine', 0, 0); return engine.init(GODOT_CONFIG.executable); })
-  .then(() => { ready = true; if (wanted) start(); else show(); })
-  .catch(fail);
-play.addEventListener('click', () => {
-  if (failed) { location.reload(); return; }
-  if (starting || (wanted && !ready)) return;
-  wanted = true;
-  if (ready) start(); else { play.disabled = true; show(); }
-});
-</script></body></html>
-
+.logo { width: 128px; height: 128px; filter: drop-shadow(0 6px 18px rgba(216, 169, 75, .35)); }
+.kicker { margin: 18px 0 4px; letter-spacing: .18em; text-transform: uppercase; font-size: 13px; color: var(--gold); }
+h1 { font: 700 clamp(28px, 5vw, 40px)/1.2 "Field Serif", Georgia, serif; margin: 0 0 16px; }
+p { margin: 0 0 14px; color: var(--ink); }
+.platforms { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin: 22px 0 26px; padding: 0; list-style: none; }
+.platforms li { border: 1px solid var(--line); border-radius: 999px; padding: 4px 14px; font-size: 15px; color: var(--dim); }
+.actions { display: grid; gap: 12px; grid-template-columns: 1fr 1fr; margin: 0 0 26px; }
+.actions .primary { grid-column: 1 / -1; font-size: 19px; padding: 16px 18px; }
+@media (max-width: 460px) { .actions { grid-template-columns: 1fr; } }
+.button {
+  display: block; text-decoration: none; font-weight: 700; border-radius: 12px; padding: 14px 18px;
+  border: 1px solid var(--gold); color: var(--gold-hi); background: rgba(216, 169, 75, .06);
+  transition: background .15s, color .15s, transform .15s;
+}
+.button:hover, .button:focus-visible { background: rgba(216, 169, 75, .16); transform: translateY(-1px); outline: none; }
+.button.primary { color: #1a1108; background: linear-gradient(180deg, var(--gold-hi), var(--gold)); }
+.button.primary:hover, .button.primary:focus-visible { background: linear-gradient(180deg, #f6d68c, var(--gold-hi)); }
+.note { font-size: 15px; color: var(--dim); border-top: 1px solid var(--line); padding-top: 18px; margin-top: 6px; }
+.old { margin-top: 22px; padding: 16px 18px; border: 1px dashed var(--line); border-radius: 12px; font-size: 15px; color: var(--dim); }
+.old[hidden] { display: none; }
+.old button {
+  font: inherit; font-weight: 700; margin-top: 10px; color: var(--ink); background: transparent; border: 1px solid var(--dim);
+  border-radius: 10px; padding: 8px 14px; cursor: pointer;
+}
+.old button:disabled { opacity: .6; cursor: default; }
+footer { margin-top: 22px; font-size: 13px; color: var(--dim); text-align: center; max-width: 720px; }
+footer a { color: var(--dim); }
+[data-lang] { display: none; }
+html[lang="en"] [data-lang="en"], html[lang="ru"] [data-lang="ru"], html[lang="de"] [data-lang="de"] { display: revert; }
+</style>
+</head>
+<body>
+<nav class="lang" aria-label="Language">
+  <button type="button" data-set="en">English</button>
+  <button type="button" data-set="ru">Русский</button>
+  <button type="button" data-set="de">Deutsch</button>
+</nav>
+<main>
+  <img class="logo" src="/icon-512.png" width="128" height="128" alt="Cursed Lands">
+  <p class="kicker"><span data-lang="en">Cursed Lands 2.0</span><span data-lang="ru">Cursed Lands 2.0</span><span data-lang="de">Cursed Lands 2.0</span></p>
+  <h1>
+    <span data-lang="en">Cursed Lands has moved to Unreal Engine</span>
+    <span data-lang="ru">Cursed Lands переехали на Unreal Engine</span>
+    <span data-lang="de">Cursed Lands ist auf die Unreal Engine umgezogen</span>
+  </h1>
+  <p data-lang="en">The browser version is discontinued. Cursed Lands is now built on Unreal Engine and is released as a game you install on your computer or phone.</p>
+  <p data-lang="ru">Браузерная версия больше не выпускается. Cursed Lands теперь работают на Unreal Engine и выходят как игра, которую вы устанавливаете на компьютер или телефон.</p>
+  <p data-lang="de">Die Browserversion wird nicht mehr angeboten. Cursed Lands basiert jetzt auf der Unreal Engine und erscheint als Spiel, das du auf deinem Computer oder Smartphone installierst.</p>
+  <ul class="platforms">
+    <li>Windows</li><li>Linux</li><li>Android</li>
+  </ul>
+  <div class="actions">
+    <a class="button primary" href="https://github.com/TheWWWorm/CursedLands/releases/latest">
+      <span data-lang="en">Download the game</span><span data-lang="ru">Скачать игру</span><span data-lang="de">Spiel herunterladen</span>
+    </a>
+    <a class="button" href="/wiki/">
+      <span data-lang="en">Open the wiki</span><span data-lang="ru">Открыть вики</span><span data-lang="de">Wiki öffnen</span>
+    </a>
+    <a class="button" href="https://github.com/TheWWWorm/CursedLands">
+      <span data-lang="en">Project on GitHub</span><span data-lang="ru">Проект на GitHub</span><span data-lang="de">Projekt auf GitHub</span>
+    </a>
+  </div>
+  <p class="note" data-lang="en">You still need your own copy of Evil Islands or Lost in Astral: the game reads the original files from your installation. Nothing from the original game is included or downloaded.</p>
+  <p class="note" data-lang="ru">Для игры по-прежнему нужна ваша копия «Проклятых земель» или «Затерянных в Астрале»: игра читает оригинальные файлы из вашей установки. Файлы оригинальной игры не входят в комплект и не скачиваются.</p>
+  <p class="note" data-lang="de">Du brauchst weiterhin deine eigene Kopie von Evil Islands oder Lost in Astral: Das Spiel liest die Originaldateien aus deiner Installation. Dateien des Originalspiels sind nicht enthalten und werden nicht heruntergeladen.</p>
+  <section class="old" id="old" hidden>
+    <p data-lang="en">You played the browser version on this device. The game files it copied are still stored in this browser.</p>
+    <p data-lang="ru">Вы играли в браузерную версию на этом устройстве. Скопированные ею файлы игры всё ещё хранятся в этом браузере.</p>
+    <p data-lang="de">Du hast die Browserversion auf diesem Gerät gespielt. Die Spieldateien, die sie kopiert hat, liegen noch in diesem Browser.</p>
+    <button type="button" id="clear">
+      <span data-lang="en">Remove the stored game files</span><span data-lang="ru">Удалить сохранённые файлы игры</span><span data-lang="de">Gespeicherte Spieldateien löschen</span>
+    </button>
+    <p id="cleared" hidden>
+      <span data-lang="en">The stored files were removed.</span><span data-lang="ru">Сохранённые файлы удалены.</span><span data-lang="de">Die gespeicherten Dateien wurden gelöscht.</span>
+    </p>
+  </section>
+</main>
+<footer>
+  <span data-lang="en">Cursed Lands is a fan-made engine for Evil Islands: Curse of the Lost Soul (Nival, 2000). It is not affiliated with the original developers or publishers.</span>
+  <span data-lang="ru">Cursed Lands — фанатский движок для «Проклятых земель» (Nival, 2000). Проект не связан с разработчиками и издателями оригинальной игры.</span>
+  <span data-lang="de">Cursed Lands ist eine von Fans entwickelte Engine für Evil Islands: Curse of the Lost Soul (Nival, 2000) und steht in keiner Verbindung zu den Entwicklern oder Herausgebern des Originals.</span>
+</footer>
+<script src="/notice.js"></script>
+</body>
+</html>

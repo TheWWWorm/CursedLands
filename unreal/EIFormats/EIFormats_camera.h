@@ -1,0 +1,226 @@
+#pragma once
+
+#include "EIFormats.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <functional>
+#include <string>
+
+// ui/camera_rig.gd's Original style (option camera_style 0: the 2000 game's
+// orbit camera) and game/game.gd's view-dependent options. Speeds per second,
+// distances in metres, angles in the rig's own radians (yaw grows to the left,
+// pitch is negative below the horizon).
+namespace ei::camera {
+
+constexpr float Tick = 0.055f;
+constexpr float OriginalFov = 39.7175f, ModernFov = 55.0f;
+// The original style's distance limits in metres: a soft range the camera springs back into and the hard limits
+// it never passes. The original CD 1.06 installer's Camera Settings (CL-257, GitHub #285, owner decision Q-17): the
+// field 10 / 50 soft, 3 / 70 hard (CAMERAMIN/MAX(LIMIT)DISTANCETOCARRIER), a village (camera flag 0x200) 6 / 27 and
+// 3 / 30 (CAMERABRIEFING...). game.exe's own defaults (FUN_00458870: 4 / 100 / 3 / 80 in both) are the GOG
+// release's; with them the soft maximum lay beyond the hard one.
+struct DistanceLimits { float min, max, minLimit, maxLimit; };
+constexpr DistanceLimits FieldDistance{10.0f, 50.0f, 3.0f, 70.0f}, VillageDistance{6.0f, 27.0f, 3.0f, 30.0f};
+inline const DistanceLimits& distanceLimits(bool village) { return village ? VillageDistance : FieldDistance; }
+constexpr float MinDistance = FieldDistance.min, MaxDistance = FieldDistance.maxLimit, MinLimit = FieldDistance.minLimit,
+	SoftMax = FieldDistance.max;
+constexpr float DefaultDistance = 30.0f;
+// CameraRig._max_distance: the modern camera's farthest view, by option gfx_far_view.
+inline float modernMaxDistance(bool farView) { return farView ? 72.0f : 45.0f; }
+// Pitch limits in degrees: the original CD 1.06 installer's Camera Settings (CAMERADEFAULTMINPITCH 30,
+// CAMERADEFAULTMAXPITCH 60, CAMERABRIEFINGMINPITCH 40; CL-256, GitHub #285, owner decision Q-17), which the disc
+// release ran with. game.exe's own defaults (FUN_00458870: 20 / 80, village 30) apply only where the installer
+// wrote nothing (the GOG release). The camera tick (FUN_0040fb30) clamps to them every frame; the village keeps
+// the default maximum 60.
+constexpr float MinPitch = 30.0f, MaxPitch = 60.0f, VillageMinPitch = 40.0f, VillageMaxPitch = 60.0f;
+constexpr float PanRate = 0.1333f, TurnRate = 1.0f / 3.0f;
+// The motions' speed factors: the original CD 1.06 installer's Camera Settings (CAMERADEFAULTSCROLLSPEED 1.5,
+// ROTATESPEED 0.15, PITCHSPEED 0.0015, ZOOMSPEED 2.0; CL-255, GitHub #285, owner decision Q-17). game.exe
+// multiplies each target velocity by its Speed and Power before the ease (key down 0x5eadd0, mouse 0x5eb210) and
+// the wheel's 1.05 exponent by the zoom speed (0x5eb540 -> 0x4107a0); the edge scroll takes none. Its own
+// defaults (FUN_00458870: all 1.0, the GOG release's) made a tilt jump straight to its limit.
+constexpr float ScrollSpeed = 1.5f, RotateSpeed = 0.15f, PitchSpeed = 0.0015f, ZoomSpeed = 2.0f;
+
+// _ease_v: `rate` per 55 ms tick; instant_up starts a motion at once.
+inline float easeV(float v, float target, float rate, float ticks, bool instantUp) {
+	if (instantUp && std::fabs(target) > std::fabs(v)) return target;
+	const float k = rate * ticks;
+	if (k >= 1.0f || std::fabs(target - v) < 0.001f) return target;
+	return v + (target - v) * k;
+}
+
+// Remake (GH-235): the Camera speed row drives the original camera too. Its key and edge pan take
+// cam_pan_speed, its key and mouse turns and tilts cam_rotate_speed; the midpoint (50) keeps the
+// original's rates, as x0.25 .. x4 (CameraRig.speed_factor).
+inline float originalRate(int slider) { return std::pow(2.0f, (float(slider) - 50.0f) / 25.0f); }
+
+// pan_factor: slow close, faster far, over the active soft range (FUN_0040fb30).
+inline float panFactor(float distance, const DistanceLimits& L = FieldDistance) {
+	return (distance - L.min) / ((L.max - L.min) * 1.125f) + 0.2f;
+}
+
+// The camera tick's limiter (FUN_0040fb30), after the zoom step: past a hard limit to it; between a hard limit and
+// the soft range pulled back into the soft range, from below and from above alike.
+inline float limitDistance(float d, float ticks, const DistanceLimits& L = FieldDistance) {
+	if (d < L.minLimit) return L.minLimit;
+	if (d < L.min) return std::min(L.min, d + (L.min - d) * ticks * 1.1f / (L.min - L.minLimit));
+	if (d > L.maxLimit) return L.maxLimit;
+	if (d > L.max) return std::max(L.max, d - (d - L.max) * ticks * 1.1f / (L.maxLimit - L.max));
+	return d;
+}
+
+// The wheel (FUN_004107a0): distance x 1.05 ^ (-notches x mouse power), within the soft range.
+inline float wheelDistance(float distance, float notches, float mousePower, const DistanceLimits& L = FieldDistance) {
+	return std::clamp(distance * std::pow(1.05f, -notches * mousePower), L.min, L.max);
+}
+
+struct MouseTargets {
+	float panX = 0, panY = 0, yaw = 0, pitch = 0;
+};
+// _original_mouse_targets: integer deltas in the 800 x 600 interface space. A
+// horizontal drag starts yaw only; tilt starts when |dy| > |dx| or continues
+// while it already runs. Ctrl / Alt pans instead.
+inline MouseTargets mouseTargets(float rawX, float rawY, float width, float height, bool modified, float powerX, float powerY, bool reverseX, bool reverseY, bool tilting) {
+	const float dx = float(int(float(int(rawX)) * 800.0f / std::max(1.0f, width)));
+	const float dy = float(int(float(int(rawY)) * 600.0f / std::max(1.0f, height)));
+	MouseTargets out;
+	if (modified) {
+		out.panX = dx * 0.0025f * powerX / Tick;
+		out.panY = dy / 300.0f * powerY / Tick;
+		return out;
+	}
+	const float sx = reverseX ? -1.0f : 1.0f, sy = reverseY ? -1.0f : 1.0f;
+	out.yaw = -dx * 0.025f * sx * powerX / Tick;
+	if (std::fabs(dy) > std::fabs(dx) || tilting) out.pitch = -dy * (500.0f / 300.0f) * sy * powerY / Tick;
+	return out;
+}
+
+// Game.selection_glow_enabled: 0 auto, 1 off, 2 on. First person always hides it.
+inline bool selectionGlow(int mode, bool directActive, int controlMode) {
+	if (directActive) return mode == 2 && controlMode != 3;
+	return mode != 1;
+}
+
+// Game.character_light_enabled: 0 auto, 1 off, 2 on.
+inline bool characterLight(int mode, bool directActive, bool pathTracing) { return mode == 2 || (mode == 0 && !directActive && !pathTracing); }
+
+// DirectControl.wants: control_mode 0 auto, 1 classic, 2 third, 3 first person.
+inline bool wantsDirect(int mode, bool pad) { return mode == 2 || mode == 3 || (mode == 0 && pad); }
+
+// The port's view number (1 tactical, 2 shoulder, 3 eyes) a control mode asks for.
+inline int viewFor(int mode, bool pad) { return !wantsDirect(mode, pad) ? 1 : mode == 3 ? 3 : 2; }
+
+// DirectControl._first_person_view: action animations may keep the eye view.
+inline bool eyeViewDuringAction(int view, bool optionKeepsEyes, bool inActionClip) {
+	return view == 3 && (optionKeepsEyes || !inActionClip);
+}
+
+// camera_track.gd first_pose: a .cam key's EI position and the view's back vector
+// (EI space). 36 bytes: time, a word, position, quaternion w x y z.
+struct CamPose {
+	Vec3 eye, back;
+	bool valid = false;
+};
+inline CamPose firstPose(const unsigned char* bytes, size_t size) {
+	CamPose out;
+	if (size < 36) return out;
+	float v[7];
+	std::memcpy(v, bytes + 8, sizeof v);
+	for (float f : v)
+		if (!std::isfinite(f)) return out;
+	Quat q{v[3], v[4], v[5], v[6]};
+	const float len2 = q.w * q.w + q.x * q.x + q.y * q.y + q.z * q.z;
+	if (len2 < 0.000001f) return out;
+	const float k = 1.0f / std::sqrt(len2);
+	q = {q.w * k, q.x * k, q.y * k, q.z * k};
+	out.eye = {v[0], v[1], v[2]};
+	// The original's camera looks down its local +z; the back vector is the opposite.
+	const Vec3 fwd{2.0f * (q.x * q.z + q.w * q.y), 2.0f * (q.y * q.z - q.w * q.x), 1.0f - 2.0f * (q.x * q.x + q.y * q.y)};
+	out.back = {-fwd.x, -fwd.y, -fwd.z};
+	out.valid = true;
+	return out;
+}
+
+// DirectControl's posture key: a tap crouches or stands, a hold lies down.
+constexpr float ProneHold = 0.45f;
+// The gait a tap asks for from the current one (0 crawl, 1 sneak, 2 walk, 3 run).
+inline int postureTap(int gait) { return gait <= 1 ? 2 : 1; }
+
+// DistantAI.interval: how many decision ticks an idle NPC waits by its distance
+// to the nearest party member; 1 near it, or when anything keeps it attentive.
+constexpr float DistantNear = 64.0f, DistantFar = 128.0f;
+inline int distantInterval(float closestMetres, bool attentive) {
+	if (attentive || closestMetres < DistantNear) return 1;
+	return closestMetres < DistantFar ? 4 : 8;
+}
+
+}  // namespace ei::camera
+
+// EIKeymap's layouts: the classic one's keys are kept apart from the WASD layout's.
+namespace ei::keylayout {
+
+inline bool isDirect(const char* action) {
+	return action[0] == 'd' && action[1] == 'i' && action[2] == 'r' && action[3] == 'e' && action[4] == 'c' && action[5] == 't' && action[6] == '_';
+}
+
+}  // namespace ei::keylayout
+
+namespace ei::viewslots {
+// CameraRig.view_slot: each camera style keeps its own shortcuts
+// ("modern<n>" the distance and the player's tilt, "orig<n>" the distance and
+// the original pitch). An original-style slot never stored recalls the
+// settings' CameraShortcut defaults (30 m, the shortcut pitch), as the
+// original does; a modern-style slot never stored recalls nothing and the
+// view stays (CL-167: the remake's style has no authored shortcut defaults,
+// and its 30 m reset read as F9 zooming out).
+struct View {
+	float distanceCm = 3000.0f;
+	float angle = 0.0f;  // modern: tilt offset; original: pitch below the horizon (degrees)
+};
+inline std::string key(bool modern, int slot) { return (modern ? "modern" : "orig") + std::to_string(slot); }
+inline View fallback(bool modern) { return {3000.0f, modern ? 0.0f : 45.0f}; }
+// The port's earlier single "view<n>" entries: a pitch of 20 degrees or more
+// was stored from the original style, anything less from the modern one.
+inline bool legacyFor(bool modern, const View& v) { return modern ? v.angle < 20.0f : v.angle >= 20.0f; }
+// False: nothing to recall (a modern slot never stored).
+inline bool recall(bool modern, int slot, const std::function<bool(const std::string&, View&)>& stored, View& out) {
+	View v;
+	if (stored(key(modern, slot), v) || (stored("view" + std::to_string(slot), v) && legacyFor(modern, v))) {
+		out = v;
+		return true;
+	}
+	if (modern) return false;
+	out = fallback(false);
+	return true;
+}
+}  // namespace ei::viewslots
+
+// camera_rig.gd _needed_terrain_pitch / _eye_line_clear (CL-176): the extra pitch (degrees) that keeps the eye line
+// from the look-at point (height lookZ) 1.2 m over the camera ground at 8 points out to the eye. Coarse 3-degree
+// steps up to 60, then 5 bisections (~0.1 degree), so turning past a slope lifts the view smoothly instead of in
+// jumps. groundAlong(r): the camera ground r metres from the look-at point toward the eye. Metres throughout.
+namespace ei::camera {
+constexpr float EyeLineClearance = 1.2f;
+inline bool eyeLineClear(float pitchDeg, float distance, float lookZ, const std::function<float(float)>& groundAlong) {
+	const float p = std::min(pitchDeg, 86.0f) * 0.017453293f;
+	for (int i = 1; i <= 8; ++i) {
+		const float f = float(i) / 8.0f;
+		if (lookZ + distance * f * std::sin(p) < groundAlong(distance * f * std::cos(p)) + EyeLineClearance) return false;
+	}
+	return true;
+}
+inline float neededTerrainPitch(float basePitchDeg, float distance, float lookZ, const std::function<float(float)>& groundAlong) {
+	float extra = 0.0f;
+	while (extra < 60.0f && !eyeLineClear(basePitchDeg + extra, distance, lookZ, groundAlong)) extra += 3.0f;
+	if (extra > 0.0f && extra < 60.0f) {
+		float lo = extra - 3.0f;
+		for (int i = 0; i < 5; ++i) {
+			const float mid = (lo + extra) * 0.5f;
+			if (eyeLineClear(basePitchDeg + mid, distance, lookZ, groundAlong)) extra = mid; else lo = mid;
+		}
+	}
+	return extra;
+}
+}  // namespace ei::camera

@@ -1,0 +1,568 @@
+#if WITH_DEV_AUTOMATION_TESTS
+#include "EIFormats_arena_terrain.h"
+#include "EIFormats_spells.h"
+#include "EIFigureComponent.h"
+#include "EIGameData.h"
+#include "EIGridNav.h"
+#include "EIMapActor.h"
+#include "EIOrderMarks.h"
+#include "EIFormats_marks.h"
+#include "EIPlayGameMode.h"
+#include "EISpells.h"
+#include "EIScriptSubsystem.h"
+#include "EIUnit.h"
+#include "EIUnitAI.h"
+#include "Components/BoxComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "Misc/ScopeExit.h"
+#include "Navigation/PathFollowingComponent.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "Misc/AutomationTest.h"
+#include <algorithm>
+#include <cstring>
+#include <limits>
+
+namespace
+{
+    constexpr double DeckHeight = 400.0;
+
+    FVector At(double X, double Y, double Z = 0.0)
+    {
+        return {X * 100.0, -Y * 100.0, Z};
+    }
+
+    std::unique_ptr<ei::Terrain> SpellFloorTerrain(bool bPond)
+    {
+        ei::Bytes Header(38, 0);
+        const auto Put = [&](int Offset, uint32 Value)
+        {
+            for (int Index = 0; Index < 4; ++Index) Header[Offset + Index] = uint8(Value >> (8 * Index));
+        };
+        Put(0, ei::Terrain::MP_MAGIC);
+        Put(8, 2);
+        Put(12, 2);
+        Put(16, 2);
+        Put(20, 256);
+        Put(28, 64);
+        auto Terrain = ei::arena::courtyardHeader(std::move(Header), false);
+        if (!Terrain) return nullptr;
+        std::fill(Terrain->heights.begin(), Terrain->heights.end(), 0.0f);
+        std::fill(Terrain->heightSamples.begin(), Terrain->heightSamples.end(), 0);
+        if (bPond)
+        {
+            Terrain->water.assign(64 * 64, -std::numeric_limits<float>::infinity());
+            for (int Y = 47; Y < 58; ++Y)
+                for (int X = 20; X < 37; ++X)
+                    Terrain->water[Y * 64 + X] = 2.0f;
+        }
+        return Terrain;
+    }
+
+    std::shared_ptr<const ei::FigModel> DeckModel(float HalfWidth)
+    {
+        auto Model = std::make_shared<ei::FigModel>();
+        ei::FigModel::Part Part;
+        Part.name = "base_deck";
+        Part.hasFig = true;
+        Part.fig.n = 1;
+        const float Geometry[] = {0, 0, 0, -HalfWidth, -HalfWidth, 0, HalfWidth, HalfWidth, 1, HalfWidth * 2};
+        Part.fig.data.resize(40 + sizeof(Geometry));
+        std::memcpy(Part.fig.data.data() + 40, Geometry, sizeof(Geometry));
+        Model->parts.push_back(std::move(Part));
+        return Model;
+    }
+
+    struct FRaisedSpellWorld
+    {
+        UWorld* World = nullptr;
+        UEISpellSubsystem* Spells = nullptr;
+        UEIGridNav* Grid = nullptr;
+        const ei::Database* Db = nullptr;
+
+        ~FRaisedSpellWorld()
+        {
+            if (World)
+            {
+                World->EndPlay(EEndPlayReason::Quit);
+                World->DestroyWorld(false);
+                GEngine->DestroyWorldContext(World);
+            }
+        }
+
+        bool Init(bool bPond)
+        {
+            UGameInstance* Game = nullptr;
+            if (GEngine)
+                for (const FWorldContext& Context : GEngine->GetWorldContexts())
+                    if (auto* Data = UEIGameDataSubsystem::Get(Context.World());
+                        Data && Data->IsOpen() && Data->CampaignId() == TEXT("cursed_lands") && Data->Game().db)
+                    {
+                        Game = Context.World()->GetGameInstance();
+                        Db = Data->Game().db.get();
+                        break;
+                    }
+            if (!Game || !Db) return false;
+            const auto InitValues = UWorld::InitializationValues().AllowAudioPlayback(false)
+                .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+            World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &InitValues);
+            if (!World) return false;
+            GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+            World->SetGameInstance(Game);
+            const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/CursedLandsUE.EIPlayGameMode"), TRAVEL_Absolute);
+            if (!World->SetGameMode(URL)) return false;
+            World->InitializeActorsForPlay(URL);
+            auto* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+            auto* Map = World->SpawnActor<AEIMapActor>();
+            auto Terrain = SpellFloorTerrain(bPond);
+            if (!Mode || !Map || !Terrain) return false;
+            Mode->CurrentZone = TEXT("gz1g");
+
+            ei::Mob Mob;
+            Mob.scriptText = "WorldScript(Sleep(200))";  // an idle level script for tests that start the VM
+            const auto AddDeck = [&](const char* Template, float X, float Y, float Z)
+            {
+                ei::MobObject Deck;
+                Deck.kind = "OBJECT";
+                Deck.nid = uint32(Mob.objects.size() + 1);
+                Deck.templ = Template;
+                Deck.position = {X, Y, Z};
+                Mob.objects.push_back(std::move(Deck));
+            };
+            if (bPond)
+            {
+                AddDeck("wide_deck", 28, 52, 3);
+                AddDeck("wide_deck", 42, 52, 0);
+            }
+            else
+            {
+                AddDeck("deck", 28, 28, 3);
+                AddDeck("deck", 31, 28, 3);
+                AddDeck("deck", 30, 38, 3);
+                AddDeck("deck", 37, 38, 3);
+            }
+            Map->InitializeQueryFixture(std::move(Terrain), Mob, {{"deck", DeckModel(0.8f)}, {"wide_deck", DeckModel(3.0f)}});
+            Mode->Map = Map;
+            Spells = UEISpellSubsystem::Get(World);
+            Grid = UEIGridNav::Get(World);
+            return Spells && Grid && Grid->Applies() && Grid->EnsureReady();
+        }
+
+        AEIUnit* Unit(const TCHAR* Name, const FVector& AtLocation)
+        {
+            const FTransform Transform(FRotator::ZeroRotator, AtLocation);
+            auto* U = World->SpawnActorDeferred<AEIUnit>(AEIUnit::StaticClass(), Transform, nullptr, nullptr,
+                ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+            if (!U) return nullptr;
+            U->AutoPossessAI = EAutoPossessAI::Disabled;
+            U->FinishSpawning(Transform);
+            U->DisplayName = Name;
+            U->Side = 0;
+            U->Stats.MaxHP = 10000.0f;
+            U->HP = 9000.0f;
+            return U;
+        }
+
+        bool FloorCollision(const FVector& Top)
+        {
+            auto* Floor = World->SpawnActor<AActor>();
+            if (!Floor) return false;
+            auto* Box = NewObject<UBoxComponent>(Floor);
+            Floor->SetRootComponent(Box);
+            Box->SetBoxExtent(FVector(300.0, 300.0, 2.0));
+            Box->SetCollisionObjectType(ECC_WorldStatic);
+            Box->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+            Box->SetCollisionResponseToAllChannels(ECR_Block);
+            Box->RegisterComponent();
+            Floor->SetActorLocation(Top - FVector(0, 0, 2.0));
+            return true;
+        }
+    };
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIRaisedSpellRecipientsTest, "CursedLands.Campaign.Combat.RaisedSpellRecipients",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIRaisedSpellRecipientsTest::RunTest(const FString& Parameters)
+{
+    FRaisedSpellWorld Fixture;
+    if (!TestTrue(TEXT("base campaign spell database and actual grid built from authored scenery"), Fixture.Init(false))) return false;
+    const auto Healing = ei::spells::parse(*Fixture.Db, "healing{t2}");
+    const auto Lightning = ei::spells::parse(*Fixture.Db, "lightning{t2}");
+    if (!TestTrue(TEXT("stock multi-recipient healing is untraced and lightning is traced"),
+        Healing.proto && Lightning.proto && Healing.targets == 3 && Lightning.targets == 3
+        && !ei::Database::number(*Healing.proto, "require_trace", 0.0)
+        && ei::Database::number(*Lightning.proto, "require_trace", 0.0) != 0.0)) return false;
+
+    auto* Caster = Fixture.Unit(TEXT("caster"), At(34.25, 28.25, 200));
+    auto* High = Fixture.Unit(TEXT("high"), At(28.25, 28.25, 200));
+    auto* HighOther = Fixture.Unit(TEXT("high other"), At(31.25, 28.25, 200));
+    auto* Ground = Fixture.Unit(TEXT("ground"), At(26.25, 28.25, 200));
+    if (!TestTrue(TEXT("four actual units, with identical rendered height"), Caster && High && HighOther && Ground)) return false;
+    if (!TestTrue(TEXT("BASE floor is four metres higher than the ground candidate in the built grid"),
+        Fixture.Grid->StandZ(High->LogicLocation()) > Fixture.Grid->StandZ(Ground->LogicLocation()) + 399.0)) return false;
+
+    const auto CheckOrder = [&](bool bOwnerless, AEIUnit* Explicit, const FVector& Point, const TCHAR* First, const TCHAR* Second)
+    {
+        auto& Targets = bOwnerless ? Fixture.Spells->CastsFromTargets : Fixture.Spells->MultiTargets;
+        Targets.Reset();
+        if (bOwnerless)
+            Fixture.Spells->CastFrom(TEXT("healing{t2}"), Caster->LogicLocation(), Explicit, Point);
+        else
+            Fixture.Spells->CastUnit(Caster, TEXT("healing{t2}"), Explicit, Point);
+        const FString Prefix = bOwnerless ? TEXT("ownerless cast") : TEXT("unit cast");
+        if (TestEqual(Prefix + TEXT(" has three eligible recipients"), Targets.Num(), 3))
+        {
+            TestEqual(Prefix + (Explicit ? TEXT(" picks the explicit target first") : TEXT(" ranks from zero for a point without a target")), Targets[0], FString(First));
+            TestEqual(Prefix + (Explicit ? TEXT(" ranks the next candidate from the explicit target's floor") : TEXT(" chooses the closest remaining recipient in three dimensions")), Targets[1], FString(Second));
+        }
+    };
+    for (const bool bOwnerless : {false, true})
+    {
+        CheckOrder(bOwnerless, nullptr, At(29.25, 28.25, 900), TEXT("ground"), TEXT("high"));
+        CheckOrder(bOwnerless, High, High->LogicLocation(), TEXT("high"), TEXT("high other"));
+    }
+
+    for (AEIUnit* U : {Caster, High, HighOther, Ground}) U->bScriptHidden = true;
+    auto* TraceCaster = Fixture.Unit(TEXT("trace caster"), At(37.25, 38.25, DeckHeight + 100));
+    auto* Pick = Fixture.Unit(TEXT("trace recipient"), At(30.25, 38.25, DeckHeight + 100));
+    if (!TestTrue(TEXT("traced spell source and target on separate raised floors"), TraceCaster && Pick && Pick->Figure)) return false;
+    const FVector From(TraceCaster->LogicLocation().X, TraceCaster->LogicLocation().Y, TraceCaster->EyeZ(true));
+    const double Offset = 180.0 * Pick->Figure->FigureHalfZ;
+    if (!TestTrue(TEXT("production grid blocks the terrain-level endpoint but clears the authored-floor endpoint"),
+        Fixture.Grid->SightRay(From, At(30.25, 38.25, Offset)) < 0.1f
+        && Fixture.Grid->SightRay(From, At(30.25, 38.25, DeckHeight + Offset)) >= 0.1f)) return false;
+
+    Fixture.Spells->MultiTargets.Reset();
+    Fixture.Spells->CastUnit(TraceCaster, TEXT("lightning{t2}"), Pick, Pick->LogicLocation());
+    TestTrue(TEXT("unit trace reaches the raised target"), Fixture.Spells->MultiTargets.Contains(TEXT("trace recipient")));
+    Fixture.Spells->CastsFromTargets.Reset();
+    Fixture.Spells->CastFrom(TEXT("lightning{t2}"), From, Pick, Pick->LogicLocation());
+    TestTrue(TEXT("ownerless trace reaches the raised target using its supplied source height"), Fixture.Spells->CastsFromTargets.Contains(TEXT("trace recipient")));
+    // AUD-cd5b691: a trap's authored source height is the effect source too (FX, sound, missiles); a script cast
+    // without one stands on the terrain under its point.
+    Fixture.Spells->CastFrom(TEXT("lightning{t2}"), From, Pick, Pick->LogicLocation(), true);
+    TestEqual(TEXT("the trap's source keeps its height (before: the terrain's)"), Fixture.Spells->LastCastFromSource.Z, From.Z, 0.5);
+    if (const AEIMapActor* Map = AEIMapActor::Find(Fixture.Spells))
+    {
+        Fixture.Spells->CastFrom(TEXT("lightning{t2}"), From, Pick, Pick->LogicLocation());
+        TestEqual(TEXT("a script cast's source stands on the terrain"), Fixture.Spells->LastCastFromSource.Z,
+            double(Map->HeightAtEI(float(From.X / 100.0), float(-From.Y / 100.0))) * 100.0, 0.5);
+    }
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIRaisedGridTeleportTest, "CursedLands.Campaign.Combat.RaisedGridTeleport",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIRaisedGridTeleportTest::RunTest(const FString& Parameters)
+{
+    FRaisedSpellWorld Fixture;
+    if (!TestTrue(TEXT("base campaign spell database and actual pond-and-bridge grid"), Fixture.Init(true))) return false;
+    const auto Teleport = ei::spells::parse(*Fixture.Db, "teleport");
+    if (!TestTrue(TEXT("stock Teleport is available"), Teleport.proto && Teleport.code == "teleport")) return false;
+
+    const FVector High = At(28.25, 52.25);
+    const FVector Low = At(42.25, 52.25);
+    const FVector Dry = At(50.25, 52.25);
+    const FVector Pond = At(35.25, 52.25);
+    if (!TestTrue(TEXT("real collision decks inside and above the original projection window"),
+        Fixture.FloorCollision(At(28, 52, DeckHeight)) && Fixture.FloorCollision(At(42, 52, 100)))) return false;
+    auto* Caster = Fixture.Unit(TEXT("teleporter"), At(48.25, 52.25, 150));
+    auto* AI = Fixture.World->SpawnActor<AEIUnitAI>();
+    if (!TestTrue(TEXT("actual caster with native AI controller"), Caster && AI)) return false;
+    AI->Possess(Caster);
+    if (!TestTrue(TEXT("caster was registered with its exact movement class"), Caster->GetController() == AI && Caster->bGridMotored)) return false;
+    FVector Projected;
+    if (!TestTrue(TEXT("grid admits the exact high bridge above the same deep water that rejects the open pond"),
+        Fixture.Grid->NearestWalkable(Caster, High, 0.0f, Projected)
+        && FVector::Dist2D(High, Projected) < 0.1f
+        && !Fixture.Grid->NearestWalkable(Caster, Pond, 0.0f, Projected))) return false;
+
+    const auto Cast = [&](const FVector& To)
+    {
+        Fixture.Spells->Apply(Caster, TEXT("teleport"), nullptr, To);
+        for (int32 Tick = 0; Tick < 30; ++Tick) Fixture.Spells->Tick(ei::play::LogicTick);
+    };
+    const auto CheckArrive = [&](const TCHAR* Label, const FVector& To, double Ground)
+    {
+        const int32 Arrived = Fixture.Spells->TeleportsArrived;
+        const int32 Stops = AI->ScriptStops;
+        Cast(To);
+        TestEqual(FString(Label) + TEXT(" admits once"), Fixture.Spells->TeleportsArrived, Arrived + 1);
+        TestEqual(FString(Label) + TEXT(" clears the previous action"), AI->ScriptStops, Stops + 1);
+        const FVector Feet = Caster->FeetLocation();
+        TestTrue(FString(Label) + TEXT(" holds exact destination XY"), FVector::Dist2D(Feet, To) < 0.1f);
+        TestTrue(FString(Label) + TEXT(" places stationary feet two centimetres above support"),
+            FMath::IsNearlyEqual(Feet.Z, Ground + 2.0, 0.1));
+    };
+    CheckArrive(TEXT("high bridge"), High, DeckHeight);
+    CheckArrive(TEXT("low bridge"), Low, 100.0);
+    CheckArrive(TEXT("dry ground"), Dry, 0.0);
+    const FVector Before = Caster->GetActorLocation();
+    const int32 Failed = Fixture.Spells->TeleportsFailed;
+    Cast(Pond);
+    TestEqual(TEXT("blocked pond records one failed cast"), Fixture.Spells->TeleportsFailed, Failed + 1);
+    TestTrue(TEXT("blocked pond preserves the caster's current position"), Caster->GetActorLocation().Equals(Before));
+    return !HasAnyErrors();
+}
+
+// GH-263: an AI unit walking on the grid whose move is replaced (a chase or wander replan) keeps moving through the
+// replacement. Before: the aborted request zeroed its velocity until the next grid step, the unit showed its idle
+// clip for a frame and restarted the walk at frame 0, so the step it had just played (sound, print, shake) came again.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIDirectIdleOnDeckTest, "CursedLands.Campaign.Navigation.DirectIdleStaysOnDeck",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIDirectIdleOnDeckTest::RunTest(const FString& Parameters)
+{
+    // CL-144: a first-person (direct) hero standing on a bridge deck stays on it. The idle direct unit's capsule ran
+    // its own gravity and floor sweep, so where the deck gave it nothing to stand on it fell to the ground below.
+    FRaisedSpellWorld Fixture;
+    if (!TestTrue(TEXT("campaign grid fixture with authored decks"), Fixture.Init(false))) return false;
+    auto* Hero = Fixture.Unit(TEXT("hero"), At(28.25, 28.25, 200));
+    auto* AI = Fixture.World->SpawnActor<AEIUnitAI>();
+    if (!TestTrue(TEXT("hero with native AI controller"), Hero && AI)) return false;
+    Hero->bPlayerUnit = true;
+    AI->Possess(Hero);
+    if (!TestTrue(TEXT("hero is grid motored"), Hero->bGridMotored)) return false;
+    const double Deck = Fixture.Grid->StandZ(Hero->LogicLocation());
+    if (!TestTrue(FString::Printf(TEXT("the deck stands over the ground (%.0f cm)"), Deck), Deck > 250.0)) return false;
+    auto* Move = Hero->GetCharacterMovement();
+    const double Half = Hero->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+    Hero->SetActorLocation(FVector(At(28.25, 28.25).X, At(28.25, 28.25).Y, Deck + Half));
+    Move->SetMovementMode(MOVE_Walking);
+    AI->SetDirectControlled(true);
+    ON_SCOPE_EXIT { AI->SetDirectControlled(false); };
+    // Idle in first person for two seconds: the grid's logic ticks, and the capsule's own movement tick whenever the
+    // engine would run it.
+    for (int32 Tick = 0; Tick < 40; ++Tick)
+    {
+        Fixture.Grid->LogicTick(Fixture.World->GetTimeSeconds());
+        if (Move->IsComponentTickEnabled()) Move->TickComponent(0.05f, LEVELTICK_All, &Move->PrimaryComponentTick);
+    }
+    const double Feet = Hero->GetActorLocation().Z - Half;
+    TestEqual(TEXT("the idle direct hero is still standing on the deck"), Feet, Deck, 5.0);
+    TestTrue(TEXT("the idle direct hero kept its spot"), FVector::Dist2D(Hero->GetActorLocation(), At(28.25, 28.25)) < 5.0);
+    TestFalse(TEXT("the engine capsule does not settle an idle direct unit"), Move->IsComponentTickEnabled());
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEILoadedDeadPartyDefeatTest, "CursedLands.Campaign.Party.LoadedDeadPartyDefeat",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEILoadedDeadPartyDefeatTest::RunTest(const FString& Parameters)
+{
+    // AUD-63fd396: a solo save restores its fallen heroes as corpses, so the live death callback never runs. Once the
+    // load is complete an entirely dead party gets the defeat prompt; one living mercenary keeps the game going.
+    FRaisedSpellWorld Fixture;
+    if (!TestTrue(TEXT("campaign play-mode fixture"), Fixture.Init(false))) return false;
+    auto* Mode = Fixture.World->GetAuthGameMode<AEIPlayGameMode>();
+    if (!TestNotNull(TEXT("play game mode"), Mode)) return false;
+    TGuardValue<bool> GameOver(Mode->bGameOver, false);
+    TGuardValue<int32> GameOvers(Mode->GameOvers, 0);
+    TGuardValue<TArray<TObjectPtr<AEIUnit>>> Party(Mode->Party, {});
+    auto* Hero = Fixture.Unit(TEXT("hero"), At(20, 20, 200));
+    auto* Merc = Fixture.Unit(TEXT("merc"), At(22, 20, 200));
+    if (!TestTrue(TEXT("hero and mercenary"), Hero && Merc)) return false;
+    Hero->bPlayerUnit = Merc->bPlayerUnit = true;
+    Merc->MercNumber = 1;
+    Mode->CheckLoadedPartyDefeat();
+    TestEqual(TEXT("an empty party is no defeat"), Mode->GameOvers, 0);
+    Hero->Kill();  // as a save restores it: dead before it joins the party
+    Mode->Party = {Hero, Merc};
+    Mode->CheckLoadedPartyDefeat();
+    TestFalse(TEXT("a living mercenary keeps a loaded game going"), Mode->bGameOver);
+    TestEqual(TEXT("no defeat prompt with a survivor"), Mode->GameOvers, 0);
+    Mode->Party.Reset();
+    Merc->Kill();
+    Mode->Party = {Hero, Merc};
+    Mode->CheckLoadedPartyDefeat();
+    TestTrue(TEXT("an entirely dead loaded party is defeated"), Mode->bGameOver);
+    TestEqual(TEXT("the defeat prompt opens once"), Mode->GameOvers, 1);
+    Mode->CheckLoadedPartyDefeat();
+    TestEqual(TEXT("and only once"), Mode->GameOvers, 1);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEISpellPartyIdentityTest, "CursedLands.Campaign.Party.SpellPartyIdentity",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEISpellPartyIdentityTest::RunTest(const FString& Parameters)
+{
+    // AUD-aba1ed7: a running spell saved with party actors keeps them on a revisit with the mercenaries in another
+    // order, and is cancelled when its actor left the party; it never lands on whoever now holds the old slot.
+    FRaisedSpellWorld Fixture;
+    if (!TestTrue(TEXT("campaign play-mode fixture"), Fixture.Init(false))) return false;
+    auto* Mode = Fixture.World->GetAuthGameMode<AEIPlayGameMode>();
+    if (!TestNotNull(TEXT("play game mode"), Mode)) return false;
+    TGuardValue<TArray<TObjectPtr<AEIUnit>>> Party(Mode->Party, {});
+    auto* Hero = Fixture.Unit(TEXT("hero"), At(20, 20, 200));
+    auto* MercA = Fixture.Unit(TEXT("merc a"), At(22, 20, 200));
+    auto* MercB = Fixture.Unit(TEXT("merc b"), At(24, 20, 200));
+    if (!TestTrue(TEXT("hero and two mercenaries"), Hero && MercA && MercB)) return false;
+    Hero->MobName = TEXT("Zak");
+    MercA->MercNumber = 3;
+    MercB->MercNumber = 7;
+    Mode->Party = {Hero, MercA, MercB};
+    TArray<FEISavedSpell> Rows;
+    FEISavedSpell& Heal = Rows.AddDefaulted_GetRef();  // merc a heals the hero
+    Heal.Spell = TEXT("heal");
+    Heal.Caster = Mode->SpellRef(MercA);
+    Heal.Target = Mode->SpellRef(Hero);
+    FEISavedSpell& Teleport = Rows.AddDefaulted_GetRef();  // merc b's own spell
+    Teleport.Spell = TEXT("teleport");
+    Teleport.Caster = Mode->SpellRef(MercB);
+    FEISavedSpell& Old = Rows.AddDefaulted_GetRef();  // an older save: the slot alone
+    Old.Spell = TEXT("old");
+    Old.Caster = -3;
+    Mode->KeySpellParty(Rows);
+    Rows[2].CasterParty.Reset();
+    TestEqual(TEXT("a mercenary is saved by its number"), Rows[0].CasterParty, FString(TEXT("merc:3")));
+    TestEqual(TEXT("a hero by its name"), Rows[0].TargetParty, FString(TEXT("hero:zak")));
+
+    Mode->Party = {Hero, MercB, MercA};  // the same mercenaries back in another order
+    TArray<FEISavedSpell> Back = Mode->SpellRowsForParty(Rows);
+    if (!TestEqual(TEXT("every row stays"), Back.Num(), 3)) return false;
+    TestTrue(TEXT("the heal's caster is still merc a"), Mode->UnitOfRef(Back[0].Caster) == MercA);
+    TestTrue(TEXT("the heal's target is still the hero"), Mode->UnitOfRef(Back[0].Target) == Hero);
+    TestTrue(TEXT("the teleport is still merc b's"), Mode->UnitOfRef(Back[1].Caster) == MercB);
+    TestEqual(TEXT("a row without keys keeps its slot"), Back[2].Caster, -3);
+
+    Mode->Party = {Hero, MercB};  // merc a left before the return
+    Back = Mode->SpellRowsForParty(Rows);
+    TestFalse(TEXT("merc a's heal is cancelled, not moved to merc b"),
+        Back.ContainsByPredicate([](const FEISavedSpell& S) { return S.Spell == TEXT("heal"); }));
+    const FEISavedSpell* Kept = Back.FindByPredicate([](const FEISavedSpell& S) { return S.Spell == TEXT("teleport"); });
+    TestTrue(TEXT("merc b's teleport stays with merc b"), Kept && Mode->UnitOfRef(Kept->Caster) == MercB);
+
+    MercA->MercNumber = 7;  // two units share a key: nobody, never a guess
+    Mode->Party = {Hero, MercA, MercB};
+    Back = Mode->SpellRowsForParty(Rows);
+    TestFalse(TEXT("an ambiguous key cancels the row"),
+        Back.ContainsByPredicate([](const FEISavedSpell& S) { return S.Spell == TEXT("teleport"); }));
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIHireKeepsScriptWalkTest, "CursedLands.Campaign.Party.HireKeepsScriptWalk",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIHireKeepsScriptWalkTest::RunTest(const FString& Parameters)
+{
+    // AUD-a7751d5: a companion hired (or dismissed) while a story order moves it keeps that order; a hire with no
+    // script order still ends the unit's own pursuit.
+    FRaisedSpellWorld Fixture;
+    if (!TestTrue(TEXT("campaign play-mode fixture"), Fixture.Init(false))) return false;
+    auto* Mode = Fixture.World->GetAuthGameMode<AEIPlayGameMode>();
+    auto* Script = UEIScriptSubsystem::Get(Fixture.World);
+    if (!TestTrue(TEXT("play game mode and script VM"), Mode && Mode->Map && Script)) return false;
+    TGuardValue<TArray<TObjectPtr<AEIUnit>>> Party(Mode->Party, {});
+    const auto Npc = [&](const TCHAR* Name, double X, int64 Id, int32 Spawn, bool bHero) -> AEIUnit*
+    {
+        AEIUnit* U = Fixture.Unit(Name, At(X, 20, 200));
+        auto* AI = Fixture.World->SpawnActor<AEIUnitAI>();
+        if (!U || !AI) return nullptr;
+        U->bPlayerUnit = bHero;
+        U->ScriptId = Id;
+        U->SpawnIndex = Spawn;
+        AI->Possess(U);
+        AI->Configure(bHero ? 0 : 1, 500.0f, U->GetActorLocation());
+        AI->SetMotivations(bHero ? 0 : 1, 0, bHero);
+        return U;
+    };
+    AEIUnit* Leader = Npc(TEXT("leader"), 20, 106, -1, true);
+    AEIUnit* Walker = Npc(TEXT("walker"), 32, 102, 0, false);
+    AEIUnit* Idle = Npc(TEXT("idle"), 36, 103, 1, false);
+    if (!TestTrue(TEXT("leader, walker and an idle companion"), Leader && Walker && Idle)) return false;
+    Mode->Party = {Leader};
+    if (!TestTrue(TEXT("script VM starts on the fixture map"), Script->Start(Mode->Map, {Walker, Idle}, {Leader}))) return false;
+    auto* WalkerAI = Cast<AEIUnitAI>(Walker->GetController());
+    auto* IdleAI = Cast<AEIUnitAI>(Idle->GetController());
+    FString SnippetErrors;
+    if (!TestTrue(TEXT("the story order is posted: ") + SnippetErrors, Script->RunSnippet(TEXT("Follow(GetObject(102),GetObject(106))"), &SnippetErrors))) { AddError(SnippetErrors); return false; }
+    Script->Tick(ei::play::LogicTick);
+    if (!TestTrue(TEXT("the walker is carrying out its story order"), Script->IsScriptBusy(Walker))) return false;
+    const int32 Stops = WalkerAI->ScriptStops;
+    if (!TestTrue(TEXT("the walker is hired"), Mode->HireUnit(Walker, 5))) return false;
+    TestEqual(TEXT("hiring does not stop the walk under way"), WalkerAI->ScriptStops, Stops);
+    TestTrue(TEXT("the story order still owns the walker"), Script->IsScriptBusy(Walker));
+    const int32 IdleStops = IdleAI->ScriptStops;
+    TestFalse(TEXT("the idle companion has no story order"), Script->IsScriptBusy(Idle));
+    if (!TestTrue(TEXT("the idle companion is hired"), Mode->HireUnit(Idle, 6))) return false;
+    TestEqual(TEXT("a hire without a story order still stops the unit's own pursuit"), IdleAI->ScriptStops, IdleStops + 1);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGridReplanKeepsStrideTest, "CursedLands.Campaign.Navigation.ReplanKeepsStride",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIGridReplanKeepsStrideTest::RunTest(const FString& Parameters)
+{
+    FRaisedSpellWorld Fixture;
+    if (!TestTrue(TEXT("campaign grid fixture"), Fixture.Init(true))) return false;
+    auto* Walker = Fixture.Unit(TEXT("walker"), At(50.25, 40.25, 150));
+    auto* AI = Fixture.World->SpawnActor<AEIUnitAI>();
+    if (!TestTrue(TEXT("walker with native AI controller"), Walker && AI)) return false;
+    Walker->bPlayerUnit = false;
+    AI->Possess(Walker);
+    if (!TestTrue(TEXT("walker is grid motored"), Walker->bGridMotored)) return false;
+    AI->MoveToLocation(At(58.25, 40.25), 10.0f, false);
+    for (int32 Tick = 0; Tick < 8 && Walker->GetVelocity().Size2D() <= 10.0; ++Tick) Fixture.Grid->LogicTick(Fixture.World->GetTimeSeconds());
+    if (!TestTrue(TEXT("the walk is under way"), Walker->GetVelocity().Size2D() > 10.0 && AI->GetMoveStatus() == EPathFollowingStatus::Moving)) return false;
+    // A slight correction, as a chase replan makes.
+    AI->MoveToLocation(At(58.25, 41.0), 10.0f, false);
+    TestEqual(TEXT("the replacement is moving"), int32(AI->GetMoveStatus()), int32(EPathFollowingStatus::Moving));
+    TestTrue(TEXT("the replaced walk keeps its velocity until the next grid step"), Walker->GetVelocity().Size2D() > 10.0);
+    // A plain stop still stops the unit at once.
+    AI->StopMovement();
+    TestTrue(TEXT("a stop still clears the velocity"), Walker->GetVelocity().IsNearlyZero());
+    return !HasAnyErrors();
+}
+
+// AUD-c78e0fa: the order notice asks the strike's ray from where the unit stands (unit.gd _ghost_in_range), not distance
+// alone: a target in reach behind a raised floor (the grid's wall) is not "already in range", so the marks show the
+// walk round, or the cross, as the strike itself would need (AttackSightClear refuses it there).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIOrderNoticeRayTest, "CursedLands.Campaign.Combat.OrderNoticeRay",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIOrderNoticeRayTest::RunTest(const FString& Parameters)
+{
+    FRaisedSpellWorld Fixture;
+    if (!TestTrue(TEXT("campaign data and a grid built from authored decks"), Fixture.Init(false))) return false;
+    auto* Marks = Fixture.World->SpawnActor<AEIOrderMarks>();
+    auto* Attacker = Fixture.Unit(TEXT("attacker"), At(26.25, 38.25, 200));
+    if (!TestTrue(TEXT("marks and attacker"), Marks && Attacker)) return false;
+    const auto Notice = [&](const FVector& TargetAt, FEIOrderNotice& Out)
+    {
+        Out = FEIOrderNotice();
+        return Marks->BuildOrder(Attacker, TargetAt, ei::marks::Attack, 1000.0f, Out);
+    };
+    const auto EyeOf = [](const AEIUnit* U) { return FVector(U->LogicLocation().X, U->LogicLocation().Y, U->EyeZ(true)); };
+
+    // Control: in reach with nothing between them, the attack starts where the attacker stands.
+    auto* Open = Fixture.Unit(TEXT("open"), At(26.25, 33.25, 200));
+    if (!TestNotNull(TEXT("open target"), Open)) return false;
+    Fixture.Grid->AddUnit(Attacker);  // as a campaign unit joins the grid
+    Fixture.Grid->AddUnit(Open);
+    TestTrue(TEXT("the open target is seen"), Fixture.Grid->SightRay(EyeOf(Attacker), EyeOf(Open)) >= 0.1f);
+    FEIOrderNotice N;
+    if (!TestTrue(TEXT("notice for the open target"), Notice(Open->GetActorLocation(), N))) return false;
+    TestEqual(TEXT("open target in reach: no dots"), N.DotsMode, int32(ei::marks::NoDots));
+    TestFalse(TEXT("open target in reach: the ring"), N.bCross);
+    TestEqual(TEXT("no ray refused"), Marks->RayBlockedNotices, 0);
+    Open->Destroy();
+
+    // Behind the deck at x = 30: 8 m away, in the 10 m reach, but the grid's ray from the attacker's eye is blocked.
+    auto* Hidden = Fixture.Unit(TEXT("hidden"), At(34.25, 38.25, 200));
+    if (!TestNotNull(TEXT("hidden target"), Hidden)) return false;
+    Fixture.Grid->AddUnit(Hidden);
+    if (!TestTrue(TEXT("the deck blocks the attacker's sight of it"), Fixture.Grid->SightRay(EyeOf(Attacker), EyeOf(Hidden)) < 0.1f)) return false;
+    TestTrue(TEXT("the grid finds the target at its place"), Fixture.Grid->UnitAt(Hidden->GetActorLocation()) == Hidden);
+    TestTrue(TEXT("the grid applies to the marks"), Fixture.Grid->AppliesTo(Marks));
+    if (!TestTrue(TEXT("notice for the hidden target"), Notice(Hidden->GetActorLocation(), N))) return false;
+    TestTrue(TEXT("a blocked target in reach is not already in range: dots to walk, or the cross"),
+        N.DotsMode != int32(ei::marks::NoDots) || N.bCross);
+    TestEqual(TEXT("the ray refused the reach once"), Marks->RayBlockedNotices, 1);
+    return !HasAnyErrors();
+}
+#endif

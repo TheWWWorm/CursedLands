@@ -1,0 +1,20 @@
+{
+  "contexts": 6,
+  "states": 36,
+  "code": 0,
+  "error": null,
+  "profile_removed": true,
+  "actual_hooks": [
+    "WikiPanel._craft_equipment",
+    "WikiPanel.navigate",
+    "WikiPanel._add_current_to_plan"
+  ],
+  "real_hidden_panel_ready": true,
+  "oracle_normalized_sha256": "537c6619f4e5375b96eb009f99520996d85a5b08cdc6295e4c8e0f72cbfb40ff",
+  "script_normalized_sha256": "709690c1a9d9d33b8cee52de74706767a37e4bf9dcb8a73993425a42a17543dd",
+  "source_sha256": {
+    "game/src/ui/wiki_panel.gd": "99bda17307ce38bec7309bf9dde40cf58d6967687c671124a4d95c202d4d7226",
+    "game/src/ui/wiki_planner.gd": "0d4beb468a61cd5005544a706f4e7f147ac3882212dc6791f478e53998b9e790",
+    "game/src/game/wiki_plan.gd": "dc231753018fa72bbb43aae5a2464e36dbfdaefc6027e6311aa79f8697dbb614"
+  }
+}

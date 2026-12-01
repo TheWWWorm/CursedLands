@@ -1,0 +1,21 @@
+{
+  "code": 0,
+  "error": null,
+  "script_sha256": "7d6abbc9e5e12552d6b1aa4d45a64e97dc94aa61a46cc19d6276c2bcd571027f",
+  "profile_removed": true,
+  "engine": "Godot4.7.stable.official.5b4e0cb0f",
+  "contexts": 6,
+  "cases": 24,
+  "states": 306,
+  "oracle_sha256": "84aafa7df5f7607efae9644e98326cd653adcc27d59472df9762e51385bc04b0",
+  "reference": "Actual WikiCatalog/Items/Spells, original immutable base+patchedLiA archives, EN/RU/DE; headlessCPU only",
+  "script_normalized_sha256": "54325f8ddc02f5ecaaca6d14ceb1c2a3f8a79da00e55dd8a215094522b8cc861",
+  "oracle_normalized_sha256": "84aafa7df5f7607efae9644e98326cd653adcc27d59472df9762e51385bc04b0",
+  "code_sources_normalized_sha256": {
+    "game/src/game/wiki_catalog.gd": "a86c737fd7fc79252cdffb4000c8ab0b352d1b34b8e590db5a47eca2ffaef14c",
+    "game/src/game/wiki_source.gd": "0a61082f064484922a198f9803eb8fe797d003272a4ca957d78a5bfe9a395a2a",
+    "game/src/game/items.gd": "cb7def02db6c99061b4fd77537fdd18bf478478f91b985be33d30c882e0d6c2b",
+    "game/src/game/spells.gd": "18fc11eb73c4446cbd64c4fd0099d3e3b9adc2e59e38310797dd43894f8df7b0",
+    "game/src/ei/database.gd": "667f2b57529500e5243123a18adda6717a6dcca9ca6992de714b96cba0d78b43"
+  }
+}

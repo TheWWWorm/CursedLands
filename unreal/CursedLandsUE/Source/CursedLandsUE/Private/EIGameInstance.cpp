@@ -1,0 +1,57 @@
+#include "EIGameInstance.h"
+
+#include "EIGameMode.h"
+#include "EIMenuGameMode.h"
+#include "Engine/World.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/CommandLine.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "EIPlayGameMode.h"
+#include "Misc/AutomationTest.h"
+#endif
+
+namespace
+{
+bool IsMenuStartup(TSubclassOf<AGameModeBase> GameModeClass, const FString& MapName, const FString& Options, const TCHAR* Cmd)
+{
+	// Only the entry map shares a level between the menu, campaign and map viewer.
+	// Travel URLs and maps baked by EIImport keep their selected mode.
+	if (GameModeClass != AEIGameMode::StaticClass() || UWorld::RemovePIEPrefix(MapName) != TEXT("EIProto")
+		|| UGameplayStatics::HasOption(Options, TEXT("game")))
+	{
+		return false;
+	}
+
+	FString Value;
+	return !(FParse::Value(Cmd, TEXT("EIBench="), Value) || FParse::Value(Cmd, TEXT("EIMap="), Value)
+		|| FParse::Value(Cmd, TEXT("EIMob="), Value) || FParse::Param(Cmd, TEXT("EIBaked")) || FParse::Param(Cmd, TEXT("EIUnits")));
+}
+}
+
+TSubclassOf<AGameModeBase> UEIGameInstance::OverrideGameModeClass(TSubclassOf<AGameModeBase> GameModeClass,
+	const FString& MapName, const FString& Options, const FString& Portal) const
+{
+	if (IsMenuStartup(GameModeClass, MapName, Options, FCommandLine::Get()))
+	{
+		return AEIMenuGameMode::StaticClass();
+	}
+	return Super::OverrideGameModeClass(GameModeClass, MapName, Options, Portal);
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIStartupModeTest, "CursedLands.Campaign.StartupMode",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIStartupModeTest::RunTest(const FString& Parameters)
+{
+	const auto Viewer = AEIGameMode::StaticClass();
+	TestTrue(TEXT("launch with original data"), IsMenuStartup(Viewer, TEXT("EIProto"), TEXT(""), TEXT("-EIRoot=C:/EI")));
+	TestTrue(TEXT("Play In Editor"), IsMenuStartup(Viewer, TEXT("UEDPIE_0_EIProto"), TEXT(""), TEXT("")));
+	TestFalse(TEXT("campaign travel"), IsMenuStartup(AEIPlayGameMode::StaticClass(), TEXT("EIProto"), TEXT("?game=play"), TEXT("")));
+	TestFalse(TEXT("explicit benchmark URL"), IsMenuStartup(Viewer, TEXT("EIProto"), TEXT("?game=benchmark"), TEXT("")));
+	TestFalse(TEXT("legacy benchmark command"), IsMenuStartup(Viewer, TEXT("EIProto"), TEXT(""), TEXT("-EIBench=30")));
+	TestFalse(TEXT("map inspection"), IsMenuStartup(Viewer, TEXT("EIProto"), TEXT(""), TEXT("-EIMap=zone1")));
+	TestFalse(TEXT("imported map"), IsMenuStartup(Viewer, TEXT("zone1"), TEXT(""), TEXT("")));
+	return true;
+}
+#endif

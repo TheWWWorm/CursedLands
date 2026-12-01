@@ -1,0 +1,324 @@
+{
+  "method": "Actual clouds.mode/gfx.on bodies and exact relevant apply_env assignment statements; narrow option/renderer/volume-capability/output spies. No full gameplay/rendering acceptance.",
+  "sources": {
+    "game/src/game/fx/clouds.gd": "ecf5c56c27972161478b7dee1563e6cca8bbbd11bcceb3211835e950b4a356fd",
+    "game/src/game/gfx.gd": "ec04a1c47fbfed4219268af7326a98f3176b745eb2c9a8e0b02c07903eeb24f6",
+    "game/src/ei/game_data.gd": "49a305b239b583ddf5f152d8b222d54546d3de8c6e9a6a4ff64899db9acbf66e"
+  },
+  "bodies": {
+    "game/src/game/fx/clouds.gd:mode": "0a067c4f56d88c66d621c9f19792a541b3ff142ae28e593ee9e60957c1ee8eca",
+    "game/src/game/gfx.gd:on": "b0829030cd87a4b030e92baa5631d9319491853e871cf790a36da0bf939e6b25",
+    "game/src/game/gfx.gd:apply_env": "327d4740748d1e7c39868372b049194a02ece4e82b4ce4edd07d43fa0897062c"
+  },
+  "statements": {
+    "ao": "env.ssao_enabled = on(\"gfx_ssao\") and not scene_rt_gi_active",
+    "contact": "(d as Node3D).visible = on(\"gfx_contact_shadows\") and not scene_rt_gi_active"
+  },
+  "source_options": {
+    "gfx_ssao": [
+      1,
+      2,
+      14,
+      5,
+      1
+    ],
+    "gfx_contact_shadows": [
+      1,
+      2,
+      14,
+      6,
+      1
+    ],
+    "gfx_clouds": [
+      1,
+      4,
+      15,
+      7,
+      0
+    ]
+  },
+  "counts": {
+    "clouds": 12,
+    "occlusion": 24
+  },
+  "exit": 0,
+  "profile": {
+    "confine_mouse": 0,
+    "show_fps": 1,
+    "volume_sfx": 0,
+    "volume_stream": 0,
+    "volume_voice": 0
+  },
+  "godot_sha256": "c8f0a6bc45a19b33541501e57f6f7cd972ab18453743266339d495cbbe846643",
+  "window": "headless+CREATE_NO_WINDOW",
+  "intentional_native_scope": "Supported cloud source IDs0/2/3 only; sheet1 and fallback-to-sheet are unavailable, native effectiveOff. Source group IDs retained but supported subset rows compacted.",
+  "rows": {
+    "clouds": [
+      {
+        "requested": -1,
+        "source_mode": 0,
+        "volumes": false
+      },
+      {
+        "requested": -1,
+        "source_mode": 0,
+        "volumes": true
+      },
+      {
+        "requested": 0,
+        "source_mode": 0,
+        "volumes": false
+      },
+      {
+        "requested": 0,
+        "source_mode": 0,
+        "volumes": true
+      },
+      {
+        "requested": 1,
+        "source_mode": 1,
+        "volumes": false
+      },
+      {
+        "requested": 1,
+        "source_mode": 1,
+        "volumes": true
+      },
+      {
+        "requested": 2,
+        "source_mode": 1,
+        "volumes": false
+      },
+      {
+        "requested": 2,
+        "source_mode": 2,
+        "volumes": true
+      },
+      {
+        "requested": 3,
+        "source_mode": 1,
+        "volumes": false
+      },
+      {
+        "requested": 3,
+        "source_mode": 3,
+        "volumes": true
+      },
+      {
+        "requested": 4,
+        "source_mode": 1,
+        "volumes": false
+      },
+      {
+        "requested": 4,
+        "source_mode": 3,
+        "volumes": true
+      }
+    ],
+    "engine": {
+      "build": "official",
+      "hash": "ed1daf0bf001b61586d9930840f2f1394092c079",
+      "hex": 263938,
+      "major": 4,
+      "minor": 7,
+      "patch": 2,
+      "status": "stable",
+      "string": "4.7.2-stable (official)",
+      "timestamp": 0
+    },
+    "occlusion": [
+      {
+        "ao": false,
+        "contact": false,
+        "ray_gi": false,
+        "renderer": "forward_plus",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": false,
+        "contact": false,
+        "ray_gi": true,
+        "renderer": "forward_plus",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": false,
+        "contact": true,
+        "ray_gi": false,
+        "renderer": "forward_plus",
+        "source_ao": false,
+        "source_contact": true
+      },
+      {
+        "ao": false,
+        "contact": true,
+        "ray_gi": true,
+        "renderer": "forward_plus",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": true,
+        "contact": false,
+        "ray_gi": false,
+        "renderer": "forward_plus",
+        "source_ao": true,
+        "source_contact": false
+      },
+      {
+        "ao": true,
+        "contact": false,
+        "ray_gi": true,
+        "renderer": "forward_plus",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": true,
+        "contact": true,
+        "ray_gi": false,
+        "renderer": "forward_plus",
+        "source_ao": true,
+        "source_contact": true
+      },
+      {
+        "ao": true,
+        "contact": true,
+        "ray_gi": true,
+        "renderer": "forward_plus",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": false,
+        "contact": false,
+        "ray_gi": false,
+        "renderer": "mobile",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": false,
+        "contact": false,
+        "ray_gi": true,
+        "renderer": "mobile",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": false,
+        "contact": true,
+        "ray_gi": false,
+        "renderer": "mobile",
+        "source_ao": false,
+        "source_contact": true
+      },
+      {
+        "ao": false,
+        "contact": true,
+        "ray_gi": true,
+        "renderer": "mobile",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": true,
+        "contact": false,
+        "ray_gi": false,
+        "renderer": "mobile",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": true,
+        "contact": false,
+        "ray_gi": true,
+        "renderer": "mobile",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": true,
+        "contact": true,
+        "ray_gi": false,
+        "renderer": "mobile",
+        "source_ao": false,
+        "source_contact": true
+      },
+      {
+        "ao": true,
+        "contact": true,
+        "ray_gi": true,
+        "renderer": "mobile",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": false,
+        "contact": false,
+        "ray_gi": false,
+        "renderer": "gl_compatibility",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": false,
+        "contact": false,
+        "ray_gi": true,
+        "renderer": "gl_compatibility",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": false,
+        "contact": true,
+        "ray_gi": false,
+        "renderer": "gl_compatibility",
+        "source_ao": false,
+        "source_contact": true
+      },
+      {
+        "ao": false,
+        "contact": true,
+        "ray_gi": true,
+        "renderer": "gl_compatibility",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": true,
+        "contact": false,
+        "ray_gi": false,
+        "renderer": "gl_compatibility",
+        "source_ao": true,
+        "source_contact": false
+      },
+      {
+        "ao": true,
+        "contact": false,
+        "ray_gi": true,
+        "renderer": "gl_compatibility",
+        "source_ao": false,
+        "source_contact": false
+      },
+      {
+        "ao": true,
+        "contact": true,
+        "ray_gi": false,
+        "renderer": "gl_compatibility",
+        "source_ao": true,
+        "source_contact": true
+      },
+      {
+        "ao": true,
+        "contact": true,
+        "ray_gi": true,
+        "renderer": "gl_compatibility",
+        "source_ao": false,
+        "source_contact": false
+      }
+    ]
+  }
+}

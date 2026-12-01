@@ -1,0 +1,32 @@
+{
+  "engine": "installed NvRTX5.8",
+  "source_sha256": {
+    "Shaders\\Private\\RTXDI\\IndirectLighting\\RealTimePathTracer.usf": "2390ce5a35dc92305300eec5c32f7997dd15f297292958e7ed2082d1da7ce005",
+    "Shaders\\Private\\RTXDI\\PathTracingCore.ush": "e7a4583c372c10c82c8884b24fcc06cf26893e336b131e415d58fe43bd196cfc",
+    "Source/Runtime/Renderer/Private/RTXDI/SampledIndirectLighting.cpp": "826f4fa40e6ce92becca743888295d6ca71e9bb5c565389eaf67217a109018f3",
+    "Source/Runtime/Renderer/Private/RTXDI/SampledLightRendering.h": "2db0b02b842a064fda0ac337bc84f35d75594a4bcf58d7981d89186a1ff87a10"
+  },
+  "initial_depth_statement": "State.InitialBounceDepth = 2;",
+  "loop_condition": "while (State.BounceDepth <= State.MaxPathBounce)",
+  "initial_depth": 2,
+  "surface_limit_for_source_continuations": {
+    "1": 2,
+    "2": 3,
+    "4": 5
+  },
+  "actual_gpu_acceptance": false,
+  "renderer_algorithm_order": [
+    "Disabled",
+    "ReSTIRGI",
+    "ReSTIRPT",
+    "PathTracer"
+  ],
+  "renderer_binding_statements": [
+    "TEXT(\"r.SampledLighting.Indirect.MaxBounces\"), -1,",
+    "const int32 MaxBouncesCVar = CVarSampledLightingReSTIRGIMaxBounces.GetValueOnRenderThread();",
+    "return FMath::Max(0, MaxBouncesCVar < 0 ? MaxBouncesPPV : MaxBouncesCVar);",
+    "PathTracingEssentials.MaxBounces = MaxBounces;",
+    "PassParameters->PathTracingEssentials = PathTracingEssentials;",
+    "State.MaxPathBounce = (rtxdi_uint16_t)MaxBounces;"
+  ]
+}

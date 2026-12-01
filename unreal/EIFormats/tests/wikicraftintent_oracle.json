@@ -1,0 +1,4160 @@
+{
+	"cursed_lands:de": {
+		"actual_hooks": [
+			"WikiPanel._craft_equipment",
+			"WikiPanel.navigate",
+			"WikiPanel._workbench_toggle.pressed",
+			"WikiPanel._without_runes",
+			"WikiPanel._unhandled_key_input",
+			"WikiPanel.open",
+			"WikiPanel._add_current_to_plan"
+		],
+		"states": [
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stein"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stein-Axt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article_navigate",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stein"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stein-Axt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Feuerpfeil",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/acid_ray",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hY2lkX3JheSIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYWNpZF9yYXkiLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_spell",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "acid_ray",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"ready": false,
+							"title": "Säurekugel",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300000,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hY2lkX3JheSIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYWNpZF9yYXkiLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": true,
+				"close_visible": false,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "wiki_close_reopen",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stein"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stein-Axt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "same_family_material",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 23,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Granit"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Granit-Axt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 464,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsOCIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "spell8",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "rune_reset_same_family",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell8",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "spell8",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Feuerpfeil",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsOCIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "material_after_cancel",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 23,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Granit"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Granit-Axt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 464,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article_then_back",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stein"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stein-Axt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_then_back",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Feuerpfeil",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			}
+		]
+	},
+	"cursed_lands:en": {
+		"actual_hooks": [
+			"WikiPanel._craft_equipment",
+			"WikiPanel.navigate",
+			"WikiPanel._workbench_toggle.pressed",
+			"WikiPanel._without_runes",
+			"WikiPanel._unhandled_key_input",
+			"WikiPanel.open",
+			"WikiPanel._add_current_to_plan"
+		],
+		"states": [
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stone"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stone axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article_navigate",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stone"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stone axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Fire arrow",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/acid_ray",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hY2lkX3JheSIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYWNpZF9yYXkiLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_spell",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "acid_ray",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"ready": false,
+							"title": "Acid blast",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300000,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hY2lkX3JheSIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYWNpZF9yYXkiLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": true,
+				"close_visible": false,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "wiki_close_reopen",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stone"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stone axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "same_family_material",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 23,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Granite"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Granite axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 464,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsOCIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "spell8",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "rune_reset_same_family",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell8",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "spell8",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Fire arrow",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsOCIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "material_after_cancel",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 23,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Granite"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Granite axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 464,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article_then_back",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stone"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stone axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_then_back",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Fire arrow",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			}
+		]
+	},
+	"cursed_lands:ru": {
+		"actual_hooks": [
+			"WikiPanel._craft_equipment",
+			"WikiPanel.navigate",
+			"WikiPanel._workbench_toggle.pressed",
+			"WikiPanel._without_runes",
+			"WikiPanel._unhandled_key_input",
+			"WikiPanel.open",
+			"WikiPanel._add_current_to_plan"
+		],
+		"states": [
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Камень"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Каменный топор · Камень",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article_navigate",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Камень"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Каменный топор · Камень",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Огненная стрела",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/acid_ray",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hY2lkX3JheSIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYWNpZF9yYXkiLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_spell",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "acid_ray",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"ready": false,
+							"title": "Сгусток кислоты",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300000,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hY2lkX3JheSIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYWNpZF9yYXkiLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": true,
+				"close_visible": false,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "wiki_close_reopen",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Камень"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Каменный топор · Камень",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "same_family_material",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 23,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Гранит"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Гранитный топор",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 464,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsOCIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "spell8",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "rune_reset_same_family",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell8",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "spell8",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Огненная стрела",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsOCIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "material_after_cancel",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 23,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Гранит"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Гранитный топор",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 464,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uNCIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5ncmFuaXRlIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article_then_back",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 20,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Камень"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Каменный топор · Камень",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 416,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJpdGVtL3N0b25lJTIwYXhlIiwicnVuZXMiOltdLCJzbG90Ijoid2VhcG9uMSIsInNwZWxsIjoiIiwidmFyaWFudCI6InN0b25lIGF4ZS5yb2NrIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_then_back",
+				"plan": {
+					"campaign": "cursed_lands",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Огненная стрела",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 300,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=cursed_lands&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6ImN1cnNlZF9sYW5kcyIsImRleHRlcml0eSI6MjUsImVudHJpZXMiOlt7ImNvdW50IjoxLCJrZXkiOiJzcGVsbC9hcnJvdyIsInJ1bmVzIjpbXSwic2xvdCI6InNwZWxsMSIsInNwZWxsIjoiYXJyb3ciLCJ2YXJpYW50IjoiIn1dLCJleHBlcmllbmNlIjo1MDAwMCwiaW50ZWxsaWdlbmNlIjoyNSwic2tpbGxzIjp7ImFyY2hlcnkiOjAsImFzdHJhbCI6MCwiZWxlbWVudGFsIjowLCJtZWxlZSI6MCwic2NpZW5jZSI6MCwic2Vuc2UiOjB9LCJzdHJlbmd0aCI6MjUsInYiOjF9"
+			}
+		]
+	},
+	"lost_in_astral:de": {
+		"actual_hooks": [
+			"WikiPanel._craft_equipment",
+			"WikiPanel.navigate",
+			"WikiPanel._workbench_toggle.pressed",
+			"WikiPanel._without_runes",
+			"WikiPanel._unhandled_key_input",
+			"WikiPanel.open",
+			"WikiPanel._add_current_to_plan"
+		],
+		"states": [
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stein"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Steinaxt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article_navigate",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stein"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Steinaxt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Feuerpfeil",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 50,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/acid_ray",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2FjaWRfcmF5IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhY2lkX3JheSIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_spell",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "acid_ray",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"ready": false,
+							"title": "Säurekugel",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 7000,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2FjaWRfcmF5IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhY2lkX3JheSIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": true,
+				"close_visible": false,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "wiki_close_reopen",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stein"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Steinaxt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "same_family_material",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 254,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Granit"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Granit-Axt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 5080,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGw4Iiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "spell8",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "rune_reset_same_family",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell8",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "spell8",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Feuerpfeil",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 50,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGw4Iiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "material_after_cancel",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 254,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Granit"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Granit-Axt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 5080,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article_then_back",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stein"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Steinaxt",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_then_back",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Feuerpfeil",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 50,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=de&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			}
+		]
+	},
+	"lost_in_astral:en": {
+		"actual_hooks": [
+			"WikiPanel._craft_equipment",
+			"WikiPanel.navigate",
+			"WikiPanel._workbench_toggle.pressed",
+			"WikiPanel._without_runes",
+			"WikiPanel._unhandled_key_input",
+			"WikiPanel.open",
+			"WikiPanel._add_current_to_plan"
+		],
+		"states": [
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stone"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stone axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article_navigate",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stone"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stone axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Fire arrow",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 50,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/acid_ray",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2FjaWRfcmF5IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhY2lkX3JheSIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_spell",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "acid_ray",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"ready": false,
+							"title": "Acid blast",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 7000,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2FjaWRfcmF5IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhY2lkX3JheSIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": true,
+				"close_visible": false,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "wiki_close_reopen",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stone"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stone axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "same_family_material",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 254,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Granite"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Granite axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 5080,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGw4Iiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "spell8",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "rune_reset_same_family",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell8",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "spell8",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Fire arrow",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 50,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGw4Iiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "material_after_cancel",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 254,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Granite"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Granite axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 5080,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article_then_back",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Stone"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Stone axe",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_then_back",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Fire arrow",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 50,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=en&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			}
+		]
+	},
+	"lost_in_astral:ru": {
+		"actual_hooks": [
+			"WikiPanel._craft_equipment",
+			"WikiPanel.navigate",
+			"WikiPanel._workbench_toggle.pressed",
+			"WikiPanel._without_runes",
+			"WikiPanel._unhandled_key_input",
+			"WikiPanel.open",
+			"WikiPanel._add_current_to_plan"
+		],
+		"states": [
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Камень"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Каменный топор · Камень",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "cancel_same_article_navigate",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Камень"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Каменный топор · Камень",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Огненная стрела",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 50,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/acid_ray",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2FjaWRfcmF5IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhY2lkX3JheSIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_spell",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "acid_ray",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/acid_ray",
+							"ready": false,
+							"title": "Сгусток кислоты",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 7000,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2FjaWRfcmF5IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhY2lkX3JheSIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": true,
+				"close_visible": false,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "wiki_close_reopen",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Камень"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Каменный топор · Камень",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "same_family_material",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 254,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Гранит"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Гранитный топор",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 5080,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGw4Iiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "spell8",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "rune_reset_same_family",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell8",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "spell8",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Огненная стрела",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 50,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGw4Iiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "weapon4",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "mechanics/planning",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "weapon4",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "material_after_cancel",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon4",
+							"spell": "",
+							"variant": "stone axe.granite"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 254,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.granite": {
+							"count": 4,
+							"title": "Гранит"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Гранитный топор",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 5080,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb240Iiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLmdyYW5pdGUifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "weapon4",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "item/stone%20axe",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "item/stone%20axe",
+				"initial_target": "weapon4",
+				"initial_variant": "stone axe.rock",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_article_then_back",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"runes": [],
+							"slot": "weapon1",
+							"spell": "",
+							"variant": "stone axe.rock"
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 92,
+					"health": 119.541970584273,
+					"materials": {
+						"item/material.rock": {
+							"count": 4,
+							"title": "Камень"
+						}
+					},
+					"rows": [
+						{
+							"count": 1,
+							"key": "item/stone%20axe",
+							"ready": true,
+							"title": "Каменный топор · Камень",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 1840,
+					"weight": 16.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6Iml0ZW0vc3RvbmUlMjBheGUiLCJydW5lcyI6W10sInNsb3QiOiJ3ZWFwb24xIiwic3BlbGwiOiIiLCJ2YXJpYW50Ijoic3RvbmUgYXhlLnJvY2sifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			},
+			{
+				"after_cancel": "",
+				"before_target": "spell8",
+				"close_source_null": false,
+				"close_visible": true,
+				"current": "spell/arrow",
+				"encoded": "eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0",
+				"initial_key": "spell/arrow",
+				"initial_target": "spell8",
+				"initial_variant": "",
+				"intent_before_add": "",
+				"material": {
+					"item": "stone axe.rock",
+					"key": "item/stone%20axe",
+					"second": "stone axe.granite"
+				},
+				"name": "different_base_then_back",
+				"plan": {
+					"campaign": "lost_in_astral",
+					"dexterity": 25,
+					"entries": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"runes": [],
+							"slot": "spell1",
+							"spell": "arrow",
+							"variant": ""
+						}
+					],
+					"experience": 50000,
+					"intelligence": 25,
+					"skills": {
+						"archery": 0,
+						"astral": 0,
+						"elemental": 0,
+						"melee": 0,
+						"science": 0,
+						"sense": 0
+					},
+					"strength": 25,
+					"v": 1
+				},
+				"rune_target": "",
+				"totals": {
+					"capacity": 300,
+					"construction": 0,
+					"health": 119.541970584273,
+					"materials": {},
+					"rows": [
+						{
+							"count": 1,
+							"key": "spell/arrow",
+							"ready": false,
+							"title": "Огненная стрела",
+							"valid": true
+						}
+					],
+					"stamina": 119.541970584273,
+					"training": 0,
+					"value": 50,
+					"weight": 0.0
+				},
+				"url": "https://cursedlands.wwworm.com/wiki/?lang=ru&campaign=lost_in_astral&page=mechanics%2Fplanning#build=eyJjYW1wYWlnbiI6Imxvc3RfaW5fYXN0cmFsIiwiZGV4dGVyaXR5IjoyNSwiZW50cmllcyI6W3siY291bnQiOjEsImtleSI6InNwZWxsL2Fycm93IiwicnVuZXMiOltdLCJzbG90Ijoic3BlbGwxIiwic3BlbGwiOiJhcnJvdyIsInZhcmlhbnQiOiIifV0sImV4cGVyaWVuY2UiOjUwMDAwLCJpbnRlbGxpZ2VuY2UiOjI1LCJza2lsbHMiOnsiYXJjaGVyeSI6MCwiYXN0cmFsIjowLCJlbGVtZW50YWwiOjAsIm1lbGVlIjowLCJzY2llbmNlIjowLCJzZW5zZSI6MH0sInN0cmVuZ3RoIjoyNSwidiI6MX0"
+			}
+		]
+	}
+}

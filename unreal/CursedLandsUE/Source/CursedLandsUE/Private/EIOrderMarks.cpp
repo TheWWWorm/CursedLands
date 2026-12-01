@@ -1,0 +1,363 @@
+#include "EIOrderMarks.h"
+
+#include "Components/CapsuleComponent.h"
+#include "EIFormats_marks.h"
+#include "EIGameData.h"
+#include "EIGridNav.h"
+#include "EIMapActor.h"
+#include "EIOptions.h"
+#include "EIParticles.h"
+#include "EIUnit.h"
+#include "EIUnitAI.h"
+#include "EIUnitView.h"
+#include "EIFigureComponent.h"
+#include "EIPlayerController.h"
+#include "EICoopSessionPlayerController.h"
+#include "EICoopGuest.h"
+#include "EICoopReplica.h"
+#include "EIFormats_camera.h"
+#include "EngineUtils.h"
+#include "NavigationPath.h"
+#include "NavigationSystem.h"
+#include "ProceduralMeshComponent.h"
+
+AEIOrderMarks::AEIOrderMarks()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	// The selection's triangle follows the selection while the game is paused.
+	PrimaryActorTick.bTickEvenWhenPaused = true;
+	Triangles = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Triangles"));
+	RootComponent = Triangles;
+	Triangles->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Triangles->SetCastShadow(false);
+	Triangles->bUseAsyncCooking = false;
+}
+
+AEIOrderMarks* AEIOrderMarks::Find(const UObject* WorldContext)
+{
+	UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
+	for (TActorIterator<AEIOrderMarks> It(World); World && It; ++It)
+	{
+		return *It;
+	}
+	return nullptr;
+}
+
+float AEIOrderMarks::GroundAt(float X, float Y)
+{
+	if (!Map.IsValid())
+	{
+		for (TActorIterator<AEIMapActor> It(GetWorld()); It; ++It)
+		{
+			Map = *It;
+			break;
+		}
+	}
+	return Map.IsValid() ? Map->HeightAtEI(X, Y) : 0.0f;
+}
+
+float AEIOrderMarks::StandGroundAt(float X, float Y, float FeetZ)
+{
+	// The camera's WalkGround rule (GH-234), in metres: Godot's world.ground_at takes the highest floor, which
+	// would lift the mark of a unit walking under a bridge onto the deck.
+	const float Terrain = GroundAt(X, Y);
+	const auto Floor = Map.IsValid() ? Map->AuthoredFloorNearEI(X, Y, FeetZ, 1.5f) : std::nullopt;
+	return Floor ? FMath::Max(Terrain, Floor->height) : Terrain;
+}
+
+void AEIOrderMarks::ViewerSelection(UWorld& World, TSet<const AActor*>& Out, bool& bDirect)
+{
+	Out.Reset();
+	bDirect = false;
+	if (const AEICoopSessionPlayerController* Guest = EICoopGuest::Guest(&World))
+	{
+		// A guest's world holds replicas; its selection is its HUD's, by host entity.
+		bDirect = Guest->FieldDirectView();  // every seat's direct view (CL-463)
+		TSet<int64> Ids;
+		for (const uint64 Id : Guest->HUDSelection().selected())
+		{
+			Ids.Add(int64(Id));
+		}
+		for (TActorIterator<AEICoopReplica> It(&World); It && !Ids.IsEmpty(); ++It)
+		{
+			if (Ids.Contains(It->Entity))
+			{
+				Out.Add(*It);
+			}
+		}
+		return;
+	}
+	const AEIPlayerController* ViewPC = Cast<AEIPlayerController>(World.GetFirstPlayerController());
+	bDirect = ViewPC && ViewPC->FieldDirectView();
+	for (TActorIterator<AEIUnit> It(&World); It; ++It)
+	{
+		if (It->IsSelected())
+		{
+			Out.Add(*It);
+		}
+	}
+}
+
+void AEIOrderMarks::PresentSelection(const TSet<const AActor*>& Selected, bool bDirect)
+{
+	UWorld* World = GetWorld();
+	const bool bGlow = ei::camera::selectionGlow(EIOptions::Get("selection_glow"), bDirect, EIOptions::Get("control_mode"));
+	const bool bTriangle = EIOptions::Get("select_type") == 1;
+	// OrderMarks._process: SelectionType 1's band of six triangles under every
+	// selected unit, at its drawn place, the apex along its facing.
+	TArray<FVector> Vertices;
+	TArray<int32> Indices;
+	TriangleUnits = 0;
+	WhiteUnits = 0;
+	EIUnitView::ForEachPresentation(*World, [&](const EIUnitView::Presentation& P)
+	{
+		const bool bSelected = P.Alive && Selected.Contains(P.Actor);
+		if (UEIFigureComponent* Figure = P.Figure)
+		{
+			const bool bWhite = bSelected && bGlow;
+			if (bWhite || Figure->LitBy(UEIFigureComponent::LitSelected))
+			{
+				Figure->SetLit(bWhite, UEIFigureComponent::LitSelected);
+			}
+			WhiteUnits += bWhite ? 1 : 0;
+		}
+		if (!bTriangle || !bSelected || P.Actor->IsHidden())
+		{
+			return;
+		}
+		const FVector F = P.Actor->GetActorForwardVector();
+		const ei::Vec2 Centre{float(P.Feet.X / 100.0), float(-P.Feet.Y / 100.0)};
+		for (const ei::Vec3& V : ei::marks::selectionTriangle(Centre, {float(F.X), float(-F.Y)}, StandGroundAt(Centre.x, Centre.y, float(P.Feet.Z / 100.0))))
+		{
+			Indices.Add(Vertices.Num());
+			Vertices.Add(FVector(V.x * 100.0, -V.y * 100.0, V.z * 100.0));
+		}
+		++TriangleUnits;
+	});
+	if (Vertices.IsEmpty())
+	{
+		if (Triangles->GetNumSections() > 0)
+		{
+			Triangles->ClearAllMeshSections();
+		}
+		return;
+	}
+	const uint32 C = ei::marks::SelColor;
+	const FLinearColor Colour(float((C >> 16) & 255u) / 255.0f, float((C >> 8) & 255u) / 255.0f, float(C & 255u) / 255.0f, float(C >> 24) / 255.0f);
+	TArray<FVector> Normals;
+	Normals.Init(FVector::UpVector, Vertices.Num());
+	TArray<FVector2D> UV;
+	UV.Init(FVector2D::ZeroVector, Vertices.Num());
+	TArray<FLinearColor> Colours;
+	Colours.Init(Colour, Vertices.Num());
+	Triangles->CreateMeshSection_LinearColor(0, Vertices, Indices, Normals, UV, Colours, TArray<FProcMeshTangent>(), false);
+	// The marker's material: unshaded, two-sided, half-transparent vertex colour.
+	static const TCHAR* Path = TEXT("/Game/EI/M_EISelection.M_EISelection");
+	if (UMaterialInterface* M = UEIGameDataSubsystem::LoadBase(Path))
+	{
+		Triangles->SetMaterial(0, M);
+	}
+}
+
+void AEIOrderMarks::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	TSet<const AActor*> Selected;
+	bool bDirect = false;
+	ViewerSelection(*GetWorld(), Selected, bDirect);
+	PresentSelection(Selected, bDirect);
+}
+
+void AEIOrderMarks::ShowOrder(AEIUnit* Unit, const FVector& At, int32 Mode, float ReachCm, const FString& Spell, bool bSpellOnUnit)
+{
+	AEIParticles* Fx = AEIParticles::Find(this);
+	if (!Unit || !Unit->IsAlive() || !Fx || EIOptions::Get("show_path") == 0)
+	{
+		return;
+	}
+	++Orders;
+	FEIOrderNotice Notice;
+	if (!BuildOrder(Unit, At, Mode, ReachCm, Notice, Spell, bSpellOnUnit))
+	{
+		return;
+	}
+	bool bPath = false, bTarget = false;
+	ShowReplacing(*Fx, PausedMarks, int64(Unit->GetUniqueID()), GetWorld()->IsPaused(), Notice, &PausedReplaced, &bPath, &bTarget);
+	if (bPath)
+	{
+		++PathMarks;
+		PathDots += Notice.Ticks.Num();
+	}
+	if (bTarget)
+	{
+		(Notice.bCross ? Crosses : Rings) += 1;
+	}
+	LastOrder = FString::Printf(TEXT("%d %d %d"), Notice.DotsMode, Notice.bCross ? 1 : 0, Notice.Ticks.Num());
+}
+
+TArray<int32> AEIOrderMarks::ShowReplacing(AEIParticles& Fx, TMap<int64, TArray<int32>>& Paused, int64 Key, bool bPaused,
+	const FEIOrderNotice& N, int32* Replaced, bool* bPath, bool* bTarget)
+{
+	if (TArray<int32>* Old = Paused.Find(Key))
+	{
+		for (const int32 Id : *Old)
+			if (Fx.RemoveEffect(Id) && Replaced) ++*Replaced;
+		Paused.Remove(Key);
+	}
+	TArray<int32> Made = PresentOrder(Fx, N, bPath, bTarget);
+	if (bPaused && !Made.IsEmpty()) Paused.Add(Key, Made);
+	return Made;
+}
+
+TArray<int32> AEIOrderMarks::PresentOrder(AEIParticles& Fx, const FEIOrderNotice& N, bool* bPath, bool* bTarget)
+{
+	TArray<int32> Made;
+	if (!N.Ticks.IsEmpty())
+	{
+		std::vector<ei::Vec3> Ticks;
+		for (const FVector& T : N.Ticks)
+		{
+			Ticks.push_back({float(T.X), float(T.Y), float(T.Z)});
+		}
+		if (const int32 Id = Fx.SpawnOrderMark(0x2039, Ticks.front(), ei::marks::pathK118(N.DotsMode), Ticks))
+		{
+			Made.Add(Id);
+			if (bPath) *bPath = true;
+		}
+	}
+	if (const int32 Id = Fx.SpawnOrderMark(N.bCross ? 0x203b : 0x203a, {float(N.Target.X), float(N.Target.Y), float(N.Target.Z)}, 0.0f, {}))
+	{
+		Made.Add(Id);
+		if (bTarget) *bTarget = true;
+	}
+	return Made;
+}
+
+bool AEIOrderMarks::BuildOrder(AEIUnit* Unit, const FVector& At, int32 Mode, float ReachCm, FEIOrderNotice& Out, const FString& Spell,
+	bool bSpellOnUnit)
+{
+	if (!Unit || !Unit->IsAlive())
+	{
+		return false;
+	}
+	// preview_order_path: the unit's own route to the point: a move plans from its
+	// cell's table, an order on a unit lifts that unit, on a lever its footprint.
+	const FVector From = Unit->GetActorLocation();
+	EINavQuery::FPathOptions Options;
+	Options.bPoints = true;
+	Options.bMotion = true;
+	Options.RecastContext = Unit->GetController() ? static_cast<AActor*>(Unit->GetController()) : static_cast<AActor*>(Unit);
+	Options.bWetFlat = Mode == ei::marks::Move;
+	Options.bFreshOrder = true;  // GH-265: the route the order will plan, not a replan's
+	if (const UEIGridNav* Grid = Mode != ei::marks::Move && EINavQuery::UsesGrid(this) ? UEIGridNav::Get(this) : nullptr)
+	{
+		Options.Target = Grid->UnitAt(At);
+		const AEIUnitAI* AI = Cast<AEIUnitAI>(Unit->GetController());
+		Options.ObjectKey = AI ? AI->UseObjectKey(At) : -1;
+	}
+	EINavQuery::FPath Route;
+	const bool bFailed = !EINavQuery::FindPath(this, Unit, From, At, Options, Route);
+	std::vector<ei::Vec2> Points;
+	if (!bFailed)
+	{
+		for (const FVector& Q : Route.Points)
+		{
+			Points.push_back({float(Q.X / 100.0), float(-Q.Y / 100.0)});
+		}
+	}
+	// _send_motion_notice: the dots' mode and the target's mark.
+	const ei::Vec2 Pos{float(From.X / 100.0), float(-From.Y / 100.0)}, Target{float(At.X / 100.0), float(-At.Y / 100.0)};
+	const ei::Vec2 End = bFailed ? Pos : Points.back();
+	const float Reach = ReachCm < 0.0f ? -1.0f : ReachCm / 100.0f;
+	// AUD-c78e0fa: in reach and with the action's ray clear from there (_ghost_ray, _ghost_in_range), as the strike
+	// (AttackSightClear) and a traced cast need: a target in reach behind a wall is not "already there".
+	ei::marks::GhostRay Ray;
+	const UEIGridNav* RayGrid = Mode != ei::marks::Move && Reach >= 0.0f ? UEIGridNav::Get(this) : nullptr;
+	RayGrid = RayGrid && RayGrid->AppliesTo(this) ? RayGrid : nullptr;
+	const AEIMapActor* RayMap = RayGrid ? AEIMapActor::Find(Unit) : nullptr;
+	double EyeCm = 0.0;
+	if (RayGrid)
+	{
+		const bool bCasting = !Spell.IsEmpty();
+		bool bTraced = false;
+		if (UEIGameDataSubsystem* Data = bCasting ? UEIGameDataSubsystem::Get(this) : nullptr; Data && Data->IsOpen() && Data->Game().db)
+		{
+			const ei::spells::Spell S = ei::spells::parse(*Data->Game().db, TCHAR_TO_UTF8(*Spell));
+			bTraced = S.proto && ei::Database::number(*S.proto, "require_trace", 0.0) != 0.0;
+		}
+		const AEIUnit* T = !bCasting || bSpellOnUnit ? Options.Target : nullptr;
+		const FVector TAt = T ? T->LogicLocation() : At;
+		Ray = ei::marks::ghostRay(T != nullptr, {float(TAt.X / 100.0), float(-TAt.Y / 100.0)}, T ? float(T->EyeZ(true) / 100.0) : 0.0f,
+			T ? (Unit->BodyRadius() + T->BodyRadius()) / 100.0f : 0.0f, bCasting, bTraced, Target,
+			RayMap ? RayMap->HeightAtEI(Target.x, Target.y) : float(At.Z / 100.0));  // world.ground_at: the terrain, not a floor
+		// The ghost's eye: the unit standing, over its stand height there (unit.gd _ghost_eye_offset: no crouch).
+		EyeCm = Unit->EyeZ(false) - RayGrid->StandZ(Unit->LogicLocation());
+	}
+	const auto RayClear = [&](ei::Vec2 P, ei::Vec2 To, float ToZ)
+	{
+		const FVector From3(P.x * 100.0, -P.y * 100.0, 0.0);
+		return RayGrid->SightRay(FVector(From3.X, From3.Y, RayGrid->StandZ(From3) + EyeCm), FVector(To.x * 100.0, -To.y * 100.0, ToZ * 100.0)) >= 0.1f;
+	};
+	const auto InReach = [&](ei::Vec2 P) { return Reach >= 0.0f && ei::marks::ghostInRange(P, Target, Reach, Ray, RayClear); };
+	const bool bAlready = InReach(Pos);
+	const bool bEndIn = InReach(End);
+	RayBlockedNotices += Reach >= 0.0f && ei::marks::dist2(Pos, Target) <= Reach * Reach && !bAlready ? 1 : 0;
+	const ei::marks::Notice N = ei::marks::notice(Mode, Reach, bFailed, Pos, Target, End, bAlready, bEndIn);
+	std::vector<ei::Vec3> Ticks;
+	if (N.mode != ei::marks::NoDots && !bFailed)
+	{
+		// Follow the same support as movement. A terrain-only sample puts dots
+		// beneath walkable scenery such as bridges, where water may hide them.
+		const AEIMapActor* FloorMap = AEIMapActor::Find(Unit);
+		const bool bAuthoredFloor = FloorMap && FloorMap->TerrainData();
+		FVector Feet = From - FVector(0.0, 0.0, Unit->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+		// On the grid the dots follow the unit's motion spline as Godot's do (_ghost_ticks); Recast's corners keep the polyline.
+		std::vector<ei::Vec2> Dots;
+		if (!Route.Motion.cells.empty())
+		{
+			const ei::nav::Spline Spline = ei::marks::ghostSpline(Route.MotionFrom, End, Route.Motion, Route.MotionFacing);
+			const double Cutoff = N.cutoff ? ei::marks::ghostCutoffTicks(Spline, InReach) : 1e6;
+			Dots = ei::marks::ghostSplineDots(Spline, Cutoff);
+		}
+		else
+		{
+			Dots = ei::marks::ghostDots(Points, N.cutoff ? ei::marks::reachCutoff(Points, Target, Reach) : -1.0f);
+		}
+		for (const ei::Vec2& D : Dots)
+		{
+			FVector Step(D.x * 100.0, -D.y * 100.0, Feet.Z);
+			if (!bAuthoredFloor)
+			{
+				Step.Z = 0.0;
+			}
+			else if (!Ticks.empty() || FVector::DistSquared2D(Feet, Step) >= 1.0)
+			{
+				Step.Z = FloorMap->GridStepGroundZ(Feet, Step);
+			}
+			// GH-248: on a wading cell the dot sits on the water, not under it (the next step still reads the bed).
+			// CL-226: on the drawn snow or sand, not under it.
+			const float Ground = FloorMap ? FloorMap->DrawnGroundAtEI(D.x, D.y, float(Step.Z / 100.0)) : float(Step.Z / 100.0);
+			Ticks.push_back({D.x, D.y, ei::marks::markSurface(Ground, FloorMap ? FloorMap->WaterLevelAtEI(D.x, D.y) : -INFINITY)});
+			Feet = Step;
+		}
+	}
+	// The target's mark on the same support as the dots (GitHub #129): a bridge deck, not the ground beneath.
+	float TargetZ = GroundAt(Target.x, Target.y);
+	if (const AEIMapActor* FloorMap = AEIMapActor::Find(Unit); FloorMap && FloorMap->TerrainData())
+	{
+		const FVector Feet = Ticks.empty() ? From - FVector(0.0, 0.0, Unit->GetCapsuleComponent()->GetScaledCapsuleHalfHeight())
+			: FVector(Ticks.back().x * 100.0, -Ticks.back().y * 100.0, Ticks.back().z * 100.0);
+		TargetZ = float(FloorMap->GridStepGroundZ(Feet, FVector(At.X, At.Y, Feet.Z)) / 100.0);
+		TargetZ = FloorMap->DrawnGroundAtEI(Target.x, Target.y, TargetZ);  // CL-226
+		TargetZ = ei::marks::markSurface(TargetZ, FloorMap->WaterLevelAtEI(Target.x, Target.y));  // GH-248
+	}
+	Out.DotsMode = N.mode;
+	Out.bCross = N.cross;
+	Out.Ticks.Reset();
+	for (const ei::Vec3& T : Ticks)
+	{
+		Out.Ticks.Add(FVector(T.x, T.y, T.z));
+	}
+	Out.Target = FVector(Target.x, Target.y, TargetZ);
+	return true;
+}

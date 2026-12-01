@@ -1,0 +1,20 @@
+// GameData._GAMMA_SHADER (remake): the original's gamma ramp over the whole
+// screen, on the back buffer's stored values after the interface is drawn.
+#include "/Engine/Public/Platform.ush"
+
+Texture2D<float4> Source;
+float4 Ramp;  // bright, k, off, e
+
+void MainVS(uint Id : SV_VertexID, out float4 Position : SV_POSITION)
+{
+	// One triangle covering the target.
+	const float2 Uv = float2((Id << 1) & 2, Id & 2);
+	Position = float4(Uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+
+void MainPS(float4 Position : SV_POSITION, out float4 Out : SV_Target0)
+{
+	const float3 C = Source.Load(int3(Position.xy, 0)).rgb;
+	const float3 R = saturate(pow(max(C, 0.0), Ramp.w) * Ramp.y + Ramp.z);
+	Out = float4(saturate(R + Ramp.x), 1.0);
+}

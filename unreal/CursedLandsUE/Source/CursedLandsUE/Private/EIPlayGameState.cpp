@@ -1,0 +1,448 @@
+#include "EIPlayGameState.h"
+
+#include "EIPortraits.h"
+#include "EIOptions.h"
+#include "EIScriptSubsystem.h"
+
+#include "EIAudioSubsystem.h"
+#include "EIBriefings.h"
+#include "EICampaignViewController.h"
+#include "EIFormats.h"
+#include "EIFormats_progression.h"
+#include "EIFormats_shops.h"
+#include "EIGameData.h"
+#include "EIHostilitySubsystem.h"
+#include "EIPlayGameMode.h"
+#include "EIUnit.h"
+#include "EIUnitAI.h"
+#include "EICoopGuest.h"
+#include "EILmp.h"
+#include "EICoopSessionSubsystem.h"
+#include "Engine/World.h"
+
+AEIPlayGameState::AEIPlayGameState()
+{
+	PrimaryActorTick.bCanEverTick = true;  // the smile_faces fight checks (world time)
+}
+
+void AEIPlayGameState::Smile(const AEIUnit* Unit)
+{
+	if (Unit && Unit->bPlayerUnit && Unit->IsAlive() && EIOptions::Get("smile_faces") != 0)
+	{
+		if (AEIPortraits* Faces = AEIPortraits::Find(GetWorld()))
+		{
+			Faces->Acknowledge(Unit, ei::smiles::Code);
+			++SmileUnits;
+		}
+	}
+}
+
+void AEIPlayGameState::SmileParty()
+{
+	const AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
+	if (!Mode || EIOptions::Get("smile_faces") == 0)
+	{
+		return;
+	}
+	++SmileParties;
+	for (const AEIUnit* U : Mode->Units)
+	{
+		if (U && U->bPlayerUnit)
+		{
+			Smile(U);
+		}
+	}
+}
+
+void AEIPlayGameState::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	const AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
+	if (!Mode)
+	{
+		return;
+	}
+	for (SmileClock += DeltaSeconds; SmileClock >= ei::smiles::Check; SmileClock -= ei::smiles::Check)
+	{
+		// SmileFaces.battle_tick: the hostiles engaged with the party now.
+		bool bEngaged = false;
+		TArray<const AEIUnit*> Members;
+		for (AEIUnit* O : Mode->Units)
+		{
+			if (!O || !O->IsAlive())
+			{
+				continue;
+			}
+			if (O->bPlayerUnit)
+			{
+				Members.Add(O);
+			}
+			const AEIUnitAI* AI = Cast<AEIUnitAI>(O->GetController());
+			AEIUnit* T = AI ? AI->ActTarget() : nullptr;
+			if (!T || !T->IsAlive() || !AI->IsHostile(T))
+			{
+				continue;
+			}
+			if (!O->bPlayerUnit && T->bPlayerUnit && !AI->IsFleeing())
+			{
+				SmileFightUnits.Add(O);
+				bEngaged = true;
+			}
+			else if (O->bPlayerUnit && !T->bPlayerUnit)
+			{
+				SmileFightUnits.Add(T);
+				bEngaged = true;
+			}
+		}
+		if (!SmileFights.tick(bEngaged))
+		{
+			continue;
+		}
+		// SmileFaces._won: a foe died, was removed or flees, none other still near.
+		++FightsEnded;
+		std::vector<ei::smiles::FoeState> Foes;
+		for (const TWeakObjectPtr<AEIUnit>& WeakFoe : SmileFightUnits)
+		{
+			const AEIUnit* Foe = WeakFoe.Get();
+			const AEIUnitAI* AI = Foe && Foe->IsAlive() ? Cast<AEIUnitAI>(Foe->GetController()) : nullptr;
+			ei::smiles::FoeState S;
+			S.beaten = !AI || AI->IsFleeing();
+			for (const AEIUnit* M : Members)
+			{
+				if (!S.beaten && AI->IsHostile(M) && FVector::DistSquared2D(M->GetActorLocation(), Foe->GetActorLocation()) <= FMath::Square(ei::smiles::Near * 100.0f))
+				{
+					S.nearParty = true;
+					break;
+				}
+			}
+			Foes.push_back(S);
+		}
+		SmileFightUnits.Reset();
+		if (ei::smiles::won(Foes, !Members.IsEmpty()))
+		{
+			++FightsWon;
+			SmileParty();
+		}
+	}
+}
+
+bool AEIPlayGameState::TakeLoot(AEIUnit* Looter, AEIUnit* Corpse)
+{
+	if (!Corpse || Corpse->IsAlive())
+	{
+		return false;
+	}
+	// Session.lootable: an LMP hero's body is its owner's alone.
+	if (!UEILmpSubsystem::MayLoot(this, Corpse, Looter))
+	{
+		return false;
+	}
+	// CoopProgress.with_purse(found): the taker's own purse, a copy for the others
+	// (what an LMP body holds was the owner's, no find).
+	FEICoopPurseScope Purse(this, Looter, Corpse->LmpBodyOwner < 0);
+	// Session.take_loot: a robbed body gives nothing, and goes all the same.
+	TArray<FString> Loot = ei::progression::lootGives(Corpse->bLooted) ? Corpse->Loot : TArray<FString>();
+	if (Corpse->LmpBodyOwner >= 0)
+	{
+		if (auto* Lmp = UEILmpSubsystem::Get(this)) Lmp->TakeBodyMoney(this, Corpse->LmpBodyOwner, Loot);
+	}
+	Corpse->Loot.Reset();
+	Corpse->bLooted = true;
+	++CorpsesLooted;
+	int32 LootMoney = 0;
+	const int32 LootItems = Receive(Loot, &LootMoney);
+	ItemsLooted += LootItems;
+	if (LootItems > 0 || LootMoney > 0)
+	{
+		Smile(Looter);  // remake option smile_faces
+	}
+	// The body is gone at once (RemoveObjectFromServer), with its controller;
+	// scripts still find it dead and looted.
+	if (UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(this))
+	{
+		Script->OnUnitRemoved(Corpse);
+	}
+	if (AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>())
+	{
+		Mode->RemoveUnit(Corpse);
+	}
+	else
+	{
+		if (AController* C = Corpse->GetController())
+		{
+			C->Destroy();
+		}
+		Corpse->Destroy();
+	}
+	return true;
+}
+
+bool AEIPlayGameState::RemoveBagItems(const FString& Id, int32 Quantity)
+{
+	int32* Count = Bag.Find(Id);
+	if (!Count || Quantity <= 0)
+	{
+		return false;
+	}
+	const bool bHadItems = *Count > 0;
+	if (*Count <= Quantity)
+	{
+		Bag.Remove(FString(Id));  // Id may refer to the key in the bag.
+	}
+	else
+	{
+		*Count -= Quantity;
+	}
+	return bHadItems;
+}
+
+int32 AEIPlayGameState::Receive(const TArray<FString>& Specs, int32* OutMoney)
+{
+	// Items.log_stacks: one line per item id with its whole count, in first-seen order.
+	TArray<FString> Order;
+	TMap<FString, int32> Counts;
+	int32 Got = 0, Items = 0;
+	for (const FString& Spec : Specs)
+	{
+		const ei::play::Stack St = ei::play::parseStack(TCHAR_TO_UTF8(*Spec));
+		// CampaignState.add_item: a native "rune.<code>" find is the rune piece (AUD-e8c6166). Both seats take finds here.
+		UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
+		const FString Id = Data ? Data->CanonicalItem(UTF8_TO_TCHAR(St.id.c_str())) : FString(UTF8_TO_TCHAR(St.id.c_str()));
+		if (Id == TEXT("money"))
+		{
+			Got += St.count;
+			continue;
+		}
+		// CampaignState.add_item: quest items stay on the campaign's one list.
+		if (auto* QuestSession = UEICoopSessionSubsystem::Get(this); !QuestSession || !QuestSession->TakeQuestItemToCampaign(Id, St.count))
+		{
+			Bag.FindOrAdd(Id) += St.count;
+		}
+		Items += St.count;
+		if (!Counts.Contains(Id))
+		{
+			Order.Add(Id);
+		}
+		Counts.FindOrAdd(Id) += St.count;
+	}
+	Money += Got;
+	TArray<int32> Numbers;
+	for (const FString& Id : Order)
+	{
+		Numbers.Add(Counts[Id]);
+	}
+	// A guest's own find goes to that guest's seat (its lines in its own language); the host's to the host's seat.
+	// Both present it with the one shared rule, AEICampaignViewController::FieldSeatPickedUp (CL-218).
+	auto* ReceivedSession = UEICoopSessionSubsystem::Get(this);
+	if (!ReceivedSession || !ReceivedSession->RouteGuestReceived(Order, Numbers, Got))
+	{
+		UGameInstance* Instance = GetGameInstance();
+		if (auto* Seat = Instance ? Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(GetWorld())) : nullptr)
+		{
+			Seat->FieldSeatPickedUp(Order, Numbers, Got);
+		}
+	}
+	if (OutMoney)
+	{
+		*OutMoney = Got;
+	}
+	return Items;
+}
+
+void AEIPlayGameState::TakeTheft(AEIUnit* Thief, AEIUnit* Target)
+{
+	if (!Thief || !Target || !Target->IsAlive())
+	{
+		return;
+	}
+	++TheftsTried;
+	FEICoopPurseScope Purse(this, Thief, true);  // Session.steal: with_purse, a find
+	if (!ei::play::stealWorks(Thief->Stats.StealValue, Target->Stats.StealValue))
+	{
+		// No roll, no line on screen: the target's side turns on the thief's.
+		++TheftsFailed;
+		// Session.steal: the mark only; the target answers when its AI next looks.
+		if (ei::progression::theftHates(Target->Side, Thief->Side, Target->RelationToSide(Thief->Side)))
+		{
+			if (UEIHostilitySubsystem* Net = UEIHostilitySubsystem::Get(this))
+			{
+				Net->Hate(Target, Thief->Side, true);
+			}
+		}
+		return;
+	}
+	if (Target->bPlayerUnit)
+	{
+		return;  // a unit of a player gives nothing
+	}
+	std::vector<std::string> Pockets;
+	for (const FString& P : Target->Pockets())
+	{
+		Pockets.push_back(TCHAR_TO_UTF8(*P));
+	}
+	std::vector<std::string> Quest;
+	for (const FString& Q : Target->QuestItems)
+	{
+		Quest.push_back(TCHAR_TO_UTF8(*Q));
+	}
+	const ei::play::Theft T = ei::play::stealFrom(Pockets, Quest, Target->bLooted);
+	TArray<FString> Left, Taken;
+	for (const std::string& P : Pockets)
+	{
+		Left.Add(UTF8_TO_TCHAR(P.c_str()));
+	}
+	for (const std::string& P : T.taken)
+	{
+		Taken.Add(UTF8_TO_TCHAR(P.c_str()));
+	}
+	Target->SetPockets(Left);
+	Target->bLooted |= T.emptied;
+	// The full take empties the belt too: the original's collector clears the quick slots the pocket copy was rolled
+	// from, so the robbed unit (hired later, say) does not keep the thief's potion (Port audit AUD-c071c0d).
+	if (T.emptied)
+	{
+		Target->QuickItems.Reset();
+	}
+	else
+	{
+		for (const FString& Item : Taken) Target->QuickItems.RemoveSingle(Item);
+	}
+	int32 Got = 0;
+	const int32 Items = Receive(Taken, &Got);
+	if (Items == 0 && Got <= 0)
+	{
+		++TheftsEmpty;
+		UEIAudioSubsystem::Ack(Thief, ei::acks::STEAL_EMPTY);  // StealEmp
+		return;
+	}
+	++TheftsWorked;
+	ItemsStolen += Items;
+	MoneyStolen += Got;
+	Smile(Thief);  // remake option smile_faces: a successful theft
+}
+
+void AEIPlayGameState::RechargeBag(float DeltaSeconds)
+{
+	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
+	if (!Data || !Data->IsOpen() || !Data->Game().db)
+	{
+		return;
+	}
+	int32 Steps = 0;
+	for (BagClock += DeltaSeconds; BagClock >= 0.055f; BagClock -= 0.055f)
+	{
+		BagRecharges += RechargeItems(*Data->Game().db, Bag);
+		++Steps;
+	}
+	// Session._recharge_items: every present player's own bag at the same rate (AUD-6b2e8c1).
+	if (UEICoopSessionSubsystem* Session = Steps ? UEICoopSessionSubsystem::Get(this) : nullptr)
+	{
+		Session->RechargeGuestBags(Steps);
+	}
+}
+
+int32 AEIPlayGameState::RechargeItems(const ei::Database& Db, TMap<FString, int32>& InBag)
+{
+	TArray<TPair<FString, int32>> Moved;
+	for (auto It = InBag.CreateIterator(); It; ++It)
+	{
+		if (!It.Key().Contains(TEXT("~")))
+		{
+			continue;
+		}
+		const FString Next = UTF8_TO_TCHAR(ei::shops::recharge(Db, TCHAR_TO_UTF8(*It.Key())).c_str());
+		if (Next != It.Key())
+		{
+			Moved.Emplace(Next, It.Value());
+			It.RemoveCurrent();
+		}
+	}
+	for (const TPair<FString, int32>& M : Moved)
+	{
+		InBag.FindOrAdd(M.Key) += M.Value;
+	}
+	return Moved.Num();
+}
+
+void AEIPlayGameState::AddMessage(const FString& Text, const FLinearColor& Color)
+{
+	if (auto* Session = UEICoopSessionSubsystem::Get(this); Session && Session->RouteGuestMessage(Text))
+	{
+		return;
+	}
+	AddSeatMessage(Text, Color);
+}
+
+void AEIPlayGameState::AddSeatMessage(const FString& Text, const FLinearColor& Color)
+{
+	// GameHUD.log_msg: a running conversation shows the line too, in white.
+	if (UEIBriefingSubsystem* Briefings = UEIBriefingSubsystem::Get(this))
+	{
+		Briefings->Note(Text);
+	}
+	AddFieldMessage(Text, Color);
+}
+
+FString AEIPlayGameState::ShowSaid(const UObject* Context, const FString& Speaker, const FString& Said)
+{
+	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(Context);
+	const FString Text = !Said.IsEmpty() && Data ? Data->TextLine(TEXT("say ") + Said) : FString();
+	UWorld* World = Context ? Context->GetWorld() : nullptr;
+	AEIPlayGameState* GS = World ? World->GetGameState<AEIPlayGameState>() : nullptr;
+	if (Text.IsEmpty() || !GS) return FString();
+	const FString Line = Speaker + TEXT(":\n") + Text;
+	GS->AddSeatMessage(Line);
+	return Line;
+}
+
+void AEIPlayGameState::AddFieldMessage(const FString& Text, const FLinearColor& Color)
+{
+	Messages.Add({Text, GetWorld()->GetRealTimeSeconds(), Color});
+	++MessagesAdded;
+	if (Messages.Num() > MaxMessages)
+	{
+		Messages.RemoveAt(0, Messages.Num() - MaxMessages);
+	}
+}
+
+void AEIPlayGameState::AddTrophy(const FString& Id, int32 Count)
+{
+	if (Id.IsEmpty() || Count <= 0)
+	{
+		return;
+	}
+	const int32 At = TrophyIds.IndexOfByKey(Id);
+	if (At == INDEX_NONE)
+	{
+		TrophyIds.Add(Id);
+		TrophyCounts.Add(Count);
+	}
+	else
+	{
+		TrophyCounts[At] += Count;
+	}
+	++TrophyRevision;
+}
+
+void AEIPlayGameState::RestoreLog(const TArray<FString>& Lines, const TArray<FLinearColor>& Colors, const TArray<FString>& Ids, const TArray<int32>& Counts)
+{
+	Messages.Reset();
+	for (int32 I = 0; I < Lines.Num(); ++I)
+	{
+		AddFieldMessage(Lines[I], Colors.IsValidIndex(I) ? Colors[I] : FLinearColor::White);
+	}
+	TrophyIds.Reset();
+	TrophyCounts.Reset();
+	for (int32 I = 0; I < Ids.Num() && I < Counts.Num(); ++I)
+	{
+		AddTrophy(Ids[I], Counts[I]);
+	}
+	++TrophyRevision;
+}
+
+FString AEIPlayGameState::MoneyText() const
+{
+	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
+	const FString Fmt = Data ? Data->TextLine(TEXT("string format_money")) : FString();
+	return Fmt.Contains(TEXT("%d")) ? Fmt.Replace(TEXT("%d"), *FString::FromInt(Money)) : FString::FromInt(Money);
+}

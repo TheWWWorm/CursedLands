@@ -1,0 +1,28 @@
+{
+  "code": 0,
+  "error": null,
+  "script_sha256": "7087b2369c7878cd4f06cb4933a81fc426bd4fd126f9acacb12a6b509047dfe9",
+  "profile_removed": true,
+  "oracle_sha256": "6d3947ee212fe61a85ac6cf67cc4d56ace57332d0b30eb1438fa002c1a3e57e1",
+  "oracle_normalized_sha256": "6d3947ee212fe61a85ac6cf67cc4d56ace57332d0b30eb1438fa002c1a3e57e1",
+  "script_normalized_sha256": "201409a341e0bf5f30a6474c6e7a7c5844960c21799bdd84d7fbd919b6ca2d6d",
+  "sources": {
+    "game/src/game/wiki_plan.gd": "dc231753018fa72bbb43aae5a2464e36dbfdaefc6027e6311aa79f8697dbb614",
+    "game/src/game/wiki_catalog.gd": "a86c737fd7fc79252cdffb4000c8ab0b352d1b34b8e590db5a47eca2ffaef14c",
+    "game/src/game/items.gd": "cb7def02db6c99061b4fd77537fdd18bf478478f91b985be33d30c882e0d6c2b",
+    "game/src/game/spells.gd": "18fc11eb73c4446cbd64c4fd0099d3e3b9adc2e59e38310797dd43894f8df7b0",
+    "game/src/game/skills.gd": "a197627338c682050e248b0f136006b11763722587d990dcd7aeec50cca46fef"
+  },
+  "contexts": 6,
+  "validation_cases": 204,
+  "decode_cases": 72,
+  "slot_types": 138,
+  "assignment_actions": 42,
+  "totals_cases": 18,
+  "source_reject_failures": [
+    "boolean_version raises script error in WikiPlan.validate line35",
+    "one-character base64 logs CryptoCore engine error; port rejects before JSON adapter"
+  ],
+  "source_failure_evidence": "C:/projects/local/validation/unreal-wiki-planner-20261102/godot-original/run.log",
+  "json_boundary": "Engine adapter supplies a type-preserving JsonReader; core bounds and validates decoded data, does not include a new JSON parser."
+}

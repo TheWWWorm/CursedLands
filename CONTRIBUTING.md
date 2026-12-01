@@ -1,114 +1,62 @@
 # Contributing to Cursed Lands
 
-Cursed Lands is a Godot 4.7 engine that plays the files of Evil Islands and
-Lost in Astral. This page says how to build it, which checks run without the
-game, which need owned game data, and what every change must include.
+Thank you for helping. Cursed Lands is an Unreal Engine 5.8 C++ project in [`unreal/`](unreal/); its [README](unreal/README.md) maps the code. You need your own installed copy of Evil Islands (and Lost in Astral, for the expansion) to run the game. Never commit original game files or anything made from them.
 
-## Layout
+## What you need
 
-| Path | Contents |
-| --- | --- |
-| `game/` | The Godot project: scripts under `game/src`, the single scene, fonts, icons and export presets |
-| `game/src/native/` | GDExtension sources, prebuilt binaries and their notices ([build guide](game/src/native/source/README.md)) |
-| `engine_patches/` | Patches for the Windows, Linux and Android export templates ([catalogue](engine_patches/godot-4.7/README.md)) |
-| `tools/` | Python tools, the two Godot test runners, `tools/tests/` (Godot and Python tests), `tools/parity/` (original-engine comparison) |
-| `docs/` | Guides and design notes, release notes under `docs/releases/`, validation records under `docs/validation/` ([index](docs/README.md)) |
-| `web/`, `public/`, `worker.js` | The hosted browser version and its Cloudflare worker |
+- **Windows 10/11 x64** (the main development platform) with **Unreal Engine 5.8** from the Epic Games Launcher and **Visual Studio 2022** with the "Game development with C++" workload. Linux works with a source-built UE 5.8 and its clang toolchain.
+- **Python 3.11+** for the tools and tests.
+- An Evil Islands installation, for example the GOG version (the folder with `res`, `maps` and `config`).
 
-## Building
+## Build and run
 
-Open `game/` in Godot 4.7 and export with the included presets, as described in
-[Building from source](README.md#building-from-source). The stock editor runs
-the game from source; release packages use the patched templates.
+From the repository root, in PowerShell:
 
-## Checks that need no game data
-
-Run these before every commit. They need Python 3.11+ and, for the parse pass,
-a Godot 4.7 binary (the stock headless build is enough).
-
-```sh
-python3 -B -m unittest discover -s tools/tests -p 'test_*.py'
-python3 -B -m unittest discover -s tools/parity -p 'test_*.py'
-python3 tools/check_translations.py
-python3 tools/check_issue_coverage.py
-python3 tools/check_test_scripts.py --engine /path/to/godot --import-first
+```powershell
+$ue = "C:\Program Files\Epic Games\UE_5.8\Engine"
+$project = (Resolve-Path unreal/CursedLandsUE/CursedLandsUE.uproject).Path
+$assets = (Resolve-Path unreal/CursedLandsUE/Scripts/create_assets.py).Path
+& "$ue\Build\BatchFiles\Build.bat" CursedLandsUEEditor Win64 Development "-Project=$project" -WaitMutex
+& "$ue\Binaries\Win64\UnrealEditor-Cmd.exe" $project -run=pythonscript "-script=$assets" -unattended -nosound
+& "$ue\Binaries\Win64\UnrealEditor.exe" $project -game -windowed -ResX=1600 -ResY=900 "-EIRoot=C:\Games\Evil Islands"
 ```
 
-- The `tools/tests` modules test the Python tools and the regression runner,
-  and `tools/tests/test_registries.py` lints both test registries: every
-  registered script exists, prints its completion marker, resolves its
-  `res://tools/` imports, avoids the `var x := weakref(...)` form that
-  Godot 4.7 refuses to load, and is registered once per script, arguments,
-  campaign, display and renderer (`tools/raise_min_checks.py` raises
-  `min_checks` from green runs).
-- The `tools/parity` modules test the original-engine comparison tooling. The
-  families that emulate the original executable are skipped when the `unicorn`
-  package is not installed.
-- `check_translations.py` checks that every player-visible string has Russian
-  and German text, including dynamically chosen keys and error messages.
-- `check_issue_coverage.py` checks that every issue the changelog links has a
-  registered regression test (`issues` in `tools/parity/gameplay_catalog.json`)
-  or a reason in
-  `tools/issue_coverage_exceptions.json`. A fix entry that links an issue must
-  therefore register its test in the same change; the exceptions file lists the
-  issues fixed before the registries recorded links, and an entry must be
-  removed once a test covers it.
-- `check_test_scripts.py` loads all test and benchmark scripts in one headless
-  engine process, so parse and analysis errors surface in under a minute.
+The second command generates the project's materials and startup map (`Content/` is not tracked); run it again whenever `create_assets.py` changes. `-EIRoot` points at your game; without it the game asks for the folder at start. You can also open the `.uproject` in the editor and press Play.
 
-The same commands run in GitHub Actions (`.github/workflows/ci.yml`).
+Optional pieces:
 
-## Checks that need the game
+- **AMD FSR:** download AMD's FSR 3 Unreal plugin and run `python unreal/tools/install_fsr_plugin.py --plugin <FSR folder> --project unreal/CursedLandsUE`. Without it the FSR options report unavailable.
+- **NVIDIA DLSS and Reflex:** the release builds use NVIDIA's RTX branch of Unreal Engine with the DLSS plugins. The stock engine builds and runs without them; the DLSS options then report unavailable.
 
-Gameplay, interface and rendering regressions read the original game files, so
-they run only on a machine with an owned copy of the GOG base game (and Lost in
-Astral for the expansion cases). One registry,
-`tools/parity/gameplay_catalog.json`, serves two runners:
+## Packaging
 
-- [`tools/check_regressions.py`](docs/regression-checks.md): the catalog
-  entries that carry a `focused` ID, selected and reported by that short ID,
-  with isolated profiles and retained evidence per case. Headless cases need
-  only the engine; rendered cases need a display and are submitted to the GPU
-  queue on the maintainer's workstation.
-- [`tools/parity/gameplay.py`](docs/gameplay-testing.md): the full catalog,
-  run in parallel with retained logs and reproduction inputs.
+Before packaging, stage the Autochess pictures and fonts: `python unreal/tools/install_arena_ui_assets.py`. Then:
 
-Both runners stage `tools/tests` next to the game so that `extends
-"res://tools/tests/..."` resolves; never run a test script directly from the
-source tree.
+```powershell
+& "$ue\Build\BatchFiles\RunUAT.bat" BuildCookRun "-project=$project" -noP4 -platform=Win64 -clientconfig=Development -build -cook -stage -pak -iostore -nocompileeditor -unattended "-stagingdirectory=$env:TEMP\CursedLandsStage"
+```
 
-## What a change must include
+Use `-platform=Linux` (with the UE Linux cross-compile toolchain) or `-platform=Android -cookflavor=ASTC -package` (with the Android SDK, NDK and JDK that UE 5.8 asks for) for the other platforms.
 
-- **A regression test in the same change.** For a bug fix, the test exercises
-  the reported failure and fails on the unfixed code; register it in the
-  gameplay catalog (with a `focused` ID when the focused runner should offer
-  it) with the issue number in its `issues` list (`tools/check_issue_coverage.py` fails on a changelog
-  issue without one) and run the related cases. When a report repeats an
-  earlier one (posture transitions, game speed, corpse targeting, menu
-  frames), add its trigger to that family's matrix test instead of a new
-  single-cell test.
-- **Shared interface conventions.** Screens take their scale from a `UiScale`
-  rule and cancel/confirm from `UiInput` (the `remake_cancel` /
-  `remake_confirm` InputMap actions), not from a private `size / 600.0` ratio
-  or a `KEY_ESCAPE` comparison; `tools/tests/test_ui_conventions.py` enforces
-  this.
-- **Original-game evidence for behaviour fixes.** Compare with the original
-  code or a run of the original game and record what was confirmed and what
-  was inferred ([original parity](docs/original-parity.md)).
-- **All three languages.** Every player-visible string, option label, help
-  text and generated description needs English, Russian and German entries in
-  `game/src/ei/remake_text.gd`, added in the same change.
-- **Readable on high-resolution displays.** Interface changes are checked at
-  1280×720, 2560×1440 and 3840×2160 in all three languages, with text
-  rasterised at its displayed size.
-- **A changelog line** under *Unreleased* in `CHANGELOG.md` and, for a
-  release, notes under `docs/releases/`.
+## Tests
 
-Versioning follows [docs/versioning.md](docs/versioning.md). Commits carry no
-generated attribution lines.
+- **Native library tests** (no engine, no game data): `python unreal/tools/harness/native_tests.py` builds and runs every case in `unreal/EIFormats/tests/` with MSVC, g++ or clang++. Add a name to run only matching cases. These run in CI.
+- **Automation tests** run inside the game: `UnrealEditor.exe <project> -game -nullrhi -unattended -EINoStartMovies "-ExecCmds=Automation RunTests CursedLands" -TestExit="Automation Test Queue Empty"`. Many of them need your game data (`-EIRoot=...`).
 
-## Reporting bugs
+Every bug fix and feature comes with a test that fails without the change: a native case for rules and formats, an automation test for behaviour in the engine.
 
-Open a GitHub issue with the package name and version shown in the main menu,
-the platform, what you did, what happened, and a save or recording when you
-have one. Issues in Russian are welcome.
+## Rules of the code
+
+- **The original game is the reference.** Rules, numbers and timings follow Evil Islands. Where the remake changes something on purpose (an option, a fix of an original bug), say so in a comment.
+- **Co-op has one implementation.** Host and guests run the same function for every rule and everything a seat shows: field log lines, notices, HUD text, sounds and effects. The host decides and puts the facts in the event; every seat presents them through one shared function. A seat supplies only its primitives (how it reads, selects, orders and shows its own units) and its transport. Never add a guest-only copy of a host rule.
+- **Every player-visible string** is translated into English, Russian and German in the same change, labels, options, help and errors included. Texts from the original game come from its archives.
+- **Readable at every size:** text and icons stay crisp at 2560×1440 and 3840×2160; check English, Russian and German layouts.
+- Keep changes focused, one fix or feature per pull request, with a short description of what changed and how you tested it.
+
+## Pull requests
+
+1. Fork the repository and create a branch from `main`.
+2. Make the change with its test; run the native tests and the automation tests that cover it.
+3. Open a pull request describing the change, the test and, for visible changes, a screenshot.
+
+By contributing you agree that your contribution is licensed under the [Apache License 2.0](LICENSE.md).

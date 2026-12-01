@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0.0
+
+- Cursed Lands is now developed on Unreal Engine 5.8, with stable packages for Windows x86-64, Linux x86-64 and Android ARM64. The repository holds the Unreal project in `unreal/` with build and contribution instructions; the Godot edition remains on the `legacy-godot` branch and in release 1.38.0.
+- The browser version is discontinued. Its page explains the move, links the downloads, the project and the wiki, and can remove the game files the browser version stored.
+- Unreal: the planar water mirror reflects the whole map, waterfalls follow a liquid's level after a scripted rise or fall, propagating waves resample the water after a flood or a new current, and a long frame no longer leaves a sudden wake behind a wading unit.
+- Unreal: sampled lighting dims the sun and ambient light in rain and snow, also at a fixed hour.
+- Unreal: Autochess: a creature moved during preparation walks on the board's grid, the Esc menu's Options opens the Options screen, and the result bolts follow the standings row after a resize.
+- Unreal: the wiki shows another campaign's creatures, items and allods in 3D from that campaign's files and offers saved spell recipes in the constructor.
+- Unreal: Discord activity works on Linux.
+- Unreal: an assisted revival stands a crouching or crawling helper before the run, and the helper kneels before the work and stands up afterwards.
+- Unreal: a constant enchantment's new effect keeps its full duration through the frame it is cast in.
+- Unreal: the gamepad turns the Original camera, touch gestures keep the village circle and the style's zoom range, a cancelled touch issues no click, tutorial cards and the guide follow the device in use, and the network game's character screens take the gamepad.
+- Unreal: Far view applies to the fog at once and in caves, the VSync option takes effect, the Clouds option stays selectable without cloud volumes, cloud shadows reach the land, authored map lights keep their strength on the mobile renderer, and 3D sounds fall off by horizontal distance.
+- Unreal: figure parts with their own back sheet are drawn one-sided. [#297](https://github.com/TheWWWorm/CursedLands/issues/297)
+- Unreal: Android: picked documents keep their names apart, the file picker answers each request once, and its errors are shown.
+
+Unreal co-op uses protocol 1040 and online Arena uses protocol 1011. See [the release notes](docs/releases/2.0.0.md).
+
 ## 2.0.0-experimental.14
 
 - Unreal: pickup and loot lines stay in the field log whichever log tab is shown. [#286](https://github.com/TheWWWorm/CursedLands/issues/286)

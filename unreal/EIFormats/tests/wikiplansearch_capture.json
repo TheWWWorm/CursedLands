@@ -1,0 +1,10 @@
+{
+  "code": 0,
+  "error": null,
+  "script_sha256": "f38e60e5fa8aa35af5189f2d1f0a8bae99d936a26805fd3124cfd52de867a7a0",
+  "profile_removed": true,
+  "oracle_lf_sha256": "2f4e0d06eb087da107679ded7611f3a2dab14ffab4d87274f7d298570ddd9da2",
+  "script_lf_sha256": "f38e60e5fa8aa35af5189f2d1f0a8bae99d936a26805fd3124cfd52de867a7a0",
+  "scope": "Actual original six-context catalog search and selected captions; API/headless, not pointer or screenshot evidence",
+  "states": 18
+}

@@ -1,0 +1,32 @@
+#pragma once
+#include "CoreMinimal.h"
+#include "EIFormats_coop.h"
+#include "EIFormats_controls.h"
+class UObject;
+class AEIPlayGameMode;class AEIPlayerController;class AEIUnit;
+struct FEIGroupMove;
+// One real native mutation operation shared by V3 and V4. Authentication,
+// ordered input and current-world ownership are checked by the portable core.
+namespace EICoopCommand {
+int64_t Commander(const AEIUnit* Unit);
+bool CanFollow(const AEIUnit* Unit, const AEIUnit* Leader);
+ei::controls::Circle MoveOrderLimit(const UObject* Context, const FVector& Goal, bool bExitClick);
+void IssueFollow(AEIUnit* Unit, AEIUnit* Leader, bool bFeedback, int64 CommandOwner, AEIPlayerController* Presenter);
+ei::controls::Click UnitClick(const UObject* Context, const AEIUnit* Clicked, const AEIUnit* First, int64_t Owner);
+// CL-434: Game.order_on in a village (game.gd:1102-1124), by the one rule (ei::controls::orderOn): a click on a unit
+// that is the leader's ground walk, a fallen body no helper takes (or a Shift-click on one). A guest's seat walks it
+// itself, as its pointer's ground goes in its own move request (transport); every other village click (a talk, the
+// GH-274 click, nothing) is the authority's GuestClick through UnitClick, as the host's OrderOn decides its own.
+bool VillageClickWalks(bool bAlive, bool bRevivable, bool bAdd);
+bool CanExecute(AEIPlayGameMode& Mode,AEIUnit* Actor,AEIUnit* Target,const ei::coop::Command& Command);
+// Session.apply_command's ground order, one rule for the host's click (AEIPlayerController::ApplyGroundSelection) and a
+// guest's command (CanExecute, MoveGroup, Execute) (CL-389): a member is a living unit that does not refuse by BlockUnit
+// or say_block (a swarm needs its AI); two or more members are one group, in selection order; each member's order is
+// its formation slot's point, its MOVE ack and its marks (the host's own, or sent to the guest that clicked).
+bool CanGroundMove(const AEIUnit* Unit, bool bSwarm);
+TSharedPtr<FEIGroupMove> GroundGroup(const TArray<TWeakObjectPtr<AEIUnit>>& Units);
+FVector GroundMemberOrder(AEIUnit& Unit, const FVector& Goal, int32 Slot, const ei::controls::Circle& Limit, bool bRun,
+    TOptional<int32> SwarmAim, TSharedPtr<FEIGroupMove> Group, bool bFeedback, int64 CommandOwner, AEIPlayerController* Presenter);
+TSharedPtr<FEIGroupMove> MoveGroup(const ei::coop::Command& Command, const TMap<int64,TWeakObjectPtr<AEIUnit>>& Entities, TSharedPtr<FEIGroupMove>& Current);
+void Execute(AEIPlayGameMode& Mode,AEIUnit& Actor,AEIUnit* Target,const ei::coop::Command& Command,bool bAck=false, ei::coop::Command* Effective=nullptr,int64 CommandOwner=0,TSharedPtr<FEIGroupMove> Group={});
+}
