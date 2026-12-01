@@ -140,5 +140,13 @@
   "285": "Unreal-only CD 1.06 camera, profile and lighting regressions: automation CursedLands.Campaign.Camera.CdPitchRange, CdSpeeds and CdDistances run by tools/tests/test_unreal_gh_issue_regressions.py, and tools/tests/test_unreal_objects_lighting_cd.py.",
   "279": "Unreal-only automation test CursedLands.Campaign.Party.HireControlledMerc, run by tools/tests/test_unreal_gh_issue_regressions.py.",
   "281": "Unreal-only automation test CursedLands.Coop.Session.LmpSharedClock, run by tools/tests/test_unreal_gh_issue_regressions.py.",
-  "282": "Unreal-only automation test CursedLands.Camp.DollIdlesWhenPaused, run by tools/tests/test_unreal_gh_issue_regressions.py, with the game run in tools/tests/test_unreal_travel_camp_doll.py."
+  "282": "Unreal-only automation test CursedLands.Camp.DollIdlesWhenPaused, run by tools/tests/test_unreal_gh_issue_regressions.py, with the game run in tools/tests/test_unreal_travel_camp_doll.py.",
+  "286": "Unreal-only field log notice regression in prototypes/unreal/EIFormats/tests/hud_tests.cpp (testHudMessageNoticeOnlyWithoutLog).",
+  "287": "Unreal-only automation test CursedLands.Campaign.Spells.OneTickBoltDrawn, run by tools/tests/test_unreal_gh_issue_regressions.py, with the feet cloud scale in prototypes/unreal/EIFormats/tests/fx_magic2_tests.cpp (testFxFeetCloudCarrierRadius).",
+  "288": "Unreal-only automation test CursedLands.Campaign.Fog.ClairvoyanceShows, run by tools/tests/test_unreal_gh_issue_regressions.py.",
+  "289": "Unreal-only gait regression registered in tools/tests/test_unreal_troll_gait.py, with native testMoveClipGaitWithEqualSpeeds.",
+  "290": "Unreal-only automation test CursedLands.Figure.DollCopiesMorphs, run by tools/tests/test_unreal_gh_issue_regressions.py.",
+  "291": "Unreal-only stance regression registered in tools/tests/test_unreal_stance_keeps_move.py.",
+  "292": "Unreal-only training cost regression registered in tools/tests/test_unreal_training_cost.py, with native testTrainingDealShowsTheCost.",
+  "295": "Unreal-only fog of war option regression in tools/tests/test_unreal_coop_guest_controls.py."
 }

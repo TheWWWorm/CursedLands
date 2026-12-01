@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.0.0-experimental.14
+
+- Unreal: pickup and loot lines stay in the field log whichever log tab is shown. [#286](https://github.com/TheWWWorm/CursedLands/issues/286)
+- Unreal: the Haste and Slow clouds at the feet scale with their unit, and a lightning bolt that lasts a single tick is drawn. [#287](https://github.com/TheWWWorm/CursedLands/issues/287)
+- Unreal: Clairvoyance shows the units in its area and draws its ring and light. [#288](https://github.com/TheWWWorm/CursedLands/issues/288)
+- Unreal: a creature whose run is no faster than its walk keeps one movement clip, so its steps are no longer doubled. [#289](https://github.com/TheWWWorm/CursedLands/issues/289)
+- Unreal: the unit panel's figure shows its unit's wing movement. [#290](https://github.com/TheWWWorm/CursedLands/issues/290)
+- Unreal: a stance change while moving, to sneaking or crawling, keeps the move order and its goal. [#291](https://github.com/TheWWWorm/CursedLands/issues/291)
+- Unreal: the skills screen shows the experience the staged training costs. [#292](https://github.com/TheWWWorm/CursedLands/issues/292)
+- Unreal: the fog of war option has one name in every game and says that the host's setting counts in co-op. [#295](https://github.com/TheWWWorm/CursedLands/issues/295)
+- Unreal: the first Android package for ARM64 phones and handhelds with Vulkan. On first start, choose the GOG installer or the disc images. The Medium preset at native 1080p without anti-aliasing holds about 60 frames per second on a Snapdragon 865-class device. Phones draw flat water and use their own sun shadow and bloom levels.
+- Unreal: co-op host and guest run one shared implementation of the unit panel, the face strip, the weapon bar and belt with their tips, the field frame, the world click, the gamepad's walk, steering, interaction and casts, the direct view's portrait focus, pointer toggle, zoom and view changes, the camera stop, the stop key, trades, builds and dismantling, quest item tests, the shop's knowledge, experience rewards, acknowledgements, enemy bars, flying numbers, the quest bird, conversation names, the revive prompt, levers and the route map. A guest's camp no longer closes when its party dies.
+- Unreal: Autochess: one board click and one auto-arrange rule at every round start on every seat, offline rivals record draws and health lost, the board opens closer and the wheel zooms further in, and the main menu names it Autochess. A right-drag turns the board without clearing the selection, item and alliance cues show, shields show their emitter, a corpse keeps its lethal hit number, Continue is offered only for a run still being played, a slow online peer keeps the newest snapshots and a board that cannot be set up voids the round.
+- Unreal: ground marks lie on bridge decks and other raised floors, mark options apply to the marks already shown, and steps during a moving attack follow the feet. Spell lightning follows the units it joins, weather bolts strike raised floors, and grass at a cliff edge casts no sun shadow. A bridge deck over water is dry underfoot, and steps on a low floor sound like stone.
+- Unreal: combat and spells follow the original more closely: Weakness keeps a unit's health for the next heal, Field of Vision samples raised floors, an ownerless area spell strikes every race, death and rising drop a cast's hold, a revival begins only after a walk that reached the body, Silence holds footsteps on every seat, Woodsfolk darts and spells start at the blowpipe, and a revived Wisp gets its stars back. Shop prices use the item's exact price, and perk prices pay a shared prerequisite once.
+- Unreal: a save file with a damaged start is refused instead of crashing the game, an unreadable save is not offered for loading and can still be renamed, and saves keep an effect's counter, a body's death pose, a unit's position, Invoke Lightning's second flash, an Acid Column, the co-op clock and the trap watchers.
+- Unreal: scripts: quest registration follows the original's recording buffer, a side quest is matched to its zone by terrain, AddUnitUnderControl and RemoveUnitFromControl follow the original, script sounds number their own ids, and the traps of zone 13's Path to the Healer and zone 19's prison arm a party member who arrives later.
+- Unreal: the chat line edits at a caret and holds 200 characters, chat rows wrap beside the unit panel, co-op session notices go into the field log, quest map hand-ins show their rewards, credits rows wrap, and the objectives page closes on the bound quests key. The tutorial hints, the guide and the Options screen keep their state and keys more reliably.
+- Unreal: frame generation follows a change of provider, stops while the view is blocked and uses one generator when a profile asks for two. Slow frames play whole world steps, and film frames reuse their upload buffers.
+
+Unreal co-op uses protocol 1039 and online Arena uses protocol 1010. See [the release notes](docs/releases/2.0.0-experimental.14.md).
+
 ## 2.0.0-experimental.13
 
 - Unreal: the aimed-strike wheel pauses the single-player game in first and third person too, as it does in the tactical view. [#246](https://github.com/TheWWWorm/CursedLands/issues/246)

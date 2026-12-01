@@ -2990,6 +2990,8 @@ const TEXTS := {
 	"Ambiguous game-data names: %s": ["Неоднозначные имена файлов игры: %s", "Mehrdeutige Spieldatennamen: %s"],
 	"Could not inspect game-data folder: %s": ["Не удалось проверить папку файлов игры: %s", "Spieldatenordner konnte nicht geprüft werden: %s"],
 	"Missing %s - point this at the Evil Islands install folder (the one containing game.exe).": ["Нет %s — укажите папку, куда установлены «Проклятые земли» (ту, где лежит game.exe).", "%s fehlt - wähle den Installationsordner von Evil Islands (den mit game.exe)."],
+	"Round void": ["Раунд не засчитан", "Runde ungültig"],
+	"The battlefield could not be prepared. This round does not count.": ["Не удалось подготовить поле боя. Этот раунд не засчитывается.", "Das Schlachtfeld konnte nicht vorbereitet werden. Diese Runde zählt nicht."],
 	"Could not read the game archives in res/.": ["Не удалось прочитать архивы игры в res/.", "Die Spielarchive in res/ konnten nicht gelesen werden."],
 	"Cannot open the installer.": ["Не удаётся открыть установщик.", "Der Installer kann nicht geöffnet werden."],
 	"Not an Inno Setup installer (no offset table).": ["Это не установщик Inno Setup (нет таблицы смещений).", "Kein Inno-Setup-Installer (keine Offset-Tabelle)."],
