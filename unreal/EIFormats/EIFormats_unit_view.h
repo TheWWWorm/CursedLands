@@ -47,6 +47,7 @@ struct Appearance {
     bool ownArmors=false,ownWeapons=false; // false means prototype fallback; true+empty means explicitly bare.
     bool peaceful=false; // unit.gd peaceful_gear: drawn without helmet and weapon (the host's figure decides)
     bool preserveFace=false; // DetailedHead.attach preserve_face: the portrait face keeps its aspect (the host's figure decides, CL-394)
+    int skin=-1; // gear::Unit::skin: the host's unit's skin choice, a story NPC's plain face (GitHub #311)
     std::array<float,3> complexion{.5f,.5f,.5f},portraitComplexion{.5f,.5f,.5f};
     std::vector<std::string> parts,armors,weapons;
 };
@@ -85,6 +86,9 @@ struct Record {
     Combat combat;
     uint8_t enabledActions=0;
     uint8_t targetTraits=0;
+    // An LMP body's player (-1: not a player's body). Every seat asks ei::lmp::bodyLootable of it for its own player
+    // before offering Loot (AUD-2f31b03).
+    HumanOwner bodyOwner=-1;
     std::array<Part,6> body{};
     std::vector<KnownSpell> spells;
     std::vector<std::string> belt;
@@ -97,7 +101,7 @@ inline bool valid(const Record& view) {
         || !std::isfinite(view.stamina) || !std::isfinite(view.maxStamina)
         || !std::isfinite(view.radius) || !std::isfinite(view.yaw)
         || view.health<0 || view.maxHealth<=0 || view.stamina<0 || view.maxStamina<0 || view.radius<0
-        || view.stance>2 || view.targetTraits>3 || !valid(view.ground) || !valid(view.combat)
+        || view.stance>2 || view.targetTraits>3 || view.bodyOwner < -1 || !valid(view.ground) || !valid(view.combat)
         || view.spells.size()>8 || view.belt.size()>8) return false;
     if(view.hasPanelScale && (!std::isfinite(view.infoScale) || view.infoScale<=0 || !std::isfinite(view.altitude)))return false;
     for (double coordinate:view.feet) if(!std::isfinite(coordinate))return false;

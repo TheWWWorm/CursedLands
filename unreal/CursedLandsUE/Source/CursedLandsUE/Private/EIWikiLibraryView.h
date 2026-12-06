@@ -11,6 +11,8 @@ public:
  SLATE_BEGIN_ARGS(SEIWikiLibraryView){} SLATE_EVENT(FSimpleDelegate,OnClosed) SLATE_EVENT(FWikiCreationAction,OnOpen) SLATE_EVENT(FWikiCreationAction,OnAdd) SLATE_EVENT(FWikiCreationAction,OnSaved) SLATE_END_ARGS()
  void Construct(const FArguments&);
  void Open();
+ // Opens the list over these records instead of the profile file's (layout tests).
+ void ShowRecords(ei::wiki::library::State Records);
  void SaveCreation(ei::wiki::plan::Plan Plan,FString Type,FString DefaultName);
  void Close();
  void ReleaseControls();

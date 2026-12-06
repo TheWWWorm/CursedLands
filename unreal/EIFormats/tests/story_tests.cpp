@@ -4,6 +4,8 @@
 #include "../EIScript.h"
 #include "ei_test.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
@@ -139,9 +141,11 @@ EI_TEST_CASE(testStoryWakeUp, "Zak wakes only at the ruins' deployment on map zo
 EI_TEST_CASE(testStoryShelterWatch, "Kel's dismissal is no death once the Shelter briefing is done, on the exact LiA contract only") {
 	const Program lia = Program::parse(ShelterWatch, "gz1h", true);
 	const auto& conds = lia.scripts.at("HellManAlive").blocks[0].conds;
-	CHECK(conds.size() == 2);
+	CHECK(conds.size() == 3);
 	CHECK(conds[0].text == "IsLess" && conds[0].args[0].text == "GSGetVar" && conds[0].args[0].args[1].text == "b.bz2h.brief_6");
 	CHECK(conds[1].text == "Not");
+	// CL-562: and only while the co-op party cannot recover (always solo).
+	CHECK(conds[2].text == "RemakeStoryFailureDue" && conds[2].args.empty());
 	// The original campaign, another zone or a changed body stay as authored.
 	CHECK(Program::parse(ShelterWatch, "gz1h", false).scripts.at("HellManAlive").blocks[0].conds.size() == 1);
 	CHECK(Program::parse(ShelterWatch, "gz2h", true).scripts.at("HellManAlive").blocks[0].conds.size() == 1);
@@ -546,4 +550,108 @@ Script VCheck#4#3
 	vm.areas.clear();
 	vm.vars["q.gz2h.q14h"] = 2;
 	CHECK(vm.recoverRevenge() == 0);
+}
+
+namespace {
+// zone1.mob (gz1h), Lost in Astral's town gate, as authored: the two ways on after the guards are posted.
+const char* const ShelterGate = R"(DeclareScript VCheck#1#11 ( this : object )
+DeclareScript VCheck#1#11a ( this : object )
+DeclareScript VCheck#1#13 ( this : object )
+Script VCheck#1#11
+(
+  if
+  (
+    Every( i, CityGuard, IsInArea( 4, GetX( i ) , GetY( i )  )  )
+    Not( IsEqual( GSGetVar( 0, "q.gz1h.q1h.2" ) , 3 ) )
+    Not( IsEqual( GSGetVar( 0, "q.gz1h.q1h.2" ) , 2 ) )
+  )
+  then
+  (
+    KillScript(  )
+    GSSetVarMax( 0, "q.gz1h.q1h.2", 2 )
+    GSSetVarMax( 0, "q.gz1h.q1h.3", 1 )
+    DeleteArea( 4 )
+    VCheck#1#13( this )
+  )
+)
+
+Script VCheck#1#11a
+(
+  if
+  (
+    Not( IsEqual( GSGetVar( 0, "q.gz1h.q1h.2" ) , 3 ) )
+    Not( IsEqual( GSGetVar( 0, "q.gz1h.q1h.2" ) , 2 ) )
+  )
+  then
+  (
+    KillScript(  )
+    GSSetVarMax( 0, "q.gz1h.q1h.2", 2 )
+    GSSetVarMax( 0, "q.gz1h.q1h.3", 1 )
+    DeleteArea( 4 )
+    VCheck#1#13( this )
+  )
+)
+
+Script VCheck#1#13
+(
+  if
+  (
+    IsEqual( 1, 1 )
+  )
+  then
+  (
+    KillScript(  )
+    GSSetVar( 0, "reached", 1 )
+  )
+)
+)";
+}  // namespace
+
+EI_TEST_CASE(testStoryShelterFailureGoesOn, "a failed 'avoid the soldiers' still opens the way to the Ukryvatel, on the exact LiA gate only (CL-564)") {
+	const auto run = [](const Program& program, float objective) {
+		StoryHost world;
+		VM vm(program, &world);
+		vm.vars["q.gz1h.q1h.2"] = objective;
+		vm.spawn("VCheck#1#11a", {Value::object(0)});
+		for (int i = 0; i < 4; ++i) vm.tick(Poll);
+		return std::make_pair(vm.vars.count("q.gz1h.q1h.3") ? vm.vars.at("q.gz1h.q1h.3") : 0.f,
+			std::make_pair(vm.vars.at("q.gz1h.q1h.2"), vm.vars.count("reached") ? vm.vars.at("reached") : 0.f));
+	};
+	const Program lia = Program::parse(ShelterGate, "gz1h", true);
+	CHECK(lia.errors.empty());
+	// Failed (a guard saw a hero): before, the timeout never fired and the quest stopped here.
+	const auto failed = run(lia, 3);
+	CHECK(failed.first == 1);           // "reach the Ukryvatel" opens
+	CHECK(failed.second.first == 3);    // the failed objective stays failed
+	CHECK(failed.second.second == 1);   // and the arrival check (#13, the quest's completion) runs
+	// Evaded: as before.
+	const auto evaded = run(lia, 1);
+	CHECK(evaded.first == 1 && evaded.second.first == 2 && evaded.second.second == 1);
+	// The guards' own way on loses the same condition and keeps its post check.
+	const auto& guards = lia.scripts.at("VCheck#1#11").blocks[0].conds;
+	CHECK(guards.size() == 2 && guards[0].text == "Every");
+	CHECK(lia.scripts.at("VCheck#1#11a").blocks[0].conds.size() == 1);
+	// The original campaign, another zone or a changed gate stay as authored.
+	const auto original = run(Program::parse(ShelterGate, "gz1h", false), 3);
+	CHECK(original.first == 0 && original.second.second == 0);
+	CHECK(Program::parse(ShelterGate, "gz2h", true).scripts.at("VCheck#1#11a").blocks[0].conds.size() == 2);
+	std::string changed = ShelterGate;
+	changed.replace(changed.find("DeleteArea( 4 )") + 12, 1, "5");  // the guards' way on clears another area
+	CHECK(Program::parse(changed, "gz1h", true).scripts.at("VCheck#1#11a").blocks[0].conds.size() == 2);
+	// The shipped LiA 1.02 zone1.mob is the authored gate: the repair takes there.
+	const char* env = std::getenv("EI_UE_ASTRAL");
+	ei::GameData game;
+	if (!game.open(env ? env : "C:/projects/local/runtime/reference/lia-1.02-native")) {
+		std::printf("  SKIP LiA data absent\n");
+		return;
+	}
+	const ei::Bytes bytes = game.readFile("maps/zone1.mob");
+	if (bytes.empty()) {
+		std::printf("  SKIP maps/zone1.mob absent\n");
+		return;
+	}
+	const Program shipped = Program::parse(ei::Mob::load(bytes).scriptText, "gz1h", true);
+	CHECK(shipped.errors.empty());
+	CHECK(shipped.scripts.at("VCheck#1#11a").blocks[0].conds.size() == 1);
+	CHECK(shipped.scripts.at("VCheck#1#11").blocks[0].conds.size() == 2);
 }

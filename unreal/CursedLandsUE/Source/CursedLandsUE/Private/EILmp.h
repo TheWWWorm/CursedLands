@@ -232,4 +232,8 @@ bool LeaveExitAllowed(const AEIPlayGameMode& Mode, const ei::daylight::Zone& Zon
 void LeaveWithEveryone(AEIPlayGameMode& Mode, const ei::daylight::Zone& Zone, int32 Exit, int64 Leader);
 // NetStatus: the players list's place, "On Base" in a base (textslmp lmp_status_base).
 FString PlaceLine(const UEICoopFrontend* Frontend, const FString& InZone);
+// GitHub #311: the authority's world (the host's, or a guest's own base) gives a story NPC whose character a player
+// plays the race's plain face (ei::lmp::plainStoryFace), and its own face back when nobody plays it. The guests see
+// it through the unit's view (Appearance::skin). Returns the units changed.
+int32 PlainStoryFaces(UWorld* World);
 }

@@ -225,6 +225,26 @@ bool FEIRaisedSpellRecipientsTest::RunTest(const FString& Parameters)
         CheckOrder(bOwnerless, High, High->LogicLocation(), TEXT("high"), TEXT("high other"));
     }
 
+    // AUD-3be1eba: a cast samples each pool unit's ground once (before: every unit again each of the three picks, 4 +
+    // 3 + 2), and a party caster finds its members once (before: a walk over the world for every pick it did not know).
+    for (const bool bOwnerless : {false, true})
+    {
+        const int32 Before = Fixture.Spells->RecipientGroundSamples;
+        CheckOrder(bOwnerless, nullptr, At(29.25, 28.25, 900), TEXT("ground"), TEXT("high"));
+        const int32 Samples = Fixture.Spells->RecipientGroundSamples - Before;
+        AddInfo(FString::Printf(TEXT("%s cast: %d ground samples for three recipients"), bOwnerless ? TEXT("ownerless") : TEXT("unit"), Samples));
+        TestTrue(TEXT("one ground sample per pool unit (four units)"), Samples >= 3 && Samples <= 4);
+    }
+    {
+        TGuardValue<bool> Party(Caster->bPlayerUnit, true);
+        const int32 Walks = Fixture.Spells->PartyNoticeWalks, Refused = Fixture.Spells->MultiRefused;
+        Fixture.Spells->CastUnit(Caster, TEXT("healing{t2}"), nullptr, At(29.25, 28.25, 900));
+        AddInfo(FString::Printf(TEXT("party caster: %d picks refused, %d party walks"), Fixture.Spells->MultiRefused - Refused,
+            Fixture.Spells->PartyNoticeWalks - Walks));
+        TestTrue(TEXT("a party caster refuses the unknown picks"), Fixture.Spells->MultiRefused - Refused >= 2);
+        TestEqual(TEXT("its party is found once a cast"), Fixture.Spells->PartyNoticeWalks - Walks, 1);
+    }
+
     for (AEIUnit* U : {Caster, High, HighOther, Ground}) U->bScriptHidden = true;
     auto* TraceCaster = Fixture.Unit(TEXT("trace caster"), At(37.25, 38.25, DeckHeight + 100));
     auto* Pick = Fixture.Unit(TEXT("trace recipient"), At(30.25, 38.25, DeckHeight + 100));

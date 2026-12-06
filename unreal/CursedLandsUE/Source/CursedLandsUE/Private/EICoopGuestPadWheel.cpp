@@ -106,7 +106,8 @@ bool AEICoopSessionPlayerController::SeatPadUnits(uint64 Leader, FVector& Leader
 		P.bMine = ei::unitview::canSelectOwned(*O, Context.player, Context.epoch);
 		P.bPlayerUnit = O->party;  // the host's bPlayerUnit (EIUnitView::ReadNative)
 		P.bSelected = std::find(Chosen.begin(), Chosen.end(), uint64(Id)) != Chosen.end();
-		P.bLootable = !P.bAlive && (O->targetTraits & ei::unitview::trait(ei::unitview::TargetTrait::Lootable)) != 0;
+		P.bLootable = !P.bAlive && (O->targetTraits & ei::unitview::trait(ei::unitview::TargetTrait::Lootable)) != 0
+			&& FieldMayLoot(O->bodyOwner);
 		P.bRevivable = !P.bAlive && Self->GuestCanRevive(*O);
 		Out.Add(P);
 	}
@@ -371,7 +372,8 @@ void AEICoopSessionPlayerController::SeatLabelUnits(uint64 Leader, TArray<FEISea
 		L.Owner = int64(U->identity.owner);  // its player (the authority's row), -1 none (CL-471)
 		L.bHostile = L.bAlive && GuestState.PartyHostileTo(int64(Leader), Id);
 		L.bTalkable = L.bAlive && GuestState.Talkable.Contains(Id);
-		L.bLootable = !L.bAlive && (U->targetTraits & ei::unitview::trait(ei::unitview::TargetTrait::Lootable)) != 0;
+		L.bLootable = !L.bAlive && (U->targetTraits & ei::unitview::trait(ei::unitview::TargetTrait::Lootable)) != 0
+			&& FieldMayLoot(U->bodyOwner);
 		L.bRevivable = !L.bAlive && Self->GuestCanRevive(*U);
 		Out.Add(L);
 	}
@@ -403,7 +405,7 @@ bool AEICoopSessionPlayerController::SeatRingUnit(FEISeatRingUnit& Out) const
 	// pad_field.gd _ring_entries: world.is_enemy(me, u), me = leader() (CL-423), as the host's UnitClick for its leader.
 	Out.bHostile = U->alive && Leader && GuestState.PartyHostileTo(int64(Leader->identity.entity), Id);
 	Out.bTalkable = GuestState.Talkable.Contains(Id);
-	Out.bLootable = (U->targetTraits & ei::unitview::trait(ei::unitview::TargetTrait::Lootable)) != 0;
+	Out.bLootable = (U->targetTraits & ei::unitview::trait(ei::unitview::TargetTrait::Lootable)) != 0 && FieldMayLoot(U->bodyOwner);
 	Out.bRevivable = !U->alive && Self->GuestCanRevive(*U);
 	return true;
 }

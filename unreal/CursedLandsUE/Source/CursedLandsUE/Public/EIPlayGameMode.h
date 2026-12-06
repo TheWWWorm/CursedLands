@@ -483,6 +483,8 @@ public:
 	bool IsEndOfGameUp() const;
 	// AEIUnit::Die of a party unit: check_party_defeat.
 	void HeroDied(AEIUnit* Unit);
+	// The killing blow of a party hero (GH-304): its death is reported (HeroDied) once the clip has played.
+	void HeroFalling(AEIUnit* Unit, float ClipSeconds);
 	// Session._load's check_party_defeat.call_deferred(): units a save restores as corpses never run the death callback,
 	// so a solo save whose every hero and companion is dead offers Load once the load is complete (AUD-63fd396).
 	void CheckLoadedPartyDefeat();
@@ -561,6 +563,7 @@ private:
 	friend class FEIArrivalCompanionNpcTest;
 	friend class FEICampaignFollowVillageCircleTest;
 	friend class FEICampaignFearRetreatSaveTest;
+	friend class FEICampaignLootedTombSaveTest;  // CursedLands.Campaign.Script.LootedTombKeepsPosition (AUD-faf0809)
 	friend class FEICampaignFearWatchTest;
 	friend class FEIOrphanShotTest;
 	friend class FEIDetachedBodyTest;
@@ -597,6 +600,9 @@ private:
 	bool RestoreSavedCampaignScript(UEIScriptSubsystem& Script, const FString& LoadSlot);
 	bool CheckSavedCampaignScriptRestore(const UEIScriptSubsystem& Script, const FString& LoadSlot);
 	bool bStartupRejected = false;
+	// GitHub #311: EILmp::PlainStoryFaces' pace and the units it changed (for the tests).
+	float PlainFacesLeft = 0.0f;
+	int32 PlainFacesChanged = 0;
 	bool bScriptIdentityRestoreFailed=false;
 
 	UPROPERTY(Transient)
@@ -698,6 +704,9 @@ private:
 	// The fallen hero whose notice waits for the last possible helper, and how often a notice waited.
 	TWeakObjectPtr<AEIUnit> DeathNoticeFallen;
 	int32 DeathNoticesDeferred = 0;
+	// GH-304: when the last party hero fell (the blow) and when its death was reported (HeroDied, after the
+	// death clip), in play seconds; -1 before. -EIPlayKillHero kills the main hero at 40 %.
+	float HeroFellAt = -1.0f, HeroDeathReportedAt = -1.0f, HeroDeathClip = -1.0f;
 	// The camera and the minimap's zoom a load put back (smoke).
 	FString CameraRestored;
 	void CameraSaveSmoke();
@@ -860,6 +869,10 @@ private:
 	FString LogSmokeTip, LogSmokeStates;
 	TArray<FString> LogSmokeItems;
 	int32 BeltSmokeStep = 0, BeltSmokeClicks = 0, BeltQuickGiven = 0, BeltQuestGiven = 0;
+	// GitHub #317: the wand or potion cell the smoke picks, the cell the HUD drew picked after the pick, and after the
+	// same cell again cancelled it.
+	int32 BeltSmokePickCell = INDEX_NONE, BeltSmokePicked = INDEX_NONE, BeltSmokeUnpicked = INDEX_NONE;
+	int32 BeltSmokeInspected = INDEX_NONE;  // the quest cell drawn picked after the smoke opened its information
 	FString BeltSmokeTip;
 	// -EIPlaySpell=<type>: a magic effect on the hero every 1.5 s from 40 % (spell lights).
 	int32 SmokeSpell = 0, SmokeSpellSpawns = 0;  // SmokeSpell -1: -EIPlayBolt alone

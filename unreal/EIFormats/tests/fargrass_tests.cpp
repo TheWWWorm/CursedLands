@@ -68,3 +68,34 @@ EI_TEST_CASE(testFarGrassPlan, "far grass plan, mesh and fade") {
 	CHECK(fade(100.0f, 100.0f, 0, 100.0f, 300.0f) == 0.0f && fade(100.0f, 100.0f, 1, 100.0f, 300.0f) == 1.0f);
 	CHECK(fade(300.0f, 300.0f, 2, 100.0f, 300.0f) == 0.0f && fade(280.0f, 280.0f, 2, 100.0f, 300.0f) == 1.0f);
 }
+
+// AUD-1cb5b21 (far_grass.gd _commit_ready): a parent and its child tile are never shown together, and the area never
+// goes bare: children wait hidden until all of the parent's planned children are built, then show as the parent goes.
+EI_TEST_CASE(testFarGrassPublication, "far grass publishes a replacement group together") {
+	using namespace ei::fargrass;
+	const Key parent{2, 3, 1};
+	const std::vector<Key> children{{4, 6, 0}, {5, 6, 0}, {4, 7, 0}, {5, 7, 0}};
+	const Key far{20, 20, 0};
+	const auto has = [](const std::vector<Key>& v, const Key& k) { return std::find(v.begin(), v.end(), k) != v.end(); };
+	// Refinement, two of four children built: nothing changes (before, each child showed over its shown parent).
+	std::map<Key, bool> built{{parent, true}, {children[0], false}, {children[1], false}};
+	Publication p = publish(children, built);
+	CHECK(p.show.empty() && p.retire.empty());
+	// All four built: all four show and the parent retires in the same frame.
+	built = {{parent, true}, {children[0], false}, {children[1], false}, {children[2], false}, {children[3], false}};
+	p = publish(children, built);
+	CHECK(p.show.size() == 4 && p.retire.size() == 1 && has(p.retire, parent));
+	// Coarsening: the parent shows at once and the four shown children retire with it.
+	built = {{parent, false}, {children[0], true}, {children[1], true}, {children[2], true}, {children[3], true}};
+	p = publish({parent}, built);
+	CHECK(p.show.size() == 1 && has(p.show, parent) && p.retire.size() == 4);
+	// A tile with nothing over it shows at once; a shown tile left by the plan with nothing planned over it retires,
+	// and a hidden one never shown is dropped.
+	built = {{far, false}, {Key{40, 40, 0}, true}, {Key{60, 60, 0}, false}};
+	p = publish({far}, built);
+	CHECK(p.show.size() == 1 && has(p.show, far) && p.retire.size() == 2);
+	// A shown tile the plan left keeps showing while a planned tile under it still waits hidden.
+	built = {{parent, true}, {children[0], false}};
+	p = publish({children[0], children[1]}, built);
+	CHECK(p.show.empty() && p.retire.empty());
+}

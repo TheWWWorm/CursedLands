@@ -588,6 +588,9 @@ EI_TEST_CASE(testFxMagic2ZoneExit, "fx magic2 zone exit") {
 	CHECK(alive(e) == 96);
 	CHECK((e.parts.back().color & 0xffffffu) == 0xff6060u && alphaOf(e.parts.back()) == 0);
 	CHECK(fx::update(e, at) && (e.parts[e.parts.size() - 7].color & 0xffffffu) == 0xff6060u && alphaOf(e.parts[e.parts.size() - 7]) == 64);
+	// GH-314: an exit this seat cannot use (a co-op guest's) has amber stars, neither white nor the story's red.
+	e.v130.x = 2.0f;
+	CHECK(fx::update(e, at) && (e.parts.back().color & 0xffffffu) == 0xffb040u);
 	fx::stop(e);
 	CHECK(finishAt(e, at, 30) == 17);
 	// Turned a quarter (0, 1): the long side lies along y.

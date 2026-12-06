@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICamp.h"
+#include "EIPlayerSwap.h"
 #include "EICoopSessionSubsystem.h"
 #include "EICoopSessionCharacter.h"
 #include "EICoopSessionIdentity.h"
@@ -251,6 +252,23 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("later private withdrawal returns each exact item once"),
             State->SwapOffers.empty() && Guest.Bag.FindRef(TEXT("new role item")) == 1
             && Changed.Bag.FindRef(TEXT("private guest item")) == 1);
+
+        // AUD-b558b52: a guest offers a stack of 65 copies (refused at 64 before), sent as the guest sends it: its
+        // stacks, unpacked as the host's GuestOrder does.
+        Guest.Bag = {{TEXT("iron ore"), 70}};
+        Command(1, 0, 2, {}, 0);
+        Command(2, 0, 1, {}, 0);
+        TArray<FString> Ore, Unpacked;
+        for (int32 I = 0; I < 65; ++I) Ore.Add(TEXT("iron ore"));
+        const TArray<FString> Wire = EIPlayerSwap::PackItems(Ore);
+        TestEqual(TEXT("65 copies travel as one stack"), Wire.Num(), 1);
+        if (TestTrue(TEXT("the host unpacks the stack"), EIPlayerSwap::UnpackItems(Wire, Unpacked)))
+            Command(1, 2, 0, Unpacked, 0);
+        TestTrue(TEXT("a 65-copy stack goes into the offer and its escrow"),
+            ei::swap::partner(State->SwapOffers, 1) == 2 && State->SwapOffers.at(1).items.size() == 65
+            && Guest.Bag.FindRef(TEXT("iron ore")) == 5);
+        Command(1, 1, 0, {}, 0);
+        TestTrue(TEXT("and every copy comes back on withdrawal"), Guest.Bag.FindRef(TEXT("iron ore")) == 70);
     }
     State->SwapOffers[0].items = {"host_item", "host_item"};
     State->SwapOffers[0].money = 100;
@@ -1002,6 +1020,12 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
             {
                 const auto& Row = Loaded->CoopGuests[int32(Owner - 1)];
                 FString AttachError;
+                // GH-316: a player joining a loaded game says which of the save's heroes it is (here its own row).
+                if (!bConnectedAtLoad)
+                {
+                    TestFalse(Tag + TEXT(" waits for the joiner's hero choice"), Session->PrepareGameplayPeer(Endpoints.FindChecked(Owner), AttachError));
+                    Session->ClaimHero(Endpoints.FindChecked(Owner), uint8(ei::coopguest::HeroClaim::Continue), Row.Key);
+                }
                 const bool bDeployed = Session->PrepareGameplayPeer(Endpoints.FindChecked(Owner), AttachError);
                 if (!TestTrue(Tag + TEXT(" deploys from the carried checkpoint: ") + AttachError, bDeployed)) return false;
                 auto* Unit = Game.Entities.FindRef(Game.OwnerEntity.FindRef(Owner)).Get();
@@ -1195,17 +1219,17 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
                 Game.Core->allow_world_commands();
                 return &Game;
             };
-            const auto Join = [&](uint64 Handle) -> AEICoopSessionPlayerController*
+            const auto Join = [&](uint64 Handle, int64 Owner = 1, const TCHAR* Name = TEXT("trader1")) -> AEICoopSessionPlayerController*
             {
                 auto& A = *Session->Authority;
                 auto* Endpoint = World->SpawnActor<AEICoopSessionPlayerController>();
                 if (!Endpoint) return nullptr;
-                Endpoint->AcceptServerIdentity(TEXT("trader1"), Prototype);
+                Endpoint->AcceptServerIdentity(Name, Prototype);
                 auto* Transport = NewObject<UChildConnection>();
                 Endpoint->SetPlayer(Transport);
                 Ends.Add(Endpoint);
                 Wires.Add(Transport);
-                if (!Admit(A, 1, Handle, Endpoint)) return nullptr;
+                if (!Admit(A, Owner, Handle, Endpoint)) return nullptr;
                 auto& Peer = *A.Peers.Last();
                 Peer.Transport = Transport;
                 Peer.CharacterPrototype = Prototype;
@@ -1243,13 +1267,37 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
             if (!TestNotNull(TEXT("a fresh host starts"), Game)) return false;
             ON_SCOPE_EXIT { Session->Disconnect(Host); };
             Session->RestoreGuestCheckpoints(*Loaded);
-            auto* Second = Join(302);
+            auto& A = *Session->Authority;
+            TestTrue(TEXT("GH-316: the save's class hero is offered to joining players"),
+                A.SavedHeroRows.size() == 1 && A.SavedHeroRows[0].key == "trader1" && A.SavedHeroRows[0].classHero
+                && A.SavedHeroRows[0].experience == StartExperience + 700.0f);
+            // GH-316: the player returns under another name and brings a save whose hero is that save's Zak (the
+            // report: "Hero from save" restored Zak, not its own hero).
+            auto* Second = Join(302, 1, TEXT("Naya"));
+            if (!TestNotNull(TEXT("the returning player connects"), Second)) return false;
+            {
+                auto Bring = MakeShared<FEICoopGuestBring>();
+                Bring->Hero.Prototype = TEXT("Human Hero");
+                Bring->Hero.TotalExperience = 5.0f;
+                A.Peers.Last()->Brought = Bring;
+            }
+            TestFalse(TEXT("GH-316: its first deployment waits for its answer"), Session->PrepareGameplayPeer(Second, ClassError));
+            TestTrue(TEXT("GH-316: and the offers went out"), A.Peers.Last()->bHeroOffered);
+            // Another player cannot continue a hero that is taken.
+            auto* Other = Join(303, 2, TEXT("Rint"));
+            if (!TestNotNull(TEXT("a second player connects"), Other)) return false;
+            Session->ClaimHero(Second, uint8(ei::coopguest::HeroClaim::Continue), TEXT("trader1"));
+            Session->ClaimHero(Other, uint8(ei::coopguest::HeroClaim::Continue), TEXT("trader1"));
+            TestTrue(TEXT("GH-316: the first claim is taken, the second refused"), A.HeroClaims == 1 && A.HeroClaimsRefused == 1
+                && A.HeroHolders.FindRef(TEXT("trader1")) == 1 && A.Peers.Last()->HeroClaim == 0);
+            TestFalse(TEXT("GH-316: continuing the class hero drops the brought save's Zak"), A.Peers[A.Peers.Num() - 2]->Brought.IsValid());
             if (!TestTrue(TEXT("the class hero's player returns: ") + ClassError,
-                Second && Session->PrepareGameplayPeer(Second, ClassError))) return false;
+                Session->PrepareGameplayPeer(Second, ClassError))) return false;
             AEIUnit* Back = Game->Entities.FindRef(Game->OwnerEntity.FindRef(1)).Get();
             if (!TestNotNull(TEXT("the returning player's hero is in the world"), Back)) return false;
             ON_SCOPE_EXIT { Back->Destroy(); };
             TestEqual(TEXT("the returning player gets its saved class hero back, not a new one"), Back->TotalExperience, StartExperience + 700.0f);
+            TestEqual(TEXT("GH-316: its own class, not the brought save's Zak"), Back->Prototype, Prototype);
             TestFalse(TEXT("the saved row is taken up once"), Session->Authority->SavedGuests.Contains(TEXT("trader1")));
         }
     }

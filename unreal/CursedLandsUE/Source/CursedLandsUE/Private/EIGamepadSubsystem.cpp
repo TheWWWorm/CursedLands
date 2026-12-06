@@ -453,6 +453,18 @@ static bool FieldPointer(const APlayerController* Owner)
     return Guest && Guest->GuestPadPointer();
 }
 
+void UEIGamepadSubsystem::NoteDriving(APlayerController* Seat)
+{
+    const bool bNow = Driving();
+    if (bWasDriving && !bNow)
+        if (auto* Field = Cast<AEICampaignViewController>(Seat)) Field->FieldPadModeLeft();
+    bWasDriving = bNow;
+}
+bool UEIGamepadSubsystem::NoEdgeScroll(const APlayerController* Seat)
+{
+    const UEIGamepadSubsystem* Pad = Seat ? Get(Seat) : nullptr;
+    return Pad && Pad->Driving() && !FieldPointer(Seat);
+}
 bool UEIGamepadSubsystem::Pointer() const
 {
     return !Field() || FieldPointer(GetWorld()->GetFirstPlayerController());
@@ -904,6 +916,7 @@ void UEIGamepadSubsystem::Tick(float)
     for (const auto &E : State.take())
         Dispatch(E);
     auto* Owner = GetWorld()->GetFirstPlayerController();
+    NoteDriving(Owner);
     const bool bSteer = Driving() && Field() && !FieldPointer(Owner);
     if (DirectTriggerSubject.IsValid())
     {
@@ -1093,11 +1106,20 @@ FString UEIGamepadSubsystem::Hardware(int32 Device)
 }
 FString UEIGamepadSubsystem::Family() const
 {
-    const FString Name = bSimulated ? FString() : Hardware(State.device);
-    return UTF8_TO_TCHAR(
-        ei::pad::family(State.config.glyphs, 0, TCHAR_TO_UTF8(*Name),
-                        FPlatformMisc::GetEnvironmentVariable(TEXT("SteamDeck")) == TEXT("1"))
-            .c_str());
+    return UTF8_TO_TCHAR(FamilyFor(State.config.glyphs).c_str());
+}
+std::string UEIGamepadSubsystem::FamilyFor(int32 Glyphs) const
+{
+    FString Name = bSimulated ? FString() : Hardware(State.device);
+#if WITH_DEV_AUTOMATION_TESTS
+    if (!HardwareForTest.IsEmpty()) Name = HardwareForTest;
+#endif
+    return ei::pad::family(Glyphs, 0, TCHAR_TO_UTF8(*Name), FPlatformMisc::GetEnvironmentVariable(TEXT("SteamDeck")) == TEXT("1"));
+}
+std::string UEIGamepadSubsystem::FamilyFor(const UObject* Context, int32 Glyphs)
+{
+    if (const UEIGamepadSubsystem* Pad = Context ? Get(Context) : nullptr) return Pad->FamilyFor(Glyphs);
+    return ei::pad::family(Glyphs, 0, "", FPlatformMisc::GetEnvironmentVariable(TEXT("SteamDeck")) == TEXT("1"));
 }
 void UEIGamepadSubsystem::PointerClick(FKey Button)
 {

@@ -6,6 +6,8 @@
 #include "Dom/JsonObject.h"
 #include "EIFormats_diagnostics.h"
 #include "EIGameData.h"
+#include "EIGameEngine.h"
+#include "GameFramework/WorldSettings.h"
 #include "EIGraphicsSettings.h"
 #include "EIOptions.h"
 #include "EISaveGame.h"
@@ -287,7 +289,8 @@ void UEIDiagnostics::Note(const FString& What)
 bool UEIDiagnostics::Tick(float Dt)
 {
 	// PerformanceLog: a bounded wall-clock histogram, no renderer queries.
-	const double Ms = double(Dt) * 1000.0;
+	// CL-557: the whole frame (Dt is the last world step's slice when the engine split the frame).
+	const double Ms = double(Cast<UEIGameEngine>(GEngine) ? UEIGameEngine::ShownFrameSeconds() : Dt) * 1000.0;
 	// -EIHitchLog: each frame of 100 ms or more (-EIHitchLogMs=N: N ms or more), with the loading and shader work still
 	// pending, at its time in the log.
 	static const bool bHitchLog = FParse::Param(FCommandLine::Get(), TEXT("EIHitchLog"));
@@ -314,13 +317,34 @@ bool UEIDiagnostics::Tick(float Dt)
 	++Buckets[ei::diagnostics::bucketOf(Ms)];
 	const double Now = FPlatformTime::Seconds();
 	static const double Interval = [] { double V = 30.0; FParse::Value(FCommandLine::Get(), TEXT("EIPerfInterval="), V); return V; }();
+	// CL-557: the game world's pace over the same window, so a report saved during a slowdown tells a slow frame
+	// from a slow clock: the world's seconds per real second, its speed (time dilation) and the world steps the
+	// engine ran before each frame's own (UEIGameEngine, a long frame at the fast speed is split into many).
+	const UWorld* PaceWorld = GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr;
+	const double WorldNow = PaceWorld ? PaceWorld->GetTimeSeconds() : 0.0;
+	const auto* Stepper = Cast<UEIGameEngine>(GEngine);
+	const int32 StepsNow = Stepper ? Stepper->StepsRun : 0;
+	static const UWorld* WorldAtStart = nullptr;
+	static double WorldSecondsAtStart = 0.0;
+	static int32 StepsAtStart = 0;
 	if (Now - WindowStart >= Interval && Frames > 0)
 	{
 		const std::vector<int> Counts(Buckets.GetData(), Buckets.GetData() + Buckets.Num());
-		UE_LOG(LogEIPerf, Display, TEXT("perf: frames %d avg %.1f ms p95 %.1f ms max %.1f ms over25 %d over50 %d over100 %d"), Frames, TotalMs / Frames,
-			ei::diagnostics::p95(Counts, Frames, MaxMs), MaxMs, Over25, Over50, Over100);
+		// A window that began in another world (a load) has no rate: -1.
+		const double Real = FMath::Max(1e-3, Now - WindowStart);
+		const double WorldRate = PaceWorld && PaceWorld == WorldAtStart ? (WorldNow - WorldSecondsAtStart) / Real : -1.0;
+		const AWorldSettings* Settings = PaceWorld ? PaceWorld->GetWorldSettings() : nullptr;
+		UE_LOG(LogEIPerf, Display, TEXT("perf: frames %d avg %.1f ms p95 %.1f ms max %.1f ms over25 %d over50 %d over100 %d world_rate %.2f dilation %.3f steps_per_frame %.2f held_frames %d dropped_ticks %lld step_ms %.1f"), Frames, TotalMs / Frames,
+			ei::diagnostics::p95(Counts, Frames, MaxMs), MaxMs, Over25, Over50, Over100, WorldRate,
+			Settings ? Settings->GetEffectiveTimeDilation() : 1.0f, double(StepsNow - StepsAtStart) / Frames,
+			// CL-557: the frames whose early steps were held back as too dear, the ticks they dropped (since start),
+			// and what an early world step costs.
+			UEIGameEngine::StepCost.heldFrames, UEIGameEngine::StepCost.droppedTicks, UEIGameEngine::StepCost.cost * 1000.0);
 		++PerfLines;
 		WindowStart = Now;
+		WorldAtStart = PaceWorld;
+		WorldSecondsAtStart = WorldNow;
+		StepsAtStart = StepsNow;
 		Frames = Over25 = Over50 = Over100 = 0;
 		TotalMs = MaxMs = 0.0;
 		FMemory::Memzero(Buckets.GetData(), Buckets.Num() * sizeof(int32));

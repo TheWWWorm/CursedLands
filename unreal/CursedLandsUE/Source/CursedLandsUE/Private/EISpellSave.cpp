@@ -41,6 +41,21 @@ void UEISpellSubsystem::SaveRunning(TArray<FEISavedSpell>& Out, TFunctionRef<int
 		if (Caster && Caster->bPet) Saved.CasterPet = Caster->PetId;
 		if (Target && Target->bPet) Saved.TargetPet = Target->PetId;
 	};
+	// GitHub #320 item 4: the cast-start emitter still shown on its caster, at its age.
+	if (const AEIParticles* Fx = AEIParticles::Find(this))
+	{
+		for (const FShownCastFx& C : ShownCastFx)
+		{
+			int32 Age = 0, Left = 0;
+			if (!C.Caster.IsValid() || !Fx->EffectAge(C.FxId, Age, Left) || Left <= 0) continue;
+			FEISavedSpell& S = Out.AddDefaulted_GetRef();
+			S.Kind = 7;
+			S.Spell = C.Spell;
+			WriteActors(S, C.Caster.Get(), nullptr);
+			S.Ticks = Age;
+			S.Left = Left;
+		}
+	}
 	for (const FPending& P : Pending)
 	{
 		FEISavedSpell& S = Out.AddDefaulted_GetRef();
@@ -157,6 +172,18 @@ void UEISpellSubsystem::RestoreRunning(const TArray<FEISavedSpell>& In, TFunctio
 		if (S.Kind == 6)
 		{
 			ReplayRunningFx(S, nullptr, nullptr);  // a column's presentation only: its damage is the area row
+			continue;
+		}
+		if (S.Kind == 7)
+		{
+			// The cast-start emitter on its caster, from its saved age (the original resumes the effect's frame).
+			AEIUnit* Caster = S.CasterPet.IsValid() ? PetOf(S.CasterPet) : UnitOf(S.Caster);
+			const ei::spells::Spell P = ei::spells::parse(*D, TCHAR_TO_UTF8(*S.Spell));
+			if (IsValid(Caster) && Caster->IsAlive() && P.proto && S.Left > 0)
+			{
+				ShowCastStart(Caster, P, S.Left, S.Ticks);
+				++CastFxReplayed;
+			}
 			continue;
 		}
 		const ei::spells::Spell P = ei::spells::parse(*D, TCHAR_TO_UTF8(*S.Spell));

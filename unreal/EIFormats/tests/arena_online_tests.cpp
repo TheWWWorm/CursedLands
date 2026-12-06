@@ -94,6 +94,24 @@ EI_TEST_CASE(arenaOnlineHumansNotBots, "autochess online computers never act for
     delete t;
 }
 
+EI_TEST_CASE(arenaBotsReportChangedBoards, "autochess bots report a board only when their step changed what it shows (AUD-5ccc10a)") {
+    auto* t = OnlineLeague();
+    Game g = OnlineRoom(*t);
+    if (t->company(2).army.empty()) t->company(2).recruit(0, 0, 1);  // a fighter to move
+    // Seat 1 steps without changing anything; seat 2 moves a fighter; seat 3 equips nothing but gains a boon.
+    t->botStep = [&](Run& company, int player, int, int, BotPlan& plan) {
+        if (player == 2 && !company.army.empty()) company.army[0].point.x += 1.0;
+        if (player == 3) company.boons.push_back("reserve");
+        plan.wait = 0; };
+    const auto changed = t->advanceBots(100);
+    CHECK(std::find(changed.begin(), changed.end(), 1) == changed.end());  // before: every stepped seat
+    CHECK(!t->company(2).army.empty());
+    CHECK(std::find(changed.begin(), changed.end(), 2) != changed.end());
+    CHECK(std::find(changed.begin(), changed.end(), 3) != changed.end());
+    CHECK(std::find(changed.begin(), changed.end(), 4) == changed.end());  // a person's seat never steps
+    delete t;
+}
+
 EI_TEST_CASE(arenaOnlineCommands, "autochess online commands act on the player's own company only") {
     auto* t = OnlineLeague();
     Game g = OnlineRoom(*t);
@@ -499,4 +517,58 @@ EI_TEST_CASE(testArenaOnlineOutbox, "arena online: a slow peer keeps the newest 
     for (int i = 0; i < 8; ++i) full.message(big);
     CHECK(full.overflow && full.stalled(0.0));
     CHECK(full.wire.size() <= Outbox::MaxWire);
+}
+
+EI_TEST_CASE(arenaOnlineLoadIsNotSilence, "autochess online: a seat loading the match is not taken for lost (CL-579)") {
+    // A frame held longer than StallGap (a load) is time the seat could not run: the clocks move on by it.
+    StallClock clock;
+    CHECK(clock.held(10.0) == 0);
+    CHECK(clock.held(10.016) == 0);
+    CHECK(clock.held(35.016) == 25);  // before: these 25 s counted as the other seat's silence
+    CHECK(clock.held(35.032) == 0);
+    // The host's send to a guest that read nothing while the host itself was held.
+    Outbox box;
+    box.message("x");
+    box.took(0, 100.0);
+    CHECK(box.stalled(100.0 + SilenceTimeout + 10));  // before: let go once the host ran again
+    box.hold(25);
+    CHECK(!box.stalled(100.0 + SilenceTimeout + 10));
+    CHECK(box.stalled(125.0 + SilenceTimeout + 1));
+    // A guest still loading reads nothing: until it says it entered, the limit is the load's.
+    CHECK(silenceLimit(false) == LoadTimeout && LoadTimeout > 60);
+    CHECK(silenceLimit(true) == SilenceTimeout);
+    CHECK(!box.stalled(100.0 + SilenceTimeout + 30, silenceLimit(false)));
+    CHECK(box.stalled(100.0 + LoadTimeout + 30, silenceLimit(false)));
+    // An empty wire is never stalled, however long.
+    Outbox idle;
+    CHECK(!idle.stalled(1e6, SilenceTimeout));
+}
+
+EI_TEST_CASE(arenaOnlineSharedPoolCount, "autochess online: every seat shows the host's shared pool count (CL-583)") {
+    auto* t = OnlineLeague();
+    Game g = OnlineRoom(*t);
+    Buy(g, 4, 0);
+    const auto host = t->poolLeft();
+    CHECK(!host.empty());
+    // The masked shops are all of the first family: counted on the seat, that family ran out (the guest's 0).
+    const int masked = activeFamilies(t->expansion)[0];
+    for (const int seat : {4, 0}) {
+        Tournament view(OnlineTestContent());
+        CHECK(view.restore(g.project(seat)));
+        CHECK(view.sharesPool());
+        CHECK(view.poolLeft() == host);  // before: the masked offers subtracted from the first family
+        CHECK(view.company(1).poolLeft() == host);
+        CHECK(view.poolLeft().at(masked) == host.at(masked));
+    }
+    // A save of the host's own tournament carries no count and counts its own shops.
+    Tournament saved(OnlineTestContent());
+    CHECK(saved.restore(t->snapshot()));
+    CHECK(saved.shownPool.empty());
+    CHECK(saved.poolLeft() == host);
+    // A purchase changes the count on the next view.
+    Buy(g, 4, 0);
+    Tournament next(OnlineTestContent());
+    CHECK(next.restore(g.project(4)));
+    CHECK(next.poolLeft() == t->poolLeft());
+    delete t;
 }

@@ -163,18 +163,24 @@ bool FEICoopOneFigureRebuildTest::RunTest(const FString& Parameters)
 
     const FString Run = Unit->Figure->FindClip({TEXT("crun"), TEXT("crun01")});
     if (!TestFalse(TEXT("the hero has a running clip"), Run.IsEmpty())) return false;
+    const FString Walk = Unit->Figure->FindClip({TEXT("cwalk"), TEXT("cwalk01")});
+    if (!TestTrue(TEXT("the hero has a walking clip"), !Walk.IsEmpty() && Walk != Run)) return false;
     FEIFigureGait Gait;
     Gait.Clip = Run;Gait.Pose.weight = 1;Gait.Pose.phase = .2f;Gait.Moving = Gait.Running = true;Gait.Speed = 3;
     constexpr int32 Cut = 1 << 2;
     // Each seat's figure plays the run at a time and rate of its own, one chain cut, the direct gait on.
     const auto Dress = [&](const TCHAR* Seat, UEIFigureComponent* Figure)
     {
-        Figure->Resume(Run, .75f, .3f);
+        // AUD-c232ba6: halfway through a fade from the walk into the run.
+        Figure->Resume(Walk, 1.0f, .2f);
+        Figure->Play(Run, .75f, .4f, true);
+        Figure->TickComponent(.2f, LEVELTICK_All, nullptr);
         Figure->SetSevered(Cut, false);
         Figure->RestoreDirectGait(Gait);
         const FEIFigureCarry Before = Figure->CaptureCarry();
         TestEqual(*FString::Printf(TEXT("%s: the cut chain shown"), Seat), Before.Severed, Cut);
         TestEqual(*FString::Printf(TEXT("%s: the gait on"), Seat), Before.Gait.Clip, Run);
+        TestTrue(*FString::Printf(TEXT("%s: mid-fade from the walk"), Seat), Before.BlendFrom == Walk && Before.BlendLeft > 0.0f && Before.BlendLeft < Before.BlendTotal);
         return Before;
     };
     const auto Check = [&](const TCHAR* Seat, const FEIFigureCarry& Before, const UEIFigureComponent* Figure)
@@ -188,6 +194,11 @@ bool FEICoopOneFigureRebuildTest::RunTest(const FString& Parameters)
         TestEqual(*FString::Printf(TEXT("%s: the gait's phase"), Seat), After.Gait.Pose.phase, Before.Gait.Pose.phase, 1e-4f);
         TestEqual(*FString::Printf(TEXT("%s: the gait's weight"), Seat), After.Gait.Pose.weight, Before.Gait.Pose.weight, 1e-4f);
         TestTrue(*FString::Printf(TEXT("%s: still moving"), Seat), After.Gait.Moving == Before.Gait.Moving);
+        // AUD-c232ba6: the fade goes on (before: cut, the pose snapped to the run).
+        TestEqual(*FString::Printf(TEXT("%s: still fading from the walk"), Seat), After.BlendFrom, Before.BlendFrom);
+        TestEqual(*FString::Printf(TEXT("%s: the walk at its time"), Seat), After.BlendFromTime, Before.BlendFromTime, 1e-4f);
+        TestEqual(*FString::Printf(TEXT("%s: the fade's remainder"), Seat), After.BlendLeft, Before.BlendLeft, 1e-4f);
+        TestEqual(*FString::Printf(TEXT("%s: the fade's length"), Seat), After.BlendTotal, Before.BlendTotal, 1e-4f);
     };
 
     // The host: training or a build effect rebuilds the unit's figure in place.

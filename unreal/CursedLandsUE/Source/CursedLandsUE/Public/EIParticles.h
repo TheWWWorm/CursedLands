@@ -44,6 +44,9 @@ public:
 	// ParticleFx.spawn: an effect of `Type` at an EI position (metres), scaled
 	// to `Size`. False for a type not ported.
 	bool Spawn(int32 Type, const ei::Vec3& AtEI, float Size);
+	// The same, returning the effect's id (0 for a type not ported): a map torch's fire, which its object moves and
+	// stops (AEIMapActor::BindTorchFire).
+	int32 SpawnAt(int32 Type, const ei::Vec3& AtEI, float Size);
 	// The same on a unit: at its bone's point (or its feet for INDEX_NONE) + OfsEI
 	// while the emitter holds it. K118 / K11C are the spawn's options.
 	// LifeTicks > 0 stops its emission after that many ticks (a spell's end). AgeSeconds plays a late-heard effect
@@ -97,6 +100,8 @@ public:
 	int32 SpawnDeployGuide(const ei::Vec3& AtEI, float Size, const ei::Vec3& HalfEI);
 	// ParticleFx.setup_zone: the stars on an exit's #remove rectangle (half sizes in metres), prewarmed; exit_colours
 	// follows the exit's world variable: white stars (gold in the atlas) while it is open, red while it is closed.
+	// GH-314: an exit's star state for the local seat (AEICampaignViewController::FieldExitShown).
+	float ExitShown(int32 Exit) const;
 	int32 SpawnZoneExit(const ei::Vec3& AtEI, float HalfX, float HalfY, int32 ExitIndex);
 	int32 DeployGuideParticles(int32 Id) const;
 	bool SpawnWall(const ei::Vec3& AtEI, float Size, float K118, const ei::Vec3& HalfEI, int32 LifeTicks);
@@ -109,6 +114,8 @@ public:
 	int32 SpawnSpellAged(int32 Type, const ei::Vec3& AtEI, float Size, float K118, int32 LifeTicks, int32 AgeTicks);
 	// An effect's ticks since it was made and its emission ticks left (0: none set or over); false when it is gone.
 	bool EffectAge(int32 Id, int32& OutAge, int32& OutLeft) const;
+	// Counts the effect as AgeTicks old (its Born), so a later save reads the age a replay started it at.
+	bool SetEffectAge(int32 Id, int32 AgeTicks);
 	// OrderMarks._show: the move path dots 0x2039 along the ghost's per-tick
 	// points (EI metres; k118 the colour, ei::marks::pathK118) or a target mark
 	// 0x203a / 0x203b at AtEI (Path empty). Returns the effect's id, 0 if none.
@@ -152,7 +159,9 @@ public:
 	// The world wind (EI space, per-tick drift) given to every emitter.
 	void SetWind(const ei::Vec3& Wind, float Strength);
 	// gfx_heat_haze: the bending quad over a fire (EI metres, the fire's size).
-	void AddHaze(const ei::Vec3& AtEI, float FireSize);
+	class UStaticMeshComponent* AddHaze(const ei::Vec3& AtEI, float FireSize);
+	// A haze's fire moved (AtEI) or went out (nullptr: the quad is gone, not only hidden for the frame).
+	void PlaceHaze(class UStaticMeshComponent* Haze, const ei::Vec3* AtEI);
 	int32 NumHazes() const { return Hazes.Num(); }
 	// The campfires (0x2001): how many burn, the largest wind their smoke drifts by (Godot: none) and the last gain
 	// one was drawn with (CL-123).
@@ -190,6 +199,7 @@ private:
     friend class FEIArenaParticleFinishTest;
     friend class FEIFogSpellFxTest;
     friend class FEIOneFxRecipeTest;
+    friend class FEIGuestCarrierGeometryTest;  // CursedLands.Coop.Replica.CarriedFxFitTheBody (CL-554)
 #endif
 	struct FEffect
 	{
@@ -231,6 +241,8 @@ private:
 	bool FogHides(const FEffect& F) const;
 	// Made: the recipe the effect was built from (SpawnRecipe), for what its spawn decided after Add.
 	bool Add(FEffect&& F, int32 Type, float Size, const FEIFxRecipe* Made = nullptr);
+	// A spawn's prewarm ticks with this world's ground (GitHub #320).
+	void Prewarm(FEffect& Made, int32 Steps);
 	void Draw(float T);
 	void UpdateSpellLights(float T, const FVector& Eye);
 

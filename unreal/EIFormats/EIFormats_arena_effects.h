@@ -56,6 +56,8 @@ struct DamageContext { std::string kind; bool proc=false,ranged=false; };
 struct ShieldVisual { int uid; double seconds; };
 class CombatEffects {
 public:
+    // AUD-735abed: a Hunter mark still running at board time Now; targetBonus is 0 for every pair without one.
+    bool anyLiveMark(double now) const;
     CombatEffects(EffectWorld&,const ContentRules&,const std::vector<Entry>& army,const std::vector<Entry>& opponents,bool preview=false);
     bool active=true;
     std::array<AllianceLevels,2> levels;

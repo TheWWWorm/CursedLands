@@ -47,6 +47,19 @@ public:
 	static constexpr float TickSeconds = 0.055f;
 	bool bTables = false;
 	int32 Created = 0, FramesDrawn = 0, MaxRibbons = 0, MaxGlows = 0;
+	// AUD-d65f1e4: the mesh is cleared once when the last bolt goes, not every idle frame (a clear of the procedural
+	// mesh updates its bounds and render state even when it is already empty).
+	int32 MeshClears = 0;
+	bool bMeshEmpty = true;
+
+	// AUD-c43a73a (lightning.gd ribbon, the original 00502ac0): a ribbon's two edges per point, in Unreal space. The
+	// centreline is projected first, offset across its screen tangent by width x 15 x RHW pixels
+	// (ei::lightning::projectedStrip) and lifted back at each point's own view depth, so the strip keeps its pixel
+	// width across the frame (an offset along a world-space side widened it off-axis, 41% at 45 degrees). Edge 2i
+	// is on the -cross(next - prev, eye - point) side. A ribbon with a point at or behind the eye keeps that
+	// world-space side (near-plane clipping is a separate difference). TanX, TanY: the view's half-angle tangents.
+	static void RibbonEdges(const FVector& Eye, const FRotator& Rotation, double TanX, double TanY, const FVector2D& Viewport,
+		const TArray<FVector>& Points, double Width, TArray<FVector>& OutEdges);
 
 private:
 	void Draw(float Frac);

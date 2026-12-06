@@ -756,3 +756,13 @@ EI_TEST_CASE(testOvercastDimsSampledDaylight, "sampled daylight loses the storm'
 	// The storm amount is the clouds' (max(rain, snow x 0.8)).
 	CHECK(cloudStorm(0.2f, 1.0f) == 0.8f && cloudStorm(1.0f, 0.0f) == 1.0f);
 }
+
+EI_TEST_CASE(testArenaFiguresTraced, "CL-576: under a traced mode the arena's figures are left to the tracer") {
+	using namespace ei::gfx;
+	// The raster arena (Lumen, mode 0) keeps its figure light; the campaign's Lumen world too.
+	CHECK(figuresRasterLit(true, true, 0) && figuresRasterLit(true, false, 0));
+	// Path tracing (modes 2, 3): before, the arena's scene kept the raster fill on its figures in every mode.
+	CHECK(!figuresRasterLit(true, true, 2) && !figuresRasterLit(true, true, 3));
+	// Nothing raster lit stays unlit.
+	CHECK(!figuresRasterLit(false, false, 2) && !figuresRasterLit(false, true, 0));
+}

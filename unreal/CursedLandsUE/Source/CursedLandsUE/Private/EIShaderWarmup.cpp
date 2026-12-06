@@ -3,6 +3,7 @@
 #include "EIMovieSubsystem.h"
 #include "EIMenuGameMode.h"
 #include "EIArenaGameMode.h"
+#include "EIQuestBird.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/StrongObjectPtr.h"
@@ -21,6 +22,9 @@
 #include "Misc/Paths.h"
 #include "UnrealClient.h"
 #include "PipelineStateCache.h"
+#include "LocalVertexFactory.h"
+#include "ProceduralMeshComponent.h"
+#include "UObject/Package.h"
 #include "Rendering/DrawElements.h"
 #include "RHI.h"
 #include "ShaderPipelineCache.h"
@@ -90,8 +94,40 @@ void PreloadMaterials() {
 struct FHitch {float At=0,Ms=0;};
 TArray<FHitch> GTop;
 
+// CL-574: the Arena's fighters and their effects. A fighter is a procedural mesh (UEIFigureComponent) and the effects
+// set their materials after registration, so nothing requested these pipelines before the first match drew them: on
+// a cold cache the match start showed a second preparation. The Arena's landing (and an online match's world)
+// requests them for the local vertex factory under its cover, as CL-408 does for the fade materials.
+const TCHAR* const ArenaMaterials[] = {
+ TEXT("M_EIFigure"),TEXT("M_EIFigureCulled"),TEXT("M_EIFigureMasked"),TEXT("M_EIFigureMaskedCulled"),TEXT("M_EIFigureFade"),
+ TEXT("M_EIFigureMaskedFade"),TEXT("M_EIFigureGhost"),TEXT("M_EIFigureStealth"),TEXT("M_EIFigureUnlit"),TEXT("M_EIFigureItemUnlit"),
+ TEXT("M_EIFigureWisp"),TEXT("M_EIFigureSlot"),TEXT("M_EIParticle"),TEXT("M_EIParticleAdd"),TEXT("M_EIParticleThrough"),
+ TEXT("M_EIDeployFlame"),TEXT("M_EIHeatHaze"),TEXT("M_EILightning"),TEXT("M_EIHalo"),TEXT("M_EISelection"),TEXT("M_EIOutline"),TEXT("M_EIDecal")};
+int32 PrecacheArena() {
+ if(!PipelineStateCache::IsPSOPrecachingEnabled())return 0;
+ UProceduralMeshComponent* Probe=NewObject<UProceduralMeshComponent>(GetTransientPackage());
+ Probe->SetMobility(EComponentMobility::Movable);
+ FPSOPrecacheParams Params;
+ Probe->SetupPrecachePSOParams(Params);
+ int32 Requested=0;
+ for(const TCHAR* Name:ArenaMaterials){
+  const FString Path=FString::Printf(TEXT("/Game/EI/%s.%s"),Name,Name);
+  if(UMaterialInterface* M=LoadObject<UMaterialInterface>(nullptr,*Path,nullptr,LOAD_NoWarn|LOAD_Quiet)){
+   M->PrecachePSOs(&FLocalVertexFactory::StaticType,Params);
+   ++Requested;
+  }
+ }
+ Probe->MarkAsGarbage();
+ return Requested;
+}
+
 struct FWarmStats {
  int32 Worlds=0,Shown=0,BundledTotal=0,PeakPrecache=0,Timeouts=0;
+ // AUD-32beb02: the last finishing window's presented world draws, its ticks, the draws restarted by new pipeline
+ // requests, and whether it ended on ticks because no viewport drew.
+ int32 FinishDraws=0,FinishTicks=0,FinishRestarts=0;bool bTickFallback=false;
+ // CL-574: the Arena's precached materials (each Arena world) and its worlds' peak pipeline requests.
+ int32 ArenaMaterials=0,ArenaWorlds=0;
  double LastMs=0,StartupMs=0;
  bool bPrecaching=false;
 } GWarmStats;
@@ -106,7 +142,9 @@ public:
  void Begin(UWorld* InWorld) {
   End();
   bZoneHoldReleased=false;
-  World=InWorld;Started=FPlatformTime::Seconds();Idle=0;DrawnFrames=0;bFirst=GWarmStats.Worlds==0;++GWarmStats.Worlds;bWorldDrawing=false;
+  World=InWorld;Started=FPlatformTime::Seconds();Idle=0;WorldPeak=0;DrawnFrames=0;FinishTicks=0;TotalDraws=0;bFirst=GWarmStats.Worlds==0;++GWarmStats.Worlds;bWorldDrawing=false;
+  // frame_post_draw: the hidden world frames are counted as the viewport presents them, not as this ticker runs.
+  if(!ViewportDrawn.IsValid())ViewportDrawn=UGameViewportClient::OnViewportRendered().AddRaw(this,&FWarm::OnViewportDrawn);
   GWarmStats.bPrecaching=PipelineStateCache::IsPSOPrecachingEnabled();
   if(UGameViewportClient* V=InWorld->GetGameViewport())V->bDisableWorldRendering=true;
   if(bFirst){FShaderPipelineCache::SetBatchMode(FShaderPipelineCache::BatchMode::Precompile);PreloadMaterials();}
@@ -126,6 +164,9 @@ public:
   Work.bundledTotal=bFirst?GWarmStats.BundledTotal:0;
   if(!bFirst)Work.bundledRemaining=0;
   Work.precacheActive=int(PipelineStateCache::NumActivePrecacheRequests());
+  // CL-574: a later world's bar counts its own pipeline requests (the most seen at once, and those finished since).
+  WorldPeak=FMath::Max(WorldPeak,Work.precacheActive);
+  if(!bFirst){Work.itemsTotal=WorldPeak;Work.itemsDone=WorldPeak-Work.precacheActive;}
   GWarmStats.PeakPrecache=FMath::Max(GWarmStats.PeakPrecache,Work.precacheActive);
   const double Elapsed=FPlatformTime::Seconds()-Started;
   // The opening films may finish before the menu submits its scene's pipeline work.
@@ -152,7 +193,21 @@ public:
    Cover->SetVisibility(bFilm?EVisibility::Collapsed:EVisibility::Visible);
    Cover->Done=ei::warmup::done(Work);Cover->Total=ei::warmup::total(Work);Cover->Elapsed=Elapsed;
   }
-  if(bWorldDrawing && ++DrawnFrames>=CoverFrames)End();
+  // The world draws behind the cover until CoverFrames presented draws had no pipeline request pending (the draws
+  // after a new request start the count again, bounded by MaxFinishDraws). A run where no viewport draws counts ticks.
+  if(bWorldDrawing){
+   ++FinishTicks;
+   if(TotalDraws==0 && FinishTicks>600 && !bTicksCount){bTicksCount=true;UE_LOG(LogTemp,Warning,TEXT("EIShaderWarmup: no viewport draw after %d ticks, counting ticks"),FinishTicks);}
+   if(bTicksCount)++DrawnFrames;
+   GWarmStats.FinishTicks=FinishTicks;GWarmStats.FinishDraws=TotalDraws;GWarmStats.bTickFallback=bTicksCount;
+   if(DrawnFrames>=CoverFrames || TotalDraws>=MaxFinishDraws)End();
+  }
+ }
+ void OnViewportDrawn(FViewport*) {
+  if(!bWorldDrawing || !World.IsValid())return;
+  ++TotalDraws;
+  if(PipelineStateCache::NumActivePrecacheRequests()>0 && DrawnFrames>0){DrawnFrames=0;++GWarmStats.FinishRestarts;}
+  else ++DrawnFrames;
  }
  void End() {
   UWorld* W=World.Get();
@@ -166,14 +221,19 @@ public:
    }
    if(bPausedHere)UGameplayStatics::SetGamePaused(W,false);
   }
-  Cover.Reset();bPausedHere=false;World.Reset();
+  Cover.Reset();bPausedHere=false;World.Reset();bTicksCount=false;
+  if(ViewportDrawn.IsValid()){UGameViewportClient::OnViewportRendered().Remove(ViewportDrawn);ViewportDrawn.Reset();}
  }
 private:
  static constexpr int32 CoverFrames=4; // the first drawn frames stay hidden: they link the RT pipeline
+ static constexpr int32 MaxFinishDraws=CoverFrames*8; // the bound on draws restarted by pipeline requests
+ FDelegateHandle ViewportDrawn;
+ int32 TotalDraws=0,FinishTicks=0;
+ bool bTicksCount=false;
  TWeakObjectPtr<UWorld> World;
  TSharedPtr<SCover> Cover;
  double Started=0;
- int32 Idle=0,DrawnFrames=0;
+ int32 Idle=0,DrawnFrames=0,WorldPeak=0;
  bool bFirst=false,bWorldDrawing=false,bPausedHere=false,bHoldShot=false;
  bool bZoneHoldReleased=false;
  void Present(UWorld* W) {
@@ -190,7 +250,16 @@ FWarm& Warm() {static FWarm W;return W;}
 namespace EIShaderWarmup {
 void WorldBegan(UWorld* World) {
  if(!World || !World->IsGameWorld() || GUsingNullRHI || !World->GetGameViewport() || FParse::Param(FCommandLine::Get(),TEXT("EINoShaderWarmup")))return;
+ // CL-614: the launcher's graphics check (EILauncherProbe) needs eight drawn frames within 90 s, and the warmup hides
+ // the world for up to StartupBoundSeconds while pipelines precompile (slowly on the launcher's hidden desktop).
+ // The check is a throwaway profile: its pipelines compile on first use and nothing it records is kept.
+ {FString Probe;if(FParse::Value(FCommandLine::Get(),TEXT("EILauncherProbe="),Probe) && !Probe.IsEmpty())return;}
  Warm().Begin(World);
+ // shader_warmup.gd _prepare_bird: every seat's field world (solo, the host's, a guest's client world) builds its
+ // messenger bird under the cover, where its figure and pipelines cost nothing a player sees (AUD-2919832). The
+ // menu and the Arena have no quests.
+ if(!World->GetAuthGameMode<AEIMenuGameMode>() && !World->GetAuthGameMode<AEIArenaGameMode>())AEIQuestBird::Prepare(World);
+ if(World->GetAuthGameMode<AEIArenaGameMode>()){GWarmStats.ArenaMaterials=PrecacheArena();++GWarmStats.ArenaWorlds;}
 }
 bool Active() {return Warm().Active();}
 void ReleaseZoneHold() {Warm().ReleaseZoneHold();}
@@ -208,7 +277,13 @@ void Fields(FJsonObject& Out) {
  Out.SetNumberField(TEXT("warmup_bundled_total"),GWarmStats.BundledTotal);
  Out.SetNumberField(TEXT("warmup_bundled_remaining"),int32(FShaderPipelineCache::NumPrecompilesRemaining()));
  Out.SetNumberField(TEXT("warmup_precache_peak"),GWarmStats.PeakPrecache);
+ Out.SetNumberField(TEXT("warmup_arena_materials"),GWarmStats.ArenaMaterials);
+ Out.SetNumberField(TEXT("warmup_arena_worlds"),GWarmStats.ArenaWorlds);
  Out.SetNumberField(TEXT("warmup_timeouts"),GWarmStats.Timeouts);
+ Out.SetNumberField(TEXT("warmup_finish_draws"),GWarmStats.FinishDraws);
+ Out.SetNumberField(TEXT("warmup_finish_ticks"),GWarmStats.FinishTicks);
+ Out.SetNumberField(TEXT("warmup_finish_restarts"),GWarmStats.FinishRestarts);
+ Out.SetBoolField(TEXT("warmup_tick_fallback"),GWarmStats.bTickFallback);
  Out.SetNumberField(TEXT("warmup_startup_ms"),GWarmStats.StartupMs);
  Out.SetNumberField(TEXT("warmup_last_ms"),GWarmStats.LastMs);
  Out.SetNumberField(TEXT("warmup_preloaded"),GPreloaded.Num());

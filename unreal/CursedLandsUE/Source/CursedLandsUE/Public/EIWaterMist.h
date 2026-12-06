@@ -63,6 +63,9 @@ private:
 	std::unique_ptr<ei::grass::Field> Land;
 	std::unique_ptr<ei::falls::Surface> Surface;
 	std::map<std::pair<int, int>, ei::mist::Mask> Cache;
+	// The map's authored floors the cached masks were built under (AEIMapActor::AuthoredFloorRevision): a floor added,
+	// moved or removed by a script measures the cells again.
+	uint64 CacheFloorRevision = 0;
 	TMap<FIntPoint, FVolume> Live;
 	ei::mist::Climate Climate;
 	double Clock = -1.0, Hours = -1.0;

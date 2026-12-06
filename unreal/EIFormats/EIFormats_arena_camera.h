@@ -38,6 +38,34 @@ struct RightGesture {
 // so a wheel can bring the view only 1.8 times closer; the owner wants it to start closer and come in much further.
 // Every seat's wheel and the camera reset use these.
 constexpr double CameraZoomDefault = 11.0, CameraZoomClosest = 3.0, CameraZoomFarthest = 35.0;
+// CL-578: the WASD pan's top speed, metres a second. Godot's is 14 x zoom / 14.5, so its opening view (14.5) pans at
+// 14 m/s; CL-481 opens closer (11), which slowed the opening pan by the same ratio. The opening view keeps Godot's
+// 14 m/s and the speed still follows the zoom (the same share of the view a second at every zoom).
+inline double cameraPanSpeed(double zoom) { return 14.0 * zoom / CameraZoomDefault; }
+// ArenaPveField.advance_camera (CL-578): the held keys ease the pan and the turn toward their targets (18 a second
+// while held, 32 when let go), scaled by the camera options as the campaign camera is: cam_pan_speed and
+// cam_rotate_speed (controls::speedFactor) and camera_reverse_x for the turn. Before, the port moved at a fixed,
+// unscaled rate. right/back: the ground directions of the view's right and back (unit vectors); move: D-A, S-W;
+// turn: E-Q. advance returns this frame's pan (metres) and yaw change (radians); every seat calls it.
+struct CameraKeyMotion {
+    double panX = 0, panY = 0, yaw = 0;  // the current velocities
+    struct Step { double panX = 0, panY = 0, yaw = 0; };
+    Step advance(double dt, double turn, double moveX, double moveY, double rightX, double rightY, double backX, double backY,
+        double zoom, double panFactor, double turnFactor, bool reverseX) {
+        const double turnTarget = -turn * 2.0 * turnFactor * (reverseX ? -1.0 : 1.0);
+        yaw += (turnTarget - yaw) * (1.0 - std::exp(-(turn != 0 ? 18.0 : 32.0) * dt));
+        if (std::abs(yaw) < 0.001) yaw = 0;
+        double x = rightX * moveX + backX * moveY, y = rightY * moveX + backY * moveY;
+        const double length = std::sqrt(x * x + y * y);
+        if (length > 1) { x /= length; y /= length; }
+        const double speed = cameraPanSpeed(zoom) * panFactor, k = 1.0 - std::exp(-((moveX != 0 || moveY != 0) ? 18.0 : 32.0) * dt);
+        panX += (x * speed - panX) * k;
+        panY += (y * speed - panY) * k;
+        if (panX * panX + panY * panY < 0.000001) panX = panY = 0;
+        return {panX * dt, panY * dt, yaw * dt};
+    }
+    void stop() { panX = panY = yaw = 0; }
+};
 inline double cameraZoomStep(double zoom, bool closer) {
     return std::clamp(zoom * (closer ? .85 : 1.0 / .85), CameraZoomClosest, CameraZoomFarthest);
 }

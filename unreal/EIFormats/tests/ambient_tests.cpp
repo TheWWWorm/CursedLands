@@ -111,6 +111,12 @@ EI_TEST_CASE(testAmbientWildlife, "ambient wildlife species and residents") {
 	const HabitatAt wet = [](ei::Vec2 p) { Habitat h = open(p.x > 10 ? "water" : "grass"); h.wet = p.x > 10; h.type = p.x > 10 ? 6 : 0; h.height = p.x > 10 ? 1.2f : 1.0f; return h; };
 	CHECK(shore(wet, {9, 0}, 1.0f) && !shore(wet, {5, 0}, 1.0f) && !shore(wet, {9, 0}, 3.0f));
 	CHECK(threatRadius(true, true, false, true) == 9.0f && threatRadius(false, true, true, false) == 1.8f && threatRadius(false, true, false, true) == 5.5f && threatRadius(false, false, false, false) == 1.4f);
+	// AUD-49cc5c0: attack, cast and hit clips fight; a stance cross, a script animation, idle and walking do not.
+	CHECK(fightingAct(2) && fightingAct(3) && fightingAct(8));
+	CHECK(!fightingAct(9) && !fightingAct(1) && !fightingAct(6) && !fightingAct(5) && !fightingAct(0));
+	// A 90-degree view (tan 1): ahead in view, behind out, just past the side in by its radius, far past out.
+	CHECK(inView(10, 0, 0, 1, 1, 1) && !inView(-10, 0, 0, 1, 1, 1) && inView(-0.5f, 0, 0, 1, 1, 1));
+	CHECK(inView(10, 10.5f, 0, 1, 1, 1) && !inView(10, 12, 0, 1, 1, 1) && !inView(10, 0, 12, 1, 1, 1));
 	const std::vector<Threat> one{{{0, 0}, 0.0f, 3.5f}};
 	CHECK(near(threatAt(one, {2, 0}).x, 1.0f) && threatAt(one, {4, 0}).x == 0.0f && near(threatAt(one, {4, 0}, 1.0f).x, 1.0f) && threatAt(one, {2, 0}, 0.0f, 3.5f).x == 0.0f);
 

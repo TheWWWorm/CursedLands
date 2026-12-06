@@ -453,6 +453,12 @@ EI_TEST_CASE(testHudMinimap, "hud minimap slide, buttons, mapping and marks") {
 	open.zoom = 2;
 	marks = hud::minimapMarks(l, open, c, 256, {}, {{148, 96}}, {{238, 96}, {188, 96}});
 	CHECK(marks.size() == 4 && marks[0].color == 3 && near(marks[0].x[0], 725 - 2.4f) && marks[2].color == 1 && near(marks[2].x[0], 768.75f - 2.4f));
+	// AUD-33ac017: the seat's own LMP bodies, green diamonds of radius 0.04 x 80 placed as the squares (643d80).
+	marks = hud::minimapMarks(l, open, c, 256, {}, {}, {}, {{148, 96}, {400, 96}});
+	CHECK(marks.size() == 2 && marks[0].color == 0 && marks[1].color == 0);
+	CHECK(near(marks[0].x[0], 725) && near(marks[0].y[0], 80 - 3.2f) && near(marks[0].x[1], 725 + 3.2f) && near(marks[0].y[1], 80));
+	CHECK(near(marks[0].x[2], 725 - 3.2f) && near(marks[1].x[1], 725) && near(marks[1].y[1], 80 + 3.2f));
+	CHECK(hud::minimapMarks(l, open, c, 256, {}, {}, {}, {}).empty());
 	// The heading: atan2(h.x, h.y), h = -view; a vertical view stores (0, 1); no camera keeps it.
 	Vec2 kept{0, 1};
 	CHECK(near(std::fabs(hud::minimapHeading({0, 2}, true, kept)), pi) && near(hud::minimapHeading({1, 0}, true, kept), -pi / 2));
@@ -554,6 +560,18 @@ EI_TEST_CASE(testRuneLayout, "spell column rune squares and glyphs") {
 	const hud::Rect g = hud::runeGlyph(11, 256);
 	CHECK(near(g.x, 96) && near(g.y, 32) && near(g.w, 32) && near(g.h, 32));
 	CHECK(hud::runeGlyph(27, 256).w > 0 && hud::runeGlyph(28, 256).w == 0 && hud::runeGlyph(-1, 256).w == 0);
+}
+
+EI_TEST_CASE(testMinimapFeedsOnlyWhenShown, "minimap gathers its markers only while it shows them") {
+	// AUD-fdad8cb: the feed (units, quest lights, exits) ran on every draw, also after the panel had closed.
+	hud::Minimap m;
+	CHECK(hud::minimapFeeds(m));  // open
+	hud::toggleMinimap(m);
+	CHECK(hud::minimapFeeds(m));  // closing: the markers slide out with it
+	for (int i = 0; i < 40; ++i) hud::advanceMinimap(m, 0.05f, 256.0f, false);
+	CHECK(m.slide == 1.0f && !hud::minimapFeeds(m));  // closed: nothing to gather
+	hud::toggleMinimap(m);
+	CHECK(hud::minimapFeeds(m));  // opening again, at once
 }
 
 EI_TEST_CASE(testMinimapMarksAreOneRule, "minimap marks on both seats") {

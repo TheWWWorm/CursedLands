@@ -89,6 +89,12 @@ struct FEICoopSessionPeerRef
     FString CharacterPrototype;
     FGuid ResumeKey;
     TSharedPtr<FEICoopGuestBring> Brought;
+    // GH-316: this guest's answer to the save's hero offers (ei::coopguest::HeroClaim), the row it continues and when
+    // the offers went (-1: not sent).
+    uint8 HeroClaim=0;
+    FString ClaimedKey;
+    double HeroOffersAt=-1;
+    bool bHeroOffered=false;
     bool Admitted=false,Closing=false;
     ei::netmenu::PlayerNotice Departure=ei::netmenu::PlayerNotice::Left;  // KickPlayer's reason, for the others' notice
 };
@@ -136,6 +142,9 @@ struct FEICoopSessionAuthority
     bool bNewCampaignWorld=true;
     TMap<int64,FEISavedUnit> CarriedHeroes;
     TMap<int64,FEISavedUnit> CheckpointBodies; // host body state survives personal-source rebase
+    // CL-556: the zone of the host save those bodies came from (empty for a travel save or one naming no zone): only
+    // there does a guest's hero stand where the save had it.
+    FString CheckpointZone;
     ei::netmenu::Permissions Permissions;
     TSet<FString> BannedNames,BannedAddresses;
     double NextScaling=0;
@@ -178,6 +187,12 @@ struct FEICoopSessionAuthority
     // The largest progress package sent, in bytes.
     int32 ProgressBytesMax=0;
     TMap<FString,FEISavedCoopGuest> SavedGuests;
+    // GH-316: every guest hero of the loaded save (the joiners' offers) and the player holding each (restored to it
+    // at the load, or taken by its claim).
+    std::vector<ei::coopguest::SavedHero> SavedHeroRows;
+    TMap<FString,int64> HeroHolders;
+    bool bLobbyHeroRowsRead=false;
+    int32 HeroClaims=0,HeroClaimsRefused=0;
     // Followers' players (session.gd's controller of a hired companion or tamed pet), by companion number and pet id.
     TMap<int32,int64> MercOwners;
     TMap<FGuid,int64> PetOwners;

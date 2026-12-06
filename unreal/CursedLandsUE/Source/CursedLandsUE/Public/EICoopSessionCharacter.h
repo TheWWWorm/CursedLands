@@ -18,8 +18,10 @@ void Snapshot(const AEIUnit& Unit,FEISavedUnit& Out);
 void ProjectFullRespawn(const AEIUnit& Unit, float DebtAdded, FEISavedUnit& Saved);
 // A hero that already exists: it continues in a new zone or returns to its player.
 // Near: where to stand instead of beside the host's hero (a held LMP zone's entrance, AUD-039769e).
+// SavedSpot (CL-556): a host save's record of this zone; its hero stands where the save had it when that ground takes it
+// (CampaignState.restore_party_positions), else beside the host's hero as before.
 AEIUnit* DeployRecord(AEIPlayGameMode& Mode,int64 HumanOwner,const FEISavedUnit& Record,FEISavedUnit& OutRecord,FString& Error,
-    const FVector* Near=nullptr);
+    const FVector* Near=nullptr,const FEISavedUnit* SavedSpot=nullptr);
 // A freshly deployed body takes a saved hero's pools, body parts, death, gait and mode (DeployRecord applies only
 // the character), keeping the rebuilt maxima; OutRecord is the result. A host checkpoint and a returning role use it.
 void RestoreBody(AEIUnit& Unit,const FEISavedUnit& From,FEISavedUnit& OutRecord);

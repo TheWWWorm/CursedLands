@@ -417,6 +417,15 @@ TArray<SEINetworkPanel::FRow> SEINetworkPanel::Rows() const
 		Out.Add({TEXT("addr"), TEXT("edit"), EIText::T(TEXT("Host's address")), Fe->Address,
 			EIText::T(TEXT("The address your friend's screen shows: an IP address, IP:port, or [IPv6]:port. Without a port, %d is used.")).Replace(TEXT("%d"), *FString::FromInt(ei::netmenu::GamePort)), !bJoining});
 		Out.Add({TEXT("password"), TEXT("edit"), PasswordLabel, Fe->JoinPassword, EIText::T(TEXT("Only if the host set one (the list shows “%s”); otherwise leave it empty.")).Replace(TEXT("%s"), *EIText::T(TEXT("Password required"))), !bJoining});
+		if (Fe->ChoosingHero())
+		{
+			// GH-316: the host's save holds heroes for its players; this guest says which is its own.
+			Out.Add({TEXT("hero"), TEXT("choice"), EIText::T(TEXT("Your hero")), Fe->HeroTitleOf(Fe->HeroPick), Fe->HeroHint(), true});
+			if (Fe->HeroPick == TEXT("new"))
+				Out.Add({TEXT("class"), TEXT("choice"), EIText::T(TEXT("Class")), Fe->ClassTitle(Fe->HeroClass()),
+					EIText::T(TEXT("A new hero of the class below, made for this game.")), true});
+			return Out;
+		}
 		Out.Add({TEXT("bring"), TEXT("choice"), EIText::T(TEXT("Your hero")), Fe->BringTitle(), Fe->BringHint(), !bJoining});
 		if (Fe->BringSlot.IsEmpty())
 		{
@@ -446,6 +455,7 @@ FString SEINetworkPanel::OkLabel() const
 	}
 	default: break;
 	}
+	if (Fe->ChoosingHero()) return EIText::T(TEXT("Choose"));
 	if (Fe->IsJoining()) return EIText::T(Fe->Players().IsEmpty() ? TEXT("Connecting…") : TEXT("Waiting for the host…"));
 	return EIText::T(TEXT("Join"));
 }
@@ -459,6 +469,7 @@ bool SEINetworkPanel::OkEnabled() const
 	if (Fe->Page == Page::HostChess) {const auto* C = Chess();return !C || !C->IsHost() || C->AllReady();}
 	if (Fe->Page == Page::JoinChess) {const auto* C = Chess();return !ChessActive() || (C && C->Admitted());}
 	if (ei::netmenu::hostPage(Fe->Page)) return true;
+	if (Fe->ChoosingHero()) return !Fe->HeroPickTaken();
 	return !Fe->IsJoining();
 }
 FString SEINetworkPanel::CancelLabel() const
@@ -879,7 +890,7 @@ int32 SEINetworkPanel::OnPaint(const FPaintArgs& Args, const FGeometry& G, const
 				D.Text(FVector4f(Rx, Ry, 230, 20), EIText::T(TEXT("Connection")), 1, NetOrange);
 				Ry += 22;
 				const auto Players = Fe->Players();
-				const FString Text = (Players.IsEmpty() ? EIText::T(TEXT("Connecting to %s…")) : EIText::T(TEXT("Connected to %s. Waiting for the host to start the game."))).Replace(TEXT("%s"), *Fe->Address) + TEXT("\n") + (Fe->Page == Page::JoinLmp ? EIText::T(TEXT("Join such a game with your network character.")) : EIText::T(TEXT("The host runs: co-op campaign.")));
+				const FString Text = (Players.IsEmpty() ? EIText::T(TEXT("Connecting to %s…")) : Fe->ChoosingHero() ? EIText::T(TEXT("Connected to %s. The host's save holds heroes for its players: choose yours, then press Choose.")) : EIText::T(TEXT("Connected to %s. Waiting for the host to start the game."))).Replace(TEXT("%s"), *Fe->Address) + TEXT("\n") + (Fe->Page == Page::JoinLmp ? EIText::T(TEXT("Join such a game with your network character.")) : EIText::T(TEXT("The host runs: co-op campaign.")));
 				Ry += D.Block(FVector4f(Rx, Ry, 230, 60), Text, 0, NetText, 4) + 4;
 				D.Text(FVector4f(Rx, Ry, 230, 20), EIText::T(TEXT("Players: %d")).Replace(TEXT("%d"), *FString::FromInt(Players.Num())), 1, NetText);
 				Ry += 20;
@@ -1033,6 +1044,11 @@ void SEINetworkPanel::Activate(const FString& Id, int32 Dir)
 	{
 		Fe->StepHeroClass(Step);
 	}
+	else if (Id == TEXT("hero"))
+	{
+		Fe->RefreshStartSaves();
+		Fe->StepHeroPick(Step);
+	}
 	else if (Id == TEXT("bring"))
 	{
 		// NetworkPanel._save_selected (arrows here, as Start from).
@@ -1059,6 +1075,7 @@ void SEINetworkPanel::Primary()
 		break;
 	case Page::JoinCoop: case Page::JoinLmp:
 	{
+		if (Fe->ChoosingHero()) {Fe->AnswerHero(nullptr);return;}
 		if (Fe->IsJoining()) return;
 		const std::string A = TCHAR_TO_UTF8(*Fe->Address);
 		if (ei::netmenu::strip(A).empty())
@@ -1251,6 +1268,12 @@ bool SEINetworkPanel::ChoiceItems(const FString& Id, TArray<FString>& Titles, in
 			Titles.Add(I == 0 || !Fe->StartTitles.IsValidIndex(I) ? EIText::T(TEXT("A new game (the beginning of the story)")) : Fe->StartTitles[I]);
 		Index = FMath::Max(0, Fe->StartSlots.IndexOfByKey(Fe->StartSlot));
 	}
+	else if (Id == TEXT("hero"))
+	{
+		const TArray<FString> Choices = Fe->HeroChoices();
+		for (const FString& Choice : Choices) Titles.Add(Fe->HeroTitleOf(Choice));
+		Index = FMath::Max(0, Choices.IndexOfByKey(Fe->HeroPick));
+	}
 	else if (Id == TEXT("bring"))
 	{
 		const TArray<FString> Slots = Fe->BringChoices();
@@ -1300,7 +1323,7 @@ bool SEINetworkPanel::DropRowOn(const FString& Id) const
 void SEINetworkPanel::OpenDrop(const FString& Id)
 {
 	if (!DropRowOn(Id)) return;
-	if (auto* Fe = Frontend.Get(); Fe && (Id == TEXT("start") || Id == TEXT("bring"))) Fe->RefreshStartSaves();
+	if (auto* Fe = Frontend.Get(); Fe && (Id == TEXT("start") || Id == TEXT("bring") || Id == TEXT("hero"))) Fe->RefreshStartSaves();
 	TArray<FString> Items;
 	int32 Now = 0;
 	if (!ChoiceItems(Id, Items, Now)) return;

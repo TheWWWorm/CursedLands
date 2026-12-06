@@ -71,6 +71,12 @@ class Surface {
 public:
 	Surface(const Terrain& t, const std::array<bool, 64>& lava, const std::vector<float>& levels);
 	SurfaceHit sample(Vec2 p) const;
+	// The liquids' current offsets from their authored levels (a flood moves them).
+	void setLevels(const std::vector<float>& levels);
+	// The drawn vertex waves (water_surface.gd _vertex; the water material's WAVE_HLSL): with a state each vertex
+	// sways and rises as the shader moves it, its cell's phase from phaseGrid (33 x 33). A type-4 liquid gets no
+	// wave, as the shader's (its UV1 wave is 0). Null: the still surface. The pointers must outlive the samples.
+	void setWaves(const waves::State* state, const std::vector<float>* phaseGrid);
 
 private:
 	struct Bucketed {
@@ -79,9 +85,13 @@ private:
 		int x0 = 0, y0 = 0, w = 0, h = 0;
 	};
 	const Bucketed* sector(int sx, int sy) const;
+	Vec3 posed(const MeshArrays& m, uint32_t index, int material) const;
 	const Terrain& terrain_;
 	const std::array<bool, 64>& lava_;
 	std::vector<float> levels_;
+	const waves::State* waves_ = nullptr;
+	const std::vector<float>* phaseGrid_ = nullptr;
+	float sway_ = 0;  // the farthest a vertex sways in x or y (3 x amplitude x the largest wave)
 	mutable std::vector<Bucketed> sectors_;
 	mutable std::vector<uint8_t> built_;
 };

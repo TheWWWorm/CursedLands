@@ -65,7 +65,6 @@ void UEISpellSubsystem::StartVisionFog(AEIUnit* Caster, AEIUnit* Target, float S
 	VisionFog.Until = FMath::Max(Seconds, 0.0f) + float(ei::progression::VisionFogExtraTicks) * ei::play::LogicTick;
 	VisionFog.bOn = true;
 	++VisionFogsStarted;
-	PresentVisionStart(Target->FeetLocation());  // a guest's start sound too (ONE-vision)
 	VisionFogTick(0.0f);
 }
 
@@ -140,11 +139,10 @@ void UEISpellSubsystem::VisionFogTick(float DeltaTime)
 	if (VisionFog.GuestOwner > 0)
 	{
 		// The guest draws it on its map from the same parameters.
-		if (EICoopBroadcast::VisionFog(this, VisionFog.GuestOwner, true, &V, Eye, !VisionFog.bSentFirst, T->FeetLocation()))
+		if (EICoopBroadcast::VisionFog(this, VisionFog.GuestOwner, true, &V, Eye))
 		{
 			++VisionFogsSent;
 		}
-		VisionFog.bSentFirst = true;
 		return;
 	}
 	VisionFogCells = DrawVisionCells(*Mesh, V, Eye, *Map);

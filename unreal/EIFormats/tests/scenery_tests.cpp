@@ -1,7 +1,6 @@
 #include "../EIFormats_scenery.h"
 #include "../EIFormats_navheight.h"
 #include "../EIFormats_ambient.h"
-#include "../EIFormats_cover.h"
 #include "../EIFormats_sight.h"
 #include "../EIFormats_surface.h"
 #include "ei_test.h"
@@ -12,13 +11,13 @@ using namespace ei;
 EI_TEST_CASE(testSceneryRecordAliases,"scenery zero and duplicate NIDs retain independent static cache owners"){
  Mob mob;for(uint32_t id:{0u,17u,0u,17u,23u}){MobObject object;object.nid=id;object.kind="OBJECT";mob.objects.push_back(object);}
  const auto keys=scenery::recordKeys(mob);CHECK(keys==std::vector<int64_t>({-1,-2,-3,17,23}));
- cover::Trees trees;ambient::Scenery scenery;scenery::CoverLayers cover;cover.reset(8);
- for(size_t i=0;i<keys.size();++i){trees.add(keys[i],{float(i)*16,0},1);scenery.addTree(keys[i],{float(i)*16,0});cover.put(keys[i],i,float(i)+1);}
- CHECK(trees.count()==5 && scenery.trees()==5 && cover.owners()==5);
- trees.erase(17);scenery.eraseObject(17);cover.erase(17);
- CHECK(trees.count()==4 && scenery.trees()==4 && cover.values()[3]==surface::Uncovered);
- CHECK(trees.influence({16,0}).x==1 && scenery.leafy({16,0}) && cover.values()[1]==2);
- CHECK(trees.influence({0,0}).x==1 && scenery.leafy({32,0}) && cover.values()[0]==1 && cover.values()[2]==3);
+ ambient::Scenery scenery;scenery::CoverLayers cover;cover.reset(8);
+ for(size_t i=0;i<keys.size();++i){scenery.addTree(keys[i],{float(i)*16,0});cover.put(keys[i],i,float(i)+1);}
+ CHECK(scenery.trees()==5 && cover.owners()==5);
+ scenery.eraseObject(17);cover.erase(17);
+ CHECK(scenery.trees()==4 && cover.values()[3]==surface::Uncovered);
+ CHECK(scenery.leafy({16,0}) && cover.values()[1]==2);
+ CHECK(scenery.leafy({32,0}) && cover.values()[0]==1 && cover.values()[2]==3);
 }
 
 EI_TEST_CASE(testSceneryChannels,"scenery merge preserves rotated geometry wind and BASE contact channels"){
@@ -65,12 +64,6 @@ EI_TEST_CASE(testSceneryAmbientOwnership,"scenery habitat owners move remove ove
  scene.eraseObject(11);CHECK(scene.clearAt({8,8},0) && !scene.leafy({8,8}) && scene.boxes()==0 && scene.trees()==0);
  for(int i=0;i<2000;++i){scene.eraseObject(10);scene.addBox(10,{float(i),16,0},{},{-1,-1,0},{1,1,2});CHECK(scene.boxes()==1);}
  CHECK(scene.clearAt({8,8},0) && !scene.clearAt({1999,16},0));scene.eraseObject(10);CHECK(scene.clearAt({1999,16},0));
-}
-
-EI_TEST_CASE(testSceneryTreeOwnership,"scenery tree kind owners update without stale old influence"){
- cover::Trees trees;trees.add(10,{8,8},1);trees.add(11,{8,8},2);CHECK(trees.count()==2 && trees.influence({8,8}).x==1 && trees.influence({8,8}).y==1);
- trees.add(10,{32,8},3);CHECK(trees.count()==2 && trees.count(1)==0 && trees.influence({8,8}).x==0 && trees.influence({32,8}).z==1);
- trees.erase(11);CHECK(trees.influence({8,8}).y==0 && trees.count()==1);trees.erase(10);CHECK(trees.count()==0 && trees.influence({32,8}).z==0);
 }
 
 EI_TEST_CASE(testScenerySightOwnership,"scenery crown owners preserve overlapping blockers after move and middle removal"){

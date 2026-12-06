@@ -237,6 +237,23 @@ EI_TEST_CASE(testEnemyBarGeometryAndCulling, "enemy bars full-strip gradient UVs
     u.visible = false; CHECK(!drawable(u,1,true,r,800,600));
 }
 
+EI_TEST_CASE(testPadCursorClearsTheBar, "pad target cursor stacks over the enemy bar at the shared head anchor") {
+    using namespace ei::enemybars;
+    // AUD-f04611e: with the bar and the cursor on one head point the cursor covered the bar's whole height (4, 8.4
+    // and 12.6 px at these sizes); pad_prompts.gd lifts a unit's mark by stack_px first.
+    for (Point size : {Point{360,800},Point{2560,1440},Point{3840,2160}}) {
+        const Point head{size.x/2,size.y/2};
+        const Rect bar = geometry(head,1.0,size.x,size.y).frame;
+        const PadMarkRect unit = padCursorRect(head,true,size.x,size.y);
+        CHECK(unit.y + unit.h <= bar.y);
+        CHECK(barClose(unit.w,26*size.y/600) && barClose(unit.x,head.x-unit.w/2));
+        CHECK(unit.nameY < unit.y + unit.h);
+        // Without the stack (an object, which has no bar) the square sits right over the point.
+        const PadMarkRect object = padCursorRect(head,false,size.x,size.y);
+        CHECK(barClose(object.y + object.h, head.y - 4*size.y/600) && object.y + object.h > bar.y);
+    }
+}
+
 EI_TEST_CASE(testEnemyBarAnimatedHead, "enemy bars rendered head bounds, frame/model identity and fallback") {
     using namespace ei::enemybars;
     const std::vector<int> tree{-1,0,1,2,1};

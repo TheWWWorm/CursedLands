@@ -228,6 +228,11 @@ int32 AEICampaignViewController::FieldPadPick(const TArray<FEIPadCandidate>& Lis
 	return ei::pad::chooseTarget(Scores, Current, bManual);
 }
 
+void AEICampaignViewController::FieldPadModeLeft()
+{
+	if (SeatExaminedUnit()) SeatEndExamination();
+}
+
 void AEICampaignViewController::FieldPadTargetChosen(bool bKept)
 {
 	// pad_field.gd _update_target's end (pad_field.gd:452-460) on every seat (CL-332): the host's UpdatePadTarget and a
@@ -279,6 +284,15 @@ bool AEICampaignViewController::FieldPadMarker(FVector& Feet, FVector& Head, FSt
 	{
 		Feet = T.Feet;
 		Head = Feet + FVector(0, 0, T.bAlive && T.Body ? T.Body->GetSimpleCollisionHalfHeight() * 2.0f : 60.0f);
+		// EnemyBars.head_top: a living drawn body's measured head, the HP bar's own anchor (AUD-f04611e: the capsule
+		// top, so a boar's mark stood a man's height up and the cursor sat on its bar).
+		EIUnitView::Presentation Shown;
+		bool bBounds = false;
+		if (T.bAlive && T.Body && EIUnitView::ReadPresentation(T.Body, Shown) && Shown.Figure)
+		{
+			const FVector Top = AEIHUD::EnemyBarTop(Feet, *Shown.Figure, &bBounds);
+			if (bBounds) Head = Top;
+		}
 		Name = EIGamepadRing::TargetName(T.Name, T.bAlive);
 	}
 	else if (T.Lever)
@@ -290,6 +304,12 @@ bool AEICampaignViewController::FieldPadMarker(FVector& Feet, FVector& Head, FSt
 	else return false;
 	FieldPadVerb(&Cursor);
 	return true;
+}
+
+bool AEICampaignViewController::FieldPadMarksUnit() const
+{
+	FEISeatPadMark T;
+	return SeatPadTargetShown(T) && T.Unit != 0;
 }
 
 void AEICampaignViewController::FieldPadForced(bool bAlt, const FVector& GroundDir)
@@ -380,7 +400,7 @@ bool AEIPlayerController::SeatPadUnits(uint64 Leader, FVector& LeaderAt, TArray<
 		P.bMine = CommandsUnit(O);
 		P.bPlayerUnit = O->bPlayerUnit;
 		P.bSelected = Selected.Contains(O);
-		P.bLootable = !P.bAlive && O->IsLootable();
+		P.bLootable = !P.bAlive && O->IsLootable() && FieldMayLoot(O->LmpBodyOwner);
 		P.bRevivable = !P.bAlive && ReviveTarget(O) != nullptr;
 		Out.Add(P);
 	}
@@ -916,16 +936,18 @@ void AEIHUD::DrawPadMarker(APlayerController* PC)
 		Cursor = 0;
 		Name.Reset();
 	}
-	DrawPadMarkerAt(PC, Feet3, Head3, Name, Cursor);
+	DrawPadMarkerAt(PC, Feet3, Head3, Name, Cursor, Seat->FieldPadMarksUnit());
 }
 
-void AEIHUD::DrawPadMarkerAt(APlayerController* PC, const FVector& Feet3, const FVector& Head3, const FString& Name, int32 Cursor)
+void AEIHUD::DrawPadMarkerAt(APlayerController* PC, const FVector& Feet3, const FVector& Head3, const FString& Name, int32 Cursor, bool bUnit)
 {
 	// Any seat's soft target (AEICampaignViewController::FieldPadMarker).
 	const UEIGamepadSubsystem* Pad = UEIGamepadSubsystem::Get(this);
 	FVector2D Feet, Head;
 	if (!PC || !Canvas || !Pad || !PC->ProjectWorldLocationToScreen(Feet3, Feet) || !PC->ProjectWorldLocationToScreen(Head3, Head)) return;
 	const float K = Canvas->ClipY / 600.0f;
+	// pad_prompts.gd: a unit's cursor and name stacked over its HP bar (ei::enemybars::padCursorRect).
+	const ei::enemybars::PadMarkRect Mark = ei::enemybars::padCursorRect({Head.X, Head.Y}, bUnit, Canvas->ClipX, Canvas->ClipY);
 	const bool bAttack = Cursor == int32(ei::cursor::Attack);
 	const FLinearColor Colour = bAttack ? FLinearColor(FColor(255, 120, 90)) : FLinearColor(FColor(238, 204, 128));
 	const double T = FPlatformTime::Seconds();
@@ -937,8 +959,7 @@ void AEIHUD::DrawPadMarkerAt(APlayerController* PC, const FVector& Feet3, const 
 		if (UTexture2D* Tex = const_cast<UEIGamepadSubsystem*>(Pad)->CursorStrip(ei::cursor::name(ei::cursor::Kind(Cursor)), Frames))
 		{
 			const int32 Frame = int32(T / 0.125) % FMath::Max(1, Frames);
-			const float S = 26.0f * K;
-			DrawTexture(Tex, Head.X - S * 0.5f, Head.Y - S - 4.0f * K, S, S, float(Frame) / Frames, 0.0f, 1.0f / Frames, 1.0f);
+			DrawTexture(Tex, float(Mark.x), float(Mark.y), float(Mark.w), float(Mark.h), float(Frame) / Frames, 0.0f, 1.0f / Frames, 1.0f);
 		}
 	}
 	if (!Name.IsEmpty() && FSlateApplication::IsInitialized())
@@ -949,7 +970,7 @@ void AEIHUD::DrawPadMarkerAt(APlayerController* PC, const FVector& Feet3, const 
 		Ink.OutlineSettings.OutlineColor = FLinearColor(0, 0, 0, 0.8f);
 		const TSharedRef<FSlateFontMeasure> Measure = FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
 		const FVector2D S = Measure->Measure(Name, Ink);
-		AddPanelText(Name, EIUIFont::TextColor, FVector2f(Head.X - S.X * 0.5f, Head.Y - 32.0f * K - S.Y), Ink, 0.0f);
+		AddPanelText(Name, EIUIFont::TextColor, FVector2f(Head.X - S.X * 0.5f, float(Mark.nameY) - S.Y), Ink, 0.0f);
 	}
 }
 
@@ -1073,7 +1094,7 @@ void AEIPlayerController::SeatLabelUnits(uint64 Leader, TArray<FEISeatLabelUnit>
 		L.Owner = UnitPlayer > 0 ? UnitPlayer : U->bPlayerUnit ? 0 : -1;
 		L.bHostile = L.bAlive && FieldEnemyOf(Lead, U);
 		L.bTalkable = L.bAlive && Talk && Talk->CanTalkTo(U);
-		L.bLootable = !L.bAlive && U->IsLootable();
+		L.bLootable = !L.bAlive && U->IsLootable() && FieldMayLoot(U->LmpBodyOwner);
 		L.bRevivable = !L.bAlive && ReviveTarget(U) != nullptr;
 		Out.Add(L);
 	}

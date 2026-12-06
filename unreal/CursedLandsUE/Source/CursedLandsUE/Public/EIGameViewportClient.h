@@ -41,6 +41,9 @@ public:
 	std::vector<ei::touch::Event> TouchStep(int32 Finger, ETouchType::Type Type, ei::touch::Point At, bool bOverUi, int32 NowMs);
 	// The app lost focus (TouchInput NOTIFICATION_APPLICATION_FOCUS_OUT -> cancel_gesture): the gesture ends unclicked.
 	void CancelGesture();
+	// A world gesture begins: the touch target from the screen's density (TouchInput.target_pixels), the recognizer's
+	// last tap kept for a double tap.
+	void BeginWorldGesture(int32 Dpi);
 
 	// A level change keeps the viewport's widgets (UEngine::LoadMap does not clear them). A widget added during a
 	// level that has gone, which nothing but the viewport holds any more, can never be closed again: the Load screen

@@ -47,8 +47,15 @@ private:
 	// Campaign: the one the picker's request was made for (empty: the chosen tab now).
 	void StartInstaller(const FString& Path, const FString& Campaign = FString());
 	void StartDiscs(const TArray<FString>& Paths, const FString& Campaign = FString());
-	// EIDocumentPicker's copies under import, removed when it finishes.
-	TArray<FString> PickedCopies;
+	// EIDocumentPicker's copies under import, removed when it finishes, or when the screen closes (Back) while the
+	// import still runs: declared before Import, so the import's destructor has stopped its worker first
+	// (AUD-eadfbb8: Back mid-import left the copies in import-picked).
+	struct FPickedCopies
+	{
+		TArray<FString> Paths;
+		~FPickedCopies();
+	} PickedCopies;
+	friend class FEIDataFolderBackTest;
 	int32 PickRequest = 0;  // this screen's outstanding picker request
 public:
 	int32 PickedImports = 0;

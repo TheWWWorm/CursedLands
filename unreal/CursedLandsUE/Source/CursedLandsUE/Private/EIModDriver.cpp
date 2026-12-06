@@ -576,7 +576,9 @@ void ModDriverReport(FModDriverState& D, const FString& What)
 		auto* PC = Cast<AEIPlayerController>(World->GetFirstPlayerController());
 		if (PC && Head)
 		{
-			if (Rest == TEXT("look")) PC->SmokeLookPitch(-70);
+			// The fixture's sun falls behind UE yaw -90, the old zone1 deploy heading; since ACC-53f4846 the
+			// party faces the map centre, so the view is turned there rather than depending on the deploy.
+			if (Rest == TEXT("look")) PC->SeatDirectHold(0, Hero, -90.0f, -70.0f);
 			else
 			{
 				PC->SetPause(true);

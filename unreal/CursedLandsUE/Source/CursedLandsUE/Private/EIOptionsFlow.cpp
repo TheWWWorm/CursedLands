@@ -29,6 +29,10 @@
 #include "EIMenuGameMode.h"
 #include "EIMessageBox.h"
 #include "EIOptions.h"
+#include "EIFormats_keymap.h"
+#include "EIGameData.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "EIOptionsScreen.h"
 #include "EIEscSeat.h"
 #include "EIRenderLighting.h"
@@ -160,12 +164,104 @@ bool AEIPlayerController::ClassicKeyLayout()
 	return !(EIOptions::Get("camera_style") == 1 && EIOptions::Get("cam_wasd") == 1);
 }
 
+namespace
+{
+// keyboard.ini's key names as Unreal keys (keymap.gd NAMES; letters, digits and F-keys by their own names).
+FKey KeyOfIniName(const std::string& Name)
+{
+	static const TMap<FString, FKey> Named = {
+		{TEXT("CTRL"), EKeys::LeftControl}, {TEXT("ALT"), EKeys::LeftAlt}, {TEXT("SHIFT"), EKeys::LeftShift},
+		{TEXT("-"), EKeys::Hyphen}, {TEXT("+"), EKeys::Equals}, {TEXT("TAB"), EKeys::Tab}, {TEXT("["), EKeys::LeftBracket},
+		{TEXT("]"), EKeys::RightBracket}, {TEXT(";"), EKeys::Semicolon}, {TEXT("'"), EKeys::Apostrophe},
+		{TEXT("\\"), EKeys::Backslash}, {TEXT(","), EKeys::Comma}, {TEXT("."), EKeys::Period}, {TEXT("/"), EKeys::Slash},
+		{TEXT("KP_STAR"), EKeys::Multiply}, {TEXT("SPACE"), EKeys::SpaceBar}, {TEXT("CAPSLOCK"), EKeys::CapsLock},
+		{TEXT("PAUSE"), EKeys::Pause}, {TEXT("KP_HOME"), EKeys::NumPadSeven}, {TEXT("KP_UP"), EKeys::NumPadEight},
+		{TEXT("KP_PGUP"), EKeys::NumPadNine}, {TEXT("KP_MINUS"), EKeys::Subtract}, {TEXT("KP_LEFT"), EKeys::NumPadFour},
+		{TEXT("KP_CENTER"), EKeys::NumPadFive}, {TEXT("KP_RIGHT"), EKeys::NumPadSix}, {TEXT("KP_PLUS"), EKeys::Add},
+		{TEXT("KP_END"), EKeys::NumPadOne}, {TEXT("KP_DOWN"), EKeys::NumPadTwo}, {TEXT("KP_PGDN"), EKeys::NumPadThree},
+		{TEXT("KP_INS"), EKeys::NumPadZero}, {TEXT("KP_DEL"), EKeys::Decimal}, {TEXT("KP_SLASH"), EKeys::Divide},
+		{TEXT("KP_NUMLOCK"), EKeys::NumLock}, {TEXT("HOME"), EKeys::Home}, {TEXT("UP"), EKeys::Up}, {TEXT("PGUP"), EKeys::PageUp},
+		{TEXT("LEFT"), EKeys::Left}, {TEXT("RIGHT"), EKeys::Right}, {TEXT("END"), EKeys::End}, {TEXT("DOWN"), EKeys::Down},
+		{TEXT("PGDN"), EKeys::PageDown}, {TEXT("INS"), EKeys::Insert}, {TEXT("DEL"), EKeys::Delete},
+		{TEXT("1"), EKeys::One}, {TEXT("2"), EKeys::Two}, {TEXT("3"), EKeys::Three}, {TEXT("4"), EKeys::Four},
+		{TEXT("5"), EKeys::Five}, {TEXT("6"), EKeys::Six}, {TEXT("7"), EKeys::Seven}, {TEXT("8"), EKeys::Eight},
+		{TEXT("9"), EKeys::Nine}, {TEXT("0"), EKeys::Zero}};
+	const FString Key = UTF8_TO_TCHAR(Name.c_str());
+	if (const FKey* Found = Named.Find(Key)) return *Found;
+	return FKey(FName(*Key));  // A..Z, F1..F12
+}
+
+// keymap.gd _load: the installation's config/keyboard.ini (no file, or no binding in it: none).
+const ei::keymap::Map* InstalledKeyLayout(bool bClassic)
+{
+	struct FCache { const void* Source = nullptr; FString Text; bool bRead = false; ei::keymap::Map Classic, Wasd; };
+	static FCache Cache;
+	const TOptional<FString>& Override = AEIPlayerController::InstalledKeyboardForTests();
+	const void* Source = nullptr;
+	FString Text;
+	if (Override.IsSet())
+	{
+		Text = Override.GetValue();
+		Source = &Override;
+	}
+	else
+	{
+		UEIGameDataSubsystem* Data = nullptr;
+		if (GEngine)
+		{
+			for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			{
+				if (const UGameInstance* Instance = Context.OwningGameInstance; Instance && (Data = Instance->GetSubsystem<UEIGameDataSubsystem>()) && Data->IsOpen()) break;
+				else Data = nullptr;
+			}
+		}
+		if (!Data) return nullptr;
+		Source = &Data->Game();
+		if (Cache.bRead && Cache.Source == Source) return Cache.Classic.empty() ? nullptr : bClassic ? &Cache.Classic : &Cache.Wasd;
+		const ei::Bytes Bytes = Data->Game().readFile("config/keyboard.ini");
+		Text = FString(UTF8_TO_TCHAR(std::string(Bytes.begin(), Bytes.end()).c_str()));
+	}
+	if (!(Cache.bRead && Cache.Source == Source && Cache.Text == Text))
+	{
+		const std::string Utf8 = TCHAR_TO_UTF8(*Text);
+		Cache = FCache{Source, Text, true, ei::keymap::read(Utf8), {}};
+		if (!Cache.Classic.empty())
+		{
+			ei::keymap::remakeDefaults(Cache.Classic);
+			Cache.Wasd = ei::keymap::wasd(Cache.Classic);
+		}
+	}
+	return Cache.Classic.empty() ? nullptr : bClassic ? &Cache.Classic : &Cache.Wasd;
+}
+}  // namespace
+
+TOptional<FString>& AEIPlayerController::InstalledKeyboardForTests()
+{
+	static TOptional<FString> Text;
+	return Text;
+}
+
+TArray<FKey> AEIPlayerController::DefaultOptionKeysIn(const FString& Action, bool bClassic)
+{
+	// keymap.gd: with no map of the player's, the installation's keyboard.ini is the Classic map and the WASD map is
+	// derived from it (wasd_defaults). Before: the compiled keys, whatever the installation held (AUD-3e488cb).
+	const TArray<FKey> Compiled = CompiledOptionKeysIn(Action, bClassic);
+	const std::string Name = TCHAR_TO_UTF8(*Action);
+	if (Compiled.IsEmpty() || !(ei::keymap::originalAction(Name) || Name == "wiki_context")) return Compiled;
+	const ei::keymap::Map* Installed = InstalledKeyLayout(bClassic);
+	if (!Installed) return Compiled;
+	TArray<FKey> Keys;
+	for (const std::string& Key : ei::keymap::keysFor(*Installed, Name))
+		if (const FKey K = KeyOfIniName(Key); K.IsValid()) Keys.Add(K);
+	return Keys;
+}
+
 TArray<FKey> AEIPlayerController::DefaultOptionKeys(const FString& Action)
 {
 	return DefaultOptionKeysIn(Action, ClassicKeyLayout());
 }
 
-TArray<FKey> AEIPlayerController::DefaultOptionKeysIn(const FString& Action, bool bClassic)
+TArray<FKey> AEIPlayerController::CompiledOptionKeysIn(const FString& Action, bool bClassic)
 {
 	// The keys SetupInputComponent binds to the original's key actions (none
 	// when the port has no such action). Classic: config/keyboard.ini; WASD:
@@ -264,7 +360,8 @@ TArray<FKey> AEIPlayerController::OptionKeysIn(const FString& Action, bool bClas
 	// The player's key map over the defaults (only the port's own actions).
 	const TArray<FKey> Defaults = DefaultOptionKeysIn(Action, bClassic);
 	const auto It = EIOptions::Keys().find(ei::options::layoutAction(TCHAR_TO_UTF8(*Action), bClassic));
-	if (Defaults.IsEmpty() || It == EIOptions::Keys().end())
+	// A port action (compiled keys) the installation leaves unbound still takes the player's keys.
+	if (CompiledOptionKeysIn(Action, bClassic).IsEmpty() || It == EIOptions::Keys().end())
 	{
 		return Defaults;
 	}
@@ -333,7 +430,8 @@ void AEIPlayerController::ApplyKeyBindings()
 		const FString Name = UTF8_TO_TCHAR(A.name);
 		// The mappings are built with the WASD layout; the classic one and the
 		// player's changes take each action's mapping for their own keys.
-		const TArray<FKey> Defaults = DefaultOptionKeysIn(Name, false);
+		// The context's own mappings are the compiled WASD keys; the installation's and the player's are changes.
+		const TArray<FKey> Defaults = CompiledOptionKeysIn(Name, false);
 		const TArray<FKey> Now = OptionKeysNow(Name);
 		if (Defaults.IsEmpty() || Now == Defaults || PolledOptionKey(Name))
 		{

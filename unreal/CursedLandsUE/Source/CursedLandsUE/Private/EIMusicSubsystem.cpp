@@ -30,6 +30,7 @@
 #include "dr_libs_mp3decoder.h"
 #endif
 
+#include "EIFormats_musicfeed.h"
 #include <atomic>
 
 // A decoded track and the feed cursor the audio thread advances.
@@ -39,7 +40,7 @@ struct FEIMusicStream
 	TArray<int16> Pcm;  // interleaved
 	int32 Channels = 2;
 	int32 Rate = 44100;
-	std::atomic<int64> Cursor{0};  // frames fed
+	ei::music::FeedCursor Cursor;  // frames fed; only the audio callback moves it, a seek is posted (AUD-429492c)
 	std::atomic<bool> Ended{false};
 	std::atomic<bool> Ready{false};
 	int64 Frames() const { return Channels > 0 ? Pcm.Num() / Channels : 0; }
@@ -71,7 +72,9 @@ bool UEIMusicSubsystem::DecodeMp3(const TArray<uint8>& Data, TArray<int16>& OutP
 	TArray<float> Frame;
 	Frame.SetNumUninitialized(1152 * 2 * 2);
 	int32 Offset = 0;
-	OutPcm.Reserve(Data.Num() * 12);
+	// AUD-306f823: the samples are reserved from the first frame's size and the bytes left (about 2.2 times the
+	// decoded size was reserved before, from 12 samples per byte), and trimmed if a variable-rate file overshoots.
+	bool bReserved = false;
 	while (Offset < Data.Num())
 	{
 		const int Samples = Decoder.Decode(&Info, Frame.GetData(), Frame.Num(), Data.GetData() + Offset, Data.Num() - Offset);
@@ -86,11 +89,20 @@ bool UEIMusicSubsystem::DecodeMp3(const TArray<uint8>& Data, TArray<int16>& OutP
 		}
 		OutChannels = Info.NumChannels;
 		OutRate = Info.SampleRate;
+		if (!bReserved)
+		{
+			bReserved = true;
+			const int64 Left = int64(Data.Num()) - (Offset - Info.NumFrameBytes);
+			const int64 Frames = Left / Info.NumFrameBytes + 1;
+			const int64 Wanted = (Frames + Frames / 50 + 1) * Samples * Info.NumChannels;
+			OutPcm.Reserve(int32(FMath::Min<int64>(OutPcm.Num() + Wanted, MAX_int32 / 2)));
+		}
 		for (int32 I = 0; I < Samples * Info.NumChannels; ++I)
 		{
 			OutPcm.Add(int16(FMath::Clamp(FMath::RoundToInt(Frame[I] * 32767.0f), -32768, 32767)));
 		}
 	}
+	if (OutPcm.Max() > OutPcm.Num() + OutPcm.Num() / 8) OutPcm.Shrink();
 	return OutPcm.Num() > 0;
 #else
 	return false;
@@ -169,7 +181,9 @@ int64 UEIMusicSubsystem::DeckPosition() const
 	}
 	// Fed minus still queued.
 	const int64 Queued = Wave ? Wave->GetAvailableAudioByteCount() / (int32(sizeof(int16)) * Stream->Channels) : 0;
-	return FMath::Max<int64>(0, Stream->Cursor.load() - Queued);
+	// A posted seek has not been fed yet: the old queue is being reset, the place is the seek's.
+	if (Stream->Cursor.seekPending()) return Stream->Cursor.fedFrames();
+	return FMath::Max<int64>(0, Stream->Cursor.fedFrames() - Queued);
 }
 
 bool UEIMusicSubsystem::DeckStart(const FString& Track, float& OutRate)
@@ -216,8 +230,8 @@ bool UEIMusicSubsystem::DeckStart(const FString& Track, float& OutRate)
 					}
 					if (Me->PendingSeek > 0)
 					{
-						S->Cursor = FMath::Min<int64>(Me->PendingSeek, S->Frames());
-						Me->VirtualAt = double(S->Cursor.load());
+						S->Cursor.seek(Me->PendingSeek, S->Frames());
+						Me->VirtualAt = double(S->Cursor.fedFrames());
 						Me->PendingSeek = 0;
 					}
 					S->Ready = true;
@@ -258,15 +272,14 @@ void UEIMusicSubsystem::StartPlayback()
 	Wave->OnSoundWaveProceduralUnderflow.BindLambda([S](USoundWaveProcedural* W, int32 SamplesRequired)
 		{
 			const int64 Frames = S->Frames();
-			const int64 At = S->Cursor.load();
-			if (At >= Frames)
+			const ei::music::FeedCursor::Block Next = S->Cursor.take(FMath::Max(SamplesRequired / FMath::Max(1, S->Channels), 4096), Frames);
+			if (Next.frames <= 0)
 			{
 				S->Ended = true;
 				return;
 			}
-			const int64 N = FMath::Min<int64>(FMath::Max(SamplesRequired / FMath::Max(1, S->Channels), 4096), Frames - At);
-			W->QueueAudio(reinterpret_cast<const uint8*>(S->Pcm.GetData() + At * S->Channels), int32(N * S->Channels * sizeof(int16)));
-			S->Cursor = At + N;
+			W->QueueAudio(reinterpret_cast<const uint8*>(S->Pcm.GetData() + Next.at * S->Channels), int32(Next.frames * S->Channels * sizeof(int16)));
+			S->Cursor.fed(Next);
 		});
 	Component = UGameplayStatics::CreateSound2D(this, Wave, 1.0f, 1.0f, 0.0f, nullptr, true, false);
 	if (Component)
@@ -307,7 +320,7 @@ void UEIMusicSubsystem::DeckSeekStart()
 		{
 			Wave->ResetAudio();
 		}
-		Stream->Cursor = 0;
+		Stream->Cursor.seek(0, Stream->Frames());
 		Stream->Ended = false;
 	}
 }
@@ -371,9 +384,9 @@ void UEIMusicSubsystem::DeckSeek(int64 At)
 	}
 	++Seeks;
 	if (Wave) Wave->ResetAudio();
-	Stream->Cursor = FMath::Min<int64>(At, Stream->Frames());
+	Stream->Cursor.seek(At, Stream->Frames());
 	Stream->Ended = false;
-	VirtualAt = double(Stream->Cursor.load());
+	VirtualAt = double(Stream->Cursor.fedFrames());
 }
 
 bool UEIMusicSubsystem::PlayerInCombat(const AEIUnit& Runner) const
@@ -528,12 +541,25 @@ void UEIMusicSubsystem::Tick(float DeltaTime)
 		}
 	}
 	Music.process(DeltaTime);
-	// The world tick (55 ms): the combat flag and the zone rules.
+	WorldTicksFor(DeltaTime);
+}
+
+void UEIMusicSubsystem::WorldTicksFor(float DeltaTime)
+{
+	// The world tick (55 ms): the combat flag and the zone rules. game_sound.gd samples combat on the first tick of a
+	// frame only: the catch-up ticks see the same unit positions and orders (AUD-35f8f9f: each one scanned every AI
+	// controller twice).
 	TickAcc = FMath::Min(TickAcc + DeltaTime, 0.5);
+	bool bSample = true;
 	for (; TickAcc >= 0.055; TickAcc -= 0.055)
 	{
 		++WorldTicks;
-		CombatFlag = ComputeCombatFlag();
+		if (bSample)
+		{
+			CombatFlag = ComputeCombatFlag();
+			++CombatSamples;
+			bSample = false;
+		}
 		CombatTicks += CombatFlag == 2 ? 1 : 0;
 		if (WorldTicks >= ei::music::MUSIC_TICK || CombatFlag == 2)
 		{

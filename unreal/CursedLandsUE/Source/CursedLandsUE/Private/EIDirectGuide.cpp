@@ -153,7 +153,7 @@ bool AEIPlayerController::SeatInteractUnitAt(const FVector2D& At, uint64 Skip, F
 	Out.Feet = Target->GetActorLocation();
 	Out.bAlive = Target->IsAlive();
 	Out.bTalkable = Out.bAlive && Talk && Talk->CanTalkTo(Target);  // Briefings.can_talk_to: a village's
-	Out.bLootable = Target->IsLootable();
+	Out.bLootable = Target->IsLootable() && FieldMayLoot(Target->LmpBodyOwner);
 	Out.bRevivable = ReviveTarget(Target) != nullptr;
 	return true;
 }
@@ -162,7 +162,7 @@ void AEIPlayerController::SeatShownLoot(TArray<FEISeatInteractUnit>& Out) const
 {
 	const AEIUnit* U = DirectUnit.Get();
 	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
-		if (*It != U && It->IsLootable() && DirectShown(*It))
+		if (*It != U && It->IsLootable() && FieldMayLoot(It->LmpBodyOwner) && DirectShown(*It))
 		{
 			FEISeatInteractUnit& Body = Out.AddDefaulted_GetRef();
 			Body.Unit = uint64(It->GetUniqueID());

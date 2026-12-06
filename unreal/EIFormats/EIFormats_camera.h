@@ -103,6 +103,19 @@ inline bool selectionGlow(int mode, bool directActive, int controlMode) {
 	return mode != 1;
 }
 
+// CL-543 (the EID3D renderer's hover glow): hover_outline 0 off, 1 the unit under the pointer, 2 that and the
+// selected units. The custom-depth stencil a drawn unit is marked with, the same on every seat (a host's unit, a
+// guest's replica): 1 under the pointer (over a selection), 2 selected, 0 none; a dead unit has none. The usable
+// object under the pointer takes 1 the same way (hovered, never selected). talk_outline (talkMode 1) adds 3 for a
+// village character with something to say to this seat's player (its talk light, UEIFigureComponent::LitTalk),
+// under the pointer and the selection.
+inline int outlineStencil(int mode, bool hovered, bool selected, bool alive, bool talk = false, int talkMode = 0) {
+	if (!alive) return 0;
+	if (mode > 0 && hovered) return 1;
+	if (mode >= 2 && selected) return 2;
+	return talkMode > 0 && talk ? 3 : 0;
+}
+
 // Game.character_light_enabled: 0 auto, 1 off, 2 on.
 inline bool characterLight(int mode, bool directActive, bool pathTracing) { return mode == 2 || (mode == 0 && !directActive && !pathTracing); }
 
@@ -180,7 +193,10 @@ struct View {
 	float angle = 0.0f;  // modern: tilt offset; original: pitch below the horizon (degrees)
 };
 inline std::string key(bool modern, int slot) { return (modern ? "modern" : "orig") + std::to_string(slot); }
-inline View fallback(bool modern) { return {3000.0f, modern ? 0.0f : 45.0f}; }
+// The settings' CameraShortcut pitch 45.0 is read as radians (the camera rotates by -(pi/2 + pitch)): 45 rad wraps
+// to about 58.31 degrees below the horizon (camera_rig.gd SHORTCUT_PITCH_RAW; AUD-d9e950d: the port used 45).
+inline float shortcutPitchDegrees() { return float(std::fmod(45.0, 6.283185307179586) * 57.29577951308232); }
+inline View fallback(bool modern) { return {3000.0f, modern ? 0.0f : shortcutPitchDegrees()}; }
 // The port's earlier single "view<n>" entries: a pitch of 20 degrees or more
 // was stored from the original style, anything less from the modern one.
 inline bool legacyFor(bool modern, const View& v) { return modern ? v.angle < 20.0f : v.angle >= 20.0f; }

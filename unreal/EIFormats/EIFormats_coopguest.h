@@ -404,6 +404,16 @@ inline Toll respawnToll(int money, float totalExperience, float lostMoney, float
 // A purse: "campaign" (the host and class heroes) or a guest's own ("p<slot>").
 struct Purse { int player = 0; std::string key; };
 inline std::string purseKey(int player, bool ownPurse) { return ownPurse && player > 0 ? "p" + std::to_string(player) : "campaign"; }
+// AUD-987927e: foundItems from the bag's own counts (id, count, in the bag's order), without a string per copy: the
+// same items in the same order (each id's copies past its count before, grouped where the bag lists it).
+inline std::vector<std::string> foundCounts(const std::map<std::string, int>& before, const std::vector<std::pair<std::string, int>>& after) {
+    std::vector<std::string> got;
+    for (const auto& [id, count] : after) {
+        const auto it = before.find(id);
+        for (int i = it == before.end() ? 0 : it->second; i < count; ++i) got.push_back(id);
+    }
+    return got;
+}
 // CoopProgress._found: what came into the purse since `before`, as a multiset.
 inline std::vector<std::string> foundItems(const std::vector<std::string>& before, const std::vector<std::string>& after) {
     std::map<std::string, int> left;
@@ -601,5 +611,59 @@ inline bool checkpointEligible(const Eligibility& e) {
 }
 // Checkpoint.clear_story: a package replacing the save's checkpoint first clears its story variables.
 inline bool clearedByCheckpoint(const std::string& key) { return !excludedVar(key); }
+
+// GH-316 (owner, Q-89): a guest joining a game loaded from a save chooses its hero from the heroes the save holds
+// for guests, instead of being matched by its player name: continue one of them (Continue), make a new hero (New: the
+// class hero or the fresh campaign hero it chose before joining) or bring the hero of one of its own saves (Import).
+// Before, a guest bringing a save's hero while the host's save held its class hero deployed that save's main hero
+// (Zak) and left its own row unclaimed. The host decides; every seat reads the same offers.
+enum class HeroClaim : uint8_t { None = 0, Continue = 1, New = 2, Import = 3 };
+// How long the host holds a guest's first deployment for its answer before going on as before (by player name).
+constexpr double HeroClaimWait = 90.0;
+struct SavedHero {
+    std::string key, name, prototype;
+    float experience = 0;
+    std::vector<std::string> gear;  // worn and held items' prototypes
+    bool classHero = false;         // a class hero on the campaign purse (CL-234), not the player's own save
+    bool occupied = false;          // in the offers: another player is that hero now
+};
+// Holders: the saved row's key -> the player holding it (the one it was restored to, or whose claim took it).
+inline std::vector<SavedHero> heroOffers(const std::vector<SavedHero>& rows, const std::map<std::string, int64_t>& holders, int64_t self) {
+    std::vector<SavedHero> out;
+    for (const SavedHero& row : rows) {
+        if (row.key.empty()) continue;
+        SavedHero offer = row;
+        const auto it = holders.find(row.key);
+        offer.occupied = it != holders.end() && it->second != self;
+        out.push_back(std::move(offer));
+    }
+    return out;
+}
+inline bool claimAllowed(const std::vector<SavedHero>& rows, const std::map<std::string, int64_t>& holders, int64_t self,
+    HeroClaim claim, const std::string& key) {
+    if (claim == HeroClaim::New || claim == HeroClaim::Import) return true;
+    if (claim != HeroClaim::Continue) return false;
+    for (const SavedHero& offer : heroOffers(rows, holders, self))
+        if (offer.key == key) return !offer.occupied;
+    return false;
+}
+// The saved row a player's first deployment reads: the one it continues, none when it makes or brings another hero,
+// and without an answer the row of its player name (the behaviour before GH-316).
+inline std::string claimedRowKey(HeroClaim claim, const std::string& claimedKey, const std::string& nameKey) {
+    if (claim == HeroClaim::Continue) return claimedKey;
+    if (claim == HeroClaim::New || claim == HeroClaim::Import) return std::string();
+    return nameKey;
+}
+// Whether the hero brought from the guest's own save is used. Continuing a class hero of the host's save never takes
+// the brought save's hero (it was Zak); continuing a player's own-purse row keeps its brought co-op save, which
+// resumes that row's tally (CoopProgress.on_hello). A new hero is the class one, not a brought one.
+inline bool useBrought(HeroClaim claim, bool rowClassHero) {
+    if (claim == HeroClaim::Continue) return !rowClassHero;
+    return claim != HeroClaim::New;
+}
+// The host waits for an offered guest's answer, for at most HeroClaimWait.
+inline bool awaitClaim(bool offered, HeroClaim claim, double now, double offeredAt) {
+    return offered && claim == HeroClaim::None && now - offeredAt < HeroClaimWait;
+}
 
 } // namespace ei::coopguest

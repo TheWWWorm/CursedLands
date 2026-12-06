@@ -242,7 +242,7 @@ InnoSetup innoOpen(const std::filesystem::path& path) {
 }
 
 namespace {
-Problem innoUnpack(const InnoSetup& setup, uint32_t index, const std::filesystem::path& destination, Progress& progress) {
+Problem innoUnpack(const InnoSetup& setup, uint32_t index, const std::filesystem::path& destination, Progress& progress, int slot) {
 	const InnoChunk& ch = setup.chunks[index];
 	archives::FileSource file(setup.path);
 	if (!file.ok()) return {"Cannot open the installer.", {}};
@@ -254,19 +254,23 @@ Problem innoUnpack(const InnoSetup& setup, uint32_t index, const std::filesystem
 	if (!file.read(setup.offset1 + ch.start + 4, size_t(ch.packed), packed)) return {"Bad data chunk %d in the installer.", std::to_string(index)};
 	const uint64_t size = ch.sub + ch.size;
 	Bytes out;
-	std::atomic<uint64_t> local{0};
 	if (ch.flags & InnoSetup::FlagCompressed) {
-		// Inno's LZMA2: one dictionary-size byte, then the chunks. Damage ends here or at the checksum.
-		codec::Watch watch{&progress.cancel, &local};
-		if (packed.empty() || !codec::lzma2(packed.data() + 1, packed.size() - 1, out, size_t(size), watch)) {
+		// Inno's LZMA2: one dictionary-size byte, then the chunks. Damage ends here or at the checksum. The decoded
+		// bytes count as they come (AUD-4bec6cf: a chunk was credited only when whole, so the bar stood still
+		// through the largest ones; inno_setup.gd counts the active decoders).
+		codec::Watch watch{&progress.cancel, &progress.decoding[size_t(slot)]};
+		const bool ok = !packed.empty() && codec::lzma2(packed.data() + 1, packed.size() - 1, out, size_t(size), watch);
+		if (ok) progress.done.fetch_add(size);  // counted as done before the slot clears: the bar never steps back
+		progress.decoding[size_t(slot)] = 0;
+		if (!ok) {
 			if (progress.cancel.load()) return {};
 			return {"Checksum mismatch in the installer (chunk %d).", std::to_string(index)};
 		}
 	} else {
 		out = std::move(packed);
 		if (out.size() < size) return {"Checksum mismatch in the installer (chunk %d).", std::to_string(index)};
+		progress.done.fetch_add(size);
 	}
-	progress.done.fetch_add(ch.size);
 	codec::Sha1 sha;
 	sha.update(out.data() + ch.sub, size_t(ch.size));
 	if (sha.finish() != ch.sha1) return {"Checksum mismatch in the installer (chunk %d).", std::to_string(index)};
@@ -288,12 +292,12 @@ Problem innoExtract(const InnoSetup& setup, const std::filesystem::path& destina
 		std::sort(queue.begin(), queue.end(), [&](uint32_t a, uint32_t b) { return setup.chunks[a].size > setup.chunks[b].size; });
 	}
 	uint64_t total = 0;
-	for (const uint32_t c : queue) total += setup.chunks[c].size;
+	for (const uint32_t c : queue) total += setup.chunks[c].sub + setup.chunks[c].size;  // every decoded byte
 	progress.total = total;
 	std::mutex lock;
 	Problem failure;
 	size_t next = 0;
-	const auto work = [&] {
+	const auto work = [&](int slot) {
 		while (true) {
 			uint32_t chunk;
 			{
@@ -301,7 +305,7 @@ Problem innoExtract(const InnoSetup& setup, const std::filesystem::path& destina
 				if (next >= queue.size() || !failure.empty() || progress.cancel.load()) return;
 				chunk = queue[next++];
 			}
-			Problem problem = innoUnpack(setup, chunk, destination, progress);
+			Problem problem = innoUnpack(setup, chunk, destination, progress, slot);
 			if (!problem.empty()) {
 				std::lock_guard<std::mutex> guard(lock);
 				if (failure.empty()) failure = std::move(problem);
@@ -309,8 +313,9 @@ Problem innoExtract(const InnoSetup& setup, const std::filesystem::path& destina
 		}
 	};
 	std::vector<std::thread> pool;
-	for (int i = 1; i < std::max(threads, 1); ++i) pool.emplace_back(work);
-	work();
+	const int workers = std::min(std::max(threads, 1), Progress::Slots);
+	for (int i = 1; i < workers; ++i) pool.emplace_back(work, i);
+	work(0);
 	for (auto& t : pool) t.join();
 	return failure;
 }

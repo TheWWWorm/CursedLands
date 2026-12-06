@@ -129,13 +129,12 @@ void ReleasePanel()
 void SEISideQuests::Open()
 {
 	const UObject* Context = World.Get();
-	Entries.Reset();
-	Offered.Reset();
+	TArray<TPair<FString, FString>> Rows;
 	bool bBusy = false;
 	const TArray<const ei::sidequests::Quest*> O = EISideQuests::Offers(Context, bBusy);
 	if (O.IsEmpty())
 	{
-		Entries.Add({FString(), EIText::T(bBusy ? TEXT("Finish your current task first.") : TEXT("Nobody here needs help right now."))});
+		Rows.Add({FString(), EIText::T(bBusy ? TEXT("Finish your current task first.") : TEXT("Nobody here needs help right now."))});
 	}
 	for (const ei::sidequests::Quest* Q : O)
 	{
@@ -154,9 +153,21 @@ void SEISideQuests::Open()
 		Next(TEXT("%s"), EISideQuests::ZoneTitle(Context, Zone));
 		Next(TEXT("%d"), FString::FromInt(Q->exp));
 		Next(TEXT("%s"), EIUnreal::Wide(Q->desc));
-		Entries.Add({EIUnreal::Wide(Q->id), S});
-		Offered.Add(EIUnreal::Wide(Q->id));
+		Rows.Add({EIUnreal::Wide(Q->id), S});
 	}
+	OpenRows(Rows);
+}
+
+void SEISideQuests::OpenRows(const TArray<TPair<FString, FString>>& IdText)
+{
+	Entries.Reset();
+	Offered.Reset();
+	for (const auto& [Id, Text] : IdText)
+	{
+		Entries.Add({Id, Text});
+		if (!Id.IsEmpty()) Offered.Add(Id);
+	}
+	++EntriesRevision;
 	ShownLines.Reset();
 	bUp = true;
 	++Opens;
@@ -192,21 +203,39 @@ int32 SEISideQuests::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlate
 	const float Scale = G.Scale;
 	const FVector2f Size = FVector2f(G.GetLocalSize()) * Scale;
 	const_cast<SEISideQuests*>(this)->LastSize = Size;
-	TArray<FString> Ids, Texts;
-	for (const FEntry& E : Entries)
-	{
-		Ids.Add(E.Id);
-		Texts.Add(E.Text);
-	}
+	SEISideQuests* Self = const_cast<SEISideQuests*>(this);
 	FQuestFrame F = Layout(Size, 0.0f);
-	const TArray<FQuestRow> R = Rows(Ids, Texts, F.TextW, F.Px);
+	// The wrapped rows are kept while the entries, the text width and the font size stay (AUD-cabe5dd).
+	if (RowCache.Revision != EntriesRevision || RowCache.Width != F.TextW || RowCache.Px != F.Px)
+	{
+		TArray<FString> Ids, Texts;
+		for (const FEntry& E : Entries)
+		{
+			Ids.Add(E.Id);
+			Texts.Add(E.Text);
+		}
+		RowCache.Lines.Reset();
+		Self->ShownLines.Reset();
+		for (FQuestRow& Row : Rows(Ids, Texts, F.TextW, F.Px))
+		{
+			Self->ShownLines.Append(Row.Lines);
+			RowCache.Lines.Add(MoveTemp(Row.Lines));
+		}
+		RowCache.Revision = EntriesRevision;
+		RowCache.Width = F.TextW;
+		RowCache.Px = F.Px;
+		++RowLayouts;
+	}
+	TArray<FQuestRow> R;
+	for (int32 I = 0; I < Entries.Num() && I < RowCache.Lines.Num(); ++I)
+	{
+		R.Add({Entries[I].Id, RowCache.Lines[I]});
+	}
 	ContentH = ListHeight(R, F);
 	F = Layout(Size, ContentH);
 	ViewH = F.List.GetSize().Y;
 	const float Sc = FMath::Clamp(Scroll, 0.0f, FMath::Max(0.0f, ContentH - ViewH));
-	SEISideQuests* Self = const_cast<SEISideQuests*>(this);
 	Self->Scroll = Sc;
-	Self->ShownLines.Reset();
 	const FSlateBrush* White = FCoreStyle::Get().GetBrush("WhiteBrush");
 	auto Box = [&](const FBox2f& B, const FLinearColor& Col, int32 Lr)
 	{
@@ -255,15 +284,19 @@ int32 SEISideQuests::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlate
 			{
 				Text(Line, L.Min.X, Y, F.Px, QuestBody, Layer + 3);
 			}
-			Self->ShownLines.Add(Line);
 			Y += F.LineH;
 		}
 		if (!R[I].Id.IsEmpty())
 		{
 			Y += F.Gap;
 			const FBox2f B(FVector2f(L.Min.X, Y), FVector2f(L.Max.X, Y + F.ButtonH));
-			Button(B, EIText::T(TEXT("Accept")), Layer + 3);
-			AcceptRects.Add(VisibleButton(B, L));
+			const FBox2f Shown = VisibleButton(B, L);
+			if (Shown.bIsValid)  // a button scrolled out of the list draws nothing
+			{
+				Button(B, EIText::T(TEXT("Accept")), Layer + 3);
+				++AcceptsDrawn;
+			}
+			AcceptRects.Add(Shown);
 			Y += F.ButtonH;
 		}
 	}

@@ -1,0 +1,124 @@
+#if WITH_DEV_AUTOMATION_TESTS
+// AUD-59ddebe: a crawling looter (and a standing lever user or thief) turned and played its use clip at once. Godot's
+// _do_use, which the port follows elsewhere, first crosses from the shown pose into kneeling, resolves the use at the
+// use clip's hit frame, and crosses back after the clip; a standing looter bends in its own clip and does not cross.
+#include "EIFigureComponent.h"
+#include "EIFormats.h"
+#include "EIGameData.h"
+#include "EIPlayGameMode.h"
+#include "EIUnit.h"
+#include "EIUnitAI.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIUseKneelTest, "CursedLands.Campaign.Interaction.UseKneelsFirst",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIUseKneelTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* Game = nullptr;
+	UEIGameDataSubsystem* Data = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (auto* Open = UEIGameDataSubsystem::Get(Context.World()); Open && Open->IsOpen() && Open->Game().db)
+			{
+				Game = Context.World()->GetGameInstance();
+				Data = Open;
+				break;
+			}
+	if (!TestTrue(TEXT("the original data"), Game && Data)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->SetGameInstance(Game);
+	ON_SCOPE_EXIT
+	{
+		World->EndPlay(EEndPlayReason::Quit);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/CursedLandsUE.EIPlayGameMode"), TRAVEL_Absolute);
+	if (!TestTrue(TEXT("campaign mode"), World->SetGameMode(URL))) return false;
+	World->InitializeActorsForPlay(URL);
+
+	const FEIUnitStats Stats = Data->UnitStats(TEXT("Human Hero"), true);
+	FEIUnitSpawn Row;
+	Row.Prototype = TEXT("Human Hero");
+	Row.Template = Stats.Figure;
+	Row.Complexion = Stats.Complexion;
+	const auto Spawn = [&](const FVector& At, const TCHAR* Name) -> AEIUnit*
+	{
+		Row.Location = At;
+		Row.Name = Name;
+		AEIUnit* U = AEIPlayGameMode::SpawnUnitIn(World, Row, true);
+		if (!U || !U->Figure) return nullptr;
+		if (!Cast<AEIUnitAI>(U->GetController()))
+			if (AEIUnitAI* AI = World->SpawnActor<AEIUnitAI>()) AI->Possess(U);
+		U->TurnRate = 3600.0f;
+		return U;
+	};
+
+	// One loot from a stance: the clips it plays, when the body is collected, and the crossings.
+	struct FRun
+	{
+		TArray<FString> Clips;
+		int32 TakenAt = -1, EndedAt = -1, CrossesIn = 0, CrossesBack = 0;
+		FString CrossIn, CrossBack;
+	};
+	const auto Loot = [&](int32 Stance, double X) -> FRun
+	{
+		FRun Run;
+		AEIUnit* Body = Spawn(FVector(X + 60.0, 0.0, 150.0), TEXT("body"));
+		AEIUnit* Looter = Spawn(FVector(X, 0.0, 150.0), TEXT("looter"));
+		AEIUnitAI* AI = Looter ? Cast<AEIUnitAI>(Looter->GetController()) : nullptr;
+		if (!Body || !Looter || !AI) return Run;
+		Body->bPlayerUnit = false;
+		Body->Kill();
+		Body->Loot = {TEXT("money [7]")};
+		Looter->Stance = Stance;
+		const uint32 From = Looter->PoseState();
+		Run.CrossIn = AEIUnitAI::KneelCrossClip(Looter, From, ei::anim::ST_WARRY);
+		Run.CrossBack = AEIUnitAI::KneelCrossClip(Looter, ei::anim::ST_WARRY, From);
+		AI->OrderLoot(Body, false);
+		for (int32 Tick = 0; Tick < 600 && Run.EndedAt < 0; ++Tick)
+		{
+			++GFrameCounter;
+			Looter->Tick(ei::play::LogicTick);
+			if (AI->State == AEIUnitAI::EState::Looting && AI->LootPhase > 0) AI->LootTick(ei::play::LogicTick);
+			const FString Clip = Looter->Figure->CurrentClip();
+			if (Run.Clips.IsEmpty() || Run.Clips.Last() != Clip) Run.Clips.Add(Clip);
+			if (Run.TakenAt < 0 && AI->LootsTaken > 0) Run.TakenAt = Tick;
+			if (AI->State != AEIUnitAI::EState::Looting) Run.EndedAt = Tick;
+		}
+		Run.CrossesIn = AI->UseCrossesIn;
+		Run.CrossesBack = AI->UseCrossesBack;
+		AddInfo(FString::Printf(TEXT("stance %d: clips %s, taken at tick %d, ended at %d"), Stance,
+			*FString::Join(Run.Clips, TEXT(" > ")), Run.TakenAt, Run.EndedAt));
+		return Run;
+	};
+
+	const FRun Crawl = Loot(ei::play::StanceCrawl, 0.0);
+	if (!TestTrue(TEXT("the model has the crawl-to-kneel crossings"), !Crawl.CrossIn.IsEmpty() && !Crawl.CrossBack.IsEmpty())) return false;
+	// Before: the loot clip at once, no crossing.
+	TestEqual(TEXT("a crawling looter crosses into kneeling first"), Crawl.CrossesIn, 1);
+	TestTrue(TEXT("its first clip is that crossing"), Crawl.Clips.Num() > 0 && Crawl.Clips.Contains(Crawl.CrossIn)
+		&& Crawl.Clips.IndexOfByKey(Crawl.CrossIn) < Crawl.Clips.Num() - 1);
+	TestTrue(TEXT("the body is collected after the crossing"), Crawl.TakenAt > 0);
+	TestEqual(TEXT("and crosses back after the clip"), Crawl.CrossesBack, 1);
+	TestTrue(TEXT("the crossing back is the last clip"), Crawl.Clips.Num() > 0 && Crawl.Clips.Last() == Crawl.CrossBack);
+	TestTrue(TEXT("the order ends after the body was taken"), Crawl.EndedAt > Crawl.TakenAt);
+
+	// A standing looter bends in its own clip: no crossing.
+	const FRun Stand = Loot(ei::play::StanceStand, 2000.0);
+	TestEqual(TEXT("a standing looter does not kneel first"), Stand.CrossesIn, 0);
+	TestEqual(TEXT("nor crosses back"), Stand.CrossesBack, 0);
+	TestTrue(TEXT("and collects the body"), Stand.TakenAt >= 0);
+	TestTrue(TEXT("the crawling looter took longer (the crossing before the use)"), Crawl.TakenAt > Stand.TakenAt);
+	return !HasAnyErrors();
+}
+#endif

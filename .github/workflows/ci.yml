@@ -1,5 +1,7 @@
 # Engine-free checks of the Unreal edition's source: the EIFormats library and its synthetic tests on Linux (g++)
-# and Windows (MSVC). Unreal builds, game runs and anything that needs original game files stay outside CI.
+# and Windows (MSVC), and the Windows launcher's native checks (signatures, downloads, extraction, activation,
+# rollback). Unreal builds, game runs, the launcher's rendered interface and anything that needs original game
+# files stay outside CI.
 name: checks
 
 on:
@@ -36,3 +38,18 @@ jobs:
           python-version: "3.12"
       - name: Build and run the native tests
         run: python -B unreal/tools/harness/native_tests.py
+
+  launcher:
+    name: Windows launcher checks
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            launcher
+            tools/build_launcher.ps1
+          sparse-checkout-cone-mode: false
+          filter: blob:none
+      - name: Build the launcher and run its native checks
+        run: powershell -NoProfile -File tools/build_launcher.ps1 -Test -NativeOnly

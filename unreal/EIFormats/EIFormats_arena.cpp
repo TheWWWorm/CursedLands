@@ -383,7 +383,11 @@ bool Point::finite() const { return std::isfinite(x) && std::isfinite(y); }
 bool deployContains(Point p) { return p.finite() && p.x>=20 && p.y>=20 && p.x<30.5 && p.y<44; }
 Value Income::value() const { return Value::Object{{"base",base},{"victory",victory},{"interest",interest},{"streak",streak},{"total",total()}}; }
 std::vector<Placement> enemies(int wave, int64_t seed, const Content& content, int challenge) {
-    auto ids=ArenaWaves[std::clamp(wave,1,30)-1]; ids.erase(ids.begin());
+    // arena_tournament_run.gd creeps: ArenaRules.enemies(mini(wave, WAVE_COUNT), run_seed). The capped wave decides the
+    // roster and the lane mirroring alike; AUD-713b068: past round 30 the mirroring followed the real round, so an odd
+    // late round put seven of eight creeps on the other side of the centreline.
+    wave=std::clamp(wave,1,30);
+    auto ids=ArenaWaves[wave-1]; ids.erase(ids.begin());
     if (challenge>0 && wave>=3) ids.push_back(wave>=25 ? "ogrehadaganf17" : wave>=19 ? "trollbluef12" : wave>12 ? "tigerwhitef10" : wave>6 ? "orcmalef5" : "goblinf2");
     if (challenge>1 && wave>=6) ids.push_back(wave>=25 ? "succubgreym17" : wave>=19 ? "succubbluem17" : wave>12 ? "batlightm10" : wave>9 ? "toadm6" : "goblina3");
     if (challenge<2 && wave>=6 && (challenge==1 || wave<19)) ids.push_back(wave>=25 ? "ogrehadaganf15" : wave>=19 ? "trollbluef12" : wave>=15 ? "tigerwhitef10" : wave>=11 ? "wolfwhitef6" : wave>=9 ? "orcmalef5" : "goblinf2");
@@ -524,7 +528,9 @@ int Run::draw(int tier,const std::map<int,int>& left) {
     } return -1;
 }
 std::map<int,int> Run::poolLeft() const {
-    if (!poolOwner) return {}; std::map<int,int> left; for (int f:activeFamilies(expansion)) left[f]=poolSize(f);
+    if (!poolOwner) return {};
+    if (!poolOwner->shownPool.empty()) return poolOwner->shownPool;  // a seat's view: the host's count (CL-583)
+    std::map<int,int> left; for (int f:activeFamilies(expansion)) left[f]=poolSize(f);
     for (const Run* c:poolOwner->poolHolders()) { for (auto& e:c->army) if (left.count(e.family)) left[e.family]-=rankCopies(e.family,e.rank); for (auto& o:c->shop) if (left.count(o.family)) left[o.family]-=rankCopies(o.family,o.rank); } return left;
 }
 std::string Run::spacingError(int uid,Point p) const { for (auto& e:army) if (e.uid!=uid && e.deployed && p.distance(e.point)<DeploySpacing) return "Leave more space between creatures."; return ""; }
@@ -840,6 +846,14 @@ int64_t Tournament::boardSeed(int player) const { const Run& c=company(player); 
 int Tournament::watchable(int viewed) const { if (viewed>=0 && viewed<PlayerCount && health(viewed)>0) return viewed; for (int p=0;p<PlayerCount;++p) if (health(p)>0) return p; return 0; }
 std::vector<int> Tournament::alivePlayers() const { std::vector<int> out; for (int p=0;p<PlayerCount;++p) if (health(p)>0) out.push_back(p); return out; }
 int Tournament::humanPair() const { for (int i=0;i<int(pairings.size());++i) if (pairings[i].a==0) return i; return -1; }
+int Tournament::resultRound(const Value& r) { return int(r.has("round") ? r.get("round").number(-1) : r.get("wave").number(-1)); }
+int Tournament::standingResult(int player, bool staging) const {
+    if (player<0 || player>int(rivals.size())) return -2;
+    const Value& r=company(player).lastResult; if (!r.has("winner")) return -2;
+    const int round=resultRound(r); if (round<wave-1) return -2;
+    if (stage=="fight" && round!=wave && !staging) return -2;
+    return int(r.get("winner").number(-1));
+}
 int Tournament::opponentFor(int player) const { for (auto& pair:pairings) { if (pair.a==player) return pair.b; if (pair.b==player && !pair.ghost) return pair.a; } return -1; }
 // AUD-61e1fa2: during a fight the holders are the companies the round's snapshot restores (its saved pre-fight
 // health), so a rival a finished board eliminates gives its copies back only when the round settles: buying them
@@ -870,12 +884,28 @@ void Tournament::choosePairings() {
     while (alive.size()>=2) { int a=alive.back(); alive.pop_back(); int b=alive.back(); alive.pop_back(); pairings.push_back({a,b,false}); }
     if (!alive.empty()) { int p=alive[0]; auto donors=alivePlayers(); ArenaErase(donors,p); if (!donors.empty()) pairings.push_back({p,donors[random.range(0,int(donors.size())-1)],true}); }
 }
+namespace {
+// AUD-5ccc10a: what a company's preparation board shows: its fighters (where they stand, their gear) and its items
+// and boons. A planner step that changes none of it (a shop look, a reroll it did not buy from) needs no rebuild.
+bool ArenaSameFighter(const Entry& a,const Entry& b) {
+    return a.uid==b.uid&&a.family==b.family&&a.rank==b.rank&&a.investment==b.investment&&a.prototype==b.prototype&&a.item==b.item
+        &&a.deployed==b.deployed&&a.point.x==b.point.x&&a.point.y==b.point.y&&a.benchSlot==b.benchSlot;
+}
+bool ArenaSameBoard(const std::vector<Entry>& army,const std::vector<Item>& items,const std::vector<std::string>& boons,const Run& now) {
+    if (army.size()!=now.army.size()||items.size()!=now.items.size()||boons!=now.boons) return false;
+    for (size_t i=0;i<army.size();++i) if (!ArenaSameFighter(army[i],now.army[i])) return false;
+    for (size_t i=0;i<items.size();++i) if (items[i].uid!=now.items[i].uid||items[i].unitUid!=now.items[i].unitUid||items[i].kind!=now.items[i].kind) return false;
+    return true;
+}
+}
 std::vector<int> Tournament::advanceBots(double dt) {
     std::vector<int> changed; if (stage!="prepare") return changed;
     for (int i=0;i<int(rivals.size());++i) {
         auto& plan=botPlans.at(i); if (rivalHealth[i]<=0 || plan.done || humans.count(i+1)) continue; plan.wait-=dt; if (plan.wait>0) continue;
         if (!botStep) throw std::logic_error("ArenaBotPlanner adapter is required for computer preparation");
-        plan.wait+=.8+(i%4)*.18; botStep(rivals[i],i+1,wave,rivalHealth[i],plan); changed.push_back(i+1);
+        const auto army=rivals[i].army; const auto items=rivals[i].items; const auto boons=rivals[i].boons;
+        plan.wait+=.8+(i%4)*.18; botStep(rivals[i],i+1,wave,rivalHealth[i],plan);
+        if (!ArenaSameBoard(army,items,boons,rivals[i])) changed.push_back(i+1);
     } return changed;
 }
 void Tournament::finishPreparation() {
@@ -897,7 +927,7 @@ void Tournament::recordBoard(int player,int winner,std::array<int,2> survivors) 
     if (stage!="fight" || boardResults.count(player)) return;
     if (!humans.empty() && lives<=0 && humanResult.empty()) humanResult=ArenaResult(wave,-1,0,{0,0});  // seat zero is out; the room plays on
     rememberRoundHealth(); boardResults[player]={winner,survivors}; int loss=winner==0 ? 0 : winner==-1 ? drawDamage() : defeatDamage(survivors[1]); applyRoundLoss(player,loss);
-    auto result=player==0 ? humanResult : ArenaResult(company(player).wave,winner,0,{0,0}); result["health_lost"]=loss; company(player).lastResult=result;
+    auto result=player==0 ? humanResult : ArenaResult(company(player).wave,winner,0,{0,0}); result["health_lost"]=loss; result["round"]=wave; company(player).lastResult=result;
     if (boardResults.size()==roundPlayers().size() && !humanResult.empty()) settleRound(); else touch();
 }
 void Tournament::recordDuel(int index,int winner,std::array<int,2> survivors) {
@@ -911,7 +941,7 @@ void Tournament::voidBoard(int player) {
     if (stage!="fight" || boardResults.count(player)) return;
     if (player==0 && humanResult.empty()) { humanResult=ArenaResult(wave,-1,0,{0,0}); humanResult["void"]=true; }
     rememberRoundHealth(); boardResults[player]={-1,{0,0},true};
-    auto result=player==0 ? humanResult : ArenaResult(company(player).wave,-1,0,{0,0}); result["void"]=true; result["health_lost"]=0;
+    auto result=player==0 ? humanResult : ArenaResult(company(player).wave,-1,0,{0,0}); result["void"]=true; result["health_lost"]=0; result["round"]=wave;
     company(player).lastResult=result;
     if (boardResults.size()==roundPlayers().size() && !humanResult.empty()) settleRound(); else touch();
 }
@@ -957,7 +987,7 @@ void Tournament::settleRound() {
             // an offline rival's history shows its draws and health lost too (Godot's offline class wrote 0 or 1).
             const auto board=boardResults.find(p); const bool online=!humans.empty() && liveBoards && board!=boardResults.end();
             const bool drew=!won && drawn.count(p) && drawn[p];
-            auto result=ArenaResult(c.wave,won ? 0 : drew ? -1 : 1,0,{0,0}); result["gold"]=income.total();
+            auto result=ArenaResult(c.wave,won ? 0 : drew ? -1 : 1,0,{0,0}); result["gold"]=income.total(); result["round"]=wave;
             result["health_lost"]=roundHealth[p]-health(p);
             c.history.push_back(result); if (c.history.size()>36) c.history.erase(c.history.begin());
             if (humans.count(p)) { auto shown=result; if (!online) shown["health_lost"]=c.lastResult.get("health_lost").integer(); c.lastResult=shown; }
@@ -1034,6 +1064,11 @@ bool Tournament::restore(const Value& d) {
     if (!Run::restore(d)) return false;
     rivals=std::move(loaded); rivalHealth=std::move(hp); placements=std::move(places); pairings=std::move(pairs); previousOpponent=int(d.get("previous_opponent").integer()); botPlans=std::move(plans);
     results.clear(); boardResults.clear(); humanResult=Value::Object{}; roundHealth.clear(); sharePool();
+    shownPool.clear();
+    if (const Value& pool=d.get("pool_left"); pool.isArray())
+        for (const Value& row:pool.array())
+            if (row.isObject() && ArenaInteger(row.get("family"),0,1000) && ArenaInteger(row.get("left"),-1000,1000))
+                shownPool[int(row.get("family").integer())]=int(row.get("left").integer());
     if (oldPreview) {
         int removed=placements.back(); placements.pop_back(); rivals.pop_back(); rivalHealth.pop_back(); botPlans.pop_back();
         for (int& rank:placements) if (rank>0 && (removed==0 || rank>removed)) --rank;

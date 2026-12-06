@@ -45,8 +45,7 @@ bool ReadRunningSpells(const FEICoopGuestEvent& Event, TArray<FEISavedSpell>& Ou
 bool SpellCue(const UObject* Context, const FString& Spell, int32 Part, const FVector& Origin, const FVector& CastPoint, const FVector& At,
 	const TArray<class AEIUnit*>& Affected = TArray<class AEIUnit*>(), const class AEIUnit* Caster = nullptr, const class AEIUnit* Target = nullptr, int32 CastTicks = 0);
 // A guest's Field of Vision: the parameters to draw (bOn), or its end, to that guest only.
-bool VisionFog(const UObject* Context, int64 Owner, bool bOn, const ei::progression::VisionParams* V, const FVector& Eye,
-	bool bFirst = false, const FVector& Feet = FVector::ZeroVector);
+bool VisionFog(const UObject* Context, int64 Owner, bool bOn, const ei::progression::VisionParams* V, const FVector& Eye);
 // The guest's side.
 void ReadEvent(AEICoopSessionPlayerController& PC, const FEICoopGuestEvent& Event);
 void GuestLoadBegin(AEICoopSessionPlayerController& PC, const FString& Zone);

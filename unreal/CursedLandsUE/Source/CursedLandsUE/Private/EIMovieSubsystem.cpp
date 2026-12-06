@@ -397,35 +397,36 @@ bool UEIMovieSubsystem::Start(const FString& Name)
 	FrameCount = Movie->frameCount;
 	Fps = float(Movie->fps());
 	DecodeMs = 0.0f;
-	// The sound track (the first audio track) in one piece.
-	AudioSamples = AudioRate = AudioChannels = 0;
+	// The sound track (the first audio track), decoded ahead of the picture (PumpAudio, AUD-be158a4): its first
+	// seconds now, the rest as the film plays.
+	AudioSamples = AudioRate = AudioChannels = AudioFrames = AudioStartFrames = 0;
+	AudioDecodeMs = 0.0f;
+	AudioTrack.Reset();
 	if (!Movie->tracks.empty() && !bLoop)
 	{
-		const double T0 = FPlatformTime::Seconds();
-		ei::bink::Audio Track(Movie->tracks[0], Movie->revision);
-		std::vector<int16_t> Pcm;
-		for (int32 I = 0; Track.supported && I < FrameCount; ++I)
+		AudioTrack = MakeUnique<ei::bink::Audio>(Movie->tracks[0], Movie->revision);
+		AudioRate = AudioTrack->rate;
+		AudioChannels = AudioTrack->channels;
+		if (!AudioTrack->supported || AudioRate <= 0 || AudioChannels <= 0)
 		{
-			Track.decode(Movie->audioPacket(I), Pcm);
+			AudioTrack.Reset();
 		}
-		AudioDecodeMs = float((FPlatformTime::Seconds() - T0) * 1000.0);
-		AudioSamples = int32(Pcm.size());
-		AudioRate = Track.rate;
-		AudioChannels = Track.channels;
-		if (!Pcm.empty())
+		else
 		{
+			const float Seconds = Fps > 0.0f ? float(FrameCount) / Fps : 0.0f;
 			USoundWaveProcedural* Wave = EIAudioRetain::NewWave();
-			EIAudioRetain::HoldFor(Wave, float(Pcm.size()) / float(AudioRate * AudioChannels));
+			EIAudioRetain::HoldFor(Wave, Seconds);
 			Wave->SetSampleRate(AudioRate);
 			Wave->NumChannels = AudioChannels;
-			Wave->Duration = float(Pcm.size()) / float(AudioRate * AudioChannels);
+			Wave->Duration = Seconds;
 			Wave->SoundGroup = SOUNDGROUP_Default;
 			Wave->Priority = EIAudioRetain::StreamPriority;  // the film's sound keeps its voice
 			Wave->bLooping = false;
 			EIOptions::Track(Wave, EIOptions::ESound::Stream);  // volume_stream (the Movie bus)
-			Wave->QueueAudio(reinterpret_cast<const uint8*>(Pcm.data()), int32(Pcm.size() * sizeof(int16_t)));
-			Sound = UGameplayStatics::CreateSound2D(World, Wave, 1.0f, 1.0f, 0.0f, nullptr, true, false);
 			SoundWave = Wave;
+			PumpAudio(-1);
+			AudioStartFrames = AudioFrames;
+			Sound = UGameplayStatics::CreateSound2D(World, Wave, 1.0f, 1.0f, 0.0f, nullptr, true, false);
 			if (Sound)
 			{
 				Sound->bIsUISound = true;  // heard while the world is paused
@@ -473,6 +474,32 @@ bool UEIMovieSubsystem::Start(const FString& Name)
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UEIMovieSubsystem::TickMovie));
 	TickMovie(0.0f);
 	return true;
+}
+
+void UEIMovieSubsystem::PumpAudio(int32 Shown)
+{
+	USoundWaveProcedural* Wave = SoundWave.Get();
+	if (!AudioTrack || !Movie || !Wave)
+	{
+		return;
+	}
+	const int32 Due = ei::bink::audioFramesDue(Shown, double(Fps), FrameCount);
+	if (AudioFrames >= Due)
+	{
+		return;
+	}
+	const double T0 = FPlatformTime::Seconds();
+	std::vector<int16_t> Pcm;
+	for (; AudioFrames < Due; ++AudioFrames)
+	{
+		AudioTrack->decode(Movie->audioPacket(AudioFrames), Pcm);
+	}
+	AudioDecodeMs += float((FPlatformTime::Seconds() - T0) * 1000.0);
+	if (!Pcm.empty())
+	{
+		AudioSamples += int32(Pcm.size());
+		Wave->QueueAudio(reinterpret_cast<const uint8*>(Pcm.data()), int32(Pcm.size() * sizeof(int16_t)));
+	}
 }
 
 bool UEIMovieSubsystem::TickMovie(float)
@@ -547,6 +574,7 @@ bool UEIMovieSubsystem::TickMovie(float)
 		Finish(false);
 		return false;
 	}
+	PumpAudio(F);
 	if (F > Decoded)
 	{
 		const double T0 = FPlatformTime::Seconds();
@@ -672,6 +700,7 @@ void UEIMovieSubsystem::Finish(bool bSkipped)
 		EIAudioRetain::HoldFor(Wave, 0.0f);
 	}
 	SoundWave.Reset();
+	AudioTrack.Reset();
 	if (View.IsValid())
 	{
 		View->Hide();
@@ -928,6 +957,8 @@ void UEIMovieSubsystem::Fields(FJsonObject& J) const
 	J.SetStringField(TEXT("movie_last_error"), LastError);
 	J.SetNumberField(TEXT("movie_decode_ms"), DecodeMs);
 	J.SetNumberField(TEXT("movie_audio_decode_ms"), AudioDecodeMs);
+	J.SetNumberField(TEXT("movie_audio_frames"), AudioFrames);
+	J.SetNumberField(TEXT("movie_audio_start_frames"), AudioStartFrames);
 	J.SetStringField(TEXT("movie_audio"), FString::Printf(TEXT("%d samples %d Hz x%d"), AudioSamples, AudioRate, AudioChannels));
 	J.SetNumberField(TEXT("movie_shown_seconds"), ShownSeconds);
 	J.SetNumberField(TEXT("movie_travel_held"), TravelHeld);

@@ -103,6 +103,23 @@ bool ShowsFace(const UObject* Context, int64 Owner)
 {
 	return Owner != Me(Context) && PlaceOk(Context) && StateOf(Context, Owner) != ei::netstatus::State::Connect;
 }
+TArray<FString> PackItems(const TArray<FString>& Items)
+{
+	std::vector<std::string> Copies;
+	for (const FString& It : Items) Copies.push_back(SwapNarrow(It));
+	TArray<FString> Out;
+	for (const std::string& S : ei::swap::packPile(Copies)) Out.Add(SwapWide(S));
+	return Out;
+}
+bool UnpackItems(const TArray<FString>& Stacks, TArray<FString>& Items)
+{
+	std::vector<std::string> In, Copies;
+	for (const FString& S : Stacks) In.push_back(SwapNarrow(S));
+	Items.Reset();
+	if (!ei::swap::unpackPile(In, Copies)) return false;
+	for (const std::string& It : Copies) Items.Add(SwapWide(It));
+	return true;
+}
 void Send(const UObject* Context, int32 Sub, int64 Arg, const TArray<FString>& Items, int64 Money)
 {
 	if (auto* S = HostSession(Context))
@@ -116,7 +133,7 @@ void Send(const UObject* Context, int32 Sub, int64 Arg, const TArray<FString>& I
 		O.Kind = uint8(ei::coopguest::Order::Swap);
 		O.Number = Sub;
 		O.Entity = Arg;
-		O.List1 = Items;
+		O.List1 = PackItems(Items);  // AUD-b558b52: stacks, unpacked by the host's GuestOrder
 		O.A = FString::Printf(TEXT("%lld"), Money);
 		PC->SendGuestOrder(O);
 	}
@@ -189,8 +206,8 @@ void WriteSwap(const ei::swap::Table& Offers, int64 To, FEICoopGuestEvent& Out)
 	{
 		Out.Names.Add(FString::Printf(TEXT("%lld,%lld,%d,%d,%d,%d,%d"), Who, O.to, O.money, O.agreed ? 1 : 0, O.rev, O.ack, O.paired ? 1 : 0));
 		TArray<FString> Items;
-		for (const std::string& It : O.items) Items.Add(SwapWide(It));
-		Out.Values.Add(FString::Join(Items, TEXT("\n")));
+		for (const std::string& It : ei::swap::packPile(O.items)) Items.Add(SwapWide(It));
+		Out.Values.Add(FString::Join(Items, TEXT("\n")));  // AUD-b558b52: the offer's stacks
 	}
 }
 void WriteStates(const TMap<int64, int64>& Keys, const TMap<int64, uint8>& States, const TMap<int64, int64>& Heroes, const TMap<int64, int32>& Pings, int64 To, FEICoopGuestEvent& Out)
@@ -225,8 +242,9 @@ void ReadEvent(AEICoopSessionPlayerController& PC, const FEICoopGuestEvent& Even
 			O.rev = FCString::Atoi(*F[4]);
 			O.ack = FCString::Atoi(*F[5]);
 			O.paired = F[6] == TEXT("1");
-			TArray<FString> Items;
-			if (Event.Values.IsValidIndex(I)) Event.Values[I].ParseIntoArray(Items, TEXT("\n"), true);
+			TArray<FString> Stacks, Items;
+			if (Event.Values.IsValidIndex(I)) Event.Values[I].ParseIntoArray(Stacks, TEXT("\n"), true);
+			if (!UnpackItems(Stacks, Items)) continue;
 			for (const FString& It : Items) O.items.push_back(SwapNarrow(It));
 			T[FCString::Atoi64(*F[0])] = O;
 		}

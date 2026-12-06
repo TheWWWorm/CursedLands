@@ -35,6 +35,14 @@ public:
 	// (ei::watermirror::reach) covers a map of MapSizeM metres. CL-486: at scale 1 the engine's reflection stopped
 	// 20 m from the eye along x and y, a straight-edged square on the sea.
 	static void Place(UPlanarReflectionComponent* Planar, const FVector& EyeCm, float PlaneM, const FVector2D& MapSizeM);
+	// AUD-4315231 (water_reflection.gd's level invalidation): a script moved a liquid; the next frame scans again
+	// instead of keeping the old plane until the poll is due. AEIMapActor::FlushWaterRebuild calls it.
+	void LevelsChanged() { Poll = 0.0f; bRescan = true; }
+	// AUD-a510004 (water_reflection.gd's cache key): polls that found the same view over the same water and kept
+	// the plane instead of scanning again.
+	int32 KeptScans = 0;
 private:
 	float Poll = 0.0f;
+	bool bRescan = true;  // the water or the style changed: the next poll scans whatever the view
+	FMatrix LastViewProj = FMatrix::Identity;
 };

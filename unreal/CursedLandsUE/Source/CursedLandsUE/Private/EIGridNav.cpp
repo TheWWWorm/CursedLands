@@ -402,6 +402,7 @@ void UEIGridNav::Register(FRow& Row)
 	Init.moving = false;
 	Init.dead = !U->IsAlive();
 	Row.Handle = Grid->addUnit(Init);
+	ByHandle.Add(Row.Handle, &Row);
 	Row.Mover = MakeUnique<ei::nav::Mover>(*Grid, Row.Handle);
 	Row.Mover->partyUnit = U->bPlayerUnit;
 	Row.Mover->facing = FacingOf(U);
@@ -446,6 +447,7 @@ void UEIGridNav::SetAbsent(AEIUnit* Unit, bool bAbsent)
 	if (bAbsent && Row->Handle >= 0)
 	{
 		Grid->removeUnit(Row->Handle);
+		ByHandle.Remove(Row->Handle);
 		Row->Handle = -1;
 		Row->Mover.Reset();
 		Row->bOrder = Row->bWritten = Row->bWasMoving = false;
@@ -454,6 +456,12 @@ void UEIGridNav::SetAbsent(AEIUnit* Unit, bool bAbsent)
 	{
 		Register(*Row);
 	}
+}
+
+UEIGridNav::FRow* UEIGridNav::RowOfHandle(int32 Handle) const
+{
+	FRow* const* Found = Handle >= 0 ? ByHandle.Find(Handle) : nullptr;
+	return Found ? *Found : nullptr;
 }
 
 UEIGridNav::FRow* UEIGridNav::RowOf(const AEIUnit* Unit)
@@ -481,7 +489,12 @@ bool UEIGridNav::ContinueIncomplete(FRow& Row)
 	ei::nav::Mover& Mover = *Row.Mover;
 	const ei::Vec2 Here = Grid->unit(Row.Handle).pos;
 	Mover.incomplete = false;
-	if (!PlanRoute(Row, Row.To, 1e6)) return false;
+	if (!PlanRoute(Row, Row.To, 1e6))
+	{
+		Mover.path.clear();
+		Mover.incomplete = false;
+		return false;
+	}
 	if (Mover.path.empty() || FMath::Square(Mover.path.back().x - Here.x) + FMath::Square(Mover.path.back().y - Here.y) < 0.25f * 0.25f)
 	{
 		Mover.path.clear();
@@ -509,6 +522,7 @@ bool UEIGridNav::StartMove(AEIUnitAI* AI, const FVector& Goal, AEIUnit* Target, 
 		return false;
 	}
 	ei::nav::Mover& Mover = *Row->Mover;
+	const bool bAtRest = !Row->bWasMoving && !Mover.moving;  // CL-566
 	const FVector From = U->GetActorLocation();
 	// A unit moved by something else since its last tick plans from there.
 	if (FVector::DistSquared2D(From, Row->LastWritten) > 1.0)
@@ -537,6 +551,9 @@ bool UEIGridNav::StartMove(AEIUnitAI* AI, const FVector& Goal, AEIUnit* Target, 
 	Row->bCostStarted = true;
 	Mover.path.clear();
 	Mover.clear();
+	// AUD-1627236: the stick's plain move walks its clear straight line (unit.gd order.line); every other request
+	// (an attack, an object, a script or AI move) the ordinary search. Kept for the order's replans.
+	Mover.line = !Target && ObjectKey < 0 && AI->WalksStickLine(Goal);
 	// UnitServer::StartMove -> LiftNearby (ACC-89377d0): a party unit's move order in a battle zone plans past the
 	// units at its goal and its moving or following party members. One rule for every seat's units: the remake's
 	// co-op heroes share one party, so the party is every player unit.
@@ -578,6 +595,10 @@ bool UEIGridNav::StartMove(AEIUnitAI* AI, const FVector& Goal, AEIUnit* Target, 
 	}
 	Row->bOrder = true;
 	Row->OrderedTick = CompletedTicks + Row->StepsAhead;
+	Row->RetryUntil = -1;  // GH-325: a new order's own retries
+	Row->RetryWindows = 0;
+	Row->bRetryArrives = false;
+	Row->bStartNow = FirstStepScopes > 0 && bAtRest;  // CL-566: taken after this frame's ticks (TickAuthority)
 	++Orders;
 	OutPath.Reset(int32(Mover.path.size()) + 1);
 	OutPath.Add(From);
@@ -621,16 +642,9 @@ bool UEIGridNav::ReplanPostureRoute(AEIUnitAI* AI, TArray<FVector>& OutPath)
 	const int32 Class = Unit->MoveClass();
 	Grid->setUnitClass(Row->Handle, Class, Unit->Figure->PostureClass(ei::play::StanceStand));
 	AEIUnit* Target = nullptr;
-	if (Row->TargetHandle >= 0)
+	if (const FRow* Other = RowOfHandle(Row->TargetHandle))
 	{
-		for (const TUniquePtr<FRow>& Other : Rows)
-		{
-			if (Other->Handle == Row->TargetHandle)
-			{
-				Target = Other->Unit.Get();
-				break;
-			}
-		}
+		Target = Other->Unit.Get();
 	}
 	// Changing posture rebuilds the existing order's path.
 	const int64 OrderedTick = Row->OrderedTick;
@@ -956,9 +970,22 @@ bool UEIGridNav::PostureOpen(const AEIUnit* Unit, int32 MoveClass, bool bNeighbo
 bool UEIGridNav::PredictMove(const AEIUnit* Unit, std::array<ei::Vec2, 100>& Out)
 {
 	const FRow* Row = Unit && EnsureGrid() ? RowOf(Unit) : nullptr;
-	if (!Row || Row->Handle < 0 || !Row->bOrder || !Row->Mover->hasMotion())
+	// unit.gd future_pos: _ensure_motion builds the route's spline when the walk has not stepped on it yet, a leader
+	// turning before its route or just ordered (AUD-dd3f833).
+	if (!Row || Row->Handle < 0 || !Row->bOrder)
 	{
 		return false;
+	}
+	if (!Row->Mover->hasMotion())
+	{
+		// The unit's speed() and facing, as its next step sets them before it builds the spline.
+		Row->Mover->base = Unit->GridMoveBase(false);
+		Row->Mover->turn = Unit->GridMoveBase(true) * ei::nav::RotateSpeedMult;
+		Row->Mover->facing = FacingOf(Unit);
+		if (!Row->Mover->ensureMotion())
+		{
+			return false;
+		}
 	}
 	for (int32 Tick = 0; Tick < int32(Out.size()); ++Tick)
 	{
@@ -1138,13 +1165,9 @@ void UEIGridNav::Displace(const std::vector<ei::nav::RelocatedUnit>& Units)
 	// Units whose cell closed stand where the grid placed them.
 	for (const ei::nav::RelocatedUnit& Moved : Units)
 	{
-		for (const TUniquePtr<FRow>& Row : Rows)
+		FRow* Row = RowOfHandle(Moved.unit);
+		if (AEIUnit* U = Row ? Row->Unit.Get() : nullptr)
 		{
-			AEIUnit* U = Row->Unit.Get();
-			if (Row->Handle != Moved.unit || !U)
-			{
-				continue;
-			}
 			++Displaced;
 			if (AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController()))
 			{
@@ -1158,7 +1181,6 @@ void UEIGridNav::Displace(const std::vector<ei::nav::RelocatedUnit>& Units)
 			Row->LastWritten = To;
 			Row->GroundFrom = Row->GroundTo = float(To.Z);
 			Row->FloorMap.Reset();
-			break;
 		}
 	}
 }
@@ -1233,15 +1255,7 @@ void UEIGridNav::Block(FRow& Row, const ei::nav::Mover::Step& Step)
 	AEIUnit* U = Row.Unit.Get();
 	++Blocks;
 	const AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController());
-	const FRow* Other = nullptr;
-	for (const TUniquePtr<FRow>& R : Rows)
-	{
-		if (R->Handle == Step.blocker.unit)
-		{
-			Other = R.Get();
-			break;
-		}
-	}
+	FRow* Other = RowOfHandle(Step.blocker.unit);
 	const AEIUnit* OtherUnit = Other ? Other->Unit.Get() : nullptr;
 	const AEIUnitAI* OtherAI = OtherUnit ? Cast<AEIUnitAI>(OtherUnit->GetController()) : nullptr;
 	ei::nav::BlockInput In;
@@ -1252,12 +1266,14 @@ void UEIGridNav::Block(FRow& Row, const ei::nav::Mover::Step& Step)
 	In.blockerUid = OtherUnit ? OtherUnit->GetUniqueID() : 0;
 	In.speed = U->GetCharacterMovement()->GetMaxSpeed() / 100.0;
 	In.blockerSpeed = OtherUnit ? OtherUnit->GetCharacterMovement()->GetMaxSpeed() / 100.0 : 0.0;
-	const AEIUnit* Goal = AI ? AI->CurrentTarget() : nullptr;
+	// 547890 admits an attack or a cast order (command ids 3-5) on both units, also while walking into range: a
+	// caster's target is its cast's, not only a Fighting state's (AUD-9d50b8d).
+	const AEIUnit* Goal = AI ? AI->ActTarget() : nullptr;
 	In.hasAttackTarget = Goal != nullptr;
 	if (Goal)
 	{
 		In.distanceToTarget = FVector::Dist(U->GetActorLocation(), Goal->GetActorLocation()) / 100.0;
-		In.blockerSharesTarget = OtherAI && OtherAI->CurrentTarget() == Goal && OtherUnit->Side == U->Side && OtherUnit->MoveClass() == U->MoveClass();
+		In.blockerSharesTarget = OtherAI && OtherAI->ActTarget() == Goal && OtherUnit->Side == U->Side && OtherUnit->MoveClass() == U->MoveClass();
 	}
 	In.blockerSwinging = OtherUnit && OtherUnit->InAction();
 	In.freshLeaderOfBlocker = CompletedTicks + Row.StepsAhead - Row.OrderedTick < 2
@@ -1268,14 +1284,8 @@ void UEIGridNav::Block(FRow& Row, const ei::nav::Mover::Step& Step)
 		bOtherPath, bOtherPath ? Other->Mover->path[0] : ei::Vec2{}, Other && Other->Handle >= 0 ? Grid->unit(Other->Handle).pos : ei::Vec2{});
 	In.waitingFor = [this](int32 Handle)
 	{
-		for (const TUniquePtr<FRow>& R : Rows)
-		{
-			if (R->Handle == Handle && R->Mover)
-			{
-				return int(R->Mover->waitOn);
-			}
-		}
-		return -1;
+		const FRow* R = RowOfHandle(Handle);
+		return R && R->Mover ? int(R->Mover->waitOn) : -1;
 	};
 	const ei::nav::BlockDecision Decision = ei::nav::decideBlocked(In);
 	if (Decision.action == ei::nav::BlockDecision::Queue)
@@ -1288,12 +1298,9 @@ void UEIGridNav::Block(FRow& Row, const ei::nav::Mover::Step& Step)
 		if (Decision.cancelWaits)
 		{
 			Mover.waitOn = -1;
-			for (const TUniquePtr<FRow>& R : Rows)
+			if (Other && Other->Mover)
 			{
-				if (R->Handle == Step.blocker.unit && R->Mover)
-				{
-					R->Mover->waitOn = -1;
-				}
+				Other->Mover->waitOn = -1;
 			}
 		}
 		// 547890's blocked replan aims at the request's goal (+0x60): after a partial plan that is the order's goal,
@@ -1315,11 +1322,57 @@ void UEIGridNav::Block(FRow& Row, const ei::nav::Mover::Step& Step)
 		Row.TargetHandle = PlainTarget;
 		if (!bPlanned)
 		{
-			// The AI plans again from here (_retry_group_move, _fail_order after that).
 			++BlockedRoutes;
-			Finish(Row, false, false);
+			// GH-325: a unit shuts the way: wait and plan again toward the order's goal before giving up.
+			if (!StartRetry(Row, false))
+			{
+				// The AI plans again from here (_retry_group_move, _fail_order after that).
+				Finish(Row, false, false);
+			}
 		}
 	}
+}
+
+namespace
+{
+// GH-325: a wait of RetryTicks (about two seconds) with a fresh plan every RetryEvery ticks, at most RetryMaxWindows
+// an order.
+constexpr int32 RetryTicks = 36, RetryEvery = 3, RetryMaxWindows = 4;
+}
+
+bool UEIGridNav::StartRetry(FRow& Row, bool bArrives)
+{
+	// GH-325 (owner, Q-126): only a player's unit waits (the AI's own replans stay the original's), only for a way shut
+	// by other units, and a bounded number of times an order.
+	const AEIUnit* U = Row.Unit.Get();
+	if (!U || !U->bPlayerUnit || Row.RetryWindows >= RetryMaxWindows || !UnitsNear(Row)) return false;
+	++Row.RetryWindows;
+	++RetryWaits;
+	Row.RetryUntil = CompletedTicks + RetryTicks;
+	Row.bRetryArrives = bArrives;
+	Row.Mover->path.clear();
+	Row.Mover->incomplete = false;
+	return true;
+}
+
+bool UEIGridNav::FarFromGoal(const FRow& Row) const
+{
+	const ei::Vec2 Here = Grid->unit(Row.Handle).pos;
+	return FMath::Square(Row.To.x - Here.x) + FMath::Square(Row.To.y - Here.y) > 0.75f * 0.75f;
+}
+
+bool UEIGridNav::UnitsNear(const FRow& Row) const
+{
+	// Another unit, not the players' (a companion's slot is no shut way), within 6 m of the waiting unit or its goal.
+	const ei::Vec2 Here = Grid->unit(Row.Handle).pos;
+	for (const TUniquePtr<FRow>& Other : Rows)
+	{
+		if (Other.Get() == &Row || Other->Handle < 0 || !Other->Unit.IsValid() || !Other->Unit->IsAlive() || Other->Unit->bPlayerUnit) continue;
+		const ei::Vec2 P = Grid->unit(Other->Handle).pos;
+		if (FMath::Square(P.x - Here.x) + FMath::Square(P.y - Here.y) < 36.0f
+			|| FMath::Square(P.x - Row.To.x) + FMath::Square(P.y - Row.To.y) < 36.0f) return true;
+	}
+	return false;
 }
 
 void UEIGridNav::Finish(FRow& Row, bool bArrived, bool bCounted)
@@ -1380,6 +1433,7 @@ void UEIGridNav::UnitTick(FRow& Row, double Now)
 	{
 		return;
 	}
+	Row.StartPhase = -1.0f;  // CL-566: a tick's step is drawn over a whole interval
 	ON_SCOPE_EXIT
 	{
 		// The next unit in the rows reads this tick's step, as in unit.gd, though the actor is drawn behind it.
@@ -1532,6 +1586,31 @@ void UEIGridNav::UnitTick(FRow& Row, double Now)
 		{
 			Finish(Row, true);
 		}
+		else if (Row.RetryUntil >= 0 && Mover.path.empty())
+		{
+			// GH-325: waiting for a way shut by units; every few ticks a fresh order's plan (retry and goal search).
+			if ((Row.RetryUntil - CompletedTicks) % RetryEvery == 0)
+			{
+				Mover.freshOrder = true;
+				const ei::Vec2 Here = Grid->unit(Row.Handle).pos;
+				if (PlanRoute(Row, Row.To, Row.Limit) && !Mover.path.empty()
+					&& FMath::Square(Mover.path.back().x - Here.x) + FMath::Square(Mover.path.back().y - Here.y) >= 0.25f * 0.25f)
+				{
+					Row.RetryUntil = -1;
+					++RetryArrivals;
+				}
+				else
+				{
+					Mover.path.clear();  // no headway yet: keep waiting
+					Mover.incomplete = false;
+				}
+			}
+			if (Row.RetryUntil >= 0 && CompletedTicks >= Row.RetryUntil)
+			{
+				Row.RetryUntil = -1;
+				Finish(Row, Row.bRetryArrives);
+			}
+		}
 		else if (Mover.path.empty() && !PlanRoute(Row, Row.To, Row.Limit))
 		{
 			Finish(Row, false);
@@ -1539,6 +1618,7 @@ void UEIGridNav::UnitTick(FRow& Row, double Now)
 		else
 		{
 			const ei::nav::Mover::Step Step = Mover.stepAlongPath(1.0);
+			const bool bPartialEnd = Mover.incomplete;  // GH-325: a partial route's end (before ContinueIncomplete)
 			if (Step.blocked)
 			{
 				Block(Row, Step);
@@ -1554,6 +1634,12 @@ void UEIGridNav::UnitTick(FRow& Row, double Now)
 			else if (Step.arrived && Mover.incomplete && ContinueIncomplete(Row))
 			{
 				++Continuations;  // GitHub #137: the walk goes on toward the order's goal
+			}
+			else if (Step.arrived && (bPartialEnd || (Row.TargetHandle < 0 && Row.ObjectKey < 0)) && FarFromGoal(Row)
+				&& StartRetry(Row, true))
+			{
+				// GH-325: a plain move's route (or a partial one without headway) that ended short of the goal because
+				// units shut the way in: wait for it (it ends there silently after the wait, as before).
 			}
 			else if (Step.arrived)
 			{
@@ -1609,6 +1695,7 @@ void UEIGridNav::LogicTick(double Now)
 			if (Rows[I]->Handle >= 0)
 			{
 				Grid->removeUnit(Rows[I]->Handle);
+				ByHandle.Remove(Rows[I]->Handle);
 			}
 			ByUnit.Remove(Rows[I]->Unit);
 			Rows.RemoveAt(I);
@@ -1691,7 +1778,9 @@ void UEIGridNav::Draw(FRow& Row, float Fraction)
 	{
 		Row.DrawFrom = Row.DrawTo = Logic;  // moved between ticks: a displacement
 	}
-	const float Along = FMath::Clamp(Fraction, 0.0f, 1.0f);
+	// CL-566: a first step taken in its order's frame is drawn from that frame's phase to the next tick.
+	const float Along = Row.StartPhase >= 0.0f && Row.StartPhase < 1.0f
+		? FMath::Clamp((Fraction - Row.StartPhase) / (1.0f - Row.StartPhase), 0.0f, 1.0f) : FMath::Clamp(Fraction, 0.0f, 1.0f);
 	const ei::Vec2 At{FMath::Lerp(Row.DrawFrom.x, Row.DrawTo.x, Along), FMath::Lerp(Row.DrawFrom.y, Row.DrawTo.y, Along)};
 	const FVector To = ToUE(At, FMath::Lerp(Row.GroundFrom, Row.GroundTo, Along));
 	U->SetActorLocation(To, false, nullptr, ETeleportType::None);
@@ -1756,6 +1845,21 @@ void UEIGridNav::TickAuthority(float DeltaTime)
 	{
 		LogicTick(World->GetTimeSeconds());
 	}
+	// CL-566 (owner, Q-129): a unit a player ordered from standing still takes its step now, through the same UnitTick,
+	// unless a tick since the order has already stepped it (its AI's or the world's pass). It is one step ahead, as if
+	// the click had come just before a tick, and that step is drawn over the rest of this interval. Not under the exact
+	// checks' fixed frames, nor so near the next tick that the step would be drawn in a jump.
+	for (const TUniquePtr<FRow>& Row : Rows)
+	{
+		if (!Row->bStartNow) continue;
+		Row->bStartNow = false;
+		if (EITestRolls::TickFrames() || !Row->bOrder || Row->OrderedTick != CompletedTicks || Row->StepsAhead != 0
+			|| Accumulated > 0.75f * float(ei::nav::TickSeconds)) continue;
+		UnitTick(*Row, World->GetTimeSeconds());
+		if (AEIUnit* U = Row->Unit.Get()) U->NoteStep(CompletedTicks);  // the trap pass (AUD-d1fdee3): the coming tick's place
+		Row->StartPhase = Accumulated / float(ei::nav::TickSeconds);
+		++FirstStepsNow;
+	}
 	// A fixed 55 ms frame ends exactly on a tick: without this every actor would read the tick before
 	// (its fraction 0), where a real frame stands somewhere between the two. The exact checks read logic.
 	const float Fraction = EITestRolls::TickFrames() ? 1.0f : Accumulated / float(ei::nav::TickSeconds);
@@ -1763,4 +1867,5 @@ void UEIGridNav::TickAuthority(float DeltaTime)
 	{
 		Draw(*Row, Fraction);
 	}
+	++DrawPasses;
 }

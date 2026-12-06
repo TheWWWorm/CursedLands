@@ -72,9 +72,12 @@ bool FEICampaignArrivalFacingTest::RunTest(const FString& Parameters)
 	const auto SetEntrance = [&](int32 Number)
 	{
 		Mode->ArrivalEntrance = Number;
-		Mode->DeployYaw = -ei::daylight::deployFacingDegrees(Zone, Number);
+		const FVector2D Size = Mode->Map->SizeEI();
+		const ei::Vec2 Start = ei::daylight::deployCentre(Zone, Number, float(Size.X), float(Size.Y));
+		Mode->DeployYaw = -ei::daylight::deployFacingDegrees(Zone, Number, Start, float(Size.X), float(Size.Y));
 	};
 	SetEntrance(1);
+	const double EntranceYaw = 140.768;
 	const FEIUnitStats Human = Game->GetSubsystem<UEIGameDataSubsystem>()->UnitStats(TEXT("Human Hero"), true);
 	if (!TestTrue(TEXT("stock hero appearance"), Human.bFound && !Human.Figure.IsEmpty())) return false;
 	const auto Spawn = [&](const TCHAR* Name, int32 MercNumber, const FVector& Spot)
@@ -103,7 +106,10 @@ bool FEICampaignArrivalFacingTest::RunTest(const FString& Parameters)
 	{
 		return FMath::Abs(FMath::FindDeltaAngleDegrees(Unit->GetActorRotation().Yaw, Yaw)) < 0.01;
 	};
-	TestTrue(TEXT("fresh spawn uses authored entrance yaw and UE sign"), Facing(Hero, -135.2) && Facing(Merc, -135.2));
+	// ACC-53f4846: entrance 1 has no #deployangle, so the party faces the 64 m map's centre (game.exe
+	// 0x5908d5): deploy centre (59.25, 54.25), atan2(22.25, 27.25) - 90 deg, less a quarter turn = -140.768; UE yaw
+	// 140.768 (before: the camera's #view, 135.2).
+	TestTrue(TEXT("fresh spawn faces the map centre with the UE sign"), Facing(Hero, EntranceYaw) && Facing(Merc, EntranceYaw));
 	UEISaveGame* Save = Mode->MakeSaveGame(false);
 	if (!TestTrue(TEXT("real party records and compatible campaign archive"), Save && Save->Party.Num() == 2 &&
 		Save->Party[0].Merc < 0 && Save->Party[1].Merc == 1 && EIRulesProfiles::Compatible(*Save))) return false;
@@ -119,7 +125,7 @@ bool FEICampaignArrivalFacingTest::RunTest(const FString& Parameters)
 	Mode->RestoreSnapshot(*Save, {});
 	TestTrue(TEXT("ordinary arrival restores party at the exact entrance slots"),
 		Hero->GetActorLocation() == Mode->DeployAt[0] && Merc->GetActorLocation() == Mode->DeployAt[1]);
-	TestTrue(TEXT("ordinary arrival replaces both departure headings with entrance heading"), Facing(Hero, -135.2) && Facing(Merc, -135.2));
+	TestTrue(TEXT("ordinary arrival replaces both departure headings with entrance heading"), Facing(Hero, EntranceYaw) && Facing(Merc, EntranceYaw));
 	SetEntrance(2);
 	Mode->RestoreSnapshot(*Save, {});
 	TestTrue(TEXT("explicit body angle is independent of the entrance camera view"), Facing(Hero, -5.0) && Facing(Merc, -5.0));

@@ -53,6 +53,9 @@ void AEIArenaGameMode::SceneFields(FJsonObject& Out)const
     Out.SetBoolField(TEXT("arena_scene_flat_sky"),Day&&Day->SkyDome.IsValid()&&Day->SkyDome->HasFlatBackground());
     Out.SetBoolField(TEXT("arena_scene_clouds"),Day&&(Day->bClouds||Day->Clouds.IsValid()));
     Out.SetNumberField(TEXT("arena_scene_fog_start"),Day?Day->FogStartM:-1);
+    // CL-576: the figures' raster light (MPC_EIArena Fill) and the lighting mode it was decided under.
+    Out.SetBoolField(TEXT("arena_figures_raster_lit"),Day&&Day->FiguresRasterLit);
+    Out.SetNumberField(TEXT("arena_lighting_mode"),EIRenderLighting::EffectiveMode());
     Out.SetNumberField(TEXT("arena_scene_fog_end"),Day?Day->FogEndM:-1);
     auto Colour=[&Out](const TCHAR* Name,float R,float G,float B){TArray<TSharedPtr<FJsonValue>> Values;for(float V:{R,G,B})Values.Add(MakeShared<FJsonValueNumber>(V));Out.SetArrayField(Name,Values);};
     if(Day){Colour(TEXT("arena_scene_sun"),Day->SunColor.r,Day->SunColor.g,Day->SunColor.b);Colour(TEXT("arena_scene_shade"),Day->AmbientColor.r,Day->AmbientColor.g,Day->AmbientColor.b);Colour(TEXT("arena_scene_fog"),Day->FogColor[0],Day->FogColor[1],Day->FogColor[2]);}

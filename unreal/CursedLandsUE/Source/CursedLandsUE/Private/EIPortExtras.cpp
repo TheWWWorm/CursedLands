@@ -188,7 +188,8 @@ void AEIPlayGameMode::PortExtrasTick(float DeltaSeconds)
 			// Follow, Follow again, Use, Use again, then the pointer on the nearest other unit.
 			if (StripStep < 4)
 			{
-				const bool bHit = Hud->ClickHud(10.0f * K, (StripStep < 2 ? 490.0f : 450.0f) * K);
+				const bool bHit = Hud->ClickHud(10.0f * K, (StripStep < 2 ? 490.0f : 450.0f) * K)
+					&& Hud->ReleaseHud(10.0f * K, (StripStep < 2 ? 490.0f : 450.0f) * K, true);  // the cell acts on the release
 				StripLog += FString::Printf(TEXT("%d:%d,%d,%d "), StripStep, bHit ? 1 : 0, StripPC->StripFollowOn() ? 1 : 0, StripPC->StripScienceOn() ? 1 : 0);
 				// The figure as drawn: both cells, the picked one larger with its add.
 				if (StripStep < 3) FScreenshotRequest::RequestScreenshot(FPaths::GetBaseFilename(PlayLog, false) + FString::Printf(TEXT("-strip%d.png"), StripStep), true, false);

@@ -167,7 +167,8 @@ bool AEIHUD::CursorOverHud(float X, float Y, float W, float H) const
 		|| (MapPicture && ei::hud::minimapHas(MapPanel, ML.x800(X), ML.y800(Y)))
 		|| HostFaceAt(W, H, X, Y) >= 0 || ei::hud::spellCellAt(X, Y, SpellCells.Num(), W, H) >= 0
 		|| ei::hud::beltAt(BeltMask(), DialSize, W, H, X, Y) >= 0
-		|| (Y >= H - DialSize && (X < DialSize * 3.0f || X >= W - DialSize));
+		|| (Y >= H - DialSize && (X < DialSize * 3.0f || X >= W - DialSize))
+		|| StripCellAt(X, Y, H / 600.0f) >= 0;  // the action strip's cells (ClickActionStrip's own test, AUD-6343c78)
 }
 
 void AEIPlayerController::ReleaseGameCursor()
@@ -287,7 +288,8 @@ void AEICampaignViewController::FieldCursorHover(float X, float Y, int32 W, int3
 	// is direct.apply_camera's (camera_rig.gd _process returns before the edges), a touch screen has none and a held
 	// field gesture owns the pointer.
 	const int32 Edge = EIOptions::Get("scroll_border");
-	if (bPointer && !SeatFieldGestureActive() && Edge > 0 && !FieldDirectView() && !FPlatformMisc::SupportsTouchInput())
+	if (bPointer && !SeatFieldGestureActive() && Edge > 0 && !FieldDirectView() && !UEIGamepadSubsystem::NoEdgeScroll(this)
+		&& !FPlatformMisc::SupportsTouchInput())
 		ei::cursor::edgeAt(X, Y, W, H, Edge, F.edgeX, F.edgeY);
 	F.selectedCount = SeatSelectedCount();
 	F.selected = F.selectedCount > 0;

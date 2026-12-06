@@ -185,27 +185,41 @@ void AEIHUD::ActionStripTip(APlayerController* PC)
 	}
 }
 
-bool AEIHUD::ClickActionStrip(float X, float Y, float Scale)
+int32 AEIHUD::StripCellAt(float X, float Y, float Scale) const
 {
-	auto* PC = PlayerOwner.Get();
-	if (!PC || X < 0.0f || X >= StripCell * Scale)
-	{
-		return false;
-	}
+	APlayerController* PC = PlayerOwner.Get();
+	if (!PC || X < 0.0f || X >= StripCell * Scale) return -1;
 	const int32 Cells = StripCells(PC);
 	for (int32 I = 0; I < Cells; ++I)
 	{
 		const float Top = (StripBottom - StripCell * float(I)) * Scale;
-		if (Y >= Top && Y < Top + StripCell * Scale)
-		{
-			// action_strip.gd _gui_input on every seat (FieldStripClick, CL-447: the host's cells had armed with no check).
-			if (auto* Seat = Cast<AEICampaignViewController>(PC))
-				Seat->FieldStripClick(I == 0 ? EIFieldTargetMode::Follow : EIFieldTargetMode::Science);
-			++StripClicks;
-			return true;
-		}
+		if (Y >= Top && Y < Top + StripCell * Scale) return I;
 	}
-	return false;
+	return -1;
+}
+
+bool AEIHUD::ClickActionStrip(float X, float Y, float Scale)
+{
+	// action_strip.gd _gui_input's press: it captures the strip; the release picks the cell (ReleaseHud, AUD-d8ae6e0).
+	StripHeld = StripCellAt(X, Y, Scale);
+	return StripHeld >= 0;
+}
+
+bool AEIHUD::ReleaseHud(float X, float Y, bool bHasPointer)
+{
+	if (StripHeld < 0) return false;
+	StripHeld = -1;
+	APlayerController* PC = PlayerOwner.Get();
+	int32 W = 0, H = 0;
+	if (PC) PC->GetViewportSize(W, H);
+	// A release off the strip ends the press and arms nothing; over a cell, that cell acts.
+	const int32 I = bHasPointer && H > 0 ? StripCellAt(X, Y, float(H) / 600.0f) : -1;
+	if (I < 0) return true;
+	// action_strip.gd _gui_input on every seat (FieldStripClick, CL-447: the host's cells had armed with no check).
+	if (auto* Seat = Cast<AEICampaignViewController>(PlayerOwner.Get()))
+		Seat->FieldStripClick(I == 0 ? EIFieldTargetMode::Follow : EIFieldTargetMode::Science);
+	++StripClicks;
+	return true;
 }
 
 void AEIHUD::DrawVillageName(AEICampaignViewController* PC)

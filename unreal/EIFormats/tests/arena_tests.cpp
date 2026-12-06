@@ -42,6 +42,35 @@ ei::Bytes ArenaDbText(const std::string& text) { return ei::Bytes(text.begin(),t
 void ArenaDbAppend(ei::Bytes& out,const ei::Bytes& more) { out.insert(out.end(),more.begin(),more.end()); }
 }
 
+EI_TEST_CASE(testArenaEntryMode, "AUD-728cf56: Trials opens in the player's last mode and keeps its commander") {
+    using namespace ei::arena;
+    CHECK(entryMode(-1, 2, true) == 2);   // LiA Autochess again (before: Expedition)
+    CHECK(entryMode(-1, 1, true) == 1 && entryMode(-1, 0, true) == 0);
+    CHECK(entryMode(-1, 2, false) == 1);  // Lost in Astral gone: Autochess
+    CHECK(entryMode(1, 2, true) == 1 && entryMode(2, 0, false) == 2);  // a caller's mode wins
+    CHECK(entryMode(-1, 7, true) == 2 && entryMode(-1, -3, true) == 0 && entryMode(9, 0, true) == 2);
+    // The commander is checked against the mode it opens in: a wrapped LiA hero stays in LiA Autochess.
+    const std::string kept = validCommander("lia_hero:wrapped", true);
+    CHECK(validCommander(kept, entryMode(-1, 2, true) == 2) == kept);
+    CHECK(kept != "hero" && validCommander(kept, false) == "hero");  // in Expedition it became the hero
+}
+
+EI_TEST_CASE(testArenaLateCreepFormation, "AUD-713b068: late creep rounds keep the round-30 formation") {
+    using namespace ei::arena;
+    const auto content = ArenaTestContent();
+    const auto same = [](const std::vector<Placement>& a, const std::vector<Placement>& b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (a[i].id != b[i].id || a[i].point.x != b[i].point.x || a[i].point.y != b[i].point.y) return false;
+        return true;
+    };
+    const auto round30 = enemies(30, 7191, content);
+    CHECK(!round30.empty());
+    CHECK(same(enemies(35, 7191, content), round30));  // an odd late round (before: seven creeps mirrored)
+    CHECK(same(enemies(36, 7191, content), round30));  // an even one
+    CHECK(!same(enemies(29, 7191, content), round30));  // the control: rounds up to 30 keep their own
+}
+
 EI_TEST_CASE(testArenaRules, "arena authored families, levels, damage and LiA opt-in") {
     using namespace ei::arena;
     CHECK(Version==17 && families().size()==39 && WaveCount==30 && MaxRounds==100);
@@ -310,6 +339,24 @@ EI_TEST_CASE(testArenaTournamentPairings, "arena Godot nine-company shops, pairi
         CHECK(r31!=r32 && r32-r31==104729);
         s.wave=31; CHECK(s.boardSeed(1)==r31);  // the same round (a reload) gives the same seed again
     }
+    {
+        // AUD-759a24b: past round 30 a rival's result carried its capped wave (30), so the standings read a newly
+        // finished board as unresolved in round 31 and every result as stale from round 32. Results now carry the
+        // tournament's round.
+        Tournament s(ArenaTestContent()); s.begin(7191);
+        for (const int round : {31, 32}) {
+            s.wave=round; s.stage="fight"; s.boardResults.clear(); for (auto& r:s.rivals) r.wave=30;
+            CHECK(s.standingResult(1,false)==-2 || Tournament::resultRound(s.company(1).lastResult)==round-1);
+            s.recordBoard(1,1,{0,3});
+            CHECK(Tournament::resultRound(s.company(1).lastResult)==round && s.company(1).lastResult.get("wave").integer()==30);
+            CHECK(s.standingResult(1,false)==1);  // the finished board's colour in its battle (before: none)
+            s.stage="result"; CHECK(s.standingResult(1,false)==1);  // after settlement too
+        }
+        // A result from an earlier round does not colour this round's fight.
+        s.wave=33; s.stage="fight"; CHECK(s.standingResult(1,false)==-2 && s.standingResult(1,true)==1);
+        // A saved result with no round reads its wave, as before.
+        Value old=s.company(1).lastResult; old.object().erase("round"); CHECK(Tournament::resultRound(old)==30);
+    }
     const std::vector<std::vector<int>> shops{{9,0,10,4,8,5},{9,0,12,8,2,5},{2,7,5,3,9,1},{3,1,9,8,12,2},{5,2,6,28,12,1},{9,5,3,28,1,11},{9,1,10,2,8,3},{9,5,8,7,1,3},{2,12,4,11,1,5}};
     for (int p=0;p<9;++p) CHECK(ArenaShopIds(t.company(p))==shops[p]); CHECK(t.pairings.size()==9 && t.isCreepRound());
     t.wave=4; t.choosePairings(); Value expected=Value::Array{Value::Array{0,3,false},Value::Array{4,2,false},Value::Array{7,6,false},Value::Array{1,8,false},Value::Array{5,4,true}}; CHECK(ArenaPairValues(t)==expected);
@@ -490,4 +537,21 @@ EI_TEST_CASE(testArenaRankUpRespawnsKeptFighter, "CL-476 arena: a fighter kept f
     Placement moved = before;  // the same creature moved to another slot keeps its body
     moved.point = {before.point.x + 2, before.point.y};
     CHECK(keepsFighter(before, moved));
+}
+
+EI_TEST_CASE(testArenaAutosaveOnlyPrepares, "arena the 5 s autosave runs only while preparing (AUD-5888554)") {
+    float wait = 0;
+    int saves = 0;
+    for (int i = 0; i < 120; ++i) saves += autosaveDue("fight", wait, 0.05f) ? 1 : 0;  // 6 s of fight
+    CHECK(saves == 0);
+    for (const char* stage : {"result", "won", "lost"}) {
+        for (int i = 0; i < 120; ++i) saves += autosaveDue(stage, wait, 0.05f) ? 1 : 0;
+    }
+    CHECK(saves == 0);  // before: one save every 5 s in every stage
+    CHECK(wait == 0);   // the other stages do not run the clock up
+    for (int i = 0; i < 100; ++i) saves += autosaveDue("prepare", wait, 0.05f) ? 1 : 0;  // 5 s of preparation
+    CHECK(saves == 1);
+    for (int i = 0; i < 99; ++i) saves += autosaveDue("prepare", wait, 0.05f) ? 1 : 0;
+    CHECK(saves == 1);
+    CHECK(autosaveDue("prepare", wait, 0.06f));
 }

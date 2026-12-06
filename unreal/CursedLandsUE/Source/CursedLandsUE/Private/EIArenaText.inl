@@ -625,6 +625,7 @@
 	{TEXT("Zombies"), TEXT("Зомби"), TEXT("Zombies")},
 	{TEXT("e.g. 192.168.1.20:27016"), TEXT("например, 192.168.1.20:27016"), TEXT("z. B. 192.168.1.20:27016")},
 	{TEXT("e.g. wss://example.org/game"), TEXT("например, wss://example.org/game"), TEXT("z. B. wss://example.org/game")},
+	{TEXT("host"), TEXT("сервер"), TEXT("Server")},
 	{TEXT("none"), TEXT("нет"), TEXT("keiner")},
 	{TEXT("per pulse"), TEXT("за импульс"), TEXT("pro Impuls")},
 	{TEXT("text"), TEXT("текст"), TEXT("Text")},

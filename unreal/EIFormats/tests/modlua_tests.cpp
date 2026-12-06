@@ -83,3 +83,25 @@ EI_TEST_CASE(testModLuaFormulas, "mod_formula.gd / ModLuaKernel: bounded, statel
 	CHECK(!keys.invoke("many", {}).ok);
 	CHECK(keys.invoke("fine", {}).ok);
 }
+
+EI_TEST_CASE(testModLuaSavedOptionOverrides, "AUD-e382fbb: a save's option values override in place, nothing copied") {
+	// Two packages; only the first declares the hook. The save's own values for each package reach only that package,
+	// over its mounted option, and the mounted bundles are left as they were.
+	Bundle scaled = fixture("function experience_reward(v,c,o) return v * o.k end", "scaled");
+	scaled.options["k"] = 2;
+	Bundle other = fixture("function rest_cost(v,c,o) return v end", "other");
+	other.hooks = {"rest_cost"};
+	other.sources["main"] += "\n-- " + std::string(1 << 20, 'x');  // a 1 MiB package the hook never needs
+	const std::vector<Bundle> mounted = {scaled, other};
+	Value context = Value::makeObject();
+	CHECK(transform(mounted, "experience_reward", 100.0, context, "cursed_lands", "single_player").value == 200.0);
+	OptionOverrides saved;
+	saved["scaled"]["k"] = 3;
+	saved["other"]["k"] = 7;
+	const Transform t = transform(mounted, "experience_reward", 100.0, context, "cursed_lands", "single_player", &saved);
+	CHECK(t.ok && t.value == 300.0 && t.invocations == 1);
+	CHECK(mounted[0].options.at("k") == 2.0);  // the mount keeps its own value
+	OptionOverrides elsewhere;
+	elsewhere["other"]["k"] = 7;
+	CHECK(transform(mounted, "experience_reward", 100.0, context, "cursed_lands", "single_player", &elsewhere).value == 200.0);
+}

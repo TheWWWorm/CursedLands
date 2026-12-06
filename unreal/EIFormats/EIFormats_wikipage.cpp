@@ -148,19 +148,7 @@ play::Stack wikiPageStack(const Database& db, const std::string& spec) {
 	return stack;
 }
 // Items.canonical_equipment
-std::string wikiPageCanonical(const Database& db, const std::string& id) {
-	const std::string raw = lower(wikiPageTrim(id.substr(0, id.find('@'))));
-	const size_t bracket = raw.find('[');
-	if (bracket == std::string::npos || raw.empty() || raw.back() != ']' || raw.find('|') != std::string::npos) return id;
-	const std::string fixed = wikiPageStack(db, raw).id;
-	if (fixed.find('|') == std::string::npos) return id;
-	const std::string base = fixed.substr(0, fixed.find('|'));
-	const size_t dot = base.rfind('.');
-	if (dot == std::string::npos || !db.find("materials", base.substr(dot + 1))) return id;
-	if (!db.find("armors", base.substr(0, dot)) && !db.find("weapons", base.substr(0, dot))) return id;
-	if (!spells::parse(db, fixed.substr(fixed.find('|') + 1)).proto) return id;
-	return fixed + (id.find('@') != std::string::npos ? "@" + id.substr(id.find('@') + 1) : std::string());
-}
+std::string wikiPageCanonical(const Database& db, const std::string& id) { return play::canonicalEquipment(db, id); }
 // Items._special_text
 std::string wikiPageSpecial(const GameData& game, const WikiPageItem& item) {
 	if ((item.table != "weapons" && item.table != "armors") || !item.row || Database::number(*item.row, "deconstructable") != 0) return {};

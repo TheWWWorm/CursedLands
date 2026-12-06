@@ -1,4 +1,5 @@
 #include "EIPlayGameMode.h"
+#include "EILmp.h"
 #include "EIPlayGameModeInternal.h"
 
 DEFINE_LOG_CATEGORY(LogEIPlay);
@@ -694,6 +695,12 @@ void AEIPlayGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	if (bStartupRejected) return;
+	// GitHub #311: a story NPC whose character a player plays wears the plain face (twice a second, LMP only).
+	if (PlainFacesLeft -= DeltaSeconds; PlainFacesLeft <= 0.0f && EILmp::Active(this))
+	{
+		PlainFacesLeft = 0.5f;
+		PlainFacesChanged += EILmp::PlainStoryFaces(GetWorld());
+	}
 	EIBaseVillageStory::Tick(*this, DeltaSeconds);  // opt-in observer; normal gameplay keeps ticking
 	EICampaignDriver::Tick(*this, DeltaSeconds);  // opt-in campaign route
 	EICheckpointRunner::Tick(*this, DeltaSeconds);  // opt-in replay of an original-game checkpoint
@@ -708,7 +715,10 @@ void AEIPlayGameMode::Tick(float DeltaSeconds)
 		TickDialKeys();
 	}
 	DeathNoticeTick();
-	if (!PlayLog.IsEmpty())
+	// AUD-64bdae2: a seamless travel carries this mode into the transition world, where its party's units are gone
+	// (null entries); the play-log smokes read Party[0] and the zone's actors, so they wait for the arrival.
+	const bool bSmokes = !PlayLog.IsEmpty() && !GetWorld()->IsInSeamlessTravel();
+	if (bSmokes)
 	{
 		EscSmoke();  // runs under the paused Esc menu too
 		TravelMapSmoke();  // and under the travel map
@@ -738,7 +748,18 @@ void AEIPlayGameMode::Tick(float DeltaSeconds)
 		bAutosaveBeforeVm = !AutoScript || !AutoScript->HasStarted();
 		SaveToSlot(UEISaveGame::AutoSlot);
 	}
-	if (!PlayLog.IsEmpty())
+	// The deploy's five main-script steps, the party standing (game.exe 0x590700 param_3 = 1, from the message-9
+	// deploy that follows every zone entry, load and new game; CL-610), once per zone and after its entry autosave,
+	// so loading that autosave replays them as the arrival did (Session._enter_zone: the autosave holds the zone
+	// before any script step).
+	if (PlayFrames >= ei::play::AutosaveFrame)
+	{
+		if (UEIScriptSubsystem* DeployScript = UEIScriptSubsystem::Get(this); DeployScript && DeployScript->DeployStepsRun == 0)
+		{
+			DeployScript->RunDeploySteps();
+		}
+	}
+	if (bSmokes)
 	{
 		TravelSmoke();
 		AutosaveLoadSmoke();

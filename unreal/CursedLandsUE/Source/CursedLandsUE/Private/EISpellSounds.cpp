@@ -19,10 +19,11 @@
 #include "EIUnit.h"
 #include "EngineUtils.h"
 
-void UEISpellSubsystem::PlaySpellSound(const FString& Path, const FVector& Where, float MinM, float MaxM)
+void UEISpellSubsystem::PlaySpellSound(const FString& Path, const FVector& Where, float MinM, float MaxM,
+	TWeakObjectPtr<UAudioComponent>* OutPlaying)
 {
 	++SoundStarts;
-	SoundsFound += UEIAudioSubsystem::SpellSound(this, Path, Where, MinM, MaxM) ? 1 : 0;
+	SoundsFound += UEIAudioSubsystem::SpellSound(this, Path, Where, MinM, MaxM, OutPlaying) ? 1 : 0;
 	if (SoundLog.Num() < 12)
 	{
 		SoundLog.Add(Path);
@@ -96,10 +97,6 @@ void UEISpellSubsystem::CastSound(AActor* Caster, const ei::spells::Spell& P, AA
 	}
 }
 
-void UEISpellSubsystem::PresentVisionStart(const FVector& Feet)
-{
-	PlaySpellSound(TEXT("magic\\VisionFog\\start.wav"), Feet, 10.0f, 50.0f);
-}
 
 
 
@@ -158,8 +155,20 @@ void UEISpellSubsystem::SoundMoverTick()
 				M.Point = EIUnitView::FeetOf(T) + FVector(0.0, 0.0, 50.0);
 			}
 			auto EI = [](const FVector& V) { return ei::Vec3{float(V.X / 100.0), float(-V.Y / 100.0), float(V.Z / 100.0)}; };
-			const ei::Vec3 Next = ei::spells::missileFlight(EI(M.Pos), EI(M.Point), ++M.Ticks, 0.0f, NoGround, bDone);
+			bool bExpired = false;
+			const ei::Vec3 Next = ei::spells::missileFlight(EI(M.Pos), EI(M.Point), ++M.Ticks, 0.0f, NoGround, bDone, bExpired);
 			M.Pos = FVector(double(Next.x) * 100.0, -double(Next.y) * 100.0, double(Next.z) * 100.0);
+			if (bExpired)
+			{
+				// Gone without arriving: the loop stops and no end sound plays (ACC-8375b38).
+				if (UAudioComponent* Loop = M.Loop.Get())
+				{
+					Loop->Stop();
+				}
+				++SoundMissilesExpired;
+				SoundMovers.RemoveAt(I);
+				continue;
+			}
 		}
 		if (UAudioComponent* Loop = M.Loop.Get())
 		{

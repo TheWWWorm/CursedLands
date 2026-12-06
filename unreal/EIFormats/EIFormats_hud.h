@@ -458,6 +458,9 @@ struct Minimap {
 };
 // The slide's x offset in points: trunc(180 e), e = 2p^2 below 0.5, else 1 - 2(1 - p)^2.
 float minimapOffset(float slide);
+// AUD-fdad8cb: whether the panel shows its markers, so that their units, quest lights and exits are gathered: open
+// or sliding, not once it has closed (the toggle tab and its tips still draw).
+bool minimapFeeds(const Minimap& m);
 // The zoom's range: 1 .. max(1, 0.05 L), L = max(map width, height) in EI units.
 float minimapMaxZoom(float l);
 // _process (real time): the N light counts down, a held "+" multiplies the
@@ -514,8 +517,11 @@ struct MapUnit {
 // 2. quest lights (colour 3) and 3. exits (colour 1): 4.8 point squares at
 //    n zoom when |n zoom|^2 <= 0.6, else at n when |n|^2 >= 0.68 and |n.x|,
 //    |n.y| <= 0.97 (on the rim of the unzoomed square).
+// 4. (AUD-33ac017) the multiplayer list: the seat's own bodies left by an LMP respawn (game.exe 66f480 -> 5947e0, sent
+//    by 66e3f0 as the object IDs after the combat flag, filtered to the player by 594a30), each a green (0) diamond
+//    of radius 0.04 (x 80 points), placed by the squares' rule (643d80 402-431).
 std::vector<MarkTri> minimapMarks(const MapLayout& l, const Minimap& m, Vec2 c, float mapL, const std::vector<MapUnit>& units,
-	const std::vector<Vec2>& questLights, const std::vector<Vec2>& exits);
+	const std::vector<Vec2>& questLights, const std::vector<Vec2>& exits, const std::vector<Vec2>& bodies = {});
 // The exits the minimap marks: the centre of each area whose target is not "none".
 std::vector<Vec2> minimapExits(const daylight::Zone& z);
 // _heading: atan2(h.x, h.y) for h = -(the view's EI (x, y)), normalized and
@@ -771,6 +777,9 @@ extern const std::array<Board, 6> Boards;
 // to_800: a window point (w x h pixels) in the menu space: the height's
 // scale, x from the centre (the 4:3 menu widened, the boards in place).
 Vec2 to800(float x, float y, float w, float h);
+// board_rect: a menu-space rectangle in window pixels, to800's inverse. The pointer, the gamepad's snap targets
+// and the drivers all place the boards with it (AUD-abe3887: the pad letterboxed 800 x 600 instead).
+std::array<float, 4> windowRect(const std::array<float, 4>& r800, float w, float h);
 // board_at: the first rectangle (left, top, right, bottom; right and bottom
 // outside, PtInRect) holding the point, its index in Boards; -1 none.
 int boardAt(const std::vector<std::array<float, 4>>& rects, float x800, float y800);

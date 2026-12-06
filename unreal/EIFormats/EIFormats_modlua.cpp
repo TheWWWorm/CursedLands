@@ -357,7 +357,7 @@ Result activate(const Bundle& bundle) {
 }
 
 Transform transform(const std::vector<Bundle>& bundles, const std::string& hookName, double value, Value context, const std::string& campaign,
-	const std::string& mode) {
+	const std::string& mode, const OptionOverrides* overrides) {
 	Transform out;
 	out.value = value;
 	const Hook* bounds = hook(hookName);
@@ -378,6 +378,9 @@ Transform transform(const std::vector<Bundle>& bundles, const std::string& hookN
 		if (r.ok) {
 			Value options = Value::makeObject();
 			for (const auto& [id, v] : b.options) options.object[id] = Value::makeNumber(v);
+			if (overrides)
+				if (const auto saved = overrides->find(b.id); saved != overrides->end())
+					for (const auto& [id, v] : saved->second) options.object[id] = Value::makeNumber(v);
 			++out.invocations;
 			r = kernel.invoke(hookName, {Value::makeNumber(out.value), context, options});
 		}

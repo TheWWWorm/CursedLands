@@ -39,6 +39,7 @@
 #include "EIPortraits.h"
 #include "EISaveScreens.h"
 #include "EIText.h"
+#include "EIVideoMemory.h"
 #include "EIUIFont.h"
 #include "Engine/Texture2D.h"
 #include "Fonts/FontMeasure.h"
@@ -600,6 +601,7 @@ void SEIOptions::Open(TSharedPtr<FEIFrozenFrame> InFrame, bool bSlide)
 {
 	// The values as they are: the file's, the window's mode, the gameplay rows' in force.
 	Snapshot = EIOptions::Values();
+	LookFrom = -2;
  EIRulesProfiles::Overlay(Snapshot);
 	Snapshot["display_mode"] = EIOptions::CurrentDisplayMode();
 	Snapshot["armor_formula"] = UEIGameplaySettings::ArmorFormulaNow();
@@ -625,8 +627,8 @@ void SEIOptions::Open(TSharedPtr<FEIFrozenFrame> InFrame, bool bSlide)
 	for (const ei::options::Action& A : ei::options::actions())
 	{
 		const FString Name = UTF8_TO_TCHAR(A.name);
-		const TArray<FKey> Defaults = AEIPlayerController::DefaultOptionKeys(Name);
-		if (Defaults.IsEmpty())
+		// A port action: compiled keys (an installation may leave it unbound).
+		if (AEIPlayerController::CompiledOptionKeysIn(Name, AEIPlayerController::ClassicKeyLayout()).IsEmpty())
 		{
 			continue;
 		}
@@ -782,6 +784,8 @@ void SEIOptions::ShowGroup(int32 G)
             R.Label=L;R.Tip=Format2(EIText::T(TEXT("%s\n%s\n(Remake option.)")),L,H);
             for(const auto& Choice:ei::options::choices(O.name))R.Choices.Add(EIText::T(UTF8_TO_TCHAR(Choice.c_str())));
             if(EIGraphicsSettings::AppliesNextZone(R.Name))R.Tip+=TEXT("\n")+EIText::T(TEXT("Applies from the next zone load."));
+            // CL-545: the video memory reading on the two rows a full memory lowers.
+            if(R.Name==TEXT("q_shadows") || R.Name==TEXT("gfx_hd_textures"))if(const FString Vram=EIVideoMemory::HelpLine(R.Name);!Vram.IsEmpty())R.Tip+=TEXT("\n")+Vram;
             if(const TCHAR* Reason=EIGraphicsSettings::SelectionBlock(R.Name,World.Get())){R.bApplied=false;R.Tip+=TEXT("\n")+EIText::T(Reason);}
         }
 		else if (EIGamepadSettings::Texts(R.Name,L,H))
@@ -934,7 +938,9 @@ void SEIOptions::ShowGroup(int32 G)
 		R.bApplied = true;
 		R.Name = TEXT("original_look");
 		R.Label = EIText::T(TEXT("Original look"));
-		R.Tip = R.Label + TEXT("\n") + EIText::T(TEXT("On: every remake graphics effect is off, leaving the original 2000 look. Off again: the effects come back as a new installation has them on this device, or as the graphics test chose them if its settings were in force before (confirm with ✓).")) + TEXT("\n") + EIText::T(TEXT("(Remake option.)"));
+		// The catalog holds the complete "%s\n%s\n(Remake option.)", not the suffix alone: RU and DE fell back to the
+		// English suffix (AUD-81d4ded).
+		R.Tip = Format2(EIText::T(TEXT("%s\n%s\n(Remake option.)")), R.Label, EIText::T(TEXT("On: every remake graphics effect is off, leaving the original 2000 look. Off again: the effects come back as a new installation has them on this device, or as the graphics test chose them if its settings were in force before (confirm with ✓).")));
 		R.Keys = EIText::T(OriginalLookOn() ? TEXT("On") : TEXT("Off"));
 		Rows.Add(12, R);
 	}
@@ -1368,15 +1374,18 @@ void SEIOptions::Toggle(int32 R, bool bList)
 		if(AEIMenuGameMode* Menu=World.IsValid()?World->GetAuthGameMode<AEIMenuGameMode>():nullptr){if(!ApplyBeforeLeaving())return;Close();Menu->OpenGameFiles();}
 		return;
 	}
-	// _toggle_original_look: every gfx_* row off, or back as a new installation has them; pending until the check mark.
+	// _toggle_original_look: every gfx_* row off, or back as the graphics test chose them when Original look went on
+	// over its settings, else as a new installation has them (AUD-c6d0338); pending until the check mark.
 	if (Row->Name == TEXT("original_look"))
 	{
 		Sound(TEXT("save\\select"));
 		const bool bOn = !OriginalLookOn();
-		const ei::options::Values Base = EIOptions::Defaults();
-		for (const auto& [Key, Value] : Base)
+		const ei::gfx_presets::Record Rec = EIGfxDetect::LoadDetectRecord();
+		if (bOn) LookFrom = ei::gfx_presets::originalLookFrom(Rec, Values);
+		const int From = LookFrom != -2 ? LookFrom : Rec.originalLookFrom;
+		for (const auto& [Key, Value] : ei::gfx_presets::originalLookValues(bOn, Rec, From, EIOptions::Defaults()))
 		{
-			if (Key.rfind("gfx_", 0) == 0) SetValue(UTF8_TO_TCHAR(Key.c_str()), bOn ? 0 : Value);
+			SetValue(UTF8_TO_TCHAR(Key.c_str()), Value);
 		}
 		ShowGroup(Group);
 		return;
@@ -1522,7 +1531,12 @@ bool SEIOptions::Changed() const
 
 bool SEIOptions::OriginalLookOn() const
 {
-	for (const auto& [Key, Value] : Values)
+	return LookOn(Values);
+}
+
+bool SEIOptions::LookOn(const ei::options::Values& Of)
+{
+	for (const auto& [Key, Value] : Of)
 	{
 		if (Key.rfind("gfx_", 0) == 0 && Value != 0) return false;
 	}
@@ -1532,7 +1546,7 @@ bool SEIOptions::OriginalLookOn() const
 FString SEIOptions::KeysText(const FString& Action) const
 {
 	if(Group==ei::options::PadButtonsGroup){
-  const auto Family=ei::pad::family(Values.count("pad_glyphs")?Values.at("pad_glyphs"):0,0,"",false);
+  const auto Family=UEIGamepadSubsystem::FamilyFor(World.Get(),Values.count("pad_glyphs")?Values.at("pad_glyphs"):0);
   const auto Presentation=ei::pad::bindingPresentation(PadKeys,TCHAR_TO_UTF8(*Action),Family);
   return Presentation.primary.empty()?EIText::T(TEXT("Unassigned")):FString(UTF8_TO_TCHAR(Presentation.token.c_str()));
  }
@@ -1555,7 +1569,7 @@ FString SEIOptions::KeysText(const FString& Action) const
 
 FString SEIOptions::PadBindingsHelp(const FString& Action)const
 {
- const auto Family=ei::pad::family(Values.count("pad_glyphs")?Values.at("pad_glyphs"):0,0,"",false);
+ const auto Family=UEIGamepadSubsystem::FamilyFor(World.Get(),Values.count("pad_glyphs")?Values.at("pad_glyphs"):0);
  const auto P=ei::pad::bindingPresentation(PadKeys,TCHAR_TO_UTF8(*Action),Family);
  const FString Primary=P.primary.empty()?EIText::T(TEXT("Unassigned")):EIGamepadGlyph::ButtonName(P.primary,Family);
  FString Help=EIText::T(TEXT("Main button: %s")).Replace(TEXT("%s"),*Primary);
@@ -1711,10 +1725,21 @@ bool SEIOptions::Finish()
   });
  };
  if(PadChanged && !UEIGamepadSubsystem::SaveBindings(PadKeys)){SaveError();return false;}
+ // CL-545: saved graphics rows start from what the player chose again; the watcher lowers them anew if memory is full.
+ EIVideoMemory::ResetCaps();
  const bool Committed = bPathPresetTouched ? EIOptions::CommitPreset(ToFile, &Changed) :
   bLegacyLightingChanged ? EIOptions::CommitLegacyLighting(ToFile,&Changed) : EIOptions::Commit(ToFile, &Changed);
  if(!Committed){if(PadChanged)UEIGamepadSubsystem::SaveBindings(PadKeysSnapshot);SaveError();return false;}
  if (bLegacyCampaign && Values["difficulty"] != EICampaignDifficultyLevel()) EISetDifficultyLevel(Values["difficulty"]);
+ // _apply: Original look switched (by its row or the switches one by one) is the player's choice, noted in the
+ // detection record with the tier it went on over (AUD-c6d0338).
+ if (LookOn(Values) != LookOn(Snapshot))
+ {
+  const ei::gfx_presets::Record Rec = EIGfxDetect::LoadDetectRecord();
+  const int From = LookFrom != -2 ? LookFrom : ei::gfx_presets::originalLookFrom(Rec, Snapshot);
+  EIGfxDetect::SaveDetectRecord(ei::gfx_presets::originalLookRecord(Rec, LookOn(Values), From, EIGfxDetect::DetectFingerprint()));
+ }
+ LookFrom = -2;
  // FSR frame generation needs the swap chain a session starts with: say so once the choice is saved.
  bRestartNotice = ei::fsr::restartNotice(ei::options::merged::value(Snapshot, "fsr_frame_generation"), ei::options::merged::value(Values, "fsr_frame_generation"),
   EIFsr::Facts(), EIFsr::SwapChainActive());
@@ -1742,6 +1767,19 @@ void SEIOptions::Accept()
 	if (bGameSetupUp) return;
 	Sound(TEXT("messbox\\ok"));
 	++Accepts;
+	// CL-545: settings that ask more of a nearly full video memory are asked about first; yes saves them.
+	if (FString Question; Box.IsValid() && EIVideoMemory::WarnBeforeSaving(Snapshot, Values, Question))
+	{
+		Drag = Hold = -1;
+		++Boxes;
+		++VramWarnings;
+		const TWeakPtr<SEIOptions> Self = StaticCastSharedRef<SEIOptions>(AsShared());
+		Box->Ask(EIText::T(TEXT("Video memory")), Question, false, [Self](bool bYes)
+		{
+			if (const TSharedPtr<SEIOptions> S = Self.Pin(); S && bYes && S->Finish()) S->CloseAfterNotices();
+		});
+		return;
+	}
 	if(Finish())CloseAfterNotices();
 }
 
@@ -2279,7 +2317,7 @@ int32 SEIOptions::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRec
              D.Slot=FBox2D(FVector2D(F.x(530),F.y(Y+2)),FVector2D(F.x(690),F.y(Y+24)));
              D.Centre=FVector2D(F.x(539),F.y(Y+12));D.Radius=7*K;D.Thickness=2*K;
              // OptionsPanel._draw_pad_buttons: each button's picture, 20 x 20 from x 530, 24 apart.
-             const auto PadFamily=ei::pad::family(Values.count("pad_glyphs")?Values.at("pad_glyphs"):0,0,"",false);
+             const auto PadFamily=UEIGamepadSubsystem::FamilyFor(World.Get(),Values.count("pad_glyphs")?Values.at("pad_glyphs"):0);
              const auto PadShown=ei::pad::bindingPresentation(PadKeys,TCHAR_TO_UTF8(*Row.Name),PadFamily);
              std::vector<std::string> PadButtons;if(!PadShown.primary.empty())PadButtons.push_back(PadShown.primary);for(const auto& Other:PadShown.secondary)if(PadFamily=="ps" || (Other!="TOUCHPAD" && Other!="SHARE"))PadButtons.push_back(Other);
              float PadX=530;bool bPictures=!PadButtons.empty();

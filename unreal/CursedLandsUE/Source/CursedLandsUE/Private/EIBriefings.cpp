@@ -16,6 +16,7 @@
 #include "EIFormats_talk.h"
 #include "EIFormats_talkoffers.h"
 #include "EIPlayGameMode.h"
+#include "EIRenderLighting.h"
 #include "EIGameData.h"
 #include "EIGridNav.h"
 #include "EIHUD.h"
@@ -30,9 +31,14 @@
 #include "EIUnitAI.h"
 #include "EIUnrealConvert.h"
 #include "Engine/GameViewportClient.h"
+#include "UnrealClient.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Framework/Application/SlateApplication.h"
+#include "RHICommandList.h"
+#include "Rendering/SlateRenderer.h"
+#include "Slate/SlateViewportProvider.h"
+#include <atomic>
 #include "GameFramework/PlayerController.h"
 #include "EISideQuests.h"
 #include "EILmp.h"
@@ -108,8 +114,146 @@ void UEIBriefingSubsystem::Note(const FString& Text)
 	}
 }
 
+namespace ShotHold
+{
+// CL-569 (owner, Q-116: an instant cut, like the original, with the path-traced shadows right): a cut drops the
+// renderer's history (CL-485), and the path tracer's image then gathers over about eight frames (the shadows fill
+// in; raster shows no such change). Under sampled lighting the render thread keeps a copy of each presented picture,
+// and for HoldFrames presents from a cut it presents that last settled picture again while the new shot gathers
+// unseen, so the new shot appears at once with its shadows. -EIBriefNoHold shows every gathering frame.
+std::atomic<bool> Keep{false};
+std::atomic<int32> Left{0};
+std::atomic<uint64> From{0};
+FTextureRHIRef Saved;  // render thread only
+bool bSavedReadable = false;
+
+void Apply(FRHITexture* Back)
+{
+	FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
+	const FIntPoint Size(int32(Back->GetSizeX()), int32(Back->GetSizeY()));
+	const bool bFits = Saved.IsValid() && bSavedReadable && Saved->GetSizeXY() == Size && Saved->GetFormat() == Back->GetFormat();
+	if (Left.load() > 0 && GFrameCounterRenderThread >= From.load())
+	{
+		--Left;
+		if (!bFits) return;
+		++UEIBriefingSubsystem::ShotHoldPresents;
+		RHICmdList.Transition(FRHITransitionInfo(Back, ERHIAccess::Unknown, ERHIAccess::CopyDest));
+		RHICmdList.CopyTexture(Saved, Back, FRHICopyTextureInfo());
+		RHICmdList.Transition(FRHITransitionInfo(Back, ERHIAccess::CopyDest, ERHIAccess::RTV));
+		return;
+	}
+	if (!Keep.load())
+	{
+		Saved.SafeRelease();
+		bSavedReadable = false;
+		return;
+	}
+	if (!Saved.IsValid() || Saved->GetSizeXY() != Size || Saved->GetFormat() != Back->GetFormat())
+	{
+		const FRHITextureCreateDesc Desc = FRHITextureCreateDesc::Create2D(TEXT("EIShotHold"), Size, Back->GetFormat())
+			.SetFlags(ETextureCreateFlags::ShaderResource).SetInitialState(ERHIAccess::CopyDest);
+		Saved = RHICreateTexture(Desc);
+		bSavedReadable = false;
+	}
+	else if (bSavedReadable)
+	{
+		RHICmdList.Transition(FRHITransitionInfo(Saved, ERHIAccess::CopySrc, ERHIAccess::CopyDest));
+	}
+	RHICmdList.Transition(FRHITransitionInfo(Back, ERHIAccess::Unknown, ERHIAccess::CopySrc));
+	RHICmdList.CopyTexture(Back, Saved, FRHICopyTextureInfo());
+	RHICmdList.Transition(FRHITransitionInfo(Back, ERHIAccess::CopySrc, ERHIAccess::RTV));
+	RHICmdList.Transition(FRHITransitionInfo(Saved, ERHIAccess::CopyDest, ERHIAccess::CopySrc));
+	bSavedReadable = true;
+}
+}
+
+namespace CutLumaPresent
+{
+// CL-558: the render thread's side. Armed for a cut's frames, it reads every back buffer as it is presented (the
+// UI included) and leaves one row per frame for the game thread.
+std::atomic<int32> Left{0}, Cut{0};
+std::atomic<uint64> From{0};
+FCriticalSection Lock;
+TArray<FString> Rows;
+bool bHooked = false;
+
+void OnPresent(SWindow&, ISlateViewportProvider& Viewport)
+{
+	FRHITexture* Back = Viewport.GetBackBufferResource();
+	if (!Back) return;
+	ShotHold::Apply(Back);  // CL-569: first, so the rows read what is presented
+	if (Left.load() <= 0) return;
+	const uint64 Frame = GFrameCounterRenderThread;
+	const uint64 Start = From.load();
+	if (Frame < Start) return;  // the frame before the cut, still on its way to the screen
+	// The present's number from the cut: a slow frame split into world steps advances the frame counter several
+	// times (UEIGameEngine), so frame numbers skip while every present is read.
+	const int32 Present = UEIBriefingSubsystem::CutLumaFrames - Left.load();
+	--Left;
+	FRHICommandListImmediate& RHICmdList = FRHICommandListImmediate::Get();
+	const FIntPoint Size(int32(Back->GetSizeX()), int32(Back->GetSizeY()));
+	TArray<FColor> Pixels;
+	RHICmdList.Transition(FRHITransitionInfo(Back, ERHIAccess::Unknown, ERHIAccess::CopySrc));
+	RHICmdList.ReadSurfaceData(Back, FIntRect(FIntPoint::ZeroValue, Size), Pixels, FReadSurfaceDataFlags());
+	RHICmdList.Transition(FRHITransitionInfo(Back, ERHIAccess::CopySrc, ERHIAccess::RTV));
+	double Sum = 0.0;
+	int64 Count = 0, Dark = 0;
+	for (int32 I = 0; I < Pixels.Num(); I += 7)
+	{
+		const FColor& C = Pixels[I];
+		const int32 L = (54 * C.R + 183 * C.G + 19 * C.B) >> 8;
+		Sum += L;
+		Dark += L < 8 ? 1 : 0;
+		++Count;
+	}
+	FScopeLock Guard(&Lock);
+	Rows.Add(FString::Printf(TEXT("%d.%d:%.1f:%d"), Cut.load(), Present, Count ? Sum / double(Count) : 0.0,
+		Count ? int32(Dark * 1000 / Count) : 0));
+}
+}
+
+static bool HookPresents()
+{
+	if (CutLumaPresent::bHooked) return true;
+	if (!FSlateApplication::IsInitialized() || !FSlateApplication::Get().GetRenderer()) return false;
+	FSlateApplication::Get().GetRenderer()->OnBackBufferReadyToPresent().AddStatic(&CutLumaPresent::OnPresent);
+	CutLumaPresent::bHooked = true;
+	return true;
+}
+
+bool UEIBriefingSubsystem::ShotHoldWanted()
+{
+	static const bool bOff = FParse::Param(FCommandLine::Get(), TEXT("EIBriefNoHold"));
+	return !bOff && EIRenderLighting::DrawsSampledLighting();
+}
+
+void UEIBriefingSubsystem::ArmShotHold()
+{
+	// CL-569: this game frame's picture is the new shot's first; the settled one before it is shown meanwhile.
+	if (!ShotHoldWanted() || !HookPresents()) return;
+	ShotHold::From = GFrameCounter;
+	ShotHold::Left = ShotHoldFrames;
+	++ShotHolds;
+}
+
+void UEIBriefingSubsystem::ArmCutLuma()
+{
+	static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("EICutLuma"));
+	if (!bOn || !HookPresents()) return;
+	++CutLumaPresent::Cut;
+	CutLumaPresent::From = GFrameCounter;  // this game frame's picture is the cut's own
+	CutLumaPresent::Left = CutLumaFrames;
+}
+
 void UEIBriefingSubsystem::Tick(float DeltaTime)
 {
+	{
+		FScopeLock Guard(&CutLumaPresent::Lock);  // CL-558: the rows the render thread left
+		CutLuma.Append(MoveTemp(CutLumaPresent::Rows));
+		CutLumaPresent::Rows.Reset();
+	}
+	// CL-569: the render thread keeps the presented picture while a cut may come (sampled lighting only).
+	ShotHold::Keep = ShotHoldWanted() && HookPresents();
 	if (AEIPlayGameMode::AbsenceRunning(this))
 	{
 		return;  // vm.briefings: no VM yet
@@ -284,6 +428,7 @@ void UEIBriefingSubsystem::EnsurePanel()
 
 void UEIBriefingSubsystem::Deinitialize()
 {
+	CutLumaPresent::Left = 0;
 	if (Panel.IsValid())
 	{
 		if (UWorld* World = GetWorld(); World && World->GetGameViewport())
@@ -398,7 +543,12 @@ TArray<TPair<FString, FString>> UEIBriefingSubsystem::Topics(const AEIUnit* Unit
 		Visible.push_back(Row.topic);
 	}
 	// Briefings.available_for + interact: a Lost in Astral paid offer as the buyer's purse decides it now.
-	for (const ei::talk::Topic& T : ei::talkoffers::buyerTopics(Visible, BuyerFor(this, Unit, Owner)))
+	const ei::talkoffers::Buyer Buyer = BuyerFor(this, Unit, Owner);
+	// GitHub #315: in the co-op campaign the story is the host's main hero's; a guest seat keeps trade, hire and paid
+	// rows (ei::talkoffers::seatTopics). One rule for both seats: the guest's list and the host's check of its pick
+	// (TopicBy) both come from here. A network quest game (LMP) keeps every player's topics.
+	const bool bGuestOfCampaign = Owner > 0 && Session && !(Lmp && Lmp->Active());
+	for (const ei::talk::Topic& T : ei::talkoffers::seatTopics(ei::talkoffers::buyerTopics(Visible, Buyer), Buyer, bGuestOfCampaign))
 	{
 		const std::string Title = ei::talk::topicTitle(T.id, TextOf);
 		if (!Title.empty())
@@ -1277,6 +1427,12 @@ void UEIBriefingSubsystem::Complete(const FString& InVarName)
 	// original handlers pass it to GSSetVarMax only (one shared table); the seat is the original's player index.
 	const UEICoopSessionSubsystem* Seats = UEICoopSessionSubsystem::Get(this);
 	Script->FireEvent("#OnBriefingComplete", float(Seats ? Seats->SeatOfOwner(TalkingOwner) : 0), EIUnreal::Utf8(VarName));
+	// The original queues the variable and the handler as a world script; in a base zone five script ticks run at once
+	// (QueueBriefingScript), so the handler's effects are there before the next frame (ACC-2823a03: about 275 ms later).
+	if (IsVillage(this))
+	{
+		Script->RunTicksNow(5);
+	}
 	LastCompleted = VarName;
 	++Completed;
 }
@@ -1551,6 +1707,8 @@ void UEIBriefingSubsystem::AimCamera(const ei::talk::Phrase& Phrase, bool bFirst
 		{
 			PC->PlayerCameraManager->SetGameCameraCutThisFrame();
 			++ShotCuts;
+			ArmShotHold();
+			ArmCutLuma();
 		}
 	}
 	ShotCamera->SetActorLocationAndRotation(Eye, (Target - Eye).Rotation());
@@ -1607,7 +1765,9 @@ void UEIBriefingSubsystem::EndView()
 		if (PC->PlayerCameraManager && !FParse::Param(FCommandLine::Get(), TEXT("EIBriefNoCut")))
 		{
 			PC->PlayerCameraManager->SetGameCameraCutThisFrame();
+			ArmShotHold();
 		}
+		ArmCutLuma();
 	}
 	GameView.Reset();
 }

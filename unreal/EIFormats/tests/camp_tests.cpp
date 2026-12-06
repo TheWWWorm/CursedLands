@@ -1,6 +1,7 @@
 // The camp screen's dressing mode (camp_view.gd CampView) against values
 // worked out by hand from the GDScript.
 #include "../EIFormats_camp.h"
+#include "../EIFormats_revive.h"
 #include "../EIFormats_spells.h"
 #include "ei_test.h"
 
@@ -563,15 +564,64 @@ EI_TEST_CASE(testSpellParse, "spell parsing and learning") {
 	play::Training t;
 	t.skills[5] = 4;
 	CHECK(near(float(spells::knowledge(db, t, 30, "healing")), 9) && near(float(spells::knowledge(db, t, 30, "fire")), 5));
-	CHECK(spells::usableBy(db, t, 30, 8, "heal{e1;a1}") && !spells::usableBy(db, t, 30, 7, "heal{e1;a1}"));
+	// Stamina: the cast cost (mana 8 x 25 / 30 = 6.67, truncated to 6) against the truncated maximum (GitHub #321).
+	CHECK(spells::usableBy(db, t, 30, 6, "heal{e1;a1}") && !spells::usableBy(db, t, 30, 5.9f, "heal{e1;a1}"));
+	// The reverse case of #321: the base mana 8 over a maximum of 7, but the cost at intelligence 30 fits.
+	CHECK(spells::usableBy(db, t, 30, 7, "heal{e1;a1}"));
 	CHECK(!spells::usableBy(db, t, 26, 8, "heal{e1;a1}") && spells::usableBy(db, t, 26, 8, "heal") && !spells::usableBy(db, t, 99, 99, "fireball"));
-	// Spells.unmet: the school's knowledge (truncated) against the rounded-up complexity, then stamina.
+	// ACC-8375b38: the school check rounds the knowledge half to even, as the original's (int)ROUND (fistp):
+	// heal needs 3 (astral 4 + intelligence - 25); 2.6 rounds to 3 (before: 2.6 < 3), 2.5 to 2; heal{e1;a1}
+	// needs 6: 5.5 rounds to 6, 5.4 to 5.
+	CHECK(spells::schoolSkill(2.5) == 2 && spells::schoolSkill(3.5) == 4 && spells::schoolSkill(2.6) == 3 && spells::schoolSkill(-0.5) == 0);
+	CHECK(spells::usableBy(db, t, 23.6f, 99, "heal") && spells::unmet(db, t, 23.6f, 99, "heal").empty());
+	CHECK(!spells::usableBy(db, t, 23.5f, 99, "heal"));
+	{
+		const auto half = spells::unmet(db, t, 23.5f, 99, "heal");
+		CHECK(half.size() == 1 && half[0].have == 2 && half[0].need == 3);
+	}
+	CHECK(spells::usableBy(db, t, 26.5f, 99, "heal{e1;a1}") && !spells::usableBy(db, t, 26.4f, 99, "heal{e1;a1}"));
+	// Spells.unmet: the school's knowledge (rounded as above) against the rounded-up complexity, then stamina.
 	CHECK(spells::unmet(db, t, 30, 8, "heal{e1;a1}").empty() && spells::unmet(db, t, 99, 99, "fireball").empty());
-	const auto lack = spells::unmet(db, t, 26, 7.5f, "heal{e1;a1}");
+	const auto lack = spells::unmet(db, t, 26, 6.5f, "heal{e1;a1}");
 	CHECK(lack.size() == 2 && lack[0].skill == "astral" && lack[0].have == 5 && lack[0].need == 6);
-	CHECK(lack[1].skill.empty() && lack[1].have == 7 && lack[1].need == 8);
-	const auto stamina = spells::unmet(db, t, 30, 7, "heal{e1;a1}");
-	CHECK(stamina.size() == 1 && stamina[0].skill.empty() && stamina[0].need == 8);
+	// 8 x 25 / 26 = 7.69: the need is the cast cost, truncated.
+	CHECK(lack[1].skill.empty() && lack[1].have == 6 && lack[1].need == 7);
+	const auto stamina = spells::unmet(db, t, 30, 5, "heal{e1;a1}");
+	CHECK(stamina.size() == 1 && stamina[0].skill.empty() && stamina[0].need == 6);
+	CHECK(spells::unmet(db, t, 30, 7, "heal{e1;a1}").empty());
+	// GitHub #321: intelligence 24 (knowledge 19 with astral 20), healing of complexity 19 and mana 50, a maximum of
+	// 51 stamina. The base mana fits; the cast costs 50 x 25 / 24 = 52.08, so the spell is not usable.
+	play::Training astral;
+	astral.skills[5] = 20;
+	CHECK(near(float(spells::knowledge(db, astral, 24, "healing")), 19));
+	const Bytes heal50 = spellNode(0, spellJoin({spellNode(0, spellStr("Healing")), spellNode(1, spellStr("Heal")), spellNode(2, spellStr("Healing")),
+		spellNode(3, f32(50)), spellNode(5, f32(50)), spellNode(9, f32(4)), spellNode(10, f32(10)), spellNode(11, spellNum(117)),
+		spellNode(12, spellNum(1)), spellNode(13, spellNum(20)), spellNode(18, spellNum(7)), spellNode(21, spellNum(19))}));
+	Database big;
+	big.parseFile(spellNode(0, spellJoin({spellNode(0, heal50)})), {
+		{"spell_prototypes", "SSSFIFIFFFFIIIIUSSIIbIXFFFFF", "name,code,subtype,price,type_id,mana,slots,speed,range,area,effect,target,targets,duration,actions,require_trace,buildin_mods,special_mods,texture_type,subtype_id,mods,complex,shops,red,green,blue,light_radius,fadeout"},
+		{"spell_modifiers", "SSFIFFISX", "name,code,price,type,mana,value,complex,allod,shops"}});
+	CHECK(!spells::usableBy(big, astral, 24, 51, "heal"));
+	const auto cost = spells::unmet(big, astral, 24, 51, "heal");
+	CHECK(cost.size() == 1 && cost[0].skill.empty() && cost[0].have == 51 && cost[0].need == 52);
+	CHECK(spells::usableBy(big, astral, 24, 52, "heal"));
+	// GitHub #319: a school-1 (type_id 1, senses) cast draws no notice; the others do, and so does no prototype.
+	CHECK(spells::castNoticed(spells::parse(big, "heal")) && spells::castNoticed(spells::parse(big, "nothing")));
+	const Bytes sense = spellNode(0, spellJoin({spellNode(0, spellStr("Eagle Eye")), spellNode(1, spellStr("Eagle")), spellNode(2, spellStr("divination")),
+		spellNode(3, f32(50)), spellNode(4, spellNum(1)), spellNode(5, f32(10)), spellNode(21, spellNum(3))}));
+	Database senses;
+	senses.parseFile(spellNode(0, spellJoin({spellNode(0, sense)})), {
+		{"spell_prototypes", "SSSFIFIFFFFIIIIUSSIIbIXFFFFF", "name,code,subtype,price,type_id,mana,slots,speed,range,area,effect,target,targets,duration,actions,require_trace,buildin_mods,special_mods,texture_type,subtype_id,mods,complex,shops,red,green,blue,light_radius,fadeout"},
+		{"spell_modifiers", "SSFIFFISX", "name,code,price,type,mana,value,complex,allod,shops"}});
+	CHECK(spells::parse(senses, "eagle").proto && !spells::castNoticed(spells::parse(senses, "eagle")));
+}
+
+EI_TEST_CASE(testUseKneels, "a lever use, theft or crawling loot kneels first") {
+	// AUD-59ddebe (unit.gd _do_use): a lever use or theft kneels from standing or crawling, a loot only from a crawl.
+	CHECK(revive::useKneels(false, false, false, true) && revive::useKneels(false, false, true, true));
+	CHECK(!revive::useKneels(false, true, false, true) && !revive::useKneels(false, false, false, false));
+	CHECK(revive::useKneels(true, false, true, true) && !revive::useKneels(true, false, false, true));
+	CHECK(!revive::useKneels(true, true, false, true) && !revive::useKneels(true, false, true, false));
 }
 
 EI_TEST_CASE(testSpellCasting, "spell cost, cast timing, damage and slots") {
@@ -786,15 +836,37 @@ EI_TEST_CASE(testSpellCasting, "spell cost, cast timing, damage and slots") {
 		CHECK(std::fabs(s.x - 1.0f) < 1e-6f && std::fabs(s.z - 4.5f) < 1e-6f);
 		s = spells::fireballStep({3.5f, 0, 3}, {4, 0, 3}, 1.0f, 1.0f, flat);
 		CHECK(s.x == 4.0f && s.z == 3.0f);
-		bool arrived = false;
-		Vec3 m = spells::missileFlight({0, 0, 3}, {3, 4, 3}, 1, 1.0f, flat, arrived);
-		CHECK(!arrived && std::fabs(m.x - 0.40002f) < 1e-5f && std::fabs(m.y - 0.53336f) < 1e-5f && m.z == 3.0f);
-		m = spells::missileFlight({0, 0, 2.2f}, {6, 0, 2.2f}, 1, 1.0f, flat, arrived);
-		CHECK(!arrived && std::fabs(m.z - 3.0f) < 1e-6f);
-		m = spells::missileFlight({2.5f, 0, 3}, {3, 0.2f, 3}, 5, 1.0f, flat, arrived);
-		CHECK(arrived && m.x == 3.0f && m.y == 0.2f);
-		m = spells::missileFlight({0, 0, 3}, {30, 0, 3}, 401, 1.0f, flat, arrived);
-		CHECK(arrived && m.x == 30.0f);
+		bool arrived = false, expired = false;
+		Vec3 m = spells::missileFlight({0, 0, 3}, {3, 4, 3}, 1, 1.0f, flat, arrived, expired);
+		CHECK(!arrived && !expired && std::fabs(m.x - 0.40002f) < 1e-5f && std::fabs(m.y - 0.53336f) < 1e-5f && m.z == 3.0f);
+		m = spells::missileFlight({0, 0, 2.2f}, {6, 0, 2.2f}, 1, 1.0f, flat, arrived, expired);
+		CHECK(!arrived && !expired && std::fabs(m.z - 3.0f) < 1e-6f);
+		m = spells::missileFlight({2.5f, 0, 3}, {3, 0.2f, 3}, 5, 1.0f, flat, arrived, expired);
+		CHECK(arrived && !expired && m.x == 3.0f && m.y == 0.2f);
+		// ACC-8375b38: the original's counter (150 at the cast, 0x67f830) ends a missile that has
+		// not arrived on its 152nd update (0x681b70) where it is, with no hit; the port hit at 400.
+		m = spells::missileFlight({0, 0, 3}, {30, 0, 3}, 151, 1.0f, flat, arrived, expired);
+		CHECK(!arrived && !expired && std::fabs(m.x - 0.6667f) < 1e-5f);
+		m = spells::missileFlight({0, 0, 3}, {30, 0, 3}, 152, 1.0f, flat, arrived, expired);
+		CHECK(!arrived && expired && m.x == 0.0f && m.z == 3.0f);
+		m = spells::missileFlight({0, 0, 3}, {30, 0, 3}, 401, 1.0f, flat, arrived, expired);
+		CHECK(!arrived && expired && m.x == 0.0f);
+		// Arrival is tested first: within a step on that update it still hits.
+		m = spells::missileFlight({29.5f, 0, 3}, {30, 0, 3}, 152, 1.0f, flat, arrived, expired);
+		CHECK(arrived && !expired && m.x == 30.0f);
+		CHECK(!spells::missileExpired(151) && spells::missileExpired(152));
+		// A target running away at the missile's own speed is never reached: it is gone at 152.
+		{
+			Vec3 at{0, 0, 3}, target{2, 0, 3};
+			int ended = 0;
+			for (int update = 1; update <= 400 && !ended; ++update) {
+				target.x += spells::MissileStep;
+				at = spells::missileFlight(at, target, update, 1.0f, flat, arrived, expired);
+				CHECK(!arrived);
+				if (expired) ended = update;
+			}
+			CHECK(ended == 152);
+		}
 	}
 	{
 		// SpellSounds.spell: folders and how each plays.
@@ -802,6 +874,9 @@ EI_TEST_CASE(testSpellCasting, "spell cost, cast timing, damage and slots") {
 		const spells::SpellSoundPlan arrow = spells::spellSoundPlan("arrow"), rick = spells::spellSoundPlan("rick_magic");
 		CHECK(arrow.dir == "Firearrow" && rick.dir == "Firearrow" && arrow.start && !arrow.startAtPoint && arrow.end && arrow.loop == L::Missile);
 		CHECK(spells::spellSoundPlan("acid_ray").dir == "Acidray" && spells::spellSoundPlan("curse_magic").dir == "lightning");
+		// AUD-6700645: Field of Vision's cue plays at its target, for any caster (case 0x17).
+		const spells::SpellSoundPlan vision = spells::spellSoundPlan("vision_fog");
+		CHECK(vision.dir == "VisionFog" && vision.targets && !vision.start && vision.loop == spells::SpellSoundPlan::Loop::None);
 		const spells::SpellSoundPlan inv = spells::spellSoundPlan("inv_lit");
 		CHECK(inv.dir == "InvokeLight" && inv.startAtPoint && inv.minM == 1000.0f && inv.maxM == 1000.0f && inv.loop == L::None);
 		const spells::SpellSoundPlan lw = spells::spellSoundPlan("litnwall"), fog = spells::spellSoundPlan("acid_fog");
@@ -1254,4 +1329,22 @@ EI_TEST_CASE(testCampStepMember, "camp member step: wraps both ways, starts from
 EI_TEST_CASE(testCampDealSettledSound, "CL-505 camp deal: a settled deal plays buy.wav, a refused one nothing, on every seat") {
 	CHECK(std::string(ei::camp::dealSettledSound(true)) == "buttons\\camp\\buy.wav");
 	CHECK(std::string(ei::camp::dealSettledSound(false)).empty());  // before: the guest's refusal played cancel.wav
+}
+
+EI_TEST_CASE(testCampCentreByMode, "GH-301 camp centre: the swap screen is its name row and trade centre, never the dressing's art") {
+	auto has = [](const std::vector<camp::Region>& rs, const std::string& tex) {
+		for (const camp::Region& r : rs) if (r.texture == tex) return true;
+		return false;
+	};
+	const std::vector<camp::Region> swap = camp::centre("swap");
+	// Before: the swap screen fell into the dressing branch, its campslots frames and camp1..camp4 paperdoll under the piles.
+	for (const char* tex : {"campslots", "camp1", "camp2", "camp3", "camp4"}) CHECK(!has(swap, tex));
+	CHECK(swap.size() == camp::swapRow().size() + 16);
+	for (const char* tex : {"inventorym01", "trade1", "trade2", "trade3", "trade4"}) CHECK(has(swap, tex));
+	CHECK(camp::centre("weapons").size() == camp::dressing().size() && has(camp::centre("weapons"), "camp3"));
+	CHECK(camp::centre("spells").size() == camp::skillsTop().size());
+	CHECK(has(camp::centre("itemtrade"), "trade1") && !has(camp::centre("itemtrade"), "camp1") && !has(camp::centre("itemtrade"), "inventorym01"));
+	CHECK(has(camp::centre("repair"), "repair1"));
+	CHECK(camp::centre("itemconstr").size() == camp::constrCentre().size());
+	CHECK(camp::centre("spellconstr").size() == camp::spellCentre().size());
 }

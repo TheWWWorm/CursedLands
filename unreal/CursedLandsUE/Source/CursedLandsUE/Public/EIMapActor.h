@@ -4,7 +4,6 @@
 #include "GameFramework/Actor.h"
 #include "EIFormats.h"
 #include "EIFormats_ambient.h"
-#include "EIFormats_cover.h"
 #include "EIFormats_gfx.h"
 #include "EIFormats_lights.h"
 #include "EIFormats_sight.h"
@@ -29,6 +28,7 @@ namespace ei { class Mob; namespace scenery {struct Bounds;} }
 // A .mob UNIT record for spawning a native unit actor (play mode).
 // A patrol point's glance (ei::play::Glance) in Unreal terms.
 namespace ei { namespace nav { class Grid; struct CellSource; struct ObjectSource; } }
+namespace ei { namespace falls { class Surface; } }
 
 USTRUCT(BlueprintType)
 struct FEIGlance
@@ -84,6 +84,7 @@ struct FEIUnitSpawn
 	UPROPERTY(BlueprintReadOnly) int64 Nid = 0;                             // the .mob NID (script object id)
 	UPROPERTY(BlueprintReadOnly) FVector Complexion = FVector::ZeroVector;  // EI order
 	bool bUsePrototypeFace = false;  // Campaign protagonists keep their authored face as their body changes.
+	int32 Skin = -1;  // ei::gear::Unit::skin: -1 the prototype's, ei::gear::PlainSkin a story NPC's plain face (GitHub #311)
 	UPROPERTY(BlueprintReadOnly) TArray<FString> Parts;
 	// UNIT_ARMORS / UNIT_WEAPONS; without them the prototype's wears and weapon.
 	UPROPERTY(BlueprintReadOnly) bool bHasArmors = false;
@@ -182,10 +183,16 @@ public:
 	// gfx_soft_ground (soft_ground_deform): installs the dense snow tiles a
 	// track mark covers (EI metres), at most SoftMaxTiles, the oldest evicted.
 	void InstallSoftTiles(float X0, float Y0, float X1, float Y1);
+	// AUD-d3073e4 (soft_ground_deform _process): a tile no track has marked for TrackLife (240 s, when the shader has
+	// faded its last track) goes back to the coarse land. Returns the tiles retired at Now (world seconds, the clock
+	// InstallSoftTiles stamps). UpdateSoftGround runs it once a second.
+	int32 RetireSoftTiles(double Now);
 	// Installed tiles now / at most / evicted, patches (sectors with installed
 	// tiles) now, patch builds, the patches' triangles now, game-thread mesh
 	// build ms (total, largest) and the workers' split ms.
 	int32 SoftInstalledNow = 0, SoftInstalledPeak = 0, SoftEvicted = 0, SoftPatches = 0, SoftBuilds = 0, SoftTriangles = 0;
+	int32 SoftRetired = 0;  // tiles whose tracks had faded (RetireSoftTiles)
+	int32 SoftStale = 0;  // worker patches dropped because their sector changed while they ran (AUD-77f86ba)
 	double SoftBuildMs = 0.0, SoftBuildMaxMs = 0.0, SoftSplitMs = 0.0;
 	int32 SoftSectorCount() const { return int32(SoftSectorList.size()); }
 
@@ -225,6 +232,14 @@ public:
 	// gfx_firelight: the torch fires flicker (ei::lights::fireFlutter); gfx_lava_light:
 	// up to 6 pooled lights on the exposed lava banks round the focus (smoke counts).
 	int32 NumTorchLights() const { return Torches.Num(); }
+	// AUD-99f648e: a TORCH record's flame point where its object stands now (the scenery's current place plus the
+	// record's torch offset); false once the object was removed. The light, the halo, the fire and the haze follow
+	// the object through ApplySceneryChanges, the one path of a script's move or removal, a save's replay and a
+	// guest's copy of the host's scene.
+	bool TorchFlameAt(const ei::MobObject& O, ei::Vec3& Out) const;
+	void BindTorchFire(const ei::MobObject& O, class AEIParticles* Particles, int32 Fire, class UStaticMeshComponent* Haze);
+	// A torch's light and fire now (tests): false for no such torch; bLit false once it went out.
+	bool TorchStateForTest(int64 Nid, FVector& Light, bool& bLit, ei::Vec3& Fire, bool& bBurning) const;
 	// gfx_torch_glow: the torches' night halos (M_EIHalo) and the last strength.
 	int32 TorchHalos = 0;
 	float HaloNight = 0.0f;
@@ -260,8 +275,6 @@ public:
 	// swaying broadleaf trees (Habitats boxes / trees), and the rain cover's
 	// highest solid scenery triangle per 1 m cell (the floors overhead).
 	ei::ambient::Scenery AmbientScenery;
-	// gfx_grass ground cover: each object's tree kind (cover tree_kind) at its position.
-	ei::cover::Trees CoverTrees;
 	float CoverAt(float X, float Y) const;
 	float CausticSun = 0.0f;
 
@@ -313,6 +326,8 @@ public:
 	bool RestoreQuerySceneChanges(const std::vector<ei::navheight::ObjectChange>& Changes);
 #if WITH_DEV_AUTOMATION_TESTS
 	int32 RejectSceneryBuildCountdownForTest=0;
+	// A scenery object's current map-relative position (false: no such object).
+	bool SceneryPositionForTest(int64 Nid, ei::Vec3& Out) const;
 	const ei::GameData* OwnedGameDataForTest() const;
 	void InitializeQueryFixture(std::unique_ptr<ei::Terrain> Terrain, const ei::Mob& Mob,
 		const std::map<std::string,std::shared_ptr<const ei::FigModel>>& Models);
@@ -335,6 +350,7 @@ public:
 	// Each added .mob's (file lower case, script) for a restarted script.
 	std::vector<std::pair<std::string, std::string>> AddedScripts;
 	int32 AddedSceneryParts = 0, RenumberedUnits = 0;
+	int32 AddedMobReads = 0;  // AUD-c23426e: files AddMob read (a repeated name is refused before its read)
 	int32 ZoneUnitSpawns = 0;  // the zone's own records (before any AddMob)
 	// CL-324: how many restored AddMob files have their units before the side quest's (set before LoadMap from the
 	// restored save; saved with the zone). Above 0 the quest's unit records wait for PlaceQuestUnits.
@@ -456,6 +472,8 @@ private:
 	// gfx_water_interaction: the wading units' contacts (ei::water::Contact) to M_EIWater.
 	void UpdateContacts(float DeltaSeconds);
 	TMap<TWeakObjectPtr<AActor>, ei::water::Contact> Contacts;
+	// The waders admitted this frame (water_interaction.gd inputs): only they stamp the wave field (AUD-b8271d9).
+	TSet<TWeakObjectPtr<AActor>> ContactInputs;
 	// gfx_soft_ground: a land sector with snow tiles, its lifted mesh arrays,
 	// its coarse component and the patch of its installed tiles split 16 x 16
 	// (the patch mesh kept alive by Meshes).
@@ -468,6 +486,9 @@ private:
 		UStaticMesh* PatchMesh = nullptr;
 		std::vector<int32_t> Shown;  // the tiles the patch covers (sunk in the coarse mesh)
 		bool bDirty = false;
+		// AUD-77f86ba (soft_ground_deform revision): bumped whenever the sector's tiles or its neighbours' change, so
+		// a worker's patch from an older set is dropped instead of shown.
+		uint32 Revision = 0;
 	};
 	std::vector<FSoftSector> SoftSectorList;
 	TMap<int32, int32> SoftSectorAt;  // sy * sectorsX + sx -> SoftSectorList index
@@ -481,8 +502,12 @@ private:
 	};
 	TFuture<TSharedPtr<FSoftSplit>> SoftPending;
 	int32 SoftPendingIndex = -1;
+	uint32 SoftPendingRevision = 0;  // the sector's revision the pending worker was started from
 	std::vector<int32_t> SoftPendingTiles;
 	double SoftNextBuild = 0.0;
+	double SoftNextRetire = 0.0;  // world seconds
+	// The tile's sector and its neighbours' rebuild (their masks share the tile's edges).
+	void DirtySoftAround(int32 Tile);
 	std::unique_ptr<ei::surface::SoftLayer> SoftLayerData;
 	bool bSoftDrawn = false;  // the land mesh carries the soft layer's lift (gfx_soft_ground)
 	int32 SoftAtlasCount = 1, SoftTileW = 0, SoftTileH = 0;
@@ -494,6 +519,10 @@ private:
 	void UpdateSoftGround();
 	void ShowSoftPatch(FSoftSector& S, UStaticMesh* Mesh, std::vector<int32_t> Tiles);
 	std::array<bool, ei::water::Materials> LavaFlags{};
+	// AUD-6bb614f: the drawn liquid surface the wake contacts are admitted against (water_surface.gd sample).
+	TSharedPtr<ei::falls::Surface> ContactSurface;
+	const ei::Terrain* ContactSurfaceTerrain = nullptr;
+	std::vector<float> ContactPhaseGrid;
 	TArray<FLinearColor> ContactTexels;
 	FUpdateTextureRegion2D ContactRegion{0, 0, 0, 0, uint32(ei::water::MaxUnits), 3};
 	UPROPERTY(Transient)
@@ -556,8 +585,23 @@ private:
 		float Intensity = 0.0f, Phase = 0.0f;
 		TWeakObjectPtr<UMaterialInstanceDynamic> Halo;
 		bool bEnhanced = false;
+		int64 Nid = MIN_int64;  // the TORCH object it burns on (AUD-99f648e)
+		ei::Vec3 Offset{};      // the record's torch offset from the object
 	};
 	TArray<FTorch> Torches;
+	// A torch's fire and heat haze (AEIParticles), by its object.
+	struct FTorchFire
+	{
+		TWeakObjectPtr<class AEIParticles> Particles;
+		int32 Fire = 0;
+		TWeakObjectPtr<class UStaticMeshComponent> Haze;
+		float Size = 0.0f;
+		ei::Vec3 Offset{};
+		ei::Vec3 At{};  // where the fire burns now
+	};
+	TMap<int64, FTorchFire> TorchFires;
+	// The torch on object Nid to where the object is now, or out once it was removed.
+	void PlaceTorch(int64 Nid);
 	UMaterialInstanceDynamic* AddHalo(class UPointLightComponent* Light, float RadiusM);
 	ei::lights::LavaField Lava;
 	std::vector<ei::lights::LavaSlot> LavaPool;
@@ -641,7 +685,14 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEICampaignSavedLeverMotionTest;
 	friend class FEILegacyLeverUseTest;  // CursedLands.Campaign.Lever.LegacyGodotUseExhausted (AUD-5b3fb82)
+	friend class FEIMapMechanismLifetimeTest;  // CursedLands.Campaign.Lever.MechanismsLeaveWithTheirMap (AUD-d6dbc1f)
+	friend class FEISceneryFadeKeptTest;  // CursedLands.Campaign.Scenery.NoOpMoveKeepsFades (AUD-b1f63f4)
 	friend class FEICoopGuestFollowersTest;
+	friend class FEIWaterContactsInViewTest;  // AUD-54bf0fd
+	friend class FEIWaterContactsShownTest;  // CL-542, AUD-b8271d9
+	friend class FEIWaterContactsDrawnTest;  // AUD-6bb614f
+	friend class FEISoftTilesRetireTest;  // AUD-d3073e4
+	friend class FEISoftPatchStaleTest;  // AUD-77f86ba
 #endif
 	void SpawnLevers();
 };

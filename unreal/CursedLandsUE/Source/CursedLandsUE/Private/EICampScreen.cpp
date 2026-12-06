@@ -137,6 +137,22 @@ const FSlateBrush* SEICampScreen::BrushFor(const FString& Texture) const
 	return &B;
 }
 
+namespace
+{
+// GitHub #324 item 1: the material units the bag and the trader's goods hold together, so the constructor shows
+// only as many filled cells as there are units (the same counts constructStocked refuses a build by).
+ei::camp::ConstrView ConstrViewHeld(const ei::Database& Db, const ei::camp::ConstrPile& C, const UEICampSubsystem* Camp)
+{
+	if (!Camp || C.mat.empty()) return ei::camp::constrView(Db, C);
+	const std::string Unit = "material." + C.mat;
+	ei::shops::Goods HaveBag, HaveGoods;
+	if (const AEIPlayGameState* GS = Camp->PlayState())
+		for (const TPair<FString, int32>& P : GS->Bag) HaveBag.push_back({TCHAR_TO_UTF8(*P.Key), P.Value});
+	for (const TPair<FString, int32>& P : Camp->ShopGoods()) HaveGoods.push_back({TCHAR_TO_UTF8(*P.Key), P.Value});
+	return ei::camp::constrView(Db, C, ei::shops::goodsCount(HaveBag, Unit) + ei::shops::goodsCount(HaveGoods, Unit));
+}
+}  // namespace
+
 void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 {
 	UEICampSubsystem* Camp = Owner.Get();
@@ -259,17 +275,31 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 		BuyCells[I].Reset();
 		SellCells[I].Reset();
 	}
+	// AUD-033e72d: the stock is read once a tick and each row's count looked up by item (camp_view.gd's shop_count),
+	// not the whole list rebuilt for every row. The first row of an item holds its count, as GoodsStock finds it.
+	TMap<FString, int32> StockOf;
 	if (ShowsGoods())
 	{
 		const int32 Set = SpellGoods() ? 1 : 0;
-		for (const TPair<FString, int32>& P : Camp->ShopGoods())
+		const TArray<TPair<FString, int32>> Stock = Camp->ShopGoods();
+		++StockReads;
+		for (const TPair<FString, int32>& P : Stock)
+		{
+			if (!StockOf.Contains(P.Key)) StockOf.Add(P.Key, P.Value);
+		}
+		const auto Left = [this, &StockOf](const FString& Item)
+		{
+			const int32* N = StockOf.Find(Item);
+			return GoodsLeftOf(Item, N ? *N : 0);
+		};
+		for (const TPair<FString, int32>& P : Stock)
 		{
 			const std::string Id = TCHAR_TO_UTF8(*P.Key);
 			const std::string K = ei::shops::kind(*Db, Id);
 			const bool bSpellish = K == "spell" || K == "keystone" || K == "rune";
 			const bool bPasses = IsConstr() && GoodsFilter[Set] == ei::camp::ConstrGoodsFilter ? ei::camp::constrGoodsPasses(*Db, Id)
 				: ei::camp::goodsPasses(*Db, Id, GoodsFilter[Set], SpellGoods());
-			if (bSpellish == SpellGoods() && GoodsLeft(P.Key) > 0 && bPasses)
+			if (bSpellish == SpellGoods() && Left(P.Key) > 0 && bPasses)
 			{
 				ShownGoods.Add(P.Key);
 			}
@@ -280,7 +310,7 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 		{
 			const int32 J = GoodsScroll[Set] + I;
 			Goods[I] = J < GoodsTotal ? ShownGoods[J] : FString();
-			GoodsCounts[I] = J < GoodsTotal ? GoodsLeft(Goods[I]) : 0;
+			GoodsCounts[I] = J < GoodsTotal ? Left(Goods[I]) : 0;
 		}
 		const std::vector<std::string> Buys = ei::camp::unique(Utf8List(BuyPile)), Sells = ei::camp::unique(Utf8List(SellPile));
 		for (int32 I = 0; I < ei::camp::PileCells; ++I)
@@ -300,7 +330,7 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 		}
 	}
 	HelpOf(Data, ei::camp::modeHelp(TCHAR_TO_UTF8(*Mode)), ModeHelpTitle, ModeHelpText);
-	ConstrShown = IsConstr() ? ei::camp::constrView(*Db, Constr) : ei::camp::ConstrView();
+	ConstrShown = IsConstr() ? ConstrViewHeld(*Db, Constr, Camp) : ei::camp::ConstrView();
 	if (!IsSpellConstr())
 	{
 		Spell = ei::camp::SpellPile();
@@ -334,7 +364,8 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 		if (GoodsFrac > 0.0f && NextGoods < GoodsTotal)
 		{
 			GoodsNext = ShownGoods[NextGoods];
-			GoodsNextCount = GoodsLeft(GoodsNext);
+			const int32* N = StockOf.Find(GoodsNext);
+			GoodsNextCount = GoodsLeftOf(GoodsNext, N ? *N : 0);
 		}
 	}
 	// TipLayer._process: the tip under the pointer once it has rested there.
@@ -422,7 +453,7 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 		// The item constructor: a material the piled blueprint is not made of (issue 125).
 		// The skills screen: a bag item a press would not take into the hands (GitHub #122).
 		const bool bRed = (IsSpellConstr() && bPiece && !ei::camp::spellAccepts(*Db, Spell, Id, SpellLimitsFor(Item)))
-			|| (IsConstr() && !Item.IsEmpty() && ei::camp::constrMaterialRefused(*Db, Constr, Id))
+			|| (IsConstr() && !Item.IsEmpty() && ei::camp::constrRefused(*Db, Constr, Id))
 			|| (IsSkills() && Owner.IsValid() && Owner->BagSpellRefused(Item));
 		RedRows += bRed ? 1 : 0;
 		if (bRed)
@@ -541,9 +572,10 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 			H.knowledge[size_t(K)] = S.Knowledge.IsValidIndex(K) ? S.Knowledge[K] : 0.0f;
 		}
 		// perk(): the "perk <code>" text's first line (else the code) and the rest joined.
+		// GitHub #322: the whole text; TextLine keeps only the first line, which left the rows' help without its body.
 		auto Perk = [Data](const std::string& Code)
 		{
-			const FString T = Data->TextLine(TEXT("perk ") + FString(UTF8_TO_TCHAR(Code.c_str())));
+			const FString T = FString(UTF8_TO_TCHAR(Data->Game().text("perk " + Code).c_str())).Replace(TEXT("\r"), TEXT(""));
 			TArray<FString> Lines;
 			T.ParseIntoArray(Lines, TEXT("\n"), false);
 			FString Title = Lines.IsEmpty() ? FString() : Lines[0].TrimStartAndEnd(), Body;
@@ -830,11 +862,13 @@ void SEICampScreen::SetMode(const FString& M)
 	{
 		return;
 	}
-	// The piles go back when the screen changes (_rows_returned).
+	// The trade piles go back when the screen changes (_rows_returned). GitHub #324 item 6: the item and spell
+	// constructors keep theirs until the shop closes (UEICampSubsystem::Close), with the parts still at hand.
 	DropTraining();
 	ReturnPiles();
-	ClearPiles();
+	ClearTradePiles();
 	Mode = M;
+	KeepHeldPiles();
 	TurnDir = 0;
 	HoldSkill.Reset();
 	if (!bFilterChosen)
@@ -1280,6 +1314,7 @@ int32 SEICampScreen::GoodsStock(const FString& Item) const
 {
 	if (const UEICampSubsystem* Camp = Owner.Get())
 	{
+		++StockReads;
 		for (const TPair<FString, int32>& P : Camp->ShopGoods())
 		{
 			if (P.Key == Item)
@@ -1293,8 +1328,13 @@ int32 SEICampScreen::GoodsStock(const FString& Item) const
 
 int32 SEICampScreen::GoodsLeft(const FString& Item) const
 {
+	return GoodsLeftOf(Item, GoodsStock(Item));
+}
+
+int32 SEICampScreen::GoodsLeftOf(const FString& Item, int32 Stock) const
+{
 	const UEICampSubsystem* Camp = Owner.Get();
-	int32 N = GoodsStock(Item);
+	int32 N = Stock;
 	// The constructor reserves the pieces that would be purchased.
 	UEIGameDataSubsystem* Data = Camp && IsConstr() ? UEIGameDataSubsystem::Get(Camp) : nullptr;
 	const AEIPlayGameState* GS = Camp ? Camp->PlayState() : nullptr;
@@ -1417,6 +1457,7 @@ int32 SEICampScreen::Price(const FString& Item, bool bBuy) const
 	{
 		return 0;
 	}
+	++PriceLookups;
 	const ei::Database& Db = *Data->Game().db;
 	const std::string Id = TCHAR_TO_UTF8(*Item);
 	const std::string K = ei::shops::kind(Db, Id);
@@ -1467,7 +1508,7 @@ ei::camp::TradeDeal SEICampScreen::Deal() const
 				? ei::shops::constructStocked(*Data->Game().db, Constr.bp, Constr.mat, HaveBag, HaveGoods) : true;
 			const int32 MaterialInShop = ei::shops::goodsCount(HaveGoods, "material." + Constr.mat);
 			const int32 Cost = ei::shops::constrCost(*Data->Game().db, Constr.ready, Constr.bp, Constr.mat, Constr.spell,
-				HaveBag, ei::shops::coef(Camp->ShopId, Camp->ShopEdition()), MaterialInShop, Constr.preferShopMaterials);
+				HaveBag, ei::shops::coef(Camp->ShopId, Camp->ShopEdition()), MaterialInShop, Constr.preferShopMaterials, Constr.readyFromShop);
 			D = ei::camp::constrDeal(*Data->Game().db, Constr, Cost, bStocked);
 		}
 	}
@@ -1482,14 +1523,19 @@ ei::camp::TradeDeal SEICampScreen::Deal() const
 	}
 	else
 	{
+		// AUD-4d8604f: each copy is still quoted at its own rounded unit price, but an item's price is looked up once
+		// per pile, not once per copy (a 4,096-copy pile priced the same item 4,096 times on every paint).
 		std::vector<int> Buys, Sells;
+		TMap<FString, int32> BuyPrice, SellPrice;
 		for (const FString& It : BuyPile)
 		{
-			Buys.push_back(Price(It, true));
+			const int32* Known = BuyPrice.Find(It);
+			Buys.push_back(Known ? *Known : BuyPrice.Add(It, Price(It, true)));
 		}
 		for (const FString& It : SellPile)
 		{
-			Sells.push_back(Price(It, false));
+			const int32* Known = SellPrice.Find(It);
+			Sells.push_back(Known ? *Known : SellPrice.Add(It, Price(It, false)));
 		}
 		D = ei::camp::tradeDeal(TCHAR_TO_UTF8(*Mode), Buys, Sells);
 	}
@@ -1635,6 +1681,12 @@ void SEICampScreen::Move(const FString& Item, const FString& Where, bool bWhole)
 			{
 				ei::camp::constrTake(Db, Constr, Id, bBag);
 			}
+			// GitHub #324 item 7: a red row item (the same rule as its tint) is refused with the cancel sound.
+			if (Constr == Before && ei::camp::constrRefused(Db, Constr, Id))
+			{
+				++RefusalSounds;
+				Camp->Sound(TEXT("buttons\\messbox\\cancel.wav"));
+			}
 		}
 		else if (Where == TEXT("cpreview") && ei::camp::constrReadyBuilds(Constr))
 		{
@@ -1655,7 +1707,7 @@ void SEICampScreen::Move(const FString& Item, const FString& Where, bool bWhole)
 			ei::camp::constrDrop(Constr, TCHAR_TO_UTF8(*Where));
 		}
 		Constr == Before ? ++PileRefusals : ++PileMoves;
-		ConstrShown = ei::camp::constrView(Db, Constr);
+		ConstrShown = ConstrViewHeld(Db, Constr, Owner.Get());
 		return;
 	}
 	const int32 Before = BuyPile.Num() + SellPile.Num();
@@ -1786,7 +1838,7 @@ void SEICampScreen::Accept()
 		bool bDone = false;
 		if (!Constr.ready.empty())
 		{
-			bDone = Camp->Deconstruct(UTF8_TO_TCHAR(Constr.ready.c_str()));
+			bDone = Camp->Deconstruct(UTF8_TO_TCHAR(Constr.ready.c_str()), Constr.readyFromShop);
 		}
 		else
 		{
@@ -1861,9 +1913,14 @@ void SEICampScreen::GuestSettled(uint8 Kind, bool bDone, const FString& Op, cons
 		// One settlement for both seats: a refused build keeps the pile to correct, a settled one clears it.
 		SettledSound(bDone);
 		if (!bDone) return;
-		Constr = ei::camp::ConstrPile();
+		// GitHub #324 item 4: the made item stays ready to take apart, the pieces stay to build again (before: the
+		// pile emptied). Settled the same on both seats, from the host's pieces.
+		UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(Camp);
+		Constr = Data && Data->IsOpen() && Data->Game().db
+			? ei::camp::constrAfterDeal(*Data->Game().db, Order(Kind) == Order::Deconstruct, Utf8List(Made)) : ei::camp::ConstrPile();
 		// The built item or the pieces arrive in the bag (Received: the filter's jump, the row in view; CL-504).
 		for (const FString& It : Made) Received(It);
+		ConstrShown = Data && Data->IsOpen() && Data->Game().db ? ConstrViewHeld(*Data->Game().db, Constr, Camp) : ei::camp::ConstrView();
 		return;
 	}
 	// CL-505: camp_view.gd trade_result / repair_result keep a refused offer for correction, silently.
@@ -1875,7 +1932,7 @@ void SEICampScreen::GuestSettled(uint8 Kind, bool bDone, const FString& Op, cons
 		return;
 	}
 	const TArray<FString> Sold = SellPile;
-	ClearPiles();
+	ClearTradePiles();
 	// The sale's pieces (not loot) arrive in the trader's goods (_expect_received("shop")).
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(Camp);
 	TSet<FString> Seen;
@@ -1900,12 +1957,35 @@ void SEICampScreen::CancelDeal()
 
 void SEICampScreen::ClearPiles()
 {
+	ClearTradePiles();
+	Constr = ei::camp::ConstrPile();
+	Spell = ei::camp::SpellPile();
+}
+
+void SEICampScreen::ClearTradePiles()
+{
 	DropTraining();
 	BuyPile.Reset();
 	SellPile.Reset();
 	RepairPile.Reset();
-	Constr = ei::camp::ConstrPile();
-	Spell = ei::camp::SpellPile();
+}
+
+void SEICampScreen::KeepHeldPiles()
+{
+	const UEICampSubsystem* Camp = Owner.Get();
+	const AEIPlayGameState* GS = Camp ? Camp->PlayState() : nullptr;
+	const FEICharacterView* U = Camp ? Camp->Character() : nullptr;
+	const ei::camp::HeldCount Held = [&](const std::string& Id, const std::string& From)
+	{
+		const FString Item = UTF8_TO_TCHAR(Id.c_str());
+		if (From == "shop") return int(GoodsStock(Item));
+		if (From == "known") return U && Item.StartsWith(TEXT("spell:")) && U->Spells.Contains(Item.RightChop(6)) ? 1 : 0;
+		const int32* N = GS ? GS->Bag.Find(Item) : nullptr;
+		return N ? int(*N) : 0;
+	};
+	ei::camp::constrKeepHeld(Constr, Held);
+	ei::camp::spellKeepHeld(Spell, Held);
+	++PilesKept;
 }
 
 void SEICampScreen::ScrollGoods(int32 Delta, bool bEdge)
@@ -2697,18 +2777,6 @@ int32 SEICampScreen::OnPaint(const FPaintArgs& Args, const FGeometry& G, const F
 	{
 		Region(R, FLinearColor::White, Layer + 1);
 	}
-	if (IsSwap())
-	{
-		// The swap screen's name row and the trade centre.
-		for (const ei::camp::Region& R : ei::camp::swapRow())
-		{
-			Region(R, FLinearColor::White, Layer + 1);
-		}
-		for (const ei::camp::Region& R : ei::camp::tradeCentre("trade"))
-		{
-			Region(R, FLinearColor::White, Layer + 1);
-		}
-	}
 	if (ShowsGoods())
 	{
 		// The goods row (the selected filter bright, the others at 0.6), its
@@ -2735,17 +2803,22 @@ int32 SEICampScreen::OnPaint(const FPaintArgs& Args, const FGeometry& G, const F
 			const bool bDim = I >= size_t(ei::camp::BagCells + 2) && int32(I) - (ei::camp::BagCells + 2) != GoodsFilter[SpellGoods() ? 1 : 0];
 			Region(GoodsRow[I], bDim ? FLinearColor(FColor(153, 153, 153)) : FLinearColor::White, Layer + 1);
 		}
-		for (const ei::camp::Region& R : IsSpellConstr() ? ei::camp::spellCentre() : IsConstr() ? ei::camp::constrCentre()
-				: ei::camp::tradeCentre(IsRepair() ? "repair" : "trade"))
-		{
-			Region(R, FLinearColor::White, Layer + 1);
-		}
 	}
-	else
+	// The mode's centre (GH-301: the swap screen drew the dressing's slots and paperdoll under its trade centre).
+	for (const ei::camp::Region& R : ei::camp::centre(TCHAR_TO_UTF8(*Mode)))
 	{
-		for (const ei::camp::Region& R : IsSkills() ? ei::camp::skillsTop() : ei::camp::dressing())
+		Region(R, FLinearColor::White, Layer + 1);
+	}
+	// GitHub #324: the blueprint's material cells nothing fills yet pulse red after the filled ones.
+	if (IsConstr() && ConstrShown.needed > 0)
+	{
+		const FSlateBrush* White = FCoreStyle::Get().GetBrush("WhiteBrush");
+		const float Alpha = 0.22f + 0.12f * FMath::Sin(float(Args.GetCurrentTime()) * 4.0f);
+		for (int32 I = ConstrShown.mats; I < ConstrShown.mats + ConstrShown.needed && I < ei::camp::ConstrMatCells; ++I)
 		{
-			Region(R, FLinearColor::White, Layer + 1);
+			const ei::hud::Rect C = ei::camp::constrMatRect(I);
+			FSlateDrawElement::MakeBox(Out, Layer + 2, At(Px({C.x + 6, C.y + 6, C.w - 12, C.h - 12})), White, ESlateDrawEffect::None,
+				FLinearColor(0.85f, 0.12f, 0.08f, Alpha));
 		}
 	}
 	const bool bBuildPreview = IsConstr() && ei::camp::constrReadyBuilds(Constr);

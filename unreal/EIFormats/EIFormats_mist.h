@@ -45,7 +45,12 @@ struct Source {
 };
 using LiquidAt = std::function<Liquid(Vec2)>;
 using GroundAt = std::function<float(Vec2)>;  // +inf off the land
-Source source(const std::string& region, const LiquidAt& liquid, const GroundAt& ground, Vec2 p);
+// The highest authored solid surface at a point (a bridge deck, a floor), -inf or the land where there is none.
+// weather_mist_sources.gd: a surface more than FloorClearance over the liquid covers it, and no mist rises there
+// (AUD-61f92cb). Without one, nothing is covered.
+using FloorAt = std::function<float(Vec2)>;
+constexpr float FloorClearance = 0.10f;
+Source source(const std::string& region, const LiquidAt& liquid, const GroundAt& ground, Vec2 p, const FloorAt& floor = {});
 
 // One cell's mask: RGBA per texel (water, swamp, height, 1), row-major from
 // the cell's EI origin; a texel needs its centre and four corners (0.99 m
@@ -57,7 +62,7 @@ struct Mask {
 	float low = 0, high = 0;
 	bool empty() const { return count == 0; }
 };
-Mask cellMask(const std::string& region, const LiquidAt& liquid, const GroundAt& ground, int cx, int cy);
+Mask cellMask(const std::string& region, const LiquidAt& liquid, const GroundAt& ground, int cx, int cy, const FloorAt& floor = {});
 
 // The rain (eased in 0.25 game hours) and the wetness (following rain up at
 // once, drying by exp(-1.5 x hours)), and the wisps' wind drift.

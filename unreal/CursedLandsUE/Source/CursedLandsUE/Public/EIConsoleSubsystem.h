@@ -31,6 +31,9 @@ public:
 	void Run(const FString& Line);
 	void Append(const FString& Text);
 	const TArray<FString>& Output() const { return Lines; }
+	// What Run prints, apart from the console's own output: that is left as it was, whatever the line limit (the
+	// report's status, game_console.gd's separate response; AUD-facb16d).
+	TArray<FString> Capture(TFunctionRef<void()> Run);
 	void Fields(FJsonObject& J) const;
 	void SmokeTick();
 
@@ -41,9 +44,20 @@ public:
 	FString Placement = TEXT("t");
 	int32 LineLimit = 500, FontSize = 16;
 	TArray<FString> History, Lines;
+	// AUD-3ba6726: the output's place in all the lines ever printed (Lines[0] is line LinesBase), a count bumped when
+	// Lines is replaced as a whole (clear, a capture), and the output rows built: new output adds its own rows.
+	int64 LinesBase = 0;
+	int32 LinesGeneration = 0, OutputRowsBuilt = 0;
 	int32 Opens = 0, Commands = 0;
 	FString SuggestionLog;  // -EIConsoleScript's "?" lines
 	FString Directory() const;
+#if WITH_DEV_AUTOMATION_TESTS
+	// The console's panel shown without a game viewport (a test paints it offscreen), and its output's scroll offset.
+	TSharedRef<class SWidget> TestOpenView();
+	float TestOutputOffset() const;
+	float TestOutputEnd() const;
+	void TestScrollOutput(float Offset);
+#endif
 
 private:
 	FString TextureReloadSlot, TextureReloadFile;

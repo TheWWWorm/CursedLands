@@ -58,6 +58,16 @@ EI_TEST_CASE(testMistMask, "weather mist mask") {
 	// A surface spread over 4 m is refused.
 	const LiquidAt steep = [](ei::Vec2 p) { Liquid l; l.valid = true; l.height = p.x < 6.0f ? 5.0f : 9.5f; l.type = WaterGround; return l; };
 	CHECK(cellMask("gipat", steep, [](ei::Vec2) { return 0.0f; }, 0, 0).empty());
+	// AUD-61f92cb (weather_mist_sources.gd's floor guard): a deck 0.5 m over the water at x 2..6 covers it. Texel
+	// columns 1 and 2 (centres 3 and 5) go; columns 0 and 3 keep their mist (their corners stop at 1.99 and 6.01). A
+	// surface within 0.10 m of the water (a jetty at its level) and the land itself cover nothing. Before: 30 here.
+	const FloorAt deck = [](ei::Vec2 p) { return p.x >= 2.0f && p.x < 6.0f ? 5.5f : -INFINITY; };
+	const Mask covered = cellMask("gipat", liquid, ground, 0, 0, deck);
+	CHECK(covered.count == 18 && covered.texels[0 * 4 + 3] == 1.0f && covered.texels[1 * 4 + 3] == 0.0f && covered.texels[2 * 4 + 3] == 0.0f && covered.texels[3 * 4 + 3] == 1.0f);
+	CHECK(!source("gipat", liquid, ground, {3.0f, 1.0f}, deck).valid && source("gipat", liquid, ground, {7.5f, 1.0f}, deck).valid);
+	const FloorAt level = [](ei::Vec2) { return 5.08f; };
+	CHECK(cellMask("gipat", liquid, ground, 0, 0, level).count == 30);
+	CHECK(cellMask("gipat", liquid, ground, 0, 0, [&](ei::Vec2 p) { return ground(p); }).count == 30);
 }
 
 EI_TEST_CASE(testMistClimate, "weather mist climate and density") {

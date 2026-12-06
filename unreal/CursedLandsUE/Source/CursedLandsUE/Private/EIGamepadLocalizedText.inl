@@ -81,6 +81,7 @@
 {TEXT("Camera"), TEXT("Камера"), TEXT("Kamera")},
 {TEXT("Could not save settings. Check the settings folder and try again."), TEXT("Не удалось сохранить настройки. Проверьте папку настроек и повторите попытку."), TEXT("Einstellungen konnten nicht gespeichert werden. Prüfe den Einstellungsordner und versuche es erneut.")},
 {TEXT("Crawl"), TEXT("Ползти"), TEXT("Kriechen")},
+{TEXT("The upscaler could not be turned on at this output size. The previous settings were kept."), TEXT("Не удалось включить масштабирование при этом размере изображения. Прежние настройки сохранены."), TEXT("Die Hochskalierung konnte bei dieser Ausgabegröße nicht eingeschaltet werden. Die bisherigen Einstellungen bleiben erhalten.")},
 {TEXT("Follow"), TEXT("Следовать"), TEXT("Folgen")},
 {TEXT("Follow leader"), TEXT("Следовать за лидером"), TEXT("Anführer folgen")},
 {TEXT("Head"), TEXT("Голова"), TEXT("Kopf")},

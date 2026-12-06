@@ -6,6 +6,7 @@
 #include "EIGameData.h"
 #include "EIUnitFog.h"
 #include "EIUnrealConvert.h"
+#include "EIViewTangents.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/Texture2D.h"
@@ -162,15 +163,73 @@ void AEILightning::Tick(float DeltaSeconds)
 	for (auto& B : Bolts) B.Value.shown = true;
 }
 
+void AEILightning::RibbonEdges(const FVector& Eye, const FRotator& Rotation, double TanX, double TanY, const FVector2D& Viewport,
+	const TArray<FVector>& Points, double Width, TArray<FVector>& OutEdges)
+{
+	const int32 Count = Points.Num();
+	OutEdges.Reset(Count * 2);
+	const FVector Forward = Rotation.Vector(), Right = Rotation.RotateVector(FVector::RightVector), Up = Rotation.RotateVector(FVector::UpVector);
+	const double HalfW = Viewport.X * 0.5, HalfH = Viewport.Y * 0.5;
+	const auto WorldSide = [&](int32 I) {
+		return FVector::CrossProduct(Points[FMath::Min(I + 1, Count - 1)] - Points[FMath::Max(I - 1, 0)], Eye - Points[I]).GetSafeNormal();
+	};
+	std::vector<ei::lightning::ScreenPoint> Screen;
+	Screen.reserve(size_t(Count));
+	bool bFront = TanX > 0.0 && TanY > 0.0 && HalfW > 0.0 && HalfH > 0.0;
+	for (int32 I = 0; I < Count && bFront; ++I)
+	{
+		const FVector D = Points[I] - Eye;
+		const double Depth = FVector::DotProduct(D, Forward);  // cm
+		if (Depth < 1.0)
+		{
+			bFront = false;
+			break;
+		}
+		const double X = HalfW * (1.0 + FVector::DotProduct(D, Right) / (Depth * TanX));
+		const double Y = HalfH * (1.0 - FVector::DotProduct(D, Up) / (Depth * TanY));
+		Screen.push_back({float(X), float(Y), float(Depth), float(ei::lightning::rhw(Depth / EIUnreal::Scale))});
+	}
+	if (!bFront)
+	{
+		// The strip's fixed pixel width as world units (the view depth cancels).
+		const double Half = ei::lightning::halfWidthWorld(Width, TanX, Viewport.X) * EIUnreal::Scale;
+		for (int32 I = 0; I < Count; ++I)
+		{
+			const FVector Side = WorldSide(I) * Half;
+			OutEdges.Add(Points[I] - Side);
+			OutEdges.Add(Points[I] + Side);
+		}
+		return;
+	}
+	const std::vector<ei::lightning::ScreenPoint> Strip = ei::lightning::projectedStrip(Screen, Width);
+	const auto Lift = [&](const ei::lightning::ScreenPoint& P, double Depth) {
+		return Eye + Forward * Depth + Right * ((double(P.x) / HalfW - 1.0) * TanX * Depth) + Up * ((1.0 - double(P.y) / HalfH) * TanY * Depth);
+	};
+	for (int32 I = 0; I < Count; ++I)
+	{
+		const double Depth = Screen[size_t(I)].z;
+		const FVector A = Lift(Strip[size_t(I) * 2], Depth), B = Lift(Strip[size_t(I) * 2 + 1], Depth);
+		// The world-space side's order, which the triangle list's winding was made for.
+		const bool bSwap = FVector::DotProduct(A - B, WorldSide(I)) > 0.0;
+		OutEdges.Add(bSwap ? B : A);
+		OutEdges.Add(bSwap ? A : B);
+	}
+}
+
 void AEILightning::Draw(float Frac)
 {
 	if (!Mesh)
 	{
 		return;
 	}
-	Mesh->ClearAllMeshSections();
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
 	const APlayerCameraManager* Cam = PC ? PC->PlayerCameraManager.Get() : nullptr;
+	if (!bMeshEmpty)
+	{
+		Mesh->ClearAllMeshSections();
+		bMeshEmpty = true;
+		++MeshClears;
+	}
 	if (Bolts.IsEmpty() || !Cam || !bTables)
 	{
 		return;
@@ -180,8 +239,12 @@ void AEILightning::Draw(float Frac)
 	{
 		GEngine->GameViewport->GetViewportSize(Viewport);
 	}
-	const double TanHalf = FMath::Tan(FMath::DegreesToRadians(Cam->GetFOVAngle() * 0.5));
+	// The tangents the renderer projects with (AUD-ff2106b), for the ribbons' pixel width.
+	double TanX = 1.0, TanY = 1.0;
+	EIViewTangents::ForPlayer(PC, Cam->GetCameraCacheView(), TanX, TanY);
 	const FVector Eye = Cam->GetCameraLocation();
+	const FRotator EyeRotation = Cam->GetCameraRotation();
+	TArray<FVector> Points, Edges;
 	struct FSection
 	{
 		TArray<FVector> Positions, Normals;
@@ -208,19 +271,16 @@ void AEILightning::Draw(float Frac)
 				continue;
 			}
 			++Ribbons;
-			// The strip's fixed pixel width as world units (the view depth cancels).
-			const double Half = ei::lightning::halfWidthWorld(R.width, TanHalf, Viewport.X) * EIUnreal::Scale;
+			Points.Reset(Count);
+			for (int32 I = 0; I < Count; ++I) Points.Add(EIUnreal::PosD(R.points[I].position));
+			RibbonEdges(Eye, EyeRotation, TanX, TanY, Viewport, Points, R.width, Edges);
 			const int32 Base = S.Positions.Num();
 			for (int32 I = 0; I < Count; ++I)
 			{
-				const FVector At = EIUnreal::PosD(R.points[I].position);
-				const FVector Prev = EIUnreal::PosD(R.points[FMath::Max(I - 1, 0)].position);
-				const FVector Next = EIUnreal::PosD(R.points[FMath::Min(I + 1, Count - 1)].position);
-				const FVector Side = FVector::CrossProduct(Next - Prev, Eye - At).GetSafeNormal() * Half;
-				const FVector Normal = (Eye - At).GetSafeNormal();
+				const FVector Normal = (Eye - Points[I]).GetSafeNormal();
 				const FLinearColor C(1.0f, 1.0f, 1.0f, R.points[I].alpha);
-				S.Positions.Add(At - Side);
-				S.Positions.Add(At + Side);
+				S.Positions.Add(Edges[I * 2]);
+				S.Positions.Add(Edges[I * 2 + 1]);
 				S.Normals.Add(Normal);
 				S.Normals.Add(Normal);
 				S.UV.Add(FVector2D(R.points[I].tu, R.tv0));
@@ -263,6 +323,7 @@ void AEILightning::Draw(float Frac)
 		{
 			Mesh->CreateMeshSection_LinearColor(K, Sections[K].Positions, Sections[K].Triangles, Sections[K].Normals, Sections[K].UV,
 				Sections[K].Colours, TArray<FProcMeshTangent>(), false);
+			bMeshEmpty = false;
 			if (Materials.IsValidIndex(K) && Materials[K])
 			{
 				Mesh->SetMaterial(K, Materials[K]);

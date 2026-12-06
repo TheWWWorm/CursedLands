@@ -1,4 +1,6 @@
 #include "EIHUD.h"
+#include "EIMods.h"
+#include "EIFieldLogWrap.h"
 #include "EIUnitView.h"
 #include "EIEquipmentView.h"
 #include "EICoopMenuDriver.h"
@@ -12,6 +14,8 @@
 
 #include "EIAudioSubsystem.h"
 #include "EIFigureComponent.h"
+#include "EIFormats_controls.h"
+#include "EILever.h"
 #include "EIBriefings.h"
 #include "EIWiki.h"
 #include "EIMovieSubsystem.h"
@@ -81,6 +85,8 @@ public:
 	FVector2D Origin;         // the first line's top left (viewport pixels)
 	float LineHeight = 0.0f;
 	bool bShown = false;
+	// Which page and revision Lines copies (AUD-d318e9e: it was copied anew on every draw).
+	int32 ShownMode = -1, ShownRevision = -1;
 	// Lines under this (viewport pixels; negative: none) lie behind the journal's translucent panel.
 	float CoverY = -1.0f;
 	virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D::ZeroVector; }
@@ -310,15 +316,41 @@ void AEIHUD::DrawFlyingNumbersAt(APlayerController* PC, const AActor* Subject,
 		const ei::Image Picture = Data && Data->IsOpen() ? Data->Game().loadImage("numbers") : ei::Image();
 		NumbersPicture = Picture.valid() ? EIUnreal::MakeTexture(Picture, true, true) : nullptr;
 	}
-	FBox HeadBox(ForceInit);
-	bool bHeadPart = false;
-	float Authored = 180.0f;
-	if (Figure && Figure->RenderedHeadBounds(HeadBox, bHeadPart, Authored) && bHeadPart)
-	{
-		Head = HeadBox.GetCenter();
-	}
+	// AUD-e76d8fc: flying_hp.gd _anchor, for a unit and a replica alike: the centre of the drawn screen rectangle of
+	// the first of the parts hd / bd / hp, else of the drawn parts' union, clipped to the screen; none, no number.
+	// Before, the centre of the head's world box was projected, or a fixed point above the capsule for a headless
+	// model, so a number drifted from the figure or stood over a body off the screen. Only a figure without its
+	// model yet keeps the point above the capsule.
 	FVector2D S;
-	if (!PC->ProjectWorldLocationToScreen(Head, S) || !NumbersPicture)
+	FBox PartBox(ForceInit);
+	bool bModel = false;
+	const bool bHasPart = Figure && Figure->FlyingAnchorPart(PartBox, bModel);
+	if (bModel)
+	{
+		ei::controls::ScreenRect PartRect;
+		const bool bPartRect = PartBox.IsValid && EIProjectBox(*PC, PartBox, PartRect);
+		std::vector<ei::controls::ScreenRect> Drawn;
+		if (bHasPart && !bPartRect)
+		{
+			for (const UStaticMeshComponent* Part : Figure->Parts())
+			{
+				ei::controls::ScreenRect R;
+				if (Part && Part->IsVisible() && !Part->bHiddenInGame && EIProjectBox(*PC, Part->Bounds.GetBox(), R)) Drawn.push_back(R);
+			}
+		}
+		float AX = 0.0f, AY = 0.0f;
+		if (!ei::controls::flyingAnchor(bHasPart, bPartRect ? &PartRect : nullptr, Drawn, Canvas->ClipX, Canvas->ClipY, AX, AY))
+		{
+			++FlyingUnanchored;
+			return;
+		}
+		S = FVector2D(AX, AY);
+	}
+	else if (!PC->ProjectWorldLocationToScreen(Head, S))
+	{
+		return;
+	}
+	if (!NumbersPicture)
 	{
 		return;
 	}
@@ -387,8 +419,33 @@ TArray<FString> AEIHUD::Wrap(const FString& Text, UFont* Font, float Scale, floa
 	return Out;
 }
 
+// The journal's laid-out lines, kept between draws (AUD-c8d451f).
+struct FEIJournalLayout
+{
+	struct FLine
+	{
+		FString Text;
+		FLinearColor Color;
+		float X;
+		FString Mark;
+		FLinearColor MarkColor;
+		float MarkX;
+		bool bUnderline;
+	};
+	struct FQuestSpan {int32 First, End;FString Key;};
+	TArray<FLine> Lines;
+	TArray<FQuestSpan> Spans;
+	ei::play::JournalEntries Entries;
+	FString Language;
+	float BodySize = -1.0f;  // FSlateFontInfo::Size, fractional at a scaled size
+	float Width = -1.0f;
+	const void* Script = nullptr;
+	bool bValid = false;
+};
+
 void AEIHUD::DrawJournal(UFont* Font, float Scale)
 {
+	++JournalDraws;
 	UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(this);
 	const float X0 = Canvas->ClipX * 0.2f, X1 = Canvas->ClipX * 0.8f, Y0 = Canvas->ClipY * 0.08f, Y1 = Canvas->ClipY * 0.8f;
 	JournalPanel = FBox2D(FVector2D(X0, Y0), FVector2D(X1, Y1));
@@ -422,17 +479,11 @@ void AEIHUD::DrawJournal(UFont* Font, float Scale)
 	DrawRect(FLinearColor(FColor(0x1a, 0x1a, 0x1a, 0x99)), CloseX, Y, CloseW, CloseH);
 	AddPanelText(CloseText, FLinearColor(FColor(0xe0, 0xe0, 0xe0)), FVector2f(CloseX + 4.0f, Y + 4.0f), ButtonFont, 0.0f);
 	Y += FMath::Max(CloseH, float(FontMeasure->Measure(TEXT("Jy"), TitleFont).Y)) + 4.0f;
-	struct FLine
-	{
-		FString Text;
-		FLinearColor Color;
-		float X;
-		FString Mark;
-		FLinearColor MarkColor;
-		float MarkX;
-		bool bUnderline;
-	};
-	TArray<FLine> Lines;
+	using FLine = FEIJournalLayout::FLine;
+	using FQuestSpan = FEIJournalLayout::FQuestSpan;
+	if (!JournalLayout.IsValid()) JournalLayout = MakeShared<FEIJournalLayout>();
+	FEIJournalLayout& Layout = *JournalLayout;
+	TArray<FLine>& Lines = Layout.Lines;
 	// The text keeps room for the scroll bar at the right.
 	const float BarW = 6.0f * Scale, BarGap = 6.0f * Scale;
 	const float Width = X1 - X0 - 2 * Pad - BarW - BarGap;
@@ -472,9 +523,16 @@ void AEIHUD::DrawJournal(UFont* Font, float Scale)
 	// JournalPanel._quest: "  âœ“ title", "  â€¢ title", "     text"; the title underlined, all in the text colour but the tick.
 	const float Sub = float(FontMeasure->Measure(TEXT("  "), BodyFont).X), SubText = float(FontMeasure->Measure(TEXT("     "), BodyFont).X);
 	const ei::play::JournalEntries E = Script ? Script->Journal() : ei::play::JournalEntries();
+	TArray<FQuestSpan>& QuestSpans = Layout.Spans;
+	const bool bSame = Layout.bValid && Layout.Script == Script && Layout.Language == EIText::Language() && Layout.BodySize == BodyFont.Size
+		&& Layout.Width == Width && Layout.Entries.active == E.active && Layout.Entries.done == E.done && Layout.Entries.failed == E.failed
+		&& Layout.Entries.objectives == E.objectives;
+	if (!bSame)
+	{
+	Lines.Reset();
+	QuestSpans.Reset();
+	++JournalLayouts;
 	int32 Listed = 0;
-	struct FQuestSpan {int32 First, End;FString Key;};
-	TArray<FQuestSpan> QuestSpans;
 	for (const std::string& Q : E.active)
 	{
 		const ei::play::QuestDoc& Doc = Script->QuestDoc(Q);
@@ -551,6 +609,13 @@ void AEIHUD::DrawJournal(UFont* Font, float Scale)
 	if (Listed == 0 && DoneTitles.IsEmpty() && !bAnyFailed)
 	{
 		Add(TCHAR_TO_UTF8(*EIText::T(TEXT("No quests yet."))), Text, 0.0f);
+	}
+	Layout.Entries = E;
+	Layout.Language = EIText::Language();
+	Layout.BodySize = BodyFont.Size;
+	Layout.Width = Width;
+	Layout.Script = Script;
+	Layout.bValid = true;
 	}
 	const float LineH = float(FontMeasure->Measure(TEXT("Jy"), BodyFont).Y);
 	const float TrackTop = Y, TrackH = Y1 - Pad - Y;
@@ -766,7 +831,7 @@ void AEIHUD::DrawMinimap(AEIPlayerController* PC, float Scale)
 {
 	float MX = 0.0f, MY = 0.0f;
 	const bool bCursor = PC->CursorPosition(MX, MY);
-	PaintMinimap(PC, Cast<AEICameraPawn>(PC->GetPawn()), [this, PC](const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest)
+	PaintMinimap(PC, Cast<AEICameraPawn>(PC->GetPawn()), [this, PC](const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)
 	{
 		// The markers: units on the player's list, the shown quest lights, the exits.
 		const UEIUnitFogSubsystem* Fog = UEIUnitFogSubsystem::Get(this);
@@ -785,7 +850,7 @@ void AEIHUD::DrawMinimap(AEIPlayerController* PC, float Scale)
 			[Fog](const AActor& A) { return Fog && Fog->Unsettled(Cast<AEIUnit>(&A)); },
 			[](const AActor& A) { const AEIUnit* U = Cast<AEIUnit>(&A); return U && U->IsSelected(); },
 			[Mine, &Zone](const AActor& A) { const AEIUnit* U = Cast<AEIUnit>(&A); return U && U->IsRedOnMinimap(Mine, Zone); },
-			Units, Quest);
+			PC->MinimapPlayer(), Units, Quest, Bodies);
 	}, bCursor, MX, MY, Scale);
 }
 
@@ -800,11 +865,18 @@ const AEIUnit* AEIHUD::MinimapObserver(const TArray<const AEIUnit*>& Roster, int
 }
 
 void AEIHUD::MinimapFeed(UWorld& World, const FVector& At, bool bFog, TFunctionRef<bool(const AActor&)> Unsettled,
-	TFunctionRef<bool(const AActor&)> Selected, TFunctionRef<bool(const AActor&)> Red,
-	std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest)
+	TFunctionRef<bool(const AActor&)> Selected, TFunctionRef<bool(const AActor&)> Red, int64 Player,
+	std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)
 {
 	EIUnitView::ForEachPresentation(World, [&](const EIUnitView::Presentation& U)
 	{
+		// AUD-33ac017: the seat's own bodies an LMP respawn left (the original's multiplayer list, 594a30 keeps the
+		// player's entries); not the fog's: the original sends the list whole.
+		if (!U.Alive && U.BodyOwner >= 0 && U.BodyOwner == Player && !U.Actor->IsHidden())
+		{
+			const FVector Body = U.Actor->GetActorLocation();
+			Bodies.push_back({float(Body.X / 100.0), float(-Body.Y / 100.0)});
+		}
 		// UnitFog.listed: shown units; without the fog, the party and units within 100 m of the camera. The fog's
 		// verdict at once (Visible), not the drawing's fade, which a frozen unit never finished.
 		const FVector Where = U.Actor->GetActorLocation();
@@ -821,7 +893,7 @@ void AEIHUD::MinimapFeed(UWorld& World, const FVector& At, bool bFog, TFunctionR
 		for (const FVector& P : Lights->ShownPoints()) Quest.push_back({float(P.X / 100.0), float(-P.Y / 100.0)});
 }
 
-void AEIHUD::PaintMinimap(APlayerController* PC, const AEICameraPawn* Cam, TFunctionRef<void(const FVector&, std::vector<ei::hud::MapUnit>&, std::vector<ei::Vec2>&)> Feed, bool bCursor, float MX, float MY, float Scale)
+void AEIHUD::PaintMinimap(APlayerController* PC, const AEICameraPawn* Cam, TFunctionRef<void(const FVector&, std::vector<ei::hud::MapUnit>&, std::vector<ei::Vec2>&, std::vector<ei::Vec2>&)> Feed, bool bCursor, float MX, float MY, float Scale)
 {
 	LoadAtlas();
 	// The zone's picture (map.txt "#maps"), loaded once; none: no minimap.
@@ -875,16 +947,25 @@ void AEIHUD::PaintMinimap(APlayerController* PC, const AEICameraPawn* Cam, TFunc
 	DrawRect(FLinearColor(0.0f, 0.0f, 0.0f, 0xb4 / 255.0f), L.x(780 + Off), 0.0f, 20 * K, 160 * K);
 	DrawTris(ei::hud::minimapPictures(L, MapPanel, C, MapSize), MapPicture);
 	std::vector<ei::hud::MapUnit> Units;
-	std::vector<ei::Vec2> Quest;
-	Feed(At, Units, Quest);
+	std::vector<ei::Vec2> Quest, Bodies;
+	// AUD-fdad8cb: a closed panel draws no markers, so it gathers none (every seat's feed; its counts read 0).
+	const bool bFeeds = ei::hud::minimapFeeds(MapPanel);
+	if (bFeeds)
+	{
+		Feed(At, Units, Quest, Bodies);
+		++MapFeeds;
+	}
 	MapQuestLights = int32(Quest.size());
+	MapBodies = int32(Bodies.size());
 	MapHostile = 0;
 	for (const ei::hud::MapUnit& M : Units)
 	{
 		MapHostile += M.color == 2 ? 1 : 0;
 	}
 	const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(this);
-	const std::vector<ei::hud::MarkTri> Marks = ei::hud::minimapMarks(L, MapPanel, C, MapL, Units, Quest, Day ? ei::hud::minimapExits(Day->Zone) : std::vector<ei::Vec2>());
+	const std::vector<ei::hud::MarkTri> Marks = bFeeds
+		? ei::hud::minimapMarks(L, MapPanel, C, MapL, Units, Quest, Day ? ei::hud::minimapExits(Day->Zone) : std::vector<ei::Vec2>(), Bodies)
+		: std::vector<ei::hud::MarkTri>();
 	if (!Marks.empty())
 	{
 		TArray<FCanvasUVTri> Out;
@@ -970,6 +1051,7 @@ void AEIHUD::InspectQuestItem(const FString& Item)
 	{
 		Text = ei::play::itemTypeText(Data->Game(), Id);
 	}
+	ItemInfoItem = Item;
 	ItemInfoBox->Ask(UTF8_TO_TCHAR(ei::play::itemTitle(Data->Game(), Id).c_str()), UTF8_TO_TCHAR(Text.c_str()), true, [](bool) {});
 	UEIAudioSubsystem::Ui(this, TEXT("buttons\\battle\\click.wav"));
 }
@@ -977,6 +1059,11 @@ void AEIHUD::InspectQuestItem(const FString& Item)
 bool AEIHUD::ItemInfoUp() const
 {
 	return ItemInfoBox.IsValid() && ItemInfoBox->IsUp();
+}
+
+FString AEIHUD::InspectedQuestItem() const
+{
+	return ItemInfoUp() ? ItemInfoItem : FString();
 }
 
 void AEIHUD::EndPlay(const EEndPlayReason::Type Reason)
@@ -1102,6 +1189,7 @@ void AEIHUD::ResetGuestLog()
 	for (int32 I = 0; I < 2; ++I)
 	{
 		LogWrapKey[I].Reset();
+		++LogWrapRevision[I];
 		Log.bars[I].held = 0;
 		Log.bars[I].setPos(0.0f);
 	}
@@ -1172,22 +1260,29 @@ void AEIHUD::DrawLog(APlayerController* PC, float Scale)
 	};
 	for (int32 I = 0; I < 2; ++I)
 	{
-		const FString Key = FString::Printf(TEXT("%d|%d|%d"), I == 0 ? (GS ? GS->MessagesAdded : 0) : ListingBuilds, LogFontPx, FMath::RoundToInt(Width));
-		if (Key == LogWrapKey[I])
+		// The messages' key is the style alone: their lines follow MessagesAdded by appending (AUD-d318e9e).
+		const FString Key = FString::Printf(TEXT("%d|%d|%d"), I == 0 ? 0 : ListingBuilds, LogFontPx, FMath::RoundToInt(Width));
+		const bool bRestyle = Key != LogWrapKey[I];
+		if (I == 0)
+		{
+			static const TArray<FEIMessage> None;
+			const int32 Added = GS ? GS->MessagesAdded : 0;
+			if (!bRestyle && Added == LogWrappedAdded)
+			{
+				continue;
+			}
+			EIFieldLogWrap::Update(LogWrapped[0], LogMessageLines, LogWrappedAdded, GS ? GS->Messages : None, Added, bRestyle,
+				[&](TArray<FLogLine>& Out, const FEIMessage& M) { WrapInto(Out, M.Text, M.Color); });
+		}
+		else if (!bRestyle)
 		{
 			continue;
 		}
 		LogWrapKey[I] = Key;
-		LogWrapped[I].Reset();
-		if (I == 0 && GS)
+		++LogWrapRevision[I];
+		if (I == 1)
 		{
-			for (const FEIMessage& M : GS->Messages)
-			{
-				WrapInto(LogWrapped[0], M.Text, M.Color);
-			}
-		}
-		else if (I == 1)
-		{
+			LogWrapped[I].Reset();
 			for (const FString& S : Listing)
 			{
 				WrapInto(LogWrapped[1], S, EIUIFont::TextColor);
@@ -1255,10 +1350,15 @@ void AEIHUD::DrawLog(APlayerController* PC, float Scale)
 		T.bShown = Log.slide < 1.0f;
 		T.Font = Font;
 		T.LineHeight = LineH;
-		T.Lines.Reset();
-		for (const FLogLine& Line : LogWrapped[Log.mode])
+		if (T.ShownMode != Log.mode || T.ShownRevision != LogWrapRevision[Log.mode])
 		{
-			T.Lines.Add({Line.Text, Line.Color});
+			T.ShownMode = Log.mode;
+			T.ShownRevision = LogWrapRevision[Log.mode];
+			T.Lines.Reset();
+			for (const FLogLine& Line : LogWrapped[Log.mode])
+			{
+				T.Lines.Add({Line.Text, Line.Color});
+			}
 		}
 		const float X0 = L.x(ei::hud::LogText.x), Y0 = L.y(ei::hud::LogText.y + Off);
 		T.Origin = FVector2D(X0, Y0 - FMath::FloorToFloat(Bar.pos));
@@ -1542,6 +1642,25 @@ void AEIHUD::BeltTipAt(int32 Hover, float MX, float Scale)
 }
 
 
+int32 AEIHUD::SpellTexture(UEIGameDataSubsystem& Data, const FString& Spell)
+{
+	const ei::Database* Db = Data.Game().db.get();
+	if (!Db) return -1;
+	const uint64 Mods = EIMods::MountRevision();
+	const FString Campaign = Data.CampaignId();
+	if (SpellTexturesDb != Db || SpellTexturesMods != Mods || SpellTexturesCampaign != Campaign)
+	{
+		SpellTextures.Reset();
+		SpellTexturesDb = Db;
+		SpellTexturesMods = Mods;
+		SpellTexturesCampaign = Campaign;
+	}
+	if (const int32* Known = SpellTextures.Find(Spell)) return *Known;
+	++SpellTextureParses;
+	const ei::spells::Spell P = ei::spells::parse(*Db, TCHAR_TO_UTF8(*Spell));
+	return SpellTextures.Add(Spell, P.proto ? int32(ei::Database::number(*P.proto, "texture_type", -1.0f)) : -1);
+}
+
 UTexture2D* AEIHUD::SpellIcon(int32 Texture, bool bGlow)
 {
 	TMap<int32, TObjectPtr<UTexture2D>>& Cache = bGlow ? SpellGlowIcons : SpellIcons;
@@ -1639,8 +1758,7 @@ void AEIHUD::DrawSpells(APlayerController* Controller, float Scale)
 		const FString& Spell = SpellCells.Add_GetRef(U ? U->Spells[I] : FString(UTF8_TO_TCHAR(View->spells[I].code.c_str())));
 		const bool bUsable = Usable(I);
 		const bool bPicked = PC ? PC->PendingSpell == Spell : Peer->HUDSelection().pendingSpell() == View->spells[I].code;
-		const ei::spells::Spell P = ei::spells::parse(*Data->Game().db, TCHAR_TO_UTF8(*Spell));
-		const int32 Texture = P.proto ? int32(ei::Database::number(*P.proto, "texture_type", -1.0f)) : -1;
+		const int32 Texture = SpellTexture(*Data, Spell);
 		const ei::hud::Rect R = ei::hud::spellCell(I, N, Canvas->ClipX, Canvas->ClipY, bPicked);
 		UTexture2D* Icon = SpellIcon(Texture, false);
 		if (!Icon)

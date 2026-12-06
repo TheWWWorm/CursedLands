@@ -1,4 +1,5 @@
 #include "EIGroundMarks.h"
+#include "EIFormats_burn.h"
 #include "EIGraphicsSettings.h"
 #include "EIArenaHooks.h"
 #include "EIArenaGameMode.h"
@@ -122,27 +123,50 @@ void AEIGroundMarks::RecentreTrack(const FVector& Hero)
 	{
 		return;
 	}
+	// The new window is filled from the world sectors it covers (AUD-5a24868).
+	const bool bWasMarked = bTrackWindowMarked, bFirst = TrackOrigin.X == MIN_int32;
+	bTrackWindowMarked = false;
+	const FIntPoint Texel0(Want.X * TrackPerMetre, Want.Y * TrackPerMetre);
+	const auto SectorOf = [](int32 T) { return T >= 0 ? T / TrackSectorTexels : -((-T + TrackSectorTexels - 1) / TrackSectorTexels); };
 	TArray<FFloat16Color> Moved;
-	Moved.Init(FFloat16Color(FLinearColor(0.0f, 0.0f, -1000.0f, 0.0f)), TrackTexels * TrackTexels);
-	if (TrackOrigin.X != MIN_int32)
+	for (int32 SY = SectorOf(Texel0.Y); SY <= SectorOf(Texel0.Y + TrackTexels - 1); ++SY)
 	{
-		const int32 DX = (Want.X - TrackOrigin.X) * TrackPerMetre, DY = (Want.Y - TrackOrigin.Y) * TrackPerMetre;
-		for (int32 Y = 0; Y < TrackTexels; ++Y)
+		for (int32 SX = SectorOf(Texel0.X); SX <= SectorOf(Texel0.X + TrackTexels - 1); ++SX)
 		{
-			const int32 SY = Y + DY;
-			for (int32 X = 0; X < TrackTexels && SY >= 0 && SY < TrackTexels; ++X)
+			const FTrackSector* Sector = TrackSectors.Find(FIntPoint(SX, SY));
+			if (!Sector)
 			{
-				const int32 SX = X + DX;
-				if (SX >= 0 && SX < TrackTexels)
-				{
-					Moved[Y * TrackTexels + X] = Track[SY * TrackTexels + SX];
-				}
+				continue;
+			}
+			if (!bTrackWindowMarked)
+			{
+				Moved.Init(FFloat16Color(FLinearColor(0.0f, 0.0f, -1000.0f, 0.0f)), TrackTexels * TrackTexels);
+				bTrackWindowMarked = true;
+			}
+			const int32 X0 = FMath::Max(SX * TrackSectorTexels, Texel0.X), X1 = FMath::Min((SX + 1) * TrackSectorTexels, Texel0.X + TrackTexels);
+			const int32 Y0 = FMath::Max(SY * TrackSectorTexels, Texel0.Y), Y1 = FMath::Min((SY + 1) * TrackSectorTexels, Texel0.Y + TrackTexels);
+			for (int32 Y = Y0; Y < Y1; ++Y)
+			{
+				FMemory::Memcpy(&Moved[(Y - Texel0.Y) * TrackTexels + X0 - Texel0.X],
+					&Sector->Texels[(Y - SY * TrackSectorTexels) * TrackSectorTexels + X0 - SX * TrackSectorTexels], (X1 - X0) * sizeof(FFloat16Color));
 			}
 		}
 	}
-	Track = MoveTemp(Moved);
+	if (bTrackWindowMarked)
+	{
+		Track = MoveTemp(Moved);
+	}
+	else if (bWasMarked || Track.Num() != TrackTexels * TrackTexels)
+	{
+		Track.Init(FFloat16Color(FLinearColor(0.0f, 0.0f, -1000.0f, 0.0f)), TrackTexels * TrackTexels);
+	}
 	TrackOrigin = Want;
-	UploadTrack(0, 0, TrackTexels, TrackTexels);
+	// A blank window over blank ground needs no new texture after the first (the audit's 8 MiB copy for every recentre).
+	if (bTrackWindowMarked || bWasMarked || bFirst)
+	{
+		UploadTrack(0, 0, TrackTexels, TrackTexels);
+		++TrackFullUploads;
+	}
 	if (AEIMapActor* M = Map.Get())
 	{
 		if (UMaterialInstanceDynamic* Land = M->GetTerrainMaterial())
@@ -150,6 +174,57 @@ void AEIGroundMarks::RecentreTrack(const FVector& Hero)
 			Land->SetVectorParameterValue(TEXT("SnowTrackOrigin"), FLinearColor(float(TrackOrigin.X), float(TrackOrigin.Y), float(Size), 0.0f));
 		}
 	}
+}
+
+void AEIGroundMarks::StoreTrack(int32 X0, int32 Y0, int32 X1, int32 Y1)
+{
+	if (X1 <= X0 || Y1 <= Y0 || TrackOrigin.X == MIN_int32 || Track.Num() != TrackTexels * TrackTexels)
+	{
+		return;
+	}
+	const FIntPoint Texel0(TrackOrigin.X * TrackPerMetre, TrackOrigin.Y * TrackPerMetre);
+	const auto SectorOf = [](int32 T) { return T >= 0 ? T / TrackSectorTexels : -((-T + TrackSectorTexels - 1) / TrackSectorTexels); };
+	const int32 SX0 = SectorOf(Texel0.X + X0), SX1 = SectorOf(Texel0.X + X1 - 1), SY0 = SectorOf(Texel0.Y + Y0), SY1 = SectorOf(Texel0.Y + Y1 - 1);
+	for (int32 SY = SY0; SY <= SY1; ++SY)
+	{
+		for (int32 SX = SX0; SX <= SX1; ++SX)
+		{
+			const FIntPoint Key(SX, SY);
+			FTrackSector* Sector = TrackSectors.Find(Key);
+			if (!Sector)
+			{
+				// soft_ground_deform _make_room: past the cap the sector stepped on longest ago goes, never one this
+				// stamp writes; an expired one (no track left to draw) goes first.
+				while (TrackSectors.Num() >= MaxTrackSectors)
+				{
+					const FIntPoint* Oldest = nullptr;
+					float Time = TNumericLimits<float>::Max();
+					for (const auto& [K, S] : TrackSectors)
+					{
+						if ((K.X < SX0 || K.X > SX1 || K.Y < SY0 || K.Y > SY1) && S.Last < Time)
+						{
+							Oldest = &K;
+							Time = S.Last;
+						}
+					}
+					if (!Oldest) break;
+					TrackSectors.Remove(FIntPoint(*Oldest));
+					++TrackSectorsRetired;
+				}
+				Sector = &TrackSectors.Add(Key);
+				Sector->Texels.Init(FFloat16Color(FLinearColor(0.0f, 0.0f, -1000.0f, 0.0f)), TrackSectorTexels * TrackSectorTexels);
+			}
+			Sector->Last = TrackClock;
+			const int32 WX0 = FMath::Max(SX * TrackSectorTexels, Texel0.X + X0), WX1 = FMath::Min((SX + 1) * TrackSectorTexels, Texel0.X + X1);
+			const int32 WY0 = FMath::Max(SY * TrackSectorTexels, Texel0.Y + Y0), WY1 = FMath::Min((SY + 1) * TrackSectorTexels, Texel0.Y + Y1);
+			for (int32 Y = WY0; Y < WY1; ++Y)
+			{
+				FMemory::Memcpy(&Sector->Texels[(Y - SY * TrackSectorTexels) * TrackSectorTexels + WX0 - SX * TrackSectorTexels],
+					&Track[(Y - Texel0.Y) * TrackTexels + WX0 - Texel0.X], (WX1 - WX0) * sizeof(FFloat16Color));
+			}
+		}
+	}
+	bTrackWindowMarked = true;
 }
 
 void AEIGroundMarks::UploadTrack(int32 X0, int32 Y0, int32 X1, int32 Y1)
@@ -225,6 +300,22 @@ bool AEIGroundMarks::SnowAllowed(float X, float Y, float Height) const
 	return ei::surface::stepAllowed(Ground, M->HeightAtEI(X, Y), Height, std::isfinite(Water) ? Water : -1e9f);
 }
 
+namespace
+{
+// AUD-d3073e4: a mark's dense snow tiles are installed only where the track window (the 64 m the texture holds round
+// the camera) receives its texels; beyond it a step would sink the land with no track to draw. Clips the rectangle
+// (EI metres) to the window; false when nothing is left.
+bool ClipToTrackWindow(const FIntPoint& Origin, float& X0, float& Y0, float& X1, float& Y1)
+{
+	const float Span = float(AEIGroundMarks::TrackTexels) / float(AEIGroundMarks::TrackPerMetre);
+	X0 = FMath::Max(X0, float(Origin.X));
+	Y0 = FMath::Max(Y0, float(Origin.Y));
+	X1 = FMath::Min(X1, float(Origin.X) + Span);
+	Y1 = FMath::Min(Y1, float(Origin.Y) + Span);
+	return X0 < X1 && Y0 < Y1;
+}
+}
+
 void AEIGroundMarks::StampSnow(const ei::marks::Sole& Sole, int32 Walking)
 {
 	AEIMapActor* M = Map.Get();
@@ -258,8 +349,12 @@ void AEIGroundMarks::StampSnow(const ei::marks::Sole& Sole, int32 Walking)
 	const float Pressure = ei::surface::stepPressure(Extent);
 	const float Compression = ei::surface::looseProfile(G).compression;
 	const float Reach = 1.8f * FMath::Max(Extent.x, Extent.y);
-	// soft_ground_deform: the mark's tiles take the dense patch.
-	M->InstallSoftTiles(Sole.x - Reach, Sole.y - Reach, Sole.x + Reach, Sole.y + Reach);
+	// soft_ground_deform: the mark's tiles take the dense patch, inside the track window.
+	float IX0 = Sole.x - Reach, IY0 = Sole.y - Reach, IX1 = Sole.x + Reach, IY1 = Sole.y + Reach;
+	if (ClipToTrackWindow(TrackOrigin, IX0, IY0, IX1, IY1))
+	{
+		M->InstallSoftTiles(IX0, IY0, IX1, IY1);
+	}
 	const int32 X0 = FMath::Max(0, FMath::FloorToInt((Sole.x - Reach - TrackOrigin.X) * TrackPerMetre));
 	const int32 Y0 = FMath::Max(0, FMath::FloorToInt((Sole.y - Reach - TrackOrigin.Y) * TrackPerMetre));
 	const int32 X1 = FMath::Min(TrackTexels, FMath::CeilToInt((Sole.x + Reach - TrackOrigin.X) * TrackPerMetre) + 1);
@@ -284,6 +379,7 @@ void AEIGroundMarks::StampSnow(const ei::marks::Sole& Sole, int32 Walking)
 			Texel = FFloat16Color(FLinearColor(New.r, New.g, New.b, FMath::Max(Old.A, Compression)));
 		}
 	}
+	StoreTrack(X0, Y0, X1, Y1);
 	UploadTrack(X0, Y0, X1, Y1);
 	++SnowStamps;
 }
@@ -291,10 +387,11 @@ void AEIGroundMarks::StampSnow(const ei::marks::Sole& Sole, int32 Walking)
 void AEIGroundMarks::StampTrail(const ei::surface::TrailSegment& Seg, float Compression)
 {
 	const float Radius = Seg.width * ei::surface::TrailSupport;
-	if (AEIMapActor* M = Map.Get())
+	float IX0 = FMath::Min(Seg.from.x, Seg.to.x) - Radius, IY0 = FMath::Min(Seg.from.y, Seg.to.y) - Radius;
+	float IX1 = FMath::Max(Seg.from.x, Seg.to.x) + Radius, IY1 = FMath::Max(Seg.from.y, Seg.to.y) + Radius;
+	if (AEIMapActor* M = Map.Get(); M && ClipToTrackWindow(TrackOrigin, IX0, IY0, IX1, IY1))
 	{
-		M->InstallSoftTiles(FMath::Min(Seg.from.x, Seg.to.x) - Radius, FMath::Min(Seg.from.y, Seg.to.y) - Radius,
-			FMath::Max(Seg.from.x, Seg.to.x) + Radius, FMath::Max(Seg.from.y, Seg.to.y) + Radius);
+		M->InstallSoftTiles(IX0, IY0, IX1, IY1);
 	}
 	const int32 X0 = FMath::Max(0, FMath::FloorToInt((FMath::Min(Seg.from.x, Seg.to.x) - Radius - TrackOrigin.X) * TrackPerMetre));
 	const int32 Y0 = FMath::Max(0, FMath::FloorToInt((FMath::Min(Seg.from.y, Seg.to.y) - Radius - TrackOrigin.Y) * TrackPerMetre));
@@ -330,6 +427,7 @@ void AEIGroundMarks::StampTrail(const ei::surface::TrailSegment& Seg, float Comp
 			Texel = FFloat16Color(FLinearColor(New.r, New.g, New.b, FMath::Max(Old.A, Compression)));
 		}
 	}
+	StoreTrack(X0, Y0, X1, Y1);
 	UploadTrack(X0, Y0, X1, Y1);
 	++SnowTrails;
 }
@@ -849,6 +947,46 @@ int32 AEIGroundMarks::VisibleSurfaceMarkCount() const
  return Count;
 }
 
+namespace
+{
+struct FEIBoardUnits
+{
+	TWeakObjectPtr<UWorld> World;
+	uint64 Frame = TNumericLimits<uint64>::Max();
+	TMap<const AEIMapActor*, TArray<TWeakObjectPtr<AActor>>> ByBoard;
+};
+FEIBoardUnits& BoardUnits()
+{
+	static FEIBoardUnits Units;
+	return Units;
+}
+}  // namespace
+
+int32 AEIGroundMarks::BoardSortReads = 0;
+
+void AEIGroundMarks::ForEachOnBoard(UWorld& World, uint64 Frame, const AEIMapActor* Board,
+	TFunctionRef<const AEIMapActor*(const EIUnitView::Presentation&)> BoardOf,
+	TFunctionRef<void(const EIUnitView::Presentation&)> Visit)
+{
+	FEIBoardUnits& Units = BoardUnits();
+	if (Units.World.Get() != &World || Units.Frame != Frame)
+	{
+		Units.World = &World;
+		Units.Frame = Frame;
+		Units.ByBoard.Reset();
+		EIUnitView::ForEachPresentation(World, [&Units, &BoardOf](const EIUnitView::Presentation& U)
+		{
+			++BoardSortReads;
+			Units.ByBoard.FindOrAdd(BoardOf(U)).Add(U.Actor);
+		});
+	}
+	const TArray<TWeakObjectPtr<AActor>>* Own = Units.ByBoard.Find(Board);
+	if (!Own) return;
+	EIUnitView::Presentation U;
+	for (const TWeakObjectPtr<AActor>& Actor : *Own)
+		if (EIUnitView::ReadPresentation(Actor.Get(), U)) Visit(U);  // read again: the frame's own pose
+}
+
 void AEIGroundMarks::ScanSteps()
 {
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
@@ -859,14 +997,8 @@ void AEIGroundMarks::ScanSteps()
     // Godot's zones and menu show no blob on the land, option on or off (bz18h at dusk: under the feet 112 58 26 either way),
     // where a black 0.55 stood under every figure here. The arena draws its own (arena_pve_field.gd).
     const bool ContactAllowed=EIGraphicsSettings::AllowContactShadows(GetWorld())&&EIArenaHooks::IsArena(this);
-	EIUnitView::ForEachPresentation(*GetWorld(), [this, Data, ContactAllowed](const EIUnitView::Presentation& U)
+	const auto Visit = [this, Data, ContactAllowed](const EIUnitView::Presentation& U)
 	{
-		if (EIArenaHooks::IsArena(this))
-		{
-			const auto* Native = Cast<AEIUnit>(U.Actor);
-			const auto* Board = Native ? EIArenaHooks::MapFor(Native) : EIArenaHooks::MapAt(U.Actor, float(U.Feet.X/100), float(-U.Feet.Y/100));
-			if (Board != Map.Get()) return;
-		}
 		// A hidden actor leaves no steps or blob on either seat; a fogged one keeps walking under the fog.
 		if (U.Actor->IsHidden())
 		{
@@ -958,7 +1090,20 @@ void AEIGroundMarks::ScanSteps()
 			StepShake(U);
 			Step(U, Index, S);
 		}
-	});
+	};
+	if (EIArenaHooks::IsArena(this))
+	{
+		// Each board's marks visit their own board's units, sorted once a frame for all of them.
+		ForEachOnBoard(*GetWorld(), GFrameCounter, Map.Get(), [](const EIUnitView::Presentation& U) -> const AEIMapActor*
+		{
+			const auto* Native = Cast<AEIUnit>(U.Actor);
+			return Native ? EIArenaHooks::MapFor(Native) : EIArenaHooks::MapAt(U.Actor, float(U.Feet.X/100), float(-U.Feet.Y/100));
+		}, Visit);
+	}
+	else
+	{
+		EIUnitView::ForEachPresentation(*GetWorld(), Visit);
+	}
 }
 
 void AEIGroundMarks::ClipFlagsShake(const EIUnitView::Presentation& Unit, int32 HitFrame, float Prev, float Cur)
@@ -987,7 +1132,8 @@ void AEIGroundMarks::AddScorch(float X, float Y, float A, float B, float Angle, 
 	{
 		return;
 	}
-	const int32 R = int32(MarkRandom() % 4u);
+	// CL-551: the cell from the blast's place (ei::burn::scorchCell), the same on every seat; it was this seat's draw.
+	const int32 R = ei::burn::scorchCell(X, Y);
 	FMark Mark;
 	if (!ei::marks::scorch(FireRows[size_t(Ground)], X, Y, A, B, Angle, Strength, R, Mark.Mark))
 	{
@@ -1018,14 +1164,22 @@ void AEIGroundMarks::Place(FMark& M)
 	// CL-529: on the authored floor over the land (ground_marks.gd _place: world.ground_at, terrain then BASE planes);
 	// the floors take the decal (AEIMapActor), so a mark on a bridge lies on its deck, not on the land under it.
 	const float Ground = OnMap ? OnMap->StandableHeightAtEI(K.x, K.y) : 0.0f;
-	// The decal projects along its X axis (pitch -90: straight down). DeferredDecal.usf maps UV = (local Z, local Y) *
-	// 0.5 + 0.5, so the cell's top edge (V = 0) is the decal's local -Y and its right edge local +Z. GitHub #242: the
-	// cell top (a print's toe) lies along (sin, -cos)(angle) in EI, its right along -(cos, sin)(angle): yaw 180 - angle.
-	// Yaw -angle laid every cell turned by a half turn (the toe backwards).
-	M.Decal->SetWorldLocationAndRotation(FVector(K.x * 100.0f, -K.y * 100.0f, Ground * 100.0f),
-		FRotator(-90.0f, 180.0f - FMath::RadiansToDegrees(K.angle), 0.0f));
-	M.Decal->DecalSize = FVector(DepthCm, FMath::Max(K.b, 0.01f) * 100.0f, FMath::Max(K.a, 0.01f) * 100.0f);
-	M.Decal->MarkRenderStateDirty();
+	// AUD-4453371: a mark that has not moved, turned, grown or changed its ground keeps its decal as it is; only its
+	// opacity follows its age. Before, every mark's render state was rebuilt on every logic tick.
+	const float Key[6] = {K.x, K.y, Ground, K.angle, K.a, K.b};
+	if (FMemory::Memcmp(Key, M.Placed, sizeof(Key)) != 0)
+	{
+		FMemory::Memcpy(M.Placed, Key, sizeof(Key));
+		++DecalPlacements;
+		// The decal projects along its X axis (pitch -90: straight down). DeferredDecal.usf maps UV = (local Z, local Y) *
+		// 0.5 + 0.5, so the cell's top edge (V = 0) is the decal's local -Y and its right edge local +Z. GitHub #242: the
+		// cell top (a print's toe) lies along (sin, -cos)(angle) in EI, its right along -(cos, sin)(angle): yaw 180 - angle.
+		// Yaw -angle laid every cell turned by a half turn (the toe backwards).
+		M.Decal->SetWorldLocationAndRotation(FVector(K.x * 100.0f, -K.y * 100.0f, Ground * 100.0f),
+			FRotator(-90.0f, 180.0f - FMath::RadiansToDegrees(K.angle), 0.0f));
+		M.Decal->DecalSize = FVector(DepthCm, FMath::Max(K.b, 0.01f) * 100.0f, FMath::Max(K.a, 0.01f) * 100.0f);
+		M.Decal->MarkRenderStateDirty();
+	}
 	const float Opacity = ei::marks::opacity(K);
 	if (Opacity != M.Shown)
 	{

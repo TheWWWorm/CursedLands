@@ -8,7 +8,8 @@ To regenerate only M_EIGrass using the existing MPC_EIWind, append
 -EIGrassMaterialOnly. Back up the previous asset before replacing it. To regenerate the arena HUD's
 figure, portrait and flame materials, append -EIArenaUiMaterialsOnly. To regenerate the two water materials
 using the existing MPC_EIWeather, append -EIWaterMaterialsOnly. To regenerate
-the lit figure variants, append -EIFigureMaterialsOnly.
+the lit figure variants, append -EIFigureMaterialsOnly. To regenerate only the glow outline (M_EIOutline, CL-543),
+append -EIOutlineMaterialOnly.
 
 Re-running without a targeted flag replaces all materials. After building the project module, generate
 its source-only arena surround meshes once (and after source mesh changes):
@@ -87,10 +88,15 @@ ARENA_COLLECTION = f"{FOLDER}/MPC_EIArena"
 CLASSIC_HERO_POSITIONS = tuple(f"HeroPosition{i}" for i in range(8))
 
 # gfx.gd update_original under pt_mode: Godot's AgX (renderer tonemap_agx, allenwp_curve) with
-# exposure 1.2 (AutoExposureBias), contrast 1.15, white 16.29 (ei::gfx::agxCurve). In: scene light
-# without exposure; E the exposure; the engine multiplies it back and adds no curve of its own.
+# exposure 1.2 (AutoExposureBias), contrast 1.15, white 16.29 (ei::gfx::agxCurve); E the exposure.
+# AUD-fa77ba0: AgX replaces the engine's tonemapper, as the remake's renderer applies it last: In is the HDR scene
+# and B the engine's bloom, added before the curve as Godot adds its glow (glow_hdr_threshold 1.0, additive); the
+# result is display-encoded sRGB. Both keep the buffer's pre-exposure, as the curve's input always had: that scale is
+# part of the approved path-traced brightness (dividing it out darkened mid-tones by about a quarter). Before, the
+# curve ran before the bloom and its output (at most about 0.83) never reached the bloom threshold: path-traced
+# light did not glow.
 PT_TONEMAP_HLSL = """
-float3 c = max(In * E, 0.0);
+float3 c = max((In + B) * E, 0.0);
 c = float3(dot(c, float3(0.544814746488245, 0.373787398372697, 0.0813978551390581)),
 	dot(c, float3(0.140416948464053, 0.754137554567394, 0.105445496968552)),
 	dot(c, float3(0.0888104196149096, 0.178871756420858, 0.732317823964232)));
@@ -105,7 +111,8 @@ c = min(select(c < cross, t, s), 1.0);
 c = float3(dot(c, float3(1.96488741169489, -0.855988495690215, -0.108898916004672)),
 	dot(c, float3(-0.299313364904742, 1.32639796461980, -0.0270845997150571)),
 	dot(c, float3(-0.164352742528393, -0.238183969428088, 1.40253671195648)));
-return max(c, 0.0) / max(E, 1e-6);
+c = saturate(c);
+return select(c <= 0.0031308, c * 12.92, 1.055 * pow(c, 1.0 / 2.4) - 0.055);
 """
 
 
@@ -133,15 +140,92 @@ def arena_filmic():
     return m
 
 
+# CL-543: the glow outline around the figures marked in custom depth (UEIFigureComponent::SetOutline, stencil 1
+# under the pointer, 2 selected, 3 a village character with something to say; AEILever::SetOutline 1). A pixel outside a marked figure within Width pixels (at 1080 lines, scaled with the
+# view) of one takes the mark's colour, strongest at the edge; where the marked figure is hidden behind scenery the
+# ring shows at a third. PPI 14 is PostProcessInput0, 13 CustomDepth, 1 SceneDepth, 25 CustomStencil.
+OUTLINE_HLSL = """
+float2 uv = GetDefaultSceneTextureUV(Parameters, 14);
+float3 scene = SceneTextureLookup(uv, 14, false).rgb;
+if (SceneTextureLookup(uv, 25, false).r > 0.5) return scene;
+float2 inv = View.BufferSizeAndInvSize.zw;
+float w = max(1.0, Width * View.ViewSizeAndInvSize.y / 1080.0);
+float best = 0.0;
+float mark = 0.0;
+float seen = 0.0;
+[unroll] for (int i = 0; i < 16; ++i)
+{
+    float a = i * 0.39269908;
+    float2 d = float2(cos(a), sin(a));
+    [unroll] for (int k = 1; k <= 3; ++k)
+    {
+        float2 at = uv + d * (w * k / 3.0) * inv;
+        float s = SceneTextureLookup(at, 25, false).r;
+        float f = 1.0 - (k - 1) / 3.0;
+        if (s > 0.5 && f > best)
+        {
+            best = f;
+            mark = s;
+            seen = SceneTextureLookup(at, 13, false).r <= SceneTextureLookup(at, 1, false).r * 1.002 + 2.0 ? 1.0 : 0.35;
+        }
+    }
+}
+if (best <= 0.0) return scene;
+float3 c = mark < 1.5 ? Hover.rgb : mark < 2.5 ? Selected.rgb : Talk.rgb;
+return lerp(scene, c, saturate(best * seen * Strength));
+"""
+
+
+def outline():
+    m = fresh_material("M_EIOutline")
+    m.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
+    m.set_editor_property("blendable_location", unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_TONEMAPPING)
+    # The scene textures the HLSL reads, wired in so the material binds them.
+    pins = {}
+    for i, (name, tid) in enumerate((("In", unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0), ("Stencil", unreal.SceneTextureId.PPI_CUSTOM_STENCIL),
+                                     ("Custom", unreal.SceneTextureId.PPI_CUSTOM_DEPTH), ("Depth", unreal.SceneTextureId.PPI_SCENE_DEPTH))):
+        node = MEL.create_material_expression(m, unreal.MaterialExpressionSceneTexture, -900, i * 120)
+        node.set_editor_property("scene_texture_id", tid)
+        pins[name] = (node, "Color")
+    hover = vector_param(m, "Hover", -900, 500)
+    hover.set_editor_property("default_value", unreal.LinearColor(1.0, 0.78, 0.35, 1.0))
+    selected = vector_param(m, "Selected", -900, 650)
+    selected.set_editor_property("default_value", unreal.LinearColor(0.75, 0.9, 1.0, 1.0))
+    talk = vector_param(m, "Talk", -900, 1000)
+    talk.set_editor_property("default_value", unreal.LinearColor(0.55, 1.0, 0.55, 1.0))
+    width = MEL.create_material_expression(m, unreal.MaterialExpressionScalarParameter, -900, 800)
+    width.set_editor_property("parameter_name", "Width")
+    width.set_editor_property("default_value", 2.5)
+    strength = MEL.create_material_expression(m, unreal.MaterialExpressionScalarParameter, -900, 900)
+    strength.set_editor_property("parameter_name", "Strength")
+    strength.set_editor_property("default_value", 0.9)
+    pins.update({"Hover": (hover, ""), "Selected": (selected, ""), "Talk": (talk, ""), "Width": (width, ""), "Strength": (strength, "")})
+    ring = custom_node(m, OUTLINE_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, pins, -400, 0, "EI glow outline")
+    MEL.connect_material_property(ring, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    return m
+
+
+def outline_material_only():
+    m = outline()
+    errors = MEL.recompile_material(m)
+    if errors:
+        unreal.log_error(f"EI_ASSETS M_EIOutline errors {errors}")
+    ASSETS.save_loaded_asset(m)
+    unreal.log(f"EI_ASSETS created {m.get_path_name()}")
+
+
 def pt_tonemap():
     m = fresh_material("M_EIPathTraceTonemap")
     m.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
-    m.set_editor_property("blendable_location", unreal.BlendableLocation.BL_SCENE_COLOR_BEFORE_BLOOM)
+    m.set_editor_property("blendable_location", unreal.BlendableLocation.BL_REPLACING_TONEMAPPER)
     scene = MEL.create_material_expression(m, unreal.MaterialExpressionSceneTexture, -700, 0)
     scene.set_editor_property("scene_texture_id", unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0)
+    # The replacing tonemapper's input 2 is the engine's combined bloom (EPostProcessMaterialInput::CombinedBloom).
+    bloom = MEL.create_material_expression(m, unreal.MaterialExpressionSceneTexture, -700, 100)
+    bloom.set_editor_property("scene_texture_id", unreal.SceneTextureId.PPI_POST_PROCESS_INPUT2)
     exposure = MEL.create_material_expression(m, unreal.MaterialExpressionEyeAdaptation, -700, 200)
     curve = custom_node(m, PT_TONEMAP_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
-        "In": (scene, "Color"), "E": (exposure, "")}, -400, 0, "EI AgX")
+        "In": (scene, "Color"), "B": (bloom, "Color"), "E": (exposure, "")}, -400, 0, "EI AgX")
     MEL.connect_material_property(curve, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     return m
 
@@ -3878,6 +3962,95 @@ def rain_snow():
     return m
 
 
+
+# CL-547 gfx_weather_sand (AEISandStorm): the sand storm's streaks. Each quad of the grid is one streak; its seeds
+# (UV0 x / y, UV2.x height) place it in a box round Centre (half Box.x wide, Box.z high), drifting along the wind
+# (Wind.xy, Wind.z cm/s) in world space and wrapping in the box, so the field stays put as the camera moves. A
+# streak whose rank (UV2.y) is not under Strength collapses to a point. It lies along the wind and faces the eye,
+# wider far off so it never thins under a pixel. Returns the offset (absolute world cm).
+SAND_WPO_HLSL = """
+float2 dir = Wind.xy / max(length(Wind.xy), 1e-4);
+float span = 2.0 * Box.x;
+float rate = 0.75 + 0.5 * frac(Seed.x * 17.31 + Seed.y * 5.13);
+float2 xy = (frac((Seed.xy * span + dir * Wind.z * rate * TNow - Centre.xy) / span) - 0.5) * span + Centre.xy;
+float z = Centre.z + 20.0 + Seed2.x * Box.z + sin(TNow * 1.7 + Seed.x * 61.0) * 25.0;
+float3 at = float3(xy, z);
+float on = Seed2.y < Strength ? 1.0 : 0.0;
+float3 along = normalize(float3(dir, -0.08));
+float3 view = at - Eye;
+float d = length(view);
+float3 side = cross(along, view / max(d, 1.0));
+side = side * rsqrt(max(dot(side, side), 1e-6));
+float len = (120.0 + 160.0 * frac(Seed.y * 13.7)) * on;
+float width = (4.0 + 0.0025 * d) * on;
+float3 w = at + along * len * (Corner.x - 0.5) + side * width * (Corner.y * 2.0 - 1.0);
+return w - P;
+"""
+# The streak's soft body (bright in the middle, gone at its ends and sides), faded at the box's edge and right in
+# front of the eye.
+SAND_PIXEL_HLSL = """
+float across = Corner.y * 2.0 - 1.0;
+float m = sin(saturate(Corner.x) * 3.14159) * saturate(1.0 - across * across);
+float2 q = (W.xy - Centre.xy) / max(Box.x, 1.0);
+float edge = saturate((1.0 - max(abs(q.x), abs(q.y))) * 3.0);
+float near = saturate((length(W - Eye) - 150.0) / 300.0);
+return saturate(m * edge * near * Opacity);
+"""
+
+
+def sand_streaks():
+    # Unlit, alpha blended, depth tested without depth writes; the fog covers far streaks as it covers the land.
+    m = fresh_material("M_EISandStreaks")
+    m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    m.set_editor_property("two_sided", True)
+
+    def scalar(name, value, y):
+        node = MEL.create_material_expression(m, unreal.MaterialExpressionScalarParameter, -1500, y)
+        node.set_editor_property("parameter_name", name)
+        node.set_editor_property("default_value", value)
+        return node
+
+    def vector(name, y):
+        node = MEL.create_material_expression(m, unreal.MaterialExpressionVectorParameter, -1500, y)
+        node.set_editor_property("parameter_name", name)
+        node.set_editor_property("default_value", unreal.LinearColor(0, 0, 0, 0))
+        return node
+
+    def custom(code, inputs, output_type, x, y, description):
+        node = MEL.create_material_expression(m, unreal.MaterialExpressionCustom, x, y)
+        node.set_editor_property("code", code)
+        node.set_editor_property("output_type", output_type)
+        node.set_editor_property("description", description)
+        pins = []
+        for k in inputs:
+            pin = unreal.CustomInput()
+            pin.set_editor_property("input_name", k)
+            pins.append(pin)
+        node.set_editor_property("inputs", pins)
+        for k, source in inputs.items():
+            MEL.connect_material_expressions(source, "", node, k)
+        return node
+
+    def uv(index, y):
+        node = MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1500, y)
+        node.set_editor_property("coordinate_index", index)
+        return node
+
+    centre, eye, wind, box = vector("Centre", 400), vector("Eye", 500), vector("Wind", 600), vector("Box", 700)
+    wpo = custom(SAND_WPO_HLSL, {"P": MEL.create_material_expression(m, unreal.MaterialExpressionWorldPosition, -1500, 0),
+                                 "Seed": uv(0, 100), "Corner": uv(1, 200), "Seed2": uv(2, 300),
+                                 "Centre": centre, "Eye": eye, "Wind": wind, "Box": box,
+                                 "TNow": scalar("TNow", 0.0, 800), "Strength": scalar("Strength", 0.0, 900)},
+                 unreal.CustomMaterialOutputType.CMOT_FLOAT3, -900, 300, "EI sand streaks")
+    MEL.connect_material_property(wpo, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    alpha = custom(SAND_PIXEL_HLSL, {"Corner": uv(1, 1100), "W": MEL.create_material_expression(m, unreal.MaterialExpressionWorldPosition, -1500, 1200),
+                                     "Centre": centre, "Eye": eye, "Box": box, "Opacity": scalar("Opacity", 0.0, 1300)},
+                   unreal.CustomMaterialOutputType.CMOT_FLOAT1, -900, 1100, "EI sand streak alpha")
+    MEL.connect_material_property(alpha, "", unreal.MaterialProperty.MP_OPACITY)
+    MEL.connect_material_property(vector("Tint", 1400), "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    return m
+
 # gfx_heat_haze (gfx.gd HAZE_SHADER): an upright quad over a fire that turns
 # about its vertical axis to the camera (L: the engine plane's local position,
 # 1 m across), 1 x 2 times its scale from the flame up. Returns the offset.
@@ -4333,145 +4506,6 @@ def far_grass(collection):
     MEL.connect_material_expressions(to_world, "", wpo, "A")
     MEL.connect_material_expressions(sway_node, "", wpo, "B")
     MEL.connect_material_property(wpo, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
-    return m
-
-
-# gfx_grass ground cover (biome_cover_mesh.gd SHADER): every vertex carries
-# its plant's root as an offset (UV1 EI x / y, UV2.x EI z, metres) and UV0
-# (thinning seed, mobile share). The plant collapses to its root from 28 to
-# 36 m from the focus, the seeds over 0.35 thin out from 18 to 28 m, and the
-# mobile plants (flowers, tufts, reeds) bend by tip^2 x 0.04 in the world
-# wind and are pushed and pressed by the grass pressure; litter stays still.
-# A world offset in centimetres.
-COVER_HLSL = """
-float3 R = P + float3(D1.x, -D1.y, D2.x) * 100.0;
-float fd = distance(R.xy, Focus.xy) / 100.0;
-float fade = 1.0 - smoothstep(28.0, 36.0, fd);
-fade *= lerp(1.0, step(UV.x, 0.35), smoothstep(18.0, 28.0, fd));
-float tip = saturate((P.z - R.z) / 60.0) * UV.y;
-float3 o = (R - P) * (1.0 - fade);
-float2 w = R.xy / 100.0;
-float along = dot(w, S.xy);
-float storm = saturate((S.w - 0.1) / 0.9);
-float gust = (0.32 + 0.06 * storm
-    + (0.18 + 0.03 * storm) * sin(along * 0.78539816 - Ph.x + UV.x * 4.0 * 0.18)
-    + (0.10 + 0.06 * storm) * sin(along * 0.36959914 - Ph.y)) / 0.75;
-float k = gust * tip * tip * 0.04 * S.z * fade;
-o.xy += S.xy * k * 100.0;
-// gfx_vegetation_interaction (DEFORM): pushed away and pressed down by half.
-float2 ei = float2(R.x, -R.y) / 100.0;
-float2 pd = abs(ei - PF.xy);
-float area = 1.0 - smoothstep(27.0, 30.0, max(pd.x, pd.y));
-float3 pr = Texture2DSampleLevel(Pressure, PressureSampler, ei / 64.0, 0).rgb;
-float2 push = (pr.rg * 2.0 - 1.0) * area * step(0.001, pr.b) * 0.35 * tip * tip * fade;
-o.x += push.x * 100.0;
-o.y -= push.y * 100.0;
-o.z -= (P.z - R.z) * fade * pr.b * area * tip * 0.5;
-return o;
-"""
-
-
-def cover(collection):
-    m = fresh_material("M_EICover")
-    m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_TWO_SIDED_FOLIAGE)
-    m.set_editor_property("two_sided", True)
-    vc = MEL.create_material_expression(m, unreal.MaterialExpressionVertexColor, -1250, -300)
-    # cover_leaf = 0.25 x mobile: the plants pass a little light, litter none (x LeafGain 0.22).
-    leaf = MEL.create_material_expression(m, unreal.MaterialExpressionMultiply, -1000, -200)
-    MEL.connect_material_expressions(vc, "", leaf, "A")
-    share = MEL.create_material_expression(m, unreal.MaterialExpressionMultiply, -1100, -100)
-    MEL.connect_material_expressions(vc, "A", share, "A")
-    MEL.connect_material_expressions(constant(m, 0.25 * 0.22, -1250, -100), "", share, "B")
-    MEL.connect_material_expressions(share, "", leaf, "B")
-    MEL.connect_material_property(leaf, "", unreal.MaterialProperty.MP_SUBSURFACE_COLOR)
-    MEL.connect_material_property(constant(m, 1.0, -850, 0), "", unreal.MaterialProperty.MP_ROUGHNESS)
-    MEL.connect_material_property(constant(m, 0.0, -850, 80), "", unreal.MaterialProperty.MP_SPECULAR)
-    # NORMAL = mix(N, up, 0.80 x mobile) in world space, turned to the viewer
-    # (the remake's FRONT_FACING flip; the facets' winding is not consistent).
-    m.set_editor_property("tangent_space_normal", False)
-    up_normal = custom_node(m, "float3 n = dot(N, Cam - P) < 0.0 ? -N : N; return normalize(lerp(n, float3(0.0, 0.0, 1.0), 0.80 * A));",
-        unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
-            "N": (MEL.create_material_expression(m, unreal.MaterialExpressionVertexNormalWS, -1100, 150), ""),
-            "P": (MEL.create_material_expression(m, unreal.MaterialExpressionWorldPosition, -1100, 250), ""),
-            "Cam": (MEL.create_material_expression(m, unreal.MaterialExpressionCameraPositionWS, -1100, 350), ""),
-            "A": (vc, "A")}, -850, 160, "EI cover normal")
-    MEL.connect_material_property(up_normal, "", unreal.MaterialProperty.MP_NORMAL)
-    grass_response(m, (vc, ""), (up_normal, ""))
-    focus = MEL.create_material_expression(m, unreal.MaterialExpressionVectorParameter, -1600, 600)
-    focus.set_editor_property("parameter_name", "Focus")
-    uvs = []
-    for i in range(3):
-        node = MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1600, 700 + i * 100)
-        node.set_editor_property("coordinate_index", i)
-        uvs.append(node)
-    wpos = MEL.create_material_expression(m, unreal.MaterialExpressionWorldPosition, -1600, 1000)
-    pressure = MEL.create_material_expression(m, unreal.MaterialExpressionTextureObjectParameter, -1600, 1350)
-    pressure.set_editor_property("parameter_name", "Pressure")
-    pressure.set_editor_property("texture", unreal.load_asset("/Engine/EngineResources/Black"))
-    pressure_focus = MEL.create_material_expression(m, unreal.MaterialExpressionVectorParameter, -1600, 1450)
-    pressure_focus.set_editor_property("parameter_name", "PressureFocus")
-    wpo = custom_node(m, COVER_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
-        "P": (wpos, ""), "UV": (uvs[0], ""), "D1": (uvs[1], ""), "D2": (uvs[2], ""), "Focus": (focus, "RGB"),
-        "S": (collection_param(m, collection, "WindState", -1600, 1150), ""),
-        "Ph": (collection_param(m, collection, "WindPhases", -1600, 1250), ""),
-        "Pressure": (pressure, ""), "PF": (pressure_focus, "RGB")}, -1200, 800, "EI cover wind and fade")
-    # biome_cover_mesh.gd ATTACH (gfx_soft_ground): the whole plant follows its
-    # root on the pressed snow, the track height at the root (UV1 / UV2.x).
-    track = MEL.create_material_expression(m, unreal.MaterialExpressionTextureObjectParameter, -1600, 1600)
-    track.set_editor_property("parameter_name", "SnowTrack")
-    track.set_editor_property("texture", unreal.load_asset("/Engine/EngineResources/Black"))
-    origin = MEL.create_material_expression(m, unreal.MaterialExpressionVectorParameter, -1600, 1700)
-    origin.set_editor_property("parameter_name", "SnowTrackOrigin")
-    origin.set_editor_property("default_value", unreal.LinearColor(0, 0, 0, 0))
-    now = MEL.create_material_expression(m, unreal.MaterialExpressionScalarParameter, -1600, 1800)
-    now.set_editor_property("parameter_name", "SnowTrackNow")
-    now.set_editor_property("default_value", 0.0)
-    anchor = custom_node(m, COVER_ANCHOR_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
-        "P": (wpos, ""), "D1": (uvs[1], ""), "W": (wpo, ""), "Track": (track, ""), "Origin": (origin, ""), "Now": (now, "")},
-        -900, 900, "EI cover soft ground anchor")
-    MEL.connect_material_property(anchor, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
-    return m
-
-
-COVER_ANCHOR_HLSL = """
-float2 root = float2(P.x / 100.0, -P.y / 100.0) + D1.xy;
-float dz = 0.0;
-if (Origin.z >= 1.0) {
-	float2 uv = (root - Origin.xy) / Origin.z;
-	if (all(uv >= 0.0) && all(uv <= 1.0)) {
-		float4 s = Track.SampleLevel(TrackSampler, uv, 0);
-		if (s.w > 0.0) dz = (s.y * (1.0 - smoothstep(0.05, 0.30, s.x)) - s.x) * s.w * saturate((240.0 - max(Now - s.z, 0.0)) / 60.0);
-	}
-}
-return W + float3(0.0, 0.0, dz * 100.0);
-"""
-
-
-# biome_cover_contact.gd SHADER: unlit, multiplied into the scene, no depth
-# write; 1 - 0.42 x (1 - smoothstep(0.35, 1, |uv|)) x the cover's fade from
-# 28 to 36 m and its seed thinning from 18 to 28 m (UV1.x the seed).
-COVER_CONTACT_HLSL = """
-float fd = distance(P.xy, Focus.xy) / 100.0;
-float fade = (1.0 - smoothstep(28.0, 36.0, fd)) * lerp(1.0, step(Seed.x, 0.35), smoothstep(18.0, 28.0, fd));
-float contact = (1.0 - smoothstep(0.35, 1.0, length(UV))) * 0.42 * fade;
-return (1.0 - contact).xxx;
-"""
-
-
-def cover_contact():
-    m = fresh_material("M_EICoverContact")
-    m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
-    m.set_editor_property("blend_mode", unreal.BlendMode.BLEND_MODULATE)
-    m.set_editor_property("two_sided", True)
-    focus = MEL.create_material_expression(m, unreal.MaterialExpressionVectorParameter, -1300, 300)
-    focus.set_editor_property("parameter_name", "Focus")
-    seed = MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1300, 200)
-    seed.set_editor_property("coordinate_index", 1)
-    out = custom_node(m, COVER_CONTACT_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
-        "UV": (MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1300, 0), ""),
-        "Seed": (seed, ""), "Focus": (focus, "RGB"),
-        "P": (MEL.create_material_expression(m, unreal.MaterialExpressionWorldPosition, -1300, 400), "")}, -800, 100, "EI cover contact")
-    MEL.connect_material_property(out, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     return m
 
 
@@ -4948,6 +4982,22 @@ def selection():
     return m
 
 
+def fish_material():
+    # CL-546: the ambient fish, lit, both faces (the fins are single strips), coloured by the body's
+    # vertex colour (a dark back, silvery flanks, a pale belly), with a wet sheen.
+    m = fresh_material("M_EIFish")
+    m.set_editor_property("two_sided", True)
+    vc = MEL.create_material_expression(m, unreal.MaterialExpressionVertexColor, -500, 0)
+    MEL.connect_material_property(vc, "", unreal.MaterialProperty.MP_BASE_COLOR)
+    rough = MEL.create_material_expression(m, unreal.MaterialExpressionConstant, -500, 200)
+    rough.set_editor_property("r", 0.32)
+    MEL.connect_material_property(rough, "", unreal.MaterialProperty.MP_ROUGHNESS)
+    metal = MEL.create_material_expression(m, unreal.MaterialExpressionConstant, -500, 300)
+    metal.set_editor_property("r", 0.25)
+    MEL.connect_material_property(metal, "", unreal.MaterialProperty.MP_METALLIC)
+    return m
+
+
 def grass_material_only():
     # Targeted authoring must not recreate/save the shared collection or level.
     # Refuse before fresh_material can delete anything if its dependency is absent.
@@ -5067,8 +5117,8 @@ def main():
     weather = weather_collection()
     ASSETS.save_loaded_asset(weather)
     figure_materials()
-    for m in (terrain(weather), arena_surround(), water(weather), arena_filmic(), pt_tonemap(), sky(), cloud_sheet_shadow(), particle("M_EIParticle", False), particle("M_EIParticleAdd", True), particle("M_EIParticleThrough", False, True), decal(), rain_snow(), heat_haze(), halo(), grass(collection), lightning(),
-              waterfall(), water_spray(), water_mist(), ambient_particles(), far_grass(collection), cover(collection), cover_contact(),
+    for m in (terrain(weather), arena_surround(), water(weather), arena_filmic(), pt_tonemap(), outline(), sky(), cloud_sheet_shadow(), particle("M_EIParticle", False), particle("M_EIParticleAdd", True), particle("M_EIParticleThrough", False, True), decal(), rain_snow(), sand_streaks(), heat_haze(), halo(), grass(collection), lightning(),
+              waterfall(), water_spray(), water_mist(), ambient_particles(), far_grass(collection),
               border_fog(), figure_unlit(), figure_unlit("M_EIFigureItemUnlit", True), basin_water()):
         MEL.recompile_material(m)
         ASSETS.save_loaded_asset(m)
@@ -5085,6 +5135,11 @@ def main():
     unreal.log(f"EI_ASSETS created {m.get_path_name()}")
     # The selection's triangle (option select_type).
     m = selection()
+    MEL.recompile_material(m)
+    ASSETS.save_loaded_asset(m)
+    unreal.log(f"EI_ASSETS created {m.get_path_name()}")
+    # CL-546: the ambient fish.
+    m = fish_material()
     MEL.recompile_material(m)
     ASSETS.save_loaded_asset(m)
     unreal.log(f"EI_ASSETS created {m.get_path_name()}")
@@ -5119,6 +5174,8 @@ elif unreal.SystemLibrary.parse_param(unreal.SystemLibrary.get_command_line(), "
     grass_material_only()
 elif unreal.SystemLibrary.parse_param(unreal.SystemLibrary.get_command_line(), "EIWaterMaterialsOnly"):
     water_materials_only()
+elif unreal.SystemLibrary.parse_param(unreal.SystemLibrary.get_command_line(), "EIOutlineMaterialOnly"):
+    outline_material_only()
 elif unreal.SystemLibrary.parse_param(unreal.SystemLibrary.get_command_line(), "EIFigureMaterialsOnly"):
     figure_materials()
 else:

@@ -252,11 +252,31 @@ bool FEICoopOneBeltTest::RunTest(const FString& Parameters)
             Host->FieldBeltUse(2, false);
             TestEqual(TEXT("host: the pick keeps its belt cell"), Host->PendingBeltSlot, 2);
             TestTrue(TEXT("host: the second copy is armed"), Host->SeatBeltArmed(HostId, Charged(High), WandSpellName, 2));
+            // GitHub #317: the HUD draws the picked cell raised and lit (FieldBeltCellArmed, every seat's DrawBeltCells).
+            TestTrue(TEXT("host: the picked cell is the one drawn picked"), Host->FieldBeltCellArmed(2));
+            TestFalse(TEXT("host: the drained copy's cell is not"), Host->FieldBeltCellArmed(0));
+            Host->FieldBeltUse(2, false);  // the same cell again cancels
+            TestFalse(TEXT("host: a cancelled pick leaves no cell picked"), Host->FieldBeltCellArmed(2));
+            Host->FieldBeltUse(2, false);
         }
         // The guest's field keys need a gameplay baseline this isolated world lacks; it arms through its seat
         // primitive (the one FieldBeltUse calls), with the cell.
         Guest->SeatArmBelt(uint64(Entity), Charged(High), WandSpellName, 2);
         TestTrue(TEXT("guest: the second copy is armed with its cell"), Guest->SeatBeltArmed(uint64(Entity), Charged(High), WandSpellName, 2));
+        {
+            // GitHub #317: the guest's HUD asks the same field rule for its picked cell.
+            FString CellItem;
+            uint64 CellHolder = 0;
+            if (Guest->FieldBeltItem(2, CellItem, CellHolder))
+            {
+                TestTrue(TEXT("guest: the picked cell is the one drawn picked"), Guest->FieldBeltCellArmed(2));
+                TestFalse(TEXT("guest: the drained copy's cell is not"), Guest->FieldBeltCellArmed(0));
+            }
+            else
+            {
+                AddInfo(TEXT("guest: no equipment view of its holder in this world; the cell rule is the host's above"));
+            }
+        }
         // One recharge tick: both copies' text changes, the drained one now first among the same base.
         Unit->QuickItems = {Charged(Low + 1.0f), Potion, Charged(High + 1.0f)};
         Saved.Hero.QuickItems = Unit->QuickItems;

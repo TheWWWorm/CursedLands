@@ -72,7 +72,7 @@ bool SEIWikiLibraryView::IsUp()const{return Current!=Mode::Closed;}
 // Godot's dialog keeps its 1080p pixels; here it grows with the window, as the wiki's home page does, to stay readable.
 float SEIWikiLibraryView::ScaleNow()const{const auto G=GetCachedGeometry();return FMath::Max(.6f,float(G.GetLocalSize().Y*G.Scale)/1080.f);}
 FSlateFontInfo SEIWikiLibraryView::Font(int32 Px)const{return EIUIFont::WikiSans(FMath::Max(10,FMath::RoundToInt(Px*ScaleNow()/FMath::Max(.01f,GetCachedGeometry().Scale))));}
-TSharedRef<SWidget> SEIWikiLibraryView::Label(const FString& Text,int32 Px,bool Wrap)const{return SNew(STextBlock).Text(FText::FromString(Text)).Font_Lambda([this,Px]{return Font(Px);}).ColorAndOpacity(WikiLibraryViewInk).AutoWrapText(Wrap);}
+TSharedRef<SWidget> SEIWikiLibraryView::Label(const FString& Text,int32 Px,bool Wrap)const{return SNew(STextBlock).Text(FText::FromString(Text)).Font_Lambda([this,Px]{return Font(Px);}).ColorAndOpacity(WikiLibraryViewInk).AutoWrapText(Wrap).WrappingPolicy(ETextWrappingPolicy::AllowPerCharacterWrapping);}
 TSharedRef<SWidget> SEIWikiLibraryView::Button(const FString& Key,const FString& WidgetTag,FSimpleDelegate Action)const{return SNew(SButton).ButtonStyle(WikiLibraryViewButton()).Tag(*WidgetTag).HAlign(HAlign_Center).VAlign(VAlign_Center).ContentPadding(FMargin(4,3)).OnClicked_Lambda([Action]{Action.ExecuteIfBound();return FReply::Handled();})[Label(EIWikiLibraryText::T(Key),16,false)];}
 void SEIWikiLibraryView::ReleaseControls(){Current=Mode::Closed;if(TypeBox.IsValid()){TypeBox->SetIsOpen(false);TypeBox->ClearItemsSource();}TypeBox.Reset();NameInput.Reset();QueryInput.Reset();ConfirmationAction.Reset();Rows.Reset();Types.Reset();ChildSlot[SNullWidget::NullWidget];SetVisibility(EVisibility::Collapsed);}
 bool SEIWikiLibraryView::EditingText()const{return (NameInput.IsValid()&&(NameInput->HasKeyboardFocus()||NameInput->HasFocusedDescendants()))||(QueryInput.IsValid()&&(QueryInput->HasKeyboardFocus()||QueryInput->HasFocusedDescendants()));}
@@ -82,6 +82,7 @@ void SEIWikiLibraryView::FocusInput(){if(NameInput.IsValid()){FSlateApplication:
 void SEIWikiLibraryView::Refuse(const FString& Key){Status=EIWikiLibraryText::T(Key);}
 void SEIWikiLibraryView::Load(){++Reads;State=EIWikiLibrary::Read();if(State.error!=ei::wiki::library::Error::None)Refuse(UTF8_TO_TCHAR(ei::wiki::library::message(State.error)));}
 void SEIWikiLibraryView::Open(){ReleaseControls();Current=Mode::List;Query.Reset();TypeFilter=0;Status.Reset();Load();Build();SetVisibility(EVisibility::Visible);}
+void SEIWikiLibraryView::ShowRecords(ei::wiki::library::State Records){ReleaseControls();Current=Mode::List;Query.Reset();TypeFilter=0;Status.Reset();State=std::move(Records);Build();SetVisibility(EVisibility::Visible);}
 void SEIWikiLibraryView::SaveCreation(ei::wiki::plan::Plan Plan,FString Kind,FString DefaultName){ReleaseControls();Snapshot=std::move(Plan);Type=std::move(Kind);Name=WikiLibraryViewLimitedName(DefaultName);Status.Reset();Current=Mode::Save;Build();SetVisibility(EVisibility::Visible);}
 void SEIWikiLibraryView::Submit(){
  if(Current!=Mode::Save)return;if(WikiLibraryViewBlankName(Name)){Refuse(TEXT("Enter a name for this creation."));return;}

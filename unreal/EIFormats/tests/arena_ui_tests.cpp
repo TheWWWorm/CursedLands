@@ -75,6 +75,16 @@ EI_TEST_CASE(testArenaUiSideColumns, "standings, rail and outcome boxes match Ar
     CHECK(Near(outcomeBox("won", 1600, 900, 100).w, 292));
 }
 
+EI_TEST_CASE(testArenaUiRailBesideStandings, "the company rail leaves the standings in view; the creature rail covers them (CL-585)") {
+    for (const double width : {1440.0, 1600.0, 2560.0}) {
+        for (const bool expanded : {false, true}) {
+            CHECK(!railCoversStandings(width, 900, true, false, expanded));
+            CHECK(railCoversStandings(width, 900, true, true, expanded));
+            CHECK(railCoversStandings(width, 900, false, false, expanded));
+        }
+    }
+}
+
 EI_TEST_CASE(testArenaUiLanding, "landing panel keeps 940 wide and shrinks the portrait first") {
     const LandingFit full = landingFit(1600, 798, 480);
     CHECK(Near(full.width, 940) && Near(full.portraitHeight, 220) && Near(full.scale, 1));
@@ -178,6 +188,20 @@ EI_TEST_CASE(testArenaUiRewardItemView, "a reward card's item fills an orthograp
 EI_TEST_CASE(testArenaUiSkins, "only the two heroes have appearances to choose") {
     CHECK(commanderSkins("hero").size() == 2 && commanderSkins("hero")[1] == "hero:jun");
     CHECK(commanderSkins("lia_hero").size() == 3 && commanderSkins("merc1").size() == 1);
+}
+
+EI_TEST_CASE(testArenaWikiCreatureOfAHover, "AUD-4ee5a66: a hovered Arena card or rail names its creature's wiki page") {
+    CHECK(previewCreature("preview:Goblin Archer:offer3") == "Goblin Archer");
+    CHECK(previewCreature("preview:Ogre") == "Ogre");
+    CHECK(previewCreature("world:42").empty() && previewCreature("company").empty() && previewCreature("").empty());
+}
+
+EI_TEST_CASE(testArenaVolleyBelongsToItsRun, "AUD-614cba0: results effects go with the landing page or another run") {
+    int a = 0, b = 0;
+    CHECK(!volleyOutlived(false, &a, &a));  // the same run on screen: they go on
+    CHECK(volleyOutlived(true, &a, &a));    // the landing page
+    CHECK(volleyOutlived(false, &b, &a));   // another run
+    CHECK(volleyOutlived(false, nullptr, &a));
 }
 
 EI_TEST_CASE(testArenaUiPlacement, "the placing target is the point or the nearest clear ring") {
@@ -305,6 +329,20 @@ EI_TEST_CASE(testArenaDamageRows, "arena damage sidebar orders the round roster 
     CHECK(rows[0].uid == 3 && rows[0].amount == 0);  // ties by uid
 }
 
+EI_TEST_CASE(testArenaDamageReportKeepsTheFoughtRoster, "the damage report keeps the finished battle's roster through preparation") {
+    // AUD-e66d1a7: 3 fought and was sold, 5 fought and stays, 7 is a new recruit.
+    const std::vector<int> fought{3, 5}, now{5, 7};
+    const std::map<int, double> totals{{3, 40.0}, {5, 12.0}};
+    const auto report = damageRows(damageArmy(true, &fought, now), totals);
+    CHECK(report.size() == 2 && report[0].uid == 3 && report[0].amount == 40 && report[1].uid == 5);
+    // Before: the new roster beside the old totals, the sold unit gone and the recruit at 0.
+    const auto before = damageRows(now, totals);
+    CHECK(before.size() == 2 && before[0].uid == 5 && before[1].uid == 7 && before[1].amount == 0);
+    CHECK(damageSignature(report) != damageSignature(before));
+    // In a fight, or with no finished battle yet, the army now.
+    CHECK(&damageArmy(false, &fought, now) == &now && &damageArmy(true, static_cast<const std::vector<int>*>(nullptr), now) == &now);
+}
+
 // CL-215: the health marker takes a click before any body only on its drawn stars, number and bar.
 EI_TEST_CASE(testArenaMarkerHit, "a health marker takes the click only on what it draws") {
     const double number = 24, tall = 17;  // "120" in Sans 14
@@ -330,4 +368,47 @@ EI_TEST_CASE(testArenaOverlayLethalNumber,"arena overlay: a corpse keeps its fly
     CHECK(!overlayParts(true, false, 0).marker && overlayParts(true, false, 0).numbers);  // the lethal hit's body
     CHECK(!overlayParts(true, true, 0).marker && overlayParts(true, true, 0).numbers);    // 0 HP before the death runs
     CHECK(!overlayParts(false, true, 12).marker && !overlayParts(false, true, 12).numbers);  // hidden: nothing
+}
+
+namespace { struct LineSpell { std::string code; double damage = 0; bool pulsed = false; }; }
+EI_TEST_CASE(testArenaUiSpellLine, "autochess tooltip lists the damaging spells at every rank (CL-584)") {
+    const auto title = [](const std::string& code) { return code == "fb" ? std::string("Fireball") : std::string("Poison"); };
+    std::vector<std::vector<LineSpell>> rows{{{"fb", 20}, {"ps", 2.5, true}}, {{"fb", 30}, {"ps", 4, true}}, {{"fb", 45.5}, {"ps", 6, true}}};
+    CHECK(spellLine(rows, 1, title, "Spells: ", "per pulse") == "Spells: Fireball (20/<b>30</>/45.5); Poison (2.5/<b>4</>/6 \xC2\xB7 per pulse)");
+    CHECK(spellLine(std::vector<std::vector<LineSpell>>{{{"fb", 12}}}, 0, title, "Spells: ", "per pulse") == "Spells: Fireball (12)");
+    CHECK(spellLine(std::vector<std::vector<LineSpell>>{{}, {}, {}}, 2, title, "Spells: ", "per pulse").empty());
+    CHECK(spellLine(std::vector<std::vector<LineSpell>>{}, 0, title, "Spells: ", "per pulse").empty());
+}
+
+#include "../EIFormats_arena_camera.h"
+EI_TEST_CASE(testArenaCameraKeys, "autochess WASD pan and Q/E turn ease to Godot's speeds, scaled by the camera options (CL-578)") {
+    using ei::arena::CameraKeyMotion;
+    using ei::arena::CameraZoomDefault;
+    // Held W at the opening view, default options: eases up to 14 m/s straight ahead (back is +y, so W goes -y).
+    CameraKeyMotion m;
+    double y = 0;
+    for (int i = 0; i < 120; ++i) y += m.advance(1.0 / 60, 0, 0, -1, 1, 0, 0, 1, CameraZoomDefault, 1, 1, false).panY;
+    CHECK(std::abs(m.panY + 14.0) < 0.01);  // before: 14 x 11 / 14.5 = 10.6 m/s, whatever the pan option
+    CHECK(y < -20 && y > -28);              // two seconds, eased in
+    // The pan option doubles it; a closer zoom slows it in proportion.
+    CameraKeyMotion fast;
+    for (int i = 0; i < 120; ++i) fast.advance(1.0 / 60, 0, 1, 0, 1, 0, 0, 1, CameraZoomDefault, 2, 1, false);
+    CHECK(std::abs(fast.panX - 28.0) < 0.02);
+    CameraKeyMotion close;
+    for (int i = 0; i < 120; ++i) close.advance(1.0 / 60, 0, 1, 0, 1, 0, 0, 1, CameraZoomDefault / 2, 1, 1, false);
+    CHECK(std::abs(close.panX - 7.0) < 0.01);
+    // A diagonal is no faster.
+    CameraKeyMotion diagonal;
+    for (int i = 0; i < 120; ++i) diagonal.advance(1.0 / 60, 0, 1, -1, 1, 0, 0, 1, CameraZoomDefault, 1, 1, false);
+    CHECK(std::abs(std::sqrt(diagonal.panX * diagonal.panX + diagonal.panY * diagonal.panY) - 14.0) < 0.02);
+    // Let go: it glides to a stop.
+    double glide = 0;
+    for (int i = 0; i < 60; ++i) glide += m.advance(1.0 / 60, 0, 0, 0, 1, 0, 0, 1, CameraZoomDefault, 1, 1, false).panY;
+    CHECK(m.panY == 0 && glide < 0 && glide > -1);
+    // E turns at 2 rad/s (negative yaw), scaled by the rotate option and reversed by camera_reverse_x.
+    CameraKeyMotion turn, reversed;
+    for (int i = 0; i < 120; ++i) { turn.advance(1.0 / 60, 1, 0, 0, 1, 0, 0, 1, CameraZoomDefault, 1, 1.5, false); reversed.advance(1.0 / 60, 1, 0, 0, 1, 0, 0, 1, CameraZoomDefault, 1, 1, true); }
+    CHECK(std::abs(turn.yaw + 3.0) < 0.01 && std::abs(reversed.yaw - 2.0) < 0.01);
+    turn.stop();
+    CHECK(turn.yaw == 0 && turn.panX == 0);
 }

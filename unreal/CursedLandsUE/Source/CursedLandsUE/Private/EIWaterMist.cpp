@@ -189,6 +189,12 @@ void AEIWaterMist::Admit(const ei::Vec2& Centre)
 			Install(Key, Cache[{Key.X, Key.Y}]);
 		}
 	}
+	// AUD-61f92cb: the masks know the floors over the water; when those change, the cells are measured again.
+	if (const AEIMapActor* FloorMap = Map.Get(); FloorMap && FloorMap->AuthoredFloorRevision() != CacheFloorRevision)
+	{
+		CacheFloorRevision = FloorMap->AuthoredFloorRevision();
+		Cache.clear();
+	}
 	// One new cell a frame (the remake builds one incrementally within 2 ms).
 	for (const FCandidate& K : Candidates)
 	{
@@ -219,7 +225,13 @@ void AEIWaterMist::Admit(const ei::Vec2& Centre)
 			const ei::grass::Surface S = Land->sample(P.x, P.y);
 			return S.valid ? S.height : INFINITY;
 		};
-		const ei::mist::Mask M = ei::mist::cellMask(RegionName, Liquid, Ground, K.Key.X, K.Key.Y);
+		// weather_mist_sources.gd: a bridge deck or floor over the water covers it (the highest authored floor).
+		const ei::mist::FloorAt Floor = [Owner = Map](ei::Vec2 P)
+		{
+			const AEIMapActor* M = Owner.Get();
+			return M ? M->StandableHeightAtEI(P.x, P.y) : -INFINITY;
+		};
+		const ei::mist::Mask M = ei::mist::cellMask(RegionName, Liquid, Ground, K.Key.X, K.Key.Y, Floor);
 		Cache[{K.Key.X, K.Key.Y}] = M;
 		++CellsBuilt;
 		SourceCells += M.empty() ? 0 : 1;

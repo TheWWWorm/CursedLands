@@ -47,6 +47,12 @@ public:
 	float Spin = 0.0f;  // radians
 	float ShownFancy = 0.0f, ShownSheet = 0.0f;  // gfx_sky, gfx_clouds Moving layer as set on the material
 	int32 ColourUpdates = 0;
+	// AUD-6d10f1e: the sun and light the dome's vertex colours were last built for; the same pair (a fog range change,
+	// the Arena overview toggle) leaves the mesh section as it is. ColourSkips counts those calls.
+	int32 ColourSkips = 0;
+	bool bColoured = false;
+	ei::daylight::Rgb ColouredSun{};
+	ei::Vec3 ColouredTravel{};
 
 private:
 	UPROPERTY(Transient)

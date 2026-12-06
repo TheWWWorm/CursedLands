@@ -283,6 +283,33 @@ void EIArenaShotsTick(AEIArenaGameMode* M)
 			Next(260);
 			break;
 		}
+		if (FParse::Param(FCommandLine::Get(), TEXT("EIArenaTrainHoverProbe")))
+		{
+			// CL-585: the pointer rests on the level (buy XP) button; its company details open beside the standings.
+			if (Age < .5) break;
+			M->SelectMode(1);
+			if (!M->BeginRun(7319, 0, TEXT("hero"), FString(), false)) { FPlatformMisc::RequestExit(true); break; }
+			Next(295);
+			break;
+		}
+		if (FParse::Param(FCommandLine::Get(), TEXT("EIArenaEvolveProbe")))
+		{
+			// CL-582: three copies bought through the offer's own steps; the evolution notice opens and closes.
+			if (Age < .5) break;
+			M->SelectMode(1);
+			if (!M->BeginRun(7319, 0, TEXT("hero"), FString(), false)) { FPlatformMisc::RequestExit(true); break; }
+			Next(290);
+			break;
+		}
+		if (FParse::Param(FCommandLine::Get(), TEXT("EIArenaSpellRailProbe")))
+		{
+			// CL-584: a caster's and a plain fighter's offers, hovered in turn; the rail's text is in the dumps.
+			if (Age < .5) break;
+			M->SelectMode(1);
+			if (!M->BeginRun(7319, 0, TEXT("hero"), FString(), false)) { FPlatformMisc::RequestExit(true); break; }
+			Next(280);
+			break;
+		}
 		if (FParse::Param(FCommandLine::Get(), TEXT("EIArenaInspectorProbe")))
 		{
 			if (Age < .5) break;
@@ -340,6 +367,69 @@ void EIArenaShotsTick(AEIArenaGameMode* M)
 	case 204: if (Shot(TEXT("upgrade-ready"), 1.5)) P.bStopAfter = true; break;
 	case 205: if (Shot(TEXT("wisp-offer"), 2.0)) P.bStopAfter = true; break;
 	case 206: if (Shot(TEXT("equipped-offers"), 2.0)) P.bStopAfter = true; break;
+	case 295:
+		if (Age < 2.5) break;
+		if (const auto At = Screen->WidgetCentre(TEXT("train")))
+		{
+			Screen->ClearTestPointer();
+			FSlateApplication::Get().SetCursorPos(*At);
+			FSlateApplication::Get().OnMouseMove();
+			P.Log += FString::Printf(TEXT("HOVER train at=%.0f,%.0f\n"), At->X, At->Y);
+			Next();
+		}
+		else if (Age > 8.0) { P.Log += TEXT("HOVER none\n"); P.bStopAfter = true; }
+		break;
+	case 296: if (Age > 2.0 && Shot(TEXT("train-hover"))) P.bStopAfter = true; break;
+	case 290:
+		if (Age > .5)
+		{
+			auto* Run = M->Run();
+			if (Run->shop.size() < 3) { FPlatformMisc::RequestExit(true); break; }
+			Run->gold = 99;
+			Run->shop[1] = Run->shop[0];
+			Run->shop[2] = Run->shop[0];
+			M->RefreshScreen();
+			Next();
+		}
+		break;
+	case 291: Shot(TEXT("evolve-before")); break;
+	case 292:
+		if (Age > .3)
+		{
+			// The offer button's steps (EIArenaScreenHud.cpp buy/N): the purchase, then the company's change presented.
+			for (int32 Index = 0; Index < 3; ++Index)
+			{
+				const auto Ranks = M->CompanyRanks();
+				M->Action(TEXT("buy"), Index);
+				M->PresentCompanyChange(Ranks, 0, 0, false);
+			}
+			Next();
+		}
+		break;
+	case 293: if (Age > 1.0) Shot(TEXT("evolve-notice")); break;
+	case 294: if (Age > 3.5 && Shot(TEXT("evolve-after"))) P.bStopAfter = true; break;
+	case 280:
+		if (Age > .5)
+		{
+			int32 Caster = -1, Plain = -1;
+			for (int32 F = 0; F < int32(ei::arena::families().size()); ++F)
+			{
+				if (ei::arena::families()[F].retired) continue;
+				const bool Spells = !M->Rules()->rankSpells(F, {}, "")[0].empty();
+				if (Spells && Caster < 0) Caster = F;
+				if (!Spells && Plain < 0) Plain = F;
+			}
+			if (Caster < 0 || Plain < 0 || M->Run()->shop.size() < 2) { FPlatformMisc::RequestExit(true); break; }
+			M->Run()->shop[0].family = Caster;
+			M->Run()->shop[1].family = Plain;
+			M->RefreshScreen();
+			Next();
+		}
+		break;
+	case 281: if (Age > .5) { Point(TEXT("buy/0")); Next(); } break;  // the refreshed shop is laid out first
+	case 282: Shot(TEXT("spell-rail")); break;
+	case 283: if (Age > .25) { Point(TEXT("buy/1")); Next(); } break;
+	case 284: if (Shot(TEXT("plain-rail"))) P.bStopAfter = true; break;
 	case 210: if (Age > .5) { Point(TEXT("buy/0")); Next(); } break;
 	case 211: Shot(TEXT("inspector-offer")); break;
 	case 212:
@@ -397,13 +487,17 @@ void EIArenaShotsTick(AEIArenaGameMode* M)
 			M->Action(TEXT("buy"), 0);
 			break;
 		}
-		if (const AEIUnit* Fighter = FirstOwn(M); Fighter && WorldPoint(Fighter->GetActorLocation()))
+		// The bought fighter walks to its preparation cell (since CL-575 the walk is followed): the pointer waits until
+		// it stands, or it would rest where the creature was.
+		if (const AEIUnit* Fighter = FirstOwn(M); Fighter && Fighter->GetVelocity().Size2D() < 1.0f
+			&& (!Cast<AEIUnitAI>(Fighter->GetController()) || Cast<AEIUnitAI>(Fighter->GetController())->IsIdle())
+			&& WorldPoint(Fighter->GetActorLocation()))
 		{
 			P.Log += FString::Printf(TEXT("HOVER %s\n"), *Fighter->GetName());
 			P.Frame = 0;
 			Next();
 		}
-		else if (Age > 6.0)
+		else if (Age > 12.0)
 		{
 			P.Log += TEXT("HOVER none\n");
 			P.bStopAfter = true;

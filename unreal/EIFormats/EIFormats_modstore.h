@@ -46,6 +46,22 @@ Msg manifestError(const Json& manifest);
 bool resourceEntry(const std::string& archive, const std::string& entry);
 std::vector<std::string> assetFiles(const Json& manifest);
 bool gameplay(const Json& manifest);
+// The game's archives a mount lays its overrides over, by name (GH-308 stage 1: figures.res too, so a mod replaces a
+// model's .mod / .fig / .bon / .anm or adds a new model). sfx.res, speech.res and the films are read by name elsewhere.
+const std::vector<std::string>& overlaidArchives();
+// A figures.res override's file: a model, its figure (parts and textures), bones or animations.
+bool figureEntry(const std::string& entry);
+// GH-308: texts.res and textslmp.res, the game's text entries ("quest q72h", "UNIT ..."), replaced or new.
+bool textArchive(const std::string& archive);
+// GH-308: a file of database.res the game reads (units.udb, items.idb, perks.pdb, spells.sdb, quests.qdb,
+// levers.ldb, prints.db, acks.db ...), by its extension. A package that replaces one is a gameplay package.
+bool databaseEntry(const std::string& entry);
+// GH-308: the game's loose folders a mod may replace or add files in ("maps": MOB, MPR and MQ files; "config": the
+// lighting files lights*.ini and the AI settings ai.reg, a gameplay file; "camera": CAM camera paths), and whether an entry fits its folder. looseOverrides gives the mounted ones by their
+// path in the game folder ("maps/zone1.mob").
+bool looseFolder(const std::string& archive);
+bool looseEntry(const std::string& archive, const std::string& entry);
+std::map<std::string, std::string> looseOverrides(const std::map<std::string, std::map<std::string, std::string>>& overrides);
 std::string digest(const Json& value);
 // A translated title or description, else the manifest's own.
 std::string text(const Json& manifest, const std::string& key, const std::string& language);
@@ -63,6 +79,8 @@ struct Package {
 };
 using Catalog = std::map<std::string, Package>;
 bool allowsCosmeticMultiplayer(const Catalog& catalog, const std::vector<std::string>& order, const std::string& mode);
+// GH-306: no package of order changes the rules: every one is installed and none is gameplay (an empty order too).
+bool cosmeticOnly(const Catalog& catalog, const std::vector<std::string>& order);
 
 struct Inspection {
 	Msg error;
@@ -125,6 +143,12 @@ private:
 	Settings data_;
 	bool bad_ = false;
 };
+// GH-306 (owner's option A): textures, sounds, films and other cosmetic packages stay on the default profile and its
+// saves. When the selection (order, resolved from packages) is cosmetic only, the default profile's entry takes it
+// (its option values dropped: a cosmetic package has none) and this returns true; otherwise next is unchanged and
+// the caller makes a separate profile for the gameplay mods.
+bool chooseDefaultPackages(Settings& next, const Catalog& catalog, const std::vector<std::string>& packages,
+	const std::vector<std::string>& order);
 
 // ---- ModStore.resolve and mount
 struct Resolved {
@@ -182,6 +206,8 @@ Json snapshot(const Catalog& catalog, const std::vector<std::string>& order, con
 	const std::string& campaign, const std::string& profile);
 std::string contentSignature(const Json& config);
 std::string requiredSummary(const Json& config);
+// GH-306: a save's record names no gameplay package (cosmetic rows are fine); an unreadable record is not unmodded.
+bool unmoddedRecord(const Json& config);
 // ModStore.saved_error: empty `saved` means a save from before mods, which needs no gameplay package.
 Msg savedError(const std::string& saved, const Json& current, const std::vector<OptionDef>& definitions, std::map<std::string, double>* values = nullptr);
 Msg modeError(const Catalog& catalog, const std::vector<std::string>& order, const std::string& mode);

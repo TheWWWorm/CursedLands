@@ -140,6 +140,7 @@ bool AEIUnit::SetupGear(const FEIUnitSpawn& Spawn)
 	ShownComplexion = Spawn.Complexion;
 	bFigureOwnGear = false;
 	Figure->bPeacefulGear = PeacefulGear();
+	Figure->SkinOverride = Spawn.Skin;  // GitHub #311
 	return Figure->SetupGear(Spawn.Template, Spawn.Prototype, Spawn.Texture, Spawn.Complexion, Spawn.Parts,
 		Spawn.bHasArmors ? &Spawn.Armors : nullptr, Spawn.bHasWeapons ? &Spawn.Weapons : nullptr) && FinishFigure();
 }
@@ -362,7 +363,7 @@ FString AEIUnit::SpellNeedsText(const UObject* Context, const std::vector<ei::un
 	return FString::Join(Out, TEXT(" "));
 }
 
-float AEIUnit::PlayCast(int32& OutFrames, int32& OutHitFrame)
+float AEIUnit::PlayCast(int32& OutFrames, int32& OutHitFrame, bool bNoticed)
 {
 	OutFrames = OutHitFrame = -1;
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
@@ -393,6 +394,7 @@ float AEIUnit::PlayCast(int32& OutFrames, int32& OutHitFrame)
 		Len = PlayIn(TEXT("attack"));
 	}
 	bCastClip = Len > 0.0f;
+	bCastNoticed = bNoticed;
 	if (const ei::anim::AdbClip* C = Len > 0.0f && Data ? Data->AdbRecord(Figure->Template(), Figure->CurrentClip()) : nullptr)
 	{
 		if (C->hitFrame >= 0)
@@ -735,6 +737,14 @@ float AEIUnit::TakeDamage(float Damage, const FDamageEvent& DamageEvent, AContro
 	return Damage;
 }
 
+namespace
+{
+// AUD-17e9a12: one blow that breaks several armour pieces refreshes the equipment (and rebuilds the figure) once,
+// after the last piece, instead of once per piece. Only the unit whose armour is being worn batches.
+const AEIUnit* GEIWearBatchUnit = nullptr;
+bool GEIWearBatchRefresh = false;
+}
+
 bool AEIUnit::WearItem(TArray<FString>& List, TArray<float>& Lost, int32 Index, float Amount, bool bWeapon)
 {
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
@@ -786,7 +796,8 @@ bool AEIUnit::WearItem(TArray<FString>& List, TArray<float>& Lost, int32 Index, 
 		GS->Bag.FindOrAdd(Worn)++;
 		GS->AddMessage(Data->TextLine(TEXT("string combat_crippled")) + TEXT(" ") + Data->ItemLogText(Item));
 	}
-	RefreshEquipment();
+	if (GEIWearBatchUnit == this) GEIWearBatchRefresh = true;
+	else RefreshEquipment();
 	return true;
 }
 
@@ -805,10 +816,17 @@ void AEIUnit::WearArmor(const ei::play::Wear& Wear)
 		Order.Add(Index);
 	}
 	Order.Sort([](int32 A, int32 B) { return A > B; });
-	for (const int32 I : Order)
+	bool bBroke = false;
 	{
-		WearItem(Armors, ArmorWear, I, Wear.armors.at(I), false);
+		TGuardValue<const AEIUnit*> Batch(GEIWearBatchUnit, this);
+		TGuardValue<bool> Pending(GEIWearBatchRefresh, false);
+		for (const int32 I : Order)
+		{
+			WearItem(Armors, ArmorWear, I, Wear.armors.at(I), false);
+		}
+		bBroke = GEIWearBatchRefresh;
 	}
+	if (bBroke) RefreshEquipment();  // once for every piece this blow broke
 }
 
 void AEIUnit::WearWeapon(float Amount)
@@ -1004,6 +1022,14 @@ void AEIUnit::RemoveEquippedWeapon(int32 Index, bool bSelectCellNeighbour)
 	WeaponSlots = WeaponCells();
 }
 
+namespace
+{
+// AUD-7ec1c81: set while ApplyTraining refreshes the stats. Training changes no figure input (its template, parts,
+// gear, peaceful gear and build: a script's GiveStrength / GiveDexterity changes the build before it, and that still
+// rebuilds), so a held skill increase rebuilt the same figure on every step.
+bool GEITrainingRefresh = false;
+}
+
 void AEIUnit::RefreshEquipment()
 {
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
@@ -1022,6 +1048,11 @@ void AEIUnit::RefreshEquipment()
 	Stats = S;
 	RefreshLoad();
 	RefreshSpeeds();
+	if (GEITrainingRefresh && Figure && bFigureOwnGear && FigureComplexion().Equals(ShownComplexion, 1e-6)
+		&& Figure->bPeacefulGear == PeacefulGear())
+	{
+		return;  // the figure shown is the one a rebuild would make
+	}
 	RebuildFigure(true);
 }
 
@@ -1061,6 +1092,7 @@ void AEIUnit::RebuildFigure(bool bOwnGear)
 		Figure->FaceComplexionOverride = Stats.Complexion;
 	}
 	Figure->bPeacefulGear = PeacefulGear();
+	Figure->SkinOverride = SpawnRecord.Skin;  // GitHub #311
 	if (!Figure->SetupGear(SpawnRecord.Template, SpawnRecord.Prototype, SpawnRecord.Texture, C, SpawnRecord.Parts, A, W))
 	{
 		return;
@@ -1089,7 +1121,7 @@ void AEIUnit::RefreshLoad()
 			Gear.push_back(TCHAR_TO_UTF8(*S));
 		}
 	}
-	Stats.Load = ei::play::equipmentWeight(*Data->Game().db, Gear);
+	Stats.Load = ei::play::equipmentWeight(*Data->Game().db, Gear, HeldSpellCount());
 }
 
 void AEIUnit::RefreshSpeeds()
@@ -1387,6 +1419,16 @@ void AEIUnit::RefreshStandingClips()
 	RunClip = Pick(TEXT("run"), BaseRunClip, Mod);
 }
 
+FString AEIUnit::MoveStartFor(bool bRun)
+{
+	// The start uses the cycle's weapon, state and gait without its stage or limp bits: (code & 0x3fffff) | start.
+	constexpr uint32 StageStart = 0x40000000u;
+	if (Stats.RaceType != 0x32 || !Figure) return FString();
+	const uint32 Cycle = ei::anim::adbCode(bRun ? "run" : "walk", uint32(StandState), uint32(StandWeaponBit), 0);
+	const FString Clip = EIArenaHooks::PickClipCode(this, Figure->Template(), (Cycle & 0x003fffffu) | StageStart);
+	return Clip.Len() && Figure->HasClip(Clip) ? Clip : FString();
+}
+
 bool AEIUnit::StandingCrossDue(float Speed) const
 {
 	const AEIUnitAI* AI = Cast<AEIUnitAI>(GetController());
@@ -1562,8 +1604,10 @@ UAISense_Sight::EVisibilityResult AEIUnit::CanBeSeenFrom(const FCanBeSeenFromCon
 	const FVector Target = LogicLocation();  // unit.gd pos
 	// can_notice_with: sight within the observer's vision arc and its sight x its
 	// sight factor (darkness, weather) x the target's vis_factor x its sight
-	// detectability (invisibility; 1.05 to keep it); peripheral vision in front
-	// within the observer's peripheral_skills regardless; both need the ray.
+	// detectability (invisibility; 1.05 to keep it), through a clear ray; where that
+	// fails, peripheral vision in front within the observer's peripheral_skills,
+	// with no ray at all (game.exe 5ca5a0 LAB_005ca794: no line-of-sight call on
+	// that branch; ACC-8174a24, before: a clear ray was needed).
 	// Life sense last: within the observer's life sense x the target's life
 	// detectability, in any direction and through walls. (The perception's
 	// own cone and radius cover all three: AEIUnitAI::ApplySenses.)
@@ -1574,7 +1618,7 @@ UAISense_Sight::EVisibilityResult AEIUnit::CanBeSeenFrom(const FCanBeSeenFromCon
 		AI = Cast<AEIUnitAI>(Observer->GetController());
 		Seer = Cast<AEIUnit>(Observer);
 	}
-	bool bSight = true, bPeripheral = false;
+	bool bSight = true, bPeripheral = false, bPeripheralAny = false;
 	float DistM = 0.0f, SightAngle = 0.0f;
 	if (AI && Seer)
 	{
@@ -1589,7 +1633,8 @@ UAISense_Sight::EVisibilityResult AEIUnit::CanBeSeenFrom(const FCanBeSeenFromCon
 		const bool bInArc = Angle <= FMath::DegreesToRadians(AI->VisionHalfArc());
 		bSight = bInArc && D2 <= Radius * Radius;
 		SightAngle = Angle;
-		bPeripheral = !bSight && ei::play::peripheralSees(DistM, Seer->Stats.Peripheral / 100.0f, Angle);
+		bPeripheralAny = ei::play::peripheralSees(DistM, Seer->Stats.Peripheral / 100.0f, Angle);
+		bPeripheral = !bSight && bPeripheralAny;
 		if (bInArc && !bSight && !bPeripheral)
 		{
 			const float Seen = Full * VisFactor();
@@ -1603,8 +1648,7 @@ UAISense_Sight::EVisibilityResult AEIUnit::CanBeSeenFrom(const FCanBeSeenFromCon
 	{
 		const FVector Eye(Target.X, Target.Y, EyeZ(true));
 		const FVector SeerEye(Context.ObserverLocation.X, Context.ObserverLocation.Y, Seer->EyeZ(false));
-		const bool bPeripheralAlso = ei::play::peripheralSees(DistM, Seer->Stats.Peripheral / 100.0f, SightAngle);
-		if (bSight || bPeripheralAlso)
+		if (bSight)
 		{
 			++OutNumberOfLoSChecksPerformed;
 			const float Ray = SightGrid->SightRay(SeerEye, Eye);
@@ -1614,22 +1658,28 @@ UAISense_Sight::EVisibilityResult AEIUnit::CanBeSeenFrom(const FCanBeSeenFromCon
 				MinCrownRay = FMath::Min(MinCrownRay, Ray);
 			}
 			const float Radius = AI->NoticeRadius(this, Context.bWasVisible && *Context.bWasVisible);
-			if (bSight && FVector::DistSquared2D(Context.ObserverLocation, Target) < FMath::Square(Ray * Radius))
+			if (FVector::DistSquared2D(Context.ObserverLocation, Target) < FMath::Square(Ray * Radius))
 			{
 				OutSeenLocation = Target;
 				return UAISense_Sight::EVisibilityResult::Visible;
 			}
-			if (bPeripheralAlso && Ray > 0.0001f)
-			{
-				++PeripheralSights;
-				OutSeenLocation = Target;
-				return UAISense_Sight::EVisibilityResult::Visible;
-			}
-			CrownHidden += Ray < 1.0f ? 1 : 0;
+			CrownHidden += Ray < 1.0f && !bPeripheralAny ? 1 : 0;
+		}
+		if (bPeripheralAny)
+		{
+			++PeripheralSights;
+			OutSeenLocation = Target;
+			return UAISense_Sight::EVisibilityResult::Visible;
 		}
 	}
 	else if (bSight || bPeripheral)
 	{
+		if (bPeripheral)
+		{
+			++PeripheralSights;
+			OutSeenLocation = Target;
+			return UAISense_Sight::EVisibilityResult::Visible;
+		}
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(EISight), true, Context.IgnoreActor);
 		Params.AddIgnoredActor(this);
 		// Crowns are not in the trace: NavGrid.ray's 0.99 a crowned step scales
@@ -1649,16 +1699,20 @@ UAISense_Sight::EVisibilityResult AEIUnit::CanBeSeenFrom(const FCanBeSeenFromCon
 		{
 			++CrownRays;
 			const float Radius = AI->NoticeRadius(this, Context.bWasVisible && *Context.bWasVisible);
-			const bool bRaySight = bSight && FVector::DistSquared2D(Context.ObserverLocation, Target) < FMath::Square(Ray * Radius);
-			const bool bRayPeripheral = bPeripheral && Ray > 0.0001f;
-			CrownHidden += !bRaySight && !bRayPeripheral ? 1 : 0;
+			const bool bRaySight = FVector::DistSquared2D(Context.ObserverLocation, Target) < FMath::Square(Ray * Radius);
+			CrownHidden += !bRaySight && !bPeripheralAny ? 1 : 0;
 			bSight = bRaySight;
-			bPeripheral = !bRaySight && bRayPeripheral;
 			MinCrownRay = FMath::Min(MinCrownRay, Ray);
 		}
-		if ((bSight || bPeripheral) && !GetWorld()->LineTraceSingleByChannel(Hit, Context.ObserverLocation, TargetEye, ECC_Visibility, Params))
+		if (bSight && !GetWorld()->LineTraceSingleByChannel(Hit, Context.ObserverLocation, TargetEye, ECC_Visibility, Params))
 		{
-			PeripheralSights += bPeripheral ? 1 : 0;
+			OutSeenLocation = Target;
+			return UAISense_Sight::EVisibilityResult::Visible;
+		}
+		// The sight's ray failed: peripheral vision in front, with no ray (5ca5a0).
+		if (bPeripheralAny)
+		{
+			++PeripheralSights;
 			OutSeenLocation = Target;
 			return UAISense_Sight::EVisibilityResult::Visible;
 		}
@@ -1701,6 +1755,7 @@ void AEIUnit::InitTraining()
 	{
 		Spells.Add(UTF8_TO_TCHAR(S.c_str()));
 	}
+	RefreshLoad();  // each spell is a spell item (ACC-a21dc30)
 }
 
 static ei::play::Training TrainingOf(const AEIUnit& U)
@@ -1717,6 +1772,7 @@ static ei::play::Training TrainingOf(const AEIUnit& U)
 	T.str = U.GrantStr;
 	T.dex = U.GrantDex;
 	T.intel = U.GrantInt;
+	T.refundCredit = U.TrainingRefundCredit;
 	return T;
 }
 
@@ -1832,6 +1888,13 @@ bool AEIUnit::StartingTraining(ei::play::Training& Out) const
 		return false;
 	}
 	Out = ei::play::heroTraining(*Data->Game().db, TCHAR_TO_UTF8(*Prototype));
+	// CL-592: a hero made with GH-310's starting preset resets to its own starting skills, without the row's perks
+	// (before: to the npcs row's, which raised its skills and charged experience for them).
+	if (StartingSkills.Num() == ei::play::SkillCount)
+	{
+		for (int32 I = 0; I < ei::play::SkillCount; ++I) Out.skills[size_t(I)] = StartingSkills[I];
+		Out.perks.clear();
+	}
 	return true;
 }
 
@@ -1875,6 +1938,7 @@ bool AEIUnit::RefundTraining(bool bFull)
 void AEIUnit::ApplyTraining(const ei::play::Training& T, float Exp)
 {
 	Experience = Exp;
+	TrainingRefundCredit = T.refundCredit;
 	for (int32 I = 0; I < ei::play::SkillCount; ++I)
 	{
 		Skills[I] = T.skills[size_t(I)];
@@ -1890,7 +1954,10 @@ void AEIUnit::ApplyTraining(const ei::play::Training& T, float Exp)
 	// Combat.hero_stats: the new attributes and perks, the pools at their fractions.
 	const float HpFraction = Stats.MaxHP > 0.0f ? HP / Stats.MaxHP : 1.0f;
 	const float MpFraction = Stats.MaxMana > 0.0f ? Mana / Stats.MaxMana : 1.0f;
-	RefreshEquipment();
+	{
+		TGuardValue<bool> Training(GEITrainingRefresh, true);
+		RefreshEquipment();
+	}
 	// The strength / weakness effects' factor stays on the new maximum.
 	Stats.MaxHP = FMath::Max(1.0f, ei::play::experiencePool(TotalExperience, Stats.Str, Stats.HealthPerk)) * BuffHpApplied;
 	if (Body.empty)
@@ -2208,10 +2275,34 @@ void AEIUnit::Die(AEIUnit* Killer)
 			Script->SetVar("adeadn" + std::to_string(MercNumber), 1.0f);
 		}
 	}
-	// Session.hero_died -> check_party_defeat.
+	// Session.hero_died -> check_party_defeat, once the death clip has played (GH-304). The original reports a
+	// death from the dead unit's own tick when its death step is over (CUnitServer::RunTick 0x552300: the 0x18d
+	// latch and an empty step queue, then OnLeaderDied 0x66f480 and the game-over box), not on the killing blow,
+	// so the blow, its number and the fall show first. A unit raised before then reports nothing.
 	if (AEIPlayGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr)
 	{
-		Mode->HeroDied(this);
+		const float Clip = Figure ? FMath::Max(0.0f, Figure->ClipLength() - Figure->ClipTime()) : 0.0f;
+		if (bPlayerUnit)
+		{
+			// CL-599: when the fall is reported, and from which clip.
+			UE_LOG(LogTemp, Display, TEXT("Hero falling: %s, reported in %.2f s (clip %s %.2f/%.2f)"), *GetName(), Clip,
+				Figure ? *Figure->CurrentClip() : TEXT("none"), Figure ? Figure->ClipTime() : 0.0f, Figure ? Figure->ClipLength() : 0.0f);
+		}
+		Mode->HeroFalling(this, Clip);
+		if (Clip <= 0.0f)
+		{
+			Mode->HeroDied(this);
+		}
+		else
+		{
+			FTimerHandle Report;
+			GetWorldTimerManager().SetTimer(Report, FTimerDelegate::CreateWeakLambda(this, [this]()
+			{
+				AEIPlayGameMode* Now = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
+				if (Now && !IsAlive()) Now->HeroDied(this);
+				else if (bPlayerUnit) UE_LOG(LogTemp, Display, TEXT("Hero fall not reported: %s (%s)"), *GetName(), Now ? TEXT("alive again") : TEXT("no mode"));
+			}), Clip, false);
+		}
 	}
 }
 
@@ -2308,7 +2399,9 @@ void AEIUnit::SaveState(FEISavedUnit& Out) const
 	Out.Experience = Experience;
 	Out.TotalExperience = TotalExperience;
 	Out.Skills = Skills;
+	Out.StartingSkills = StartingSkills;
 	Out.TrainedPerks = TrainedPerks;
+	Out.TrainingRefundCredit = TrainingRefundCredit;
 	Out.Grants = {GrantStr, GrantDex, GrantInt};
 	Out.CampChoice = CampChoice;
 	Out.Build = SpawnRecord.Complexion;
@@ -2345,12 +2438,20 @@ void AEIUnit::SaveState(FEISavedUnit& Out) const
 		AI->SaveSupportPost(Out);
 		AI->SavePatrol(Out);
 		AI->SaveActionState(Out);
+		Out.StandState = int32(StandState);
+		if (ActionLeft <= 0.0f && Figure && !IdleClip.IsEmpty() && Figure->CurrentClip() == IdleClip)
+		{
+			Out.StandClip = IdleClip;
+			Out.StandClipTime = Figure->ClipTime();
+			Out.StandClipRate = Figure->ClipRate() > 0.0f ? Figure->ClipRate() : 1.0f;
+		}
 		if (ActionLeft > 0.0f)
 		{
 			Out.PhaseLock = ActionLeft;
 			Out.PhaseClip = Figure ? Figure->CurrentClip() : FString();
 			Out.PhaseCrossFrom = PendingCrossFrom;
-			Out.PhaseKind = (bDirectCombatAction ? 1 : 0) | (bCastClip ? 2 : 0) | (bActionClip ? 4 : 0) | (bCrossClip ? 8 : 0);
+			Out.PhaseKind = (bDirectCombatAction ? 1 : 0) | (bCastClip ? 2 : 0) | (bActionClip ? 4 : 0) | (bCrossClip ? 8 : 0)
+				| (bCastClip && !bCastNoticed ? 16 : 0);
 			Out.PhaseClipTime = Figure && !Out.PhaseClip.IsEmpty() ? Figure->ClipTime() : -1.0f;
 			Out.PhaseClipRate = Figure && !Out.PhaseClip.IsEmpty() ? Figure->ClipRate() : 1.0f;
 			// A cast held on its hit frame stands at rate 0 and plays on at 1 after the hold; the hold itself goes with
@@ -2394,6 +2495,7 @@ void AEIUnit::RestoreActionPhase(float Lock, const FString& Clip, uint8 Kind, in
 	PendingCrossFrom = CrossFrom >= 0 && CrossFrom <= ei::play::StanceCrawl ? CrossFrom : INDEX_NONE;
 	bDirectCombatAction = (Kind & 1) != 0;
 	bCastClip = (Kind & 2) != 0;
+	bCastNoticed = (Kind & 16) == 0;  // a sense cast stays unnoticed after a load (GitHub #319)
 	bActionClip = (Kind & 4) != 0;
 	bCrossClip = (Kind & 8) != 0;
 }
@@ -2513,6 +2615,8 @@ void AEIUnit::RestoreState(const FEISavedUnit& In)
 			Skills = In.Skills;
 			TrainedPerks = In.TrainedPerks;
 		}
+		StartingSkills = In.StartingSkills.Num() == 6 ? In.StartingSkills : TArray<int32>();
+		TrainingRefundCredit = In.TrainingRefundCredit;
 		if (In.Grants.Num() == 3)
 		{
 			GrantStr = In.Grants[0];
@@ -2527,6 +2631,10 @@ void AEIUnit::RestoreState(const FEISavedUnit& In)
 		}
 		Armors = In.Armors;
 		Weapons = In.Weapons;
+		// GH-313: an older save kept a unique item's raw '[spell {..}]' id; it is an enchanted item's now.
+		if (UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this))
+			for (TArray<FString>* Kit : {&Armors, &Weapons})
+				for (FString& Id : *Kit) Id = Data->CanonicalItem(Id);
 		ConstantCountdowns.clear();
 		for (const TPair<FString, int32>& C : In.ConstantCountdowns) ConstantCountdowns[TCHAR_TO_UTF8(*C.Key)] = C.Value;
 		RestoreWeaponCellInstances(In);
@@ -2579,11 +2687,21 @@ void AEIUnit::RestoreState(const FEISavedUnit& In)
 	if (!In.bDead && Figure)
 	{
 		// restore_gait snaps the figure to its posture before apply_ai_state brings the combat flag back,
-		// so a unit back in a fight crosses to its combat stance when it next can.
-		StandState = ei::anim::standingState(false, false, bHasNeutral);
+		// so a unit back in a fight crosses to its combat stance when it next can. GitHub #320: a record that kept
+		// the standing state stands in it again (a unit saved in its combat stance does not cross into it twice).
+		StandState = In.StandState >= 0 ? uint32(In.StandState) : ei::anim::standingState(false, false, bHasNeutral);
 		StandWeaponBit = int32(ei::gear::weaponBit(TCHAR_TO_UTF8(*Figure->WeaponType())));
 		bStandSnap = false;
 		RefreshStandingClips();
+		// GitHub #320: the idle shown at the save goes on from its frame, also while the game stays paused; before, a
+		// paused load showed the combat stance and the game then started a new idle.
+		if (!In.StandClip.IsEmpty() && In.StandClipTime >= 0.0f && VillageIdleClip.IsEmpty() && Figure->HasClip(In.StandClip))
+		{
+			IdleClip = In.StandClip;
+			Figure->Resume(In.StandClip, In.StandClipRate, In.StandClipTime);
+			IdleCycleFrame = Figure->ClipFrame();
+			++StandClipsResumed;
+		}
 	}
 	TameStage = In.TameStage;
 	TameSide = In.TameSide;
@@ -2914,8 +3032,20 @@ void AEIUnit::WeaponSpellAt(AEIUnit* Target, int32 Index)
 	SpellSystem->CastUnit(this, UTF8_TO_TCHAR(Spell.c_str()), Target, Target->GetActorLocation());
 }
 
+// Gear lists ConstantSpells built for ei::shops::constantSpells, counted for
+// CursedLands.Campaign.Spells.PlainGearSkipsConstantSpells (AUD-2f8aba7).
+static int32 GEIConstantGearWalks = 0;
+int32 EIUnitConstantGearWalks() { return GEIConstantGearWalks; }
+
 void AEIUnit::ConstantSpells()
 {
+	// Every hero runs this each 55 ms tick. Gear without an enchantment ('|') and no countdown left from one has
+	// nothing to cast or count down, and the walk would leave the countdowns empty as they are (AUD-2f8aba7).
+	const auto Enchanted = [](const FString& I) { return I.Contains(TEXT("|")); };
+	if (ConstantCountdowns.empty() && !Armors.ContainsByPredicate(Enchanted) && (Weapons.IsEmpty() || !Enchanted(Weapons[0])))
+	{
+		return;
+	}
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
 	UEISpellSubsystem* SpellSystem = UEISpellSubsystem::Get(this);
 	// cast_unit rejects village casts: no charge spent and no countdown there. TickItemSpells runs for any unit
@@ -2925,6 +3055,7 @@ void AEIUnit::ConstantSpells()
 	{
 		return;
 	}
+	++GEIConstantGearWalks;
 	std::vector<std::string> Gear;
 	for (const FString& A : Armors)
 	{
@@ -3057,15 +3188,16 @@ void AEIUnit::Regenerate(float DeltaSeconds)
 void AEIUnit::RegenPulse(float DeltaSeconds)
 {
 	if (bDead) return;  // unit.gd _regenerate: if dead: return
-	const float Speed = GetVelocity().Size2D();
 	RegenClock += DeltaSeconds;
 	while (RegenClock >= ei::play::RegenSeconds)
 	{
 		RegenClock -= ei::play::RegenSeconds;
-		// _stamina_idle: no order, standing still, no clip playing, no held steering (unit.gd is_idle checks
-		// direct_steering: a stick held into a wall moves nothing but is not idle; Port audit AUD-9411666).
+		// Stamina recovers while the unit has no order: game.exe's unit tick (0x552300) passes 0x523740 "busy" = the
+		// order kind != 0, so a clip with no order (a hit reaction, 0x553ac0) does not stop it (ACC-24b89a2; Godot's
+		// _stamina_idle also asked for no clip and standing still). Held steering is not idle (unit.gd is_idle checks
+		// direct_steering: a stick held into a wall moves nothing; Port audit AUD-9411666).
 		const AEIUnitAI* AI = Cast<AEIUnitAI>(GetController());
-		const bool bIdle = (!AI || AI->IsIdle() || AI->WaitingForCastStamina()) && !IsDirectSteering() && Speed <= 10.0f && ActionLeft <= 0.0f;
+		const bool bIdle = (!AI || AI->IsIdle() || AI->WaitingForCastStamina()) && !IsDirectSteering();
 		// The regeneration effect multiplies the health regained.
 		// The remake's stamina_regen: a party unit's stamina at the health rate while busy.
 		const bool bContinuous = IsPartyHero() && EIOptions::Get("stamina_regen") != 0;
@@ -3330,6 +3462,13 @@ void AEIUnit::Tick(float DeltaSeconds)
 	}
 	if (!bDirect) UpdateLocomotionSpeed(false);
 	const float Speed = GetVelocity().Size2D();
+	// A moment's stop on the way (a path corner, a blocked step) is not a new start (counted before any of the presentation's early returns).
+	StillSeconds = Speed > 10.0f ? 0.0f : StillSeconds + DeltaSeconds;
+	if (StillSeconds > 0.25f || Stance != ei::play::StanceStand)
+	{
+		bGaitBegun = false;
+		MoveStartClip.Reset();
+	}
 	if (bDialogueActive && Figure)
 	{
 		// The conversation owns an idle actor's presentation (unit_model.gd _act "idle", _process): its special
@@ -3391,6 +3530,28 @@ void AEIUnit::Tick(float DeltaSeconds)
 		const bool bRun = ei::anim::moveClipRuns(Speed, WalkSpeed, RunSpeed, bRunning) && !RunClip.IsEmpty();
 		const bool bUseRun = bRun || WalkClip.IsEmpty();
 		const FString& Clip = bUseRun ? RunClip : WalkClip;
+		// AUD-36eb748: from rest a humanoid plays the gait's start clip first (scross19 before cwalk01, scross18 before
+		// crun02 for the unarmed neutral human), then the cycle; a gait change during it starts the other's pair.
+		if (!bGaitBegun || (MoveStartClip.Len() && bMoveStartRun != bUseRun))
+		{
+			bGaitBegun = true;
+			bMoveStartRun = bUseRun;
+			MoveStartClip = MoveStartFor(bUseRun);
+			if (MoveStartClip.Len() && Figure->Play(MoveStartClip, 1.0f, 0.15f, true))
+			{
+				++MoveStartsShown;
+				LastMoveStart = MoveStartClip;
+				LastMoveStartCycle.Reset();
+				return;
+			}
+			MoveStartClip.Reset();
+		}
+		if (MoveStartClip.Len())
+		{
+			if (Figure->CurrentClip() == MoveStartClip && !Figure->IsFinished()) return;
+			MoveStartClip.Reset();
+			LastMoveStartCycle = Clip;
+		}
 		// rate = mps * 15 / (height_k * adb.speed * FPS) (unit_model.gd move_rate).
 		const float AdbSpeed = Data ? Data->AdbSpeed(Figure->Template(), Clip) : 0.0f;
 		const float Rate = AdbSpeed > 0.0f ? ei::anim::moveRate(Speed / 100.0f, Figure->HeightK(), AdbSpeed) : Speed / (bRun ? RunSpeed : WalkSpeed);

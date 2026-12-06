@@ -149,6 +149,8 @@ class CURSEDLANDSUE_API AEICampaignViewController : public APlayerController
 
 public:
 	AEICampaignViewController();
+	// The seat's player for the minimap's own LMP bodies (AUD-33ac017): SeatLocalPlayer, 0 the host.
+	int64 MinimapPlayer() const { return SeatLocalPlayer(); }
 	bool StripFollowOn() const { return FieldTargetMode == EIFieldTargetMode::Follow; }
 	bool StripScienceOn() const { return FieldTargetMode == EIFieldTargetMode::Science; }
 	virtual void GamepadStopSteering() {}
@@ -200,9 +202,14 @@ public:
 	// FieldPadMarker: marker(), the target's feet, head (a living body's height, 0.6 m when dead, 1.4 m over an
 	// object), shown name and cursor. The seat shows its target (SeatPadTargetShown) and its examination.
 	void FieldPadExamine();
+	// pad_field.gd _on_mode on every seat: leaving the pad ends its examination (unit_panel.examine = null), so the
+	// pad's pinned unit does not outlast the switch to the mouse (AUD-d83bb06).
+	void FieldPadModeLeft();
 	void FieldExamineTarget();
 	void FieldPadTargetChosen(bool bKept);
 	bool FieldPadMarker(FVector& Feet, FVector& Head, FString& Name, int32& Cursor) const;
+	// The soft target is a unit (its mark stacks over the unit's HP bar), not a usable object.
+	bool FieldPadMarksUnit() const;
 	// pad_field.gd _forced, open_ring and _ring_entries on every seat (CL-444, CL-445, CL-446; the host's PadForced,
 	// PadOpenRing and PadRingEntries and a guest's GuestPadForced, GuestPadOpenRing and GuestRingEntries were copies).
 	// FieldPadForced: nothing without a selection; Ctrl's forced attack on a living soft target, Alt's forced move to
@@ -211,6 +218,8 @@ public:
 	// an empty one is chosen afresh; the ring takes the soft target and the ground ahead. FieldRingClick: the ring
 	// target's click facts, its shown name and whether the leader is this player's hero (the steal's own gate), for
 	// EIGamepadRing::Build. The last forced order's facts are kept for the probes.
+	// The ground under this seat's pointer, as its movement clicks pick it (the console's cursor; AUD-637773f).
+	bool FieldPointerGround(FVector& Out) { return SeatPointerGround(Out); }
 	void FieldPadForced(bool bAlt, const FVector& GroundDir);
 	void FieldPadOpenRing(const FVector& GroundDir);
 	void FieldRingClick(ei::controls::Click& Out, FString& Title, bool& bHeroLeads) const;
@@ -277,6 +286,10 @@ public:
 	// direct_control.gd can_switch on every seat (CL-426): the session's world (SeatFieldSession), a leader
 	// (FieldDirectLeader), the field taking input (FieldTakesInput) and the aim wheel shut. EIControlGuide::FieldReady.
 	bool FieldControlReady() const;
+	// GH-314: the exit stars' state on this seat, one rule for every seat: 0 open, 1 closed by the story, 2 open but
+	// not for this seat (a campaign co-op guest follows the host's zone change). Before, a guest's stars asked its own
+	// world's script (EILmp::ExitOpen), so they were white even where the host's story had closed the exit.
+	int32 FieldExitShown(int32 Exit) const;
 	// direct_control.gd's Reticle context and _update_feedback on every seat (CL-430; the host's UpdateDirectFeedback
 	// and a guest's GuestControlGuide were two copies sharing only CombatFeedback, and the guest's usable added its
 	// own leader checks): active, usable / can_switch (EIControlGuide::Available), the pointer, the keyboard, the
@@ -387,6 +400,9 @@ public:
 	// CL-357: the belt's holder and its item at a cell 0-3 for every seat (false: none usable), the one rule the keys
 	// (FieldBeltUse) and the pad wheel (EIEquipmentView::ResolveQuick) read: EIEquipmentView::BeltCell.
 	bool FieldBeltItem(int32 Slot, FString& Item, uint64& Holder);
+	// GitHub #317: the belt cell whose wand or potion waits for its target (belt_strip.gd picked: the pending spell
+	// is this holder's item in this cell), for every seat's HUD; the cell is drawn raised and lit (beltPlace).
+	bool FieldBeltCellArmed(int32 Slot);
 	// SpellSlots.use for a spell cell 0-7, either seat: a cell's click (a double click casts at once), its key
 	// (Ctrl/Alt casts at once) and the pad's spell entries.
 	void FieldUseSpell(int32 Slot, bool bNow);
@@ -694,6 +710,9 @@ public:
 	int32 PadAim = -1;
 	int32 TouchForce = 0;
 	int32 FieldKeysRun = 0;
+	// CL-543: the usable object under this seat's pointer outside a village (SeatPointerLever, as FieldOrderOn and
+	// the Use cursor ask it): the glow outline's object on every seat.
+	class AEILever* FieldPointerObject() { return SeatVillage() ? nullptr : SeatPointerLever(); }
 	virtual void UpdateHiddenComponents(const FVector& ViewLocation, TSet<FPrimitiveComponentId>& Hidden) override;
 
 protected:
@@ -826,6 +845,10 @@ protected:
 	virtual void SeatCastPendingOn(uint64 Unit) {}
 	// Session.my_index: the player this seat is (the host 0; CL-471).
 	virtual int64 SeatLocalPlayer() const { return 0; }
+	// LmpRules.body_lootable for this seat's player: a body of another player is not offered for Loot by the reticle, the
+	// shown-loot marks, the pad's candidates or its ring, as the final take refuses it (AUD-2f31b03). BodyOwner -1:
+	// no player's body.
+	bool FieldMayLoot(int64 BodyOwner) const;
 	// FieldScienceChoice's and FieldScienceOn's primitives (CL-343): a living unit not of the players; the first
 	// selected unit's theft from it; that unit's use of the lever.
 	virtual bool SeatScienceVictim(uint64 Unit, const AActor* Body) const { return false; }
@@ -1031,6 +1054,8 @@ protected:
 	virtual void SeatLabelUnits(uint64 Leader, TArray<FEISeatLabelUnit>& Out) const {}
 	virtual bool SeatLabelFog() const { return false; }
 	virtual bool SeatLabelExitOpen(int32 Exit) const { return false; }
+	// GH-314: whether this seat may lead the party out of an exit (the host; a guest only in a multiplayer map).
+	virtual bool SeatLeadsExits() const { return true; }
 	// FieldTutorialUsable and FieldVillageName: a screen of the seat's own over the field (its menus, the map, loading,
 	// no baseline yet).
 	virtual bool SeatTutorialCovered() const { return true; }

@@ -53,4 +53,34 @@ bool FEITouchCancelTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("the next tap clicks"), Clicks(Client->TouchStep(0, ETouchType::Ended, {200.f, 200.f}, false, 9100)), 1);
 	return !HasAnyErrors();
 }
+
+// AUD-79a70be: every first finger-down on the field made a new recognizer (for the screen's touch target), which
+// dropped the last tap, so a double tap on Android was never seen. The touch-down now only sets the target.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEITouchDoubleTapTest, "CursedLands.Input.Touch.DoubleTapKeptAcrossTouches",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::CommandletContext) |
+	EAutomationTestFlags::EngineFilter)
+
+bool FEITouchDoubleTapTest::RunTest(const FString& Parameters)
+{
+	UEIGameViewportClient* Client = GEngine ? NewObject<UEIGameViewportClient>(GEngine) : nullptr;
+	if (!TestNotNull(TEXT("viewport client"), Client)) return false;
+	const auto Tap = [&](float X, int32 Ms)
+	{
+		// InputTouch's field touch-down: a 400 dpi screen, as the Retroid reports.
+		Client->BeginWorldGesture(400);
+		UEIGameViewportClient::NoteSystemTouch(0, {0});
+		Client->TouchStep(0, ETouchType::Began, {X, 300.f}, false, Ms);
+		UEIGameViewportClient::NoteSystemTouch(1, {0});
+		const auto Events = Client->TouchStep(0, ETouchType::Ended, {X, 300.f}, false, Ms + 60);
+		for (const auto& E : Events)
+			if (E.kind == ei::touch::Kind::Click) return E.twice ? 2 : 1;
+		return 0;
+	};
+	TestEqual(TEXT("the first tap clicks once"), Tap(400.f, 20000), 1);
+	// 180 ms later and 24 px away (inside 0.4 of a 120 px target). Before: a plain click.
+	TestEqual(TEXT("the second tap is a double tap"), Tap(424.f, 20180), 2);
+	// A third tap long after is a single click again.
+	TestEqual(TEXT("a later tap is single"), Tap(424.f, 22000), 1);
+	return !HasAnyErrors();
+}
 #endif

@@ -69,6 +69,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEIRayShadowsDestroyedLightTest;
 	friend class FEIRayShadowsRetiredLavaTest;
+	friend class FEIRayShadowsScriptTwinTest;
 #endif
 	void Scan(UWorld* World);
 	void ApplyShares();

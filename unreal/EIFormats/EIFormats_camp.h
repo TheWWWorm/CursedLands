@@ -181,6 +181,9 @@ inline int swapPileHelp(bool sell) { return sell ? 29 : 28; }
 // rows 1 / 2, the selling rows 3 / 4), UV origin alternating 28 / 128.
 // The repair screen's centre: the same tiles of "repair1".."repair4".
 std::vector<Region> tradeCentre(const std::string& base = "trade");
+// _draw's centre for a CampView mode: the swap's name row and trade centre (GH-301: never the dressing's
+// slots and paperdoll under it), a trader screen's centre, the skills screen's top row, else the dressing's.
+std::vector<Region> centre(const std::string& mode);
 // The repair screen's pile: 16 cells ("rep<i>", centres 250 + 100 (i % 4),
 // 150 + 100 (i / 4)); help 25.
 constexpr int RepairCells = 16, RepairPileHelp = 25;
@@ -254,6 +257,8 @@ std::vector<Region> constrCentre(const std::string& base = "constritem");
 struct ConstrPile {
 	std::string ready, bp, mat, spell;
 	bool preferShopMaterials = false;
+	// GitHub #324 item 5: the ready item is a trader's, bought with its take-apart.
+	bool readyFromShop = false;
 	bool empty() const { return ready.empty() && bp.empty() && mat.empty() && spell.empty(); }
 	bool operator==(const ConstrPile&) const = default;
 };
@@ -272,12 +277,25 @@ bool constrTake(const Database& db, ConstrPile& c, const std::string& id, bool f
 void constrDrop(ConstrPile& c, const std::string& cell);
 // The separate preview offers a build when its blueprint and material are piled.
 bool constrReadyBuilds(const ConstrPile& c);
+// GitHub #324 item 4: the pile a settled deal leaves. A build keeps the made item in the ready cell (to take apart
+// again); taking an item apart keeps its blueprint, material and spell (to build again). made: the deal's pieces
+// as they reached the bag (UEICampSubsystem::DealReceived). Before: the pile emptied after every deal.
+ConstrPile constrAfterDeal(const Database& db, bool deconstructed, const std::vector<std::string>& made);
+// GitHub #324 item 6: a kept pile after another shop page, with only the parts still at hand. held(id, from) counts
+// an id where the pile takes it from ("bag", "shop", "known"); a part no longer held leaves the pile.
+using HeldCount = std::function<int(const std::string& id, const std::string& from)>;
+void constrKeepHeld(ConstrPile& c, const HeldCount& held);
 // The inspected item or assembly preview and the selected assembly inputs.
 struct ConstrView {
 	std::string result, bp, spell, matUnit;
 	int mats = 0;
+	// GitHub #324: the blueprint's material cells nothing fills yet (no material, or fewer units held), drawn as
+	// needed after the filled ones.
+	int needed = 0;
 };
-ConstrView constrView(const Database& db, const ConstrPile& c);
+// held: the material units the bag and the trader's goods hold together (-1: not counted). A blueprint's
+// material cells fill only as far as they reach; the rest stay empty (GitHub #324, item 1).
+ConstrView constrView(const Database& db, const ConstrPile& c, int held = -1);
 // deal_info: "camp_item_deconstr" (a ready item) or "camp_item_constr"
 // (blueprint + material; acceptable unless the spell does not fit), the cost
 // given; Cancel while anything lies in the pile.
@@ -291,6 +309,9 @@ bool constrAccepts(const Database& db, const ConstrPile& c, const std::string& i
 // The item constructor's rows, bag and goods: a material the pile's blueprint cannot be made of is drawn red,
 // as a spell piece the spell does not take is in the spell constructor (issue 125).
 bool constrMaterialRefused(const Database& db, const ConstrPile& c, const std::string& id);
+// GitHub #324 item 7: the one rule for a row item the item constructor would not take now, drawn red and refused
+// with the cancel sound: a material the pile cannot use (constrMaterialRefused) or a spell that does not fit (spellFits).
+bool constrRefused(const Database& db, const ConstrPile& c, const std::string& id);
 // The item constructor's goods filter 5 ("All items"): only made weapons and armour that come apart, as the
 // original (GitHub #136; blueprints and materials have their own goods filters).
 bool constrGoodsPasses(const Database& db, const std::string& id);
@@ -325,6 +346,9 @@ struct SpellPile {
 	std::string item() const;
 	std::string preview(const Database& db) const;
 };
+// GitHub #324 item 6: the spell constructor's kept pile after another shop page: without its spell or keystone it
+// empties; a rune no longer held where it came from leaves.
+void spellKeepHeld(SpellPile& s, const HeldCount& held);
 // _spell_accepts: a ready spell only into an empty pile; a rune-less
 // keystone into an empty pile within the party's limits; a rune next to a
 // keystone (no ready spell) that fits it with the sums within the limits.
@@ -410,6 +434,8 @@ hud::Quat dollTurn(float angle);
 // The camp samples the idle by the clock (timeGetTime / 1024 x 15 frames of
 // 55 ms): its clip time advances this many seconds a real second.
 constexpr float DollClipRate = 15.0f / 1024.0f * 55.0f;
+// CL-570: the poses of the idle the doll's turning pivot is averaged over.
+constexpr int DollPivotSamples = 16;
 // TURN_RECTS: the pedestal's painted arrows; held, the left one turns the
 // figure's front to the left (the angle grows) at TURN_SPEED rad/s. turnAt is
 // +1, -1 or 0 for a point; turned is the new angle (C fmod, signed).

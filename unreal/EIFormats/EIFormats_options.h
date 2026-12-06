@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -18,6 +19,8 @@ namespace ei {
 namespace options {
 
 enum Reconstruction { ReconstructionOff, ReconstructionOn, ReconstructionAutomatic };
+// UPS-4609869: only a preference that can turn Ray Reconstruction on needs its support; Off is always allowed.
+inline bool reconstructionNeedsSupport(int preference) { return preference != ReconstructionOff; }
 
 inline bool reconstruct(int preference, int quality, bool supported, bool pathTracing) {
 	return quality > 0 && supported &&
@@ -92,6 +95,12 @@ inline std::vector<PageLink> route(int group) {
 // runs in exclusive fullscreen: Windows turns that swap chain windowed on Alt+Tab before the game hears of it, and
 // Streamline's asynchronous present then fails with DXGI_ERROR_INVALID_CALL (CL-163). Fullscreen is borderless then.
 inline int windowMode(int displayMode, bool dlssFrameGeneration) { return displayMode == 1 && dlssFrameGeneration ? 2 : displayMode; }
+// UPS-db36c3c: the frame generation that holds Fullscreen borderless: the stored choice where DLSS-G can run here (this
+// build, GPU, driver and a DLSS mode), or generation that already ran this session (CL-163: the window stays
+// borderless until the next launch). Before, the stored choice alone did, on any GPU and in a build without DLSS-G.
+inline bool holdsBorderless(int frameGeneration, bool canGenerate, bool generatedThisSession) {
+	return (frameGeneration > 0 && canGenerate) || generatedThisSession;
+}
 
 // One row for what several keys did: when the lead row changes, its followers take the same value. (Mouse
 // sensitivity for every view, one pair of inverts, one camera speed, one stick dead zone, one aim sensitivity.)
@@ -162,8 +171,10 @@ inline const std::vector<Option>& table() {
         {"gfx_ssao", 1, 2, LightingGroup, 4, 1},
         {"gfx_contact_shadows", 1, 2, LightingGroup, 5, 1},
         {"pt_mode", 1, 4, HiddenGroup, 50, 0},
-        {"gfx_grass", 1, 2, TerrainGroup, 0, 1}, {"gfx_biome_cover", 1, 2, TerrainGroup, 1, 0},
-        {"gfx_vegetation_interaction", 1, 2, TerrainGroup, 2, 0},
+        // CL-571 (owner 2026-12-03): the remake's ground cover (gfx_biome_cover: flowers, tufts, litter, stones and
+        // the snow mounds) is gone; an older file's line is skipped as any unknown row.
+        {"gfx_grass", 1, 2, TerrainGroup, 0, 1},
+        {"gfx_vegetation_interaction", 1, 2, TerrainGroup, 1, 0},
 		{"auto_exit", 1, 2, GameplayGroup, 7, 0},
 		{"spell_double_tap_self", 1, 2, HiddenGroup, 23, 1},
 		{"cam_follow", 1, 2, CameraGroup, 3, 1},
@@ -187,9 +198,9 @@ inline const std::vector<Option>& table() {
         {"gfx_sharp_units", 1, 2, WorldGroup, 1, 1}, {"gfx_detailed_heads", 1, 2, WorldGroup, 2, 1},
         {"gfx_sky", 1, 2, WorldGroup, 3, 1}, {"gfx_far_view", 1, 2, 0, 10, 1}, {"q_aniso", 1, 5, WorldGroup, 4, 4},
         {"gfx_ambient_wildlife", 1, 2, WorldGroup, 5, 1}, {"gfx_ambient_particles", 1, 2, WorldGroup, 6, 1},
-        {"gfx_terrain", 1, 3, 0, 6, 1}, {"gfx_wind", 1, 2, TerrainGroup, 3, 1},
-        {"gfx_soft_ground", 1, 2, TerrainGroup, 4, 1}, {"gfx_ground_contact", 1, 2, TerrainGroup, 5, 1},
-        {"gfx_terrain_cliffs", 1, 2, TerrainGroup, 6, 1}, {"gfx_terrain_surface", 1, 2, TerrainGroup, 7, 0},
+        {"gfx_terrain", 1, 3, 0, 6, 1}, {"gfx_wind", 1, 2, TerrainGroup, 2, 1},
+        {"gfx_soft_ground", 1, 2, TerrainGroup, 3, 1}, {"gfx_ground_contact", 1, 2, TerrainGroup, 4, 1},
+        {"gfx_terrain_cliffs", 1, 2, TerrainGroup, 5, 1}, {"gfx_terrain_surface", 1, 2, TerrainGroup, 6, 0},
         {"gfx_firelight", 1, 2, LightingGroup, 0, 1}, {"gfx_torch_glow", 1, 2, LightingGroup, 1, 1},
         {"gfx_lava_light", 1, 2, LightingGroup, 2, 1}, {"gfx_foliage_light", 1, 2, LightingGroup, 3, 1},
         {"gfx_volumetric", 1, 2, 0, 8, 1}, {"gfx_bloom", 1, 2, LightingGroup, 6, 1},
@@ -204,6 +215,7 @@ inline const std::vector<Option>& table() {
         {"gfx_soft_particles", 1, 2, EffectsGroup, 6, 1}, {"gfx_lit_particles", 1, 2, EffectsGroup, 7, 1},
         {"gfx_severed_limbs", 1, 2, GameplayGroup, 11, 1}, {"gfx_rain_puddles", 1, 2, EffectsGroup, 3, 1},
         {"gfx_cloud_shadows", 1, 2, EffectsGroup, 1, 1}, {"gfx_weather_mist", 1, 2, EffectsGroup, 4, 1},
+        {"gfx_weather_sand", 1, 2, EffectsGroup, 8, 1}, {"gfx_fire_burns", 1, 2, EffectsGroup, 9, 1},
 		{"coop_full_xp", 1, 3, CoopGroup, 0, 1}, {"coop_scale", 1, 4, CoopGroup, 1, 2},
 		{"coop_share_loot", 1, 2, CoopGroup, 2, 1}, {"coop_player_names", 1, 2, HiddenGroup, 30, 1},
 		{"net_upnp", 1, 2, CoopGroup, 6, 1},
@@ -214,6 +226,14 @@ inline const std::vector<Option>& table() {
 		// "All sound" switch (sound_on); parse reads sound_on=0 from an older file as volume_master=0.
 		{"volume_master", 0, 100, 1, 3, 100},
 		{"sharper_art", 1, 2, ScreenGroup, 12, 0},
+		// CL-544: the System page's In background row (the Display page has no free row).
+		{"background_mode", 1, 5, RemakeGroup, 3, 0},
+		// CL-543: the Interface page's Glow outline row (under the pointer by default).
+		{"hover_outline", 1, 3, InterfaceGroup, 7, 1},
+		// CL-543: the Interface page's Glow on characters to talk to row (off by default: the talk light stays).
+		{"talk_outline", 1, 2, InterfaceGroup, 8, 0},
+		// CL-550: the Interface page's Section previews row (the world map's hovered section shows its map).
+		{"travel_previews", 1, 2, InterfaceGroup, 9, 1},
 	};
 	return t;
 }
@@ -228,17 +248,17 @@ inline const Option* find(const std::string& name) {
 // skips their lines in an older options file.
 inline bool applied(const std::string& name) {
 	static const char* const A[] = {"show_player_status", "coop_full_xp", "coop_scale", "coop_share_loot", "coop_player_names", "net_upnp", "coop_clock", "coop_guest_clock", "coop_guest_saves", "volume_sfx", "volume_stream", "volume_voice", "volume_master", "display_mode", "fps_limit", "vsync",
-		"gfx_grass", "gfx_biome_cover", "gfx_vegetation_interaction", "show_fps", "pt_mode", "gfx_clouds", "gfx_ssao", "gfx_contact_shadows",
+		"gfx_grass", "gfx_vegetation_interaction", "show_fps", "pt_mode", "gfx_clouds", "gfx_ssao", "gfx_contact_shadows",
 		"auto_graphics", "graphics_preset", "q_aa", "gfx_hd_textures", "gfx_materials", "gfx_sharp_units", "gfx_detailed_heads", "gfx_sky", "gfx_far_view", "q_aniso", "gfx_ambient_wildlife", "gfx_ambient_particles",
 		"gfx_terrain", "gfx_wind", "gfx_soft_ground", "gfx_ground_contact", "gfx_terrain_cliffs", "gfx_terrain_surface", "gfx_firelight", "gfx_torch_glow", "gfx_lava_light", "gfx_foliage_light", "gfx_volumetric", "gfx_bloom", "gfx_depth_of_field", "q_shadows",
 		"rt_shadows", "rt_gi", "q_rt_lighting", "pt_accumulation", "pt_restir", "pt_target_fps", "pt_sharc", "pt_refraction", "gfx_water", "gfx_water_reflections", "gfx_water_interaction", "gfx_water_caustics", "gfx_water_current", "gfx_water_waves", "gfx_waterfalls",
-		"gfx_weather_surfaces", "gfx_heat_haze", "gfx_soft_particles", "gfx_lit_particles", "gfx_severed_limbs", "gfx_rain_puddles", "gfx_cloud_shadows", "gfx_weather_mist", "character_buff_icons", "sp_full_xp", "revive", "sp_death_notice", "merc_travel", "mechanism_motion", "armor_formula",
+		"gfx_weather_surfaces", "gfx_heat_haze", "gfx_soft_particles", "gfx_lit_particles", "gfx_severed_limbs", "gfx_rain_puddles", "gfx_cloud_shadows", "gfx_weather_mist", "gfx_weather_sand", "gfx_fire_burns", "character_buff_icons", "sp_full_xp", "revive", "sp_death_notice", "merc_travel", "mechanism_motion", "armor_formula",
 		"power_kbd", "power_mouse", "power_mouse_y", "scroll_border", "camera_reverse_x", "camera_reverse_y", "autosave",
 		"marks", "footprints", "show_flying_hp", "tooltip_time", "rubber_select", "brightness", "contrast", "gamma",
 		"show_tutorial", "resolution", "render_scale", "select_type", "show_path", "switch_filters", "difficulty", "reverse_stereo", "cave_echo",
 		"aim_press_once", "path_through", "start_zones", "smile_faces", "free_run", "stamina_regen", "lighting_mode", "rtx_upscaling", "pt_ray_reconstruction", "rtx_frame_generation", "fsr_upscaling", "fsr_quality", "fsr_frame_generation",
 		"auto_exit", "spell_double_tap_self", "cam_follow", "cam_pan_speed", "cam_rotate_speed", "cam_zoom_speed",
-		"camera_style", "cam_see_through", "village_start_view", "cam_wasd", "control_mode", "character_light", "direct_first_person_actions", "selection_glow",
+		"background_mode", "hover_outline", "talk_outline", "travel_previews", "camera_style", "cam_see_through", "village_start_view", "cam_wasd", "control_mode", "character_light", "direct_first_person_actions", "selection_glow",
 		"confine_mouse", "sharper_art", "item_icon_fit", "ui_active_buttons", "skill_reset_button", "original_rune_layout", "hide_remake_hints", "unit_fog", "esc_menu_rise", "discord_presence",
 		"direct_fov_first", "direct_fov_third", "direct_mouse_first", "direct_mouse_third", "direct_invert_x", "direct_invert_y", "enemy_hp_bars", "direct_hints", "cursor_size", "pad_enabled", "pad_gyro", "pad_gyro_sensitivity", "pad_rumble", "pad_deadzone", "pad_cursor_speed", "pad_target_radius", "pad_wheel_pause", "pad_glyphs", "pad_swap_sticks", "pad_light", "direct_pad_x", "direct_pad_y", "direct_pad_deadzone", "direct_pad_curve", "direct_pad_invert_x", "direct_pad_invert_y"};
 	return std::any_of(std::begin(A), std::end(A), [&](const char* a) { return name == a; });
@@ -275,7 +295,7 @@ inline std::vector<std::string> choices(const std::string& name) {
 	if (name == "character_light" || name == "selection_glow") return {"Auto", "Off", "On"};
 	if (name == "cam_see_through" || name == "village_start_view" || name == "cam_wasd" || name == "direct_first_person_actions"
 		|| name == "confine_mouse" || name == "sharper_art" || name == "item_icon_fit" || name == "ui_active_buttons" || name == "skill_reset_button" || name == "original_rune_layout"
-		|| name == "hide_remake_hints" || name == "show_player_status" || name == "unit_fog" || name == "esc_menu_rise" || name == "discord_presence") return {"Off", "On"};
+		|| name == "hide_remake_hints" || name == "show_player_status" || name == "unit_fog" || name == "esc_menu_rise" || name == "discord_presence" || name == "talk_outline" || name == "travel_previews") return {"Off", "On"};
 	if (name == "direct_pad_curve") return {"Linear", "Precision", "Fine"};
 	if (name == "pad_enabled" || name == "pad_wheel_pause" || name == "pad_swap_sticks" || name == "pad_light" || name == "pad_gyro" || name == "direct_pad_invert_x" || name == "direct_pad_invert_y") return {"Off", "On"};
 	if (name == "enemy_hp_bars") return {"Off", "Auto", "Always"};
@@ -292,6 +312,8 @@ inline std::vector<std::string> choices(const std::string& name) {
 	if (name == "lighting_mode") return {"Lumen", "ReSTIR GI", "ReSTIR PT", "Real-time PT"};
 	if (name == "display_mode") return {"Windowed", "Fullscreen", "Borderless fullscreen"};
 	if (name == "fps_limit") return {"Off", "30", "60", "120", "144", "165", "240", "Display refresh"};
+	if (name == "hover_outline") return {"Off", "Under the pointer", "Under the pointer and selected"};
+	if (name == "background_mode") return {"Keep running", "Limit to 60 FPS", "Limit to 30 FPS", "Limit to 15 FPS", "Pause"};
 	// The remake's third choice, Adaptive, did the same as On here (one UGameUserSettings switch) and was removed
 	// (owner, 2026-11-13). A stored 2 reads as On (clampValue).
 	if (name == "vsync") return {"Off", "On"};
@@ -360,6 +382,23 @@ inline float viewScale(int renderScaleValue, int displayMode, const Size& size, 
 inline int fpsLimit(int v) {
 	constexpr int F[8] = {0, 30, 60, 120, 144, 165, 240, -1};
 	return F[std::clamp(v, 0, 7)];
+}
+// CL-544 (the EID3D renderer's background limit and pause): what background_mode does while another window is in
+// front. fps: the frame rate cap there (0: none), never above the limit the window has in front (`frontFps`, 0: none);
+// pause: a single-player game stops until its window is in front again. A networked game (a co-op host or guest)
+// never pauses: its simulation keeps running for the other players, and Pause only caps its frame rate.
+struct Background {
+	int fps = 0;
+	bool pause = false;
+};
+inline Background background(int mode, bool foreground, bool networked, int frontFps = 0) {
+	Background b;
+	if (foreground) return b;
+	constexpr int F[5] = {0, 60, 30, 15, 15};
+	const int m = std::clamp(mode, 0, 4);
+	b.fps = F[m] > 0 && frontFps > 0 ? std::min(F[m], frontFps) : F[m];
+	b.pause = m == 4 && !networked;
+	return b;
 }
 
 // EIKeymap.ACTIONS (the original's): id, name, group, row.
@@ -520,7 +559,7 @@ inline Values platformDefaults(bool constrained) {
 	Values v = defaults();
 	if (!constrained) return v;
 	v["display_mode"] = 1;
-	for (const char* k : {"gfx_hd_textures", "gfx_volumetric", "gfx_ssao", "gfx_water_reflections", "gfx_heat_haze", "gfx_soft_particles",
+	for (const char* k : {"gfx_hd_textures", "gfx_volumetric", "gfx_ssao", "gfx_water_reflections", "gfx_heat_haze", "gfx_weather_sand", "gfx_soft_particles",
 			"gfx_torch_glow", "gfx_far_view", "gfx_materials", "gfx_grass", "gfx_soft_ground", "gfx_ground_contact"})
 		v[k] = 0;
 	v["q_aa"] = 0;
@@ -669,6 +708,25 @@ inline Values gfxMaximum() {
 	m["render_scale"] = 4;
 	return m;
 }
+// AUD-9849813: the upscaler rows an automatic choice fills in memory at every start (DLSS, else FSR 4, else TSR),
+// so a new card or window size chooses again; they are the player's, and written, only once the player sets one.
+inline bool autoChosenRow(const std::string& name) {
+	return name == "rtx_upscaling" || name == "fsr_upscaling" || name == "fsr_quality";
+}
+// A commit marks a row written when it is not an automatic row, is written already, or the player changed it.
+inline bool commitWritesRow(const std::string& name, int incoming, int current, const std::set<std::string>& written) {
+	return !autoChosenRow(name) || written.count(name) || incoming != current;
+}
+// The rows a save writes: all but pt_mode while unwritten and the automatic upscaler rows while unwritten (FSR's
+// quality goes with a written FSR choice). Before, any save wrote the automatic pick and it became permanent.
+inline Values persisted(Values v, const std::set<std::string>& written) {
+	if (!written.count("pt_mode")) v.erase("pt_mode");
+	for (const char* name : {"rtx_upscaling", "fsr_upscaling", "fsr_quality"}) {
+		const bool kept = written.count(name) || (std::string(name) == "fsr_quality" && written.count("fsr_upscaling"));
+		if (!kept) v.erase(name);
+	}
+	return v;
+}
 inline std::string serialize(const Values& v) {
 	std::string out;
 	for (const auto& [name, value] : v)
@@ -715,16 +773,28 @@ inline bool sameLayout(const std::string& a, const std::string& b) {
 	const auto layout = [](const std::string& x) { return x.rfind("classic/", 0) == 0 ? 1 : x.rfind("direct_", 0) == 0 ? 2 : 0; };
 	return layout(a) == layout(b);
 }
+// A modifier's right-hand key is the same key as its left one for conflicts (the direct bindings answer to both,
+// as Godot's physical keys; AUD-902dfe4). Stored names stay as pressed.
+inline std::string sameKeyAs(const std::string& key) {
+	if (key == "RightShift") return "LeftShift";
+	if (key == "RightControl") return "LeftControl";
+	if (key == "RightAlt") return "LeftAlt";
+	return key;
+}
+inline bool holdsKey(const std::vector<std::string>& keys, const std::string& key) {
+	const std::string k = sameKeyAs(key);
+	return std::any_of(keys.begin(), keys.end(), [&k](const std::string& x) { return sameKeyAs(x) == k; });
+}
 // The action of `like`'s layout a key is bound to ("" none).
 inline std::string ownerLike(const KeyMap& m, const std::string& key, const std::string& like) {
 	for (const auto& [action, keys] : m)
-		if (sameLayout(action, like) && std::find(keys.begin(), keys.end(), key) != keys.end()) return action;
+		if (sameLayout(action, like) && holdsKey(keys, key)) return action;
 	return "";
 }
 // The action a key is bound to ("" none).
 inline std::string owner(const KeyMap& m, const std::string& key) {
 	for (const auto& [action, keys] : m)
-		if (std::find(keys.begin(), keys.end(), key) != keys.end()) return action;
+		if (holdsKey(keys, key)) return action;
 	return "";
 }
 // OptionsPanel._assign: unless the key is already this action's, the
@@ -736,7 +806,8 @@ inline std::string assign(KeyMap& m, const std::string& action, const std::strin
 	m[action] = {key};
 	if (!other.empty()) {
 		std::vector<std::string>& o = m[other];
-		o.erase(std::remove(o.begin(), o.end(), key), o.end());
+		const std::string k = sameKeyAs(key);
+		o.erase(std::remove_if(o.begin(), o.end(), [&k](const std::string& x) { return sameKeyAs(x) == k; }), o.end());
 	}
 	return other;
 }

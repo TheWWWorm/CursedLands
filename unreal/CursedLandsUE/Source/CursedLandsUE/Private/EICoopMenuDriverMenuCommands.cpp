@@ -17,6 +17,32 @@ bool RunMenuInputCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FS
 		auto* Menu = World ? Cast<AEIMenuGameMode>(World->GetAuthGameMode()) : nullptr;
 		if (!Menu || !Menu->ClickBoard(Rest)) Result = TEXT("missing");
 	}
+	else if (Cmd == TEXT("crashok"))
+	{
+		// OK on the previous session's crash box, which comes before the 3D menu (AUD-f02c148).
+		auto* Menu = World ? Cast<AEIMenuGameMode>(World->GetAuthGameMode()) : nullptr;
+		if (!Menu || !Menu->DriverCloseCrashBox()) Result = TEXT("missing");
+	}
+	else if (Cmd == TEXT("optionsgroup"))
+	{
+		// The Options screen at a page ("optionsgroup 11": System), for its screenshot in each language.
+		auto* Menu = World ? Cast<AEIMenuGameMode>(World->GetAuthGameMode()) : nullptr;
+		if (!Menu || !Rest.IsNumeric() || !Menu->DriverOptionsPage(FCString::Atoi(*Rest)).IsValid()) Result = TEXT("missing");
+	}
+	else if (Cmd == TEXT("optionsaccept"))
+	{
+		// "optionsaccept q_shadows 3": the row's page, the value, the check mark (CL-545: the video memory question).
+		auto* Menu = World ? Cast<AEIMenuGameMode>(World->GetAuthGameMode()) : nullptr;
+		FString Name, Value;
+		const ei::options::Option* Row = Rest.Split(TEXT(" "), &Name, &Value) ? ei::options::find(TCHAR_TO_UTF8(*Name)) : nullptr;
+		const TSharedPtr<SEIOptions> Panel = Menu && Row ? Menu->DriverOptionsPage(Row->group) : nullptr;
+		if (!Panel.IsValid() || !Value.IsNumeric()) Result = TEXT("missing");
+		else
+		{
+			Panel->SetValue(Name, FCString::Atoi(*Value));
+			Panel->Accept();
+		}
+	}
 	else if (Cmd == TEXT("netpage"))
 	{
 		// The Multiplayer screen at a page whatever it remembered ("netpage join_coop" / "host_coop").
@@ -583,7 +609,10 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 			D.PanelTarget = Session->EntityOf(Unit);
 			Unit->SetFogged(false);
 			Hud->ExamineUnit(Unit);
-			Hud->KeyPanel(2);
+			// The Attributes key toggles a panel already open on Attributes shut (the original's keyPanel): after
+			// 'foreign' the 'enemy' step pressed it again and recorded a closed panel, which passed only while the
+			// host's old drawing kept the previous frame's attribute lines (before CL-514's one DrawPanel).
+			if (!Hud->UnitPanelState().open || Hud->UnitPanelState().view != ei::hud::PanelTab::Attributes) Hud->KeyPanel(2);
 			if (Rest == TEXT("seed"))
 			{
 				Unit->Stats.HealthRegen = Unit->Stats.RegenHpPercent = 0.0f;
@@ -603,6 +632,9 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 				AI->SetActorTickEnabled(false);
 				Unit->GetCharacterMovement()->DisableMovement();
 				if (auto* Grid = UEIGridNav::Get(Unit)) Grid->SetAbsent(Unit, true);
+				// The guest's wounded, kneeling hero stays as recorded: an aggressive party unit engages a hostile in
+				// aggression and stands to strike (EIUnitAI PartyTarget), which changed its panel's speed (CL-597).
+				GuestHero->bAggressive = false;
 				Unit->SetActorLocation(GuestHero->GetActorLocation() + FVector(300, 0, 0), false, nullptr, ETeleportType::TeleportPhysics);
 				D.Report->SetBoolField(TEXT("panel_enemy_hostile"), CastChecked<AEIUnitAI>(GuestHero->GetController())->IsHostile(Unit));
 			}
@@ -721,6 +753,7 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 			Row->SetStringField(TEXT("name"), Hud->PanelName);
 			Row->SetNumberField(TEXT("view"), int32(Hud->UnitPanelState().view));
 			Row->SetNumberField(TEXT("keys"), Hud->PanelKeys);
+			Row->SetBoolField(TEXT("open"), Hud->UnitPanelState().open);
 			Row->SetNumberField(TEXT("clicks"), Hud->PanelClicks);
 			Row->SetArrayField(TEXT("attributes"), StringRows(Hud->PanelAttributes));
 			Row->SetArrayField(TEXT("texts"), StringRows(Hud->PanelTexts));
@@ -855,6 +888,9 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 			Record(D, Pre + TEXT("quick"), Caster->QuickUses - D.ImmediateQuick);
 			Record(D, Pre + TEXT("mana_used"), D.ImmediateMana - Caster->Mana);
 			Record(D, Pre + TEXT("healed"), Caster->HP - D.ImmediateOwnHP);
+			Record(D, Pre + TEXT("own_hp"), Caster->HP);
+			Record(D, Pre + TEXT("own_max_hp"), Caster->Stats.MaxHP);
+			D.Report->SetBoolField(Pre + TEXT("own_alive"), Caster->IsAlive());
 			Record(D, Pre + TEXT("target_hp"), D.ImmediateTarget.IsValid() ? D.ImmediateTarget->HP : -1);
 			Record(D, Pre + TEXT("decoy_hp"), D.ImmediateDecoy.IsValid() ? D.ImmediateDecoy->HP : -1);
 			Record(D, Pre + TEXT("hidden_hp"), D.ImmediateHiddenTarget.IsValid() ? D.ImmediateHiddenTarget->HP : -1);
@@ -911,6 +947,32 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 		for (const FString& F : Fields) Values.Add(MakeShared<FJsonValueString>(F));
 		D.Report->SetArrayField(TEXT("fields_") + Rest, Values);
 		D.Report->SetStringField(TEXT("dropdown_") + Rest, Screen.IsValid() ? Screen->OpenDropdown() : FString());
+	}
+	else if (Cmd == TEXT("hero"))
+	{
+		// GH-316: "hero NAME" continues the offered hero of that name, "hero new" makes one, "hero firstsave" imports.
+		Fe->RefreshStartSaves();
+		const TArray<FString> Choices = Fe->HeroChoices();
+		FString Pick;
+		if (Rest == TEXT("new")) Pick = TEXT("new");
+		else if (Rest == TEXT("firstsave")) {for (const FString& C : Choices) if (C.StartsWith(TEXT("import:"))) {Pick = C;break;}}
+		else for (const FEICoopHeroOffer& O : Fe->HeroOffers) if (O.Name == Rest || O.Key == Rest.ToLower()) Pick = TEXT("offer:") + O.Key;
+		if (Pick.IsEmpty() || !Fe->ChoosingHero()) Result = TEXT("no such hero");
+		else Fe->HeroPick = Pick;
+	}
+	else if (Cmd == TEXT("autohero")) D.bAutoHero = Rest != TEXT("off");
+	else if (Cmd == TEXT("heroreport"))
+	{
+		// The offers as the guest sees them: "Name|prototype|experience|occupied", and the row's shown text.
+		TArray<TSharedPtr<FJsonValue>> Rows;
+		for (const FEICoopHeroOffer& O : Fe->HeroOffers)
+			Rows.Add(MakeShared<FJsonValueString>(FString::Printf(TEXT("%s|%s|%d|%d"), *O.Name, *O.Prototype, FMath::RoundToInt(O.Experience), O.bOccupied ? 1 : 0)));
+		D.Report->SetArrayField(TEXT("hero_offers"), Rows);
+		D.Report->SetStringField(TEXT("hero_pick"), Fe->HeroPick);
+		D.Report->SetStringField(TEXT("hero_title"), Fe->HeroTitleOf(Fe->HeroPick));
+		D.Report->SetStringField(TEXT("hero_hint"), Fe->HeroHint());
+		D.Report->SetBoolField(TEXT("hero_choosing"), Fe->ChoosingHero());
+		D.Report->SetBoolField(TEXT("hero_refused"), Fe->bHeroRefused);
 	}
 	else if (Cmd == TEXT("bringreport"))
 	{

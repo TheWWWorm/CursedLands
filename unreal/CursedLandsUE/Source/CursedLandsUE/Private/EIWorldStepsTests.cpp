@@ -4,9 +4,13 @@
 // tick after the early steps needs a frame counter of its own: on the first try every tick function skipped it as
 // already run, the units lost the frame's last step and fights at 9 fps ran 2-3 times slower than at 60.
 #include "EIFormats.h"
+#include "EIFormats_stepcost.h"
+#include "EIDiagnostics.h"
 #include "EIGameEngine.h"
+#include "GameFramework/WorldSettings.h"
 #include "EIHostilitySubsystem.h"
 #include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Engine/EngineBaseTypes.h"
 #include "Engine/Level.h"
 #include "Engine/World.h"
@@ -49,6 +53,10 @@ bool FEIWorldStepsTest::RunTest(const FString& Parameters)
 	};
 	const UEIHostilitySubsystem* Clock = UEIHostilitySubsystem::Get(World);
 	if (!TestNotNull(TEXT("the simulation clock"), Clock)) return false;
+	// A fresh step cost (CL-557): the running game's measured cost would hold these frames' steps back.
+	const ei::play::StepCostGuard OldGuard = UEIGameEngine::StepCost;
+	UEIGameEngine::StepCost = ei::play::StepCostGuard();
+	ON_SCOPE_EXIT { UEIGameEngine::StepCost = OldGuard; };
 
 	// The engine's frame: the early steps, then the frame's own world tick (as UGameEngine::Tick does).
 	const auto Frame = [&](float Seconds)
@@ -75,6 +83,169 @@ bool FEIWorldStepsTest::RunTest(const FString& Parameters)
 	const double Ticks = (Clock->SimTimeNow() - Mid) / 0.055;
 	TestTrue(FString::Printf(TEXT("9 fps: the clock keeps time (%.1f ticks in 2 s)"), Ticks), FMath::Abs(Ticks - 2.0 / 0.055) <= 1.01);
 	TestTrue(TEXT("60 fps kept time too"), FMath::Abs((Mid - Start) - 1.0) <= 0.056);
+	return !HasAnyErrors();
+}
+
+// CL-557: in a split frame the engine leaves FApp::GetDeltaTime at the last step's slice, and the FPS overlay and the
+// 30 s pace line read it, so they under-reported exactly the slow frames the pace line was added to catch (a 111 ms
+// frame at 2x read as about 24 ms). They now read the whole frame (UEIGameEngine::FrameSeconds).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIWorldStepsFrameTimeTest, "CursedLands.Campaign.Combat.SplitFramesReportTheirWholeTime",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+bool FEIWorldStepsFrameTimeTest::RunTest(const FString& Parameters)
+{
+	if (!Cast<UEIGameEngine>(GEngine))
+	{
+		AddWarning(TEXT("not the game's engine (an editor run): the frame time is the application's"));
+		return true;
+	}
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false)
+		.ShouldSimulatePhysics(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	World->BeginPlay();
+	const double OldDelta = FApp::GetDeltaTime();
+	const float OldFrame = UEIGameEngine::FrameSeconds;
+	ON_SCOPE_EXIT
+	{
+		FApp::SetDeltaTime(OldDelta);
+		UEIGameEngine::FrameSeconds = OldFrame;
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	if (AWorldSettings* Settings = World->GetWorldSettings()) Settings->TimeDilation = 55.0f / 27.0f;  // the 2x speed
+	const ei::play::StepCostGuard OldGuard = UEIGameEngine::StepCost;
+	UEIGameEngine::StepCost = ei::play::StepCostGuard();
+	ON_SCOPE_EXIT { UEIGameEngine::StepCost = OldGuard; };
+	UEIDiagnostics* Diag = nullptr;
+	for (const FWorldContext& Context : GEngine->GetWorldContexts())
+		if (UGameInstance* GI = Context.World() ? Context.World()->GetGameInstance() : nullptr) { Diag = GI->GetSubsystem<UEIDiagnostics>(); break; }
+	if (!TestNotNull(TEXT("the game's diagnostics"), Diag)) return false;
+	// A fresh window, so this frame's time is its maximum and no pace line resets it in between.
+	Diag->MaxMs = 0.0;
+	Diag->WindowStart = FPlatformTime::Seconds();
+	// One 9 fps frame as UEIGameEngine::Tick plays it: the whole frame noted, then the early steps.
+	const float Seconds = 1.0f / 9.0f;
+	UEIGameEngine::FrameSeconds = Seconds;
+	++GFrameCounter;
+	int32 Steps = 0;
+	const float Last = UEIGameEngine::RunEarlySteps(*World, Seconds, Steps);
+	World->Tick(LEVELTICK_All, Last);
+	if (!TestTrue(FString::Printf(TEXT("the 2x frame is split (%d early steps)"), Steps), Steps >= 2)) return false;
+	TestTrue(TEXT("the application's delta is a step's slice"), FApp::GetDeltaTime() < Seconds * 0.5);
+	TestEqual(TEXT("the shown frame time is the whole frame (before: the slice)"), UEIGameEngine::ShownFrameSeconds(), Seconds, 1e-5f);
+	Diag->Tick(float(FApp::GetDeltaTime()));
+	TestEqual(TEXT("the pace line counts the whole frame"), Diag->MaxMs, double(Seconds) * 1000.0, 0.01);
+	return !HasAnyErrors();
+}
+
+// CL-557 (owner, Q-109: after a reload with 2x on, 30 -> 11 fps until 2x was switched off and on): every early world
+// step is a whole world tick; when one costs more real time than the 27 ms it plays at 2x, each split frame makes the
+// next longer and the frames grow to the cap. Such steps are now held back (ei::play::StepCostGuard): the frame plays
+// the step that completes its next tick, drops the rest, and the game slows instead.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIWorldStepsCostTest, "CursedLands.Campaign.Combat.DearWorldStepsAreHeldBack",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+bool FEIWorldStepsCostTest::RunTest(const FString& Parameters)
+{
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false)
+		.ShouldSimulatePhysics(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	World->BeginPlay();
+	FEICountTick Count;
+	Count.bCanEverTick = true;
+	Count.TickGroup = TG_PrePhysics;
+	Count.RegisterTickFunction(World->PersistentLevel);
+	const double OldDelta = FApp::GetDeltaTime();
+	const ei::play::StepCostGuard OldGuard = UEIGameEngine::StepCost;
+	ON_SCOPE_EXIT
+	{
+		UEIGameEngine::StepCost = OldGuard;
+		Count.UnRegisterTickFunction();
+		FApp::SetDeltaTime(OldDelta);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	const UEIHostilitySubsystem* Clock = UEIHostilitySubsystem::Get(World);
+	if (!TestNotNull(TEXT("the simulation clock"), Clock)) return false;
+	const float Rate = 55.0f / 27.0f;
+	if (AWorldSettings* Settings = World->GetWorldSettings()) Settings->TimeDilation = Rate;  // the 2x speed
+	const auto Frame = [&](float Seconds)
+	{
+		++GFrameCounter;
+		int32 Steps = 0;
+		const float Last = UEIGameEngine::RunEarlySteps(*World, Seconds, Steps);
+		World->Tick(LEVELTICK_All, Last);
+		return Steps;
+	};
+	// Cheap steps (this empty world): a 9 fps frame at 2x is split into its whole ticks, as before.
+	UEIGameEngine::StepCost = ei::play::StepCostGuard();
+	TestTrue(TEXT("cheap steps: the frame is split"), Frame(1.0f / 9.0f) >= 2);
+	TestFalse(TEXT("cheap steps are not held"), UEIGameEngine::StepCost.holding);
+	// A world whose steps cost 40 ms (more than the 27 ms a tick takes at 2x): the next slow frames play no early
+	// step, one world tick each (the step completing the next tick), and the game slows instead of the frames growing.
+	UEIGameEngine::StepCost = ei::play::StepCostGuard();
+	UEIGameEngine::StepCost.cost = 0.040f;
+	const int32 RunsBefore = Count.Runs;
+	const double Start = Clock->SimTimeNow();
+	int32 Early = 0;
+	for (int32 I = 0; I < 10; ++I) Early += Frame(1.0f / 9.0f);
+	TestEqual(TEXT("dear steps: no early step in ten 9 fps frames (before: 2-3 a frame)"), Early, 0);
+	TestEqual(TEXT("one world tick a frame"), Count.Runs - RunsBefore, 10);
+	const double Ticks = (Clock->SimTimeNow() - Start) / 0.055;
+	TestTrue(FString::Printf(TEXT("a logic tick a frame (%.2f ticks in 10 frames; unheld: about %.0f)"), Ticks, 10.0 / 9.0 * Rate / 0.055),
+		FMath::Abs(Ticks - 10.0) <= 1.01);
+	TestTrue(TEXT("held and counted"), UEIGameEngine::StepCost.holding && UEIGameEngine::StepCost.heldFrames == 10
+		&& UEIGameEngine::StepCost.droppedTicks >= 10);
+	// After RetryFrames held frames one step is played to measure again; in this cheap world it is cheap, so the
+	// split returns.
+	for (int32 I = 0; I < ei::play::StepCostGuard::RetryFrames; ++I) Frame(1.0f / 9.0f);
+	TestFalse(TEXT("a cheap measured step lifts the hold"), UEIGameEngine::StepCost.holding);
+	TestTrue(TEXT("the split returns"), Frame(1.0f / 9.0f) >= 2);
+	return !HasAnyErrors();
+}
+
+// CL-601: the simulation clock behind the AI's waits (AEIUnitAI::SimNow), Autochess's logic ticks and the frame
+// splitter's tick phase counts the world's seconds. UWorld::Tick broadcasts the tick start before it applies the time
+// dilation, so at 2x it ran at real time, half the world's pace.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEISimClockSpeedTest, "CursedLands.Campaign.Combat.SimClockRunsAtGameSpeed",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+bool FEISimClockSpeedTest::RunTest(const FString& Parameters)
+{
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false)
+		.ShouldSimulatePhysics(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	World->BeginPlay();
+	ON_SCOPE_EXIT
+	{
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	const UEIHostilitySubsystem* Clock = UEIHostilitySubsystem::Get(World);
+	AWorldSettings* Settings = World->GetWorldSettings();
+	if (!TestNotNull(TEXT("the simulation clock"), Clock) || !TestNotNull(TEXT("world settings"), Settings)) return false;
+	const auto Run = [&](float Dilation)
+	{
+		Settings->TimeDilation = Dilation;
+		const double Start = Clock->SimTimeNow(), WorldStart = World->GetTimeSeconds();
+		for (int32 I = 0; I < 60; ++I)
+		{
+			++GFrameCounter;
+			World->Tick(LEVELTICK_All, 1.0f / 60.0f);
+		}
+		return TPair<double, double>(Clock->SimTimeNow() - Start, World->GetTimeSeconds() - WorldStart);
+	};
+	const TPair<double, double> Normal = Run(1.0f);
+	TestTrue(FString::Printf(TEXT("normal speed: a second of real time is a second of clock (%.3f)"), Normal.Key), FMath::Abs(Normal.Key - 1.0) <= 0.056);
+	const TPair<double, double> Fast = Run(55.0f / 27.0f);
+	TestTrue(FString::Printf(TEXT("2x: the clock keeps the world's %.3f s (%.3f; before: about 1)"), Fast.Value, Fast.Key),
+		Fast.Value > 1.9 && FMath::Abs(Fast.Key - Fast.Value) <= 0.056);
 	return !HasAnyErrors();
 }
 #endif

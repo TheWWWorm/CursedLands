@@ -259,7 +259,7 @@ bool AEICoopSessionPlayerController::SeatInteractUnitAt(const FVector2D& At, uin
     Out.Feet = FVector(View->feet[0], View->feet[1], View->feet[2]);
     Out.bAlive = View->alive;
     Out.bTalkable = View->alive && GuestState.Talkable.Contains(Target);
-    Out.bLootable = (View->targetTraits & ei::unitview::trait(Trait::Lootable)) != 0;
+    Out.bLootable = (View->targetTraits & ei::unitview::trait(Trait::Lootable)) != 0 && FieldMayLoot(View->bodyOwner);
     Out.bRevivable = !View->alive && Self->GuestCanRevive(*View);
     return true;
 }
@@ -272,7 +272,7 @@ void AEICoopSessionPlayerController::SeatShownLoot(TArray<FEISeatInteractUnit>& 
     {
         const auto* Body = Self->HUDView(Id);
         if (Id == GuestDirect.Entity || !Body || !Body->visible || Body->alive
-            || !(Body->targetTraits & ei::unitview::trait(Trait::Lootable))) continue;
+            || !(Body->targetTraits & ei::unitview::trait(Trait::Lootable)) || !FieldMayLoot(Body->bodyOwner)) continue;
         AActor* Shown = HUDSubject(Id);
         EIUnitView::Presentation Seen;
         if (!EIUnitView::ReadPresentation(Shown, Seen) || !Seen.Visible) continue;

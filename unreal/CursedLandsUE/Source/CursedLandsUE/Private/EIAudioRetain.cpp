@@ -1,6 +1,7 @@
 #include "EIAudioRetain.h"
 
 #include "EIPcmWave.h"
+#include "EIFormats_audio.h"
 
 #include "Containers/Ticker.h"
 #include "HAL/PlatformTime.h"
@@ -95,6 +96,11 @@ namespace
 	}
 }
 
+namespace
+{
+	int64 CopiedBytes = 0;
+}
+
 USoundWaveProcedural* EIAudioRetain::NewWave()
 {
 	return NewObject<USoundWaveProcedural>(GetTransientPackage(), NAME_None, RF_Transient);
@@ -104,7 +110,20 @@ UEIPcmWave* EIAudioRetain::NewPcmWave(const int16* Samples, int32 Num, bool bLoo
 {
 	UEIPcmWave* Wave = NewObject<UEIPcmWave>(GetTransientPackage(), NAME_None, RF_Transient);
 	Wave->SetPcm(MakeShared<const TArray<int16>, ESPMode::ThreadSafe>(Samples, Num), bLoop);
+	CopiedBytes += int64(FMath::Max(Num, 0)) * int64(sizeof(int16));
 	return Wave;
+}
+
+UEIPcmWave* EIAudioRetain::NewPcmWave(TSharedRef<const ei::audio::Pcm, ESPMode::ThreadSafe> Pcm, bool bLoop)
+{
+	UEIPcmWave* Wave = NewObject<UEIPcmWave>(GetTransientPackage(), NAME_None, RF_Transient);
+	Wave->SetPcm(MoveTemp(Pcm), bLoop);
+	return Wave;
+}
+
+int64 EIAudioRetain::PcmBytesCopied()
+{
+	return CopiedBytes;
 }
 
 void EIAudioRetain::HoldFor(USoundWaveProcedural* Wave, float PlaySeconds)

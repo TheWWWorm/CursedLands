@@ -38,4 +38,50 @@ bool FEIArenaVolleyResizeTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("at half the widget size the row is painted at half its pixels"), Scaled.Equals(Row * .5, .01));
 	return true;
 }
+
+// AUD-bbd78d6: two boards finishing in one tick present two results. A bolt of the first flew to the second's row,
+// since the widget kept one target for all; each result's bolts now keep their own row through flight.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIArenaVolleyOwnRowTest, "CursedLands.Arena.Volley.EachResultKeepsItsRow",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIArenaVolleyOwnRowTest::RunTest(const FString& Parameters)
+{
+	namespace aui = ei::arena::ui;
+	TSharedRef<SEIArenaVolley> Volley = SNew(SEIArenaVolley).Mode(nullptr);
+	const FVector2D View(1920, 1080), First(192, 300), Second(768, 300);
+	Volley->Present({FVector2D(960, 900)}, [First](FVector2D& Out) { Out = First; return true; }, 4, false, 1.f, View);
+	Volley->Advance(.01f, View);
+	if (!TestEqual(TEXT("the first result's bolt is in flight"), Volley->Flights(), 1)) return false;
+	// The second board's loss, in the same tick, with no fighters of its own on screen.
+	Volley->Present({}, [Second](FVector2D& Out) { Out = Second; return true; }, 3, false, 1.f, View);
+	const aui::VolleyPoint A = aui::volleyMetres(First.X, First.Y), B = aui::volleyMetres(Second.X, Second.Y);
+	FVector2D Last(0, 0);
+	for (int32 Step = 0; Step < 400 && Volley->Flights() > 0; ++Step)
+	{
+		Volley->FlightAt(0, Last);
+		Volley->Advance(1.f / 55.f, View);
+	}
+	TestEqual(TEXT("the bolt landed"), Volley->Flights(), 0);
+	const double ToFirst = FVector2D::Distance(Last, FVector2D(A.x, A.y)), ToSecond = FVector2D::Distance(Last, FVector2D(B.x, B.y));
+	TestTrue(FString::Printf(TEXT("it lands on its own row (%.2f m from it, %.2f m from the other; before: the other row)"), ToFirst, ToSecond),
+		ToFirst < ToSecond && ToFirst < 1.0);
+	TestEqual(TEXT("each loss shows its number"), Volley->Popups(), 2);
+
+	// AUD-614cba0: a bolt whose row is gone goes out without a hit star (before: a star where it flew).
+	bool bRow = true;
+	const int32 Stars = Volley->StarsSpawned;
+	Volley->Present({FVector2D(960, 900)}, [&bRow, First](FVector2D& Out) { Out = First; return bRow; }, 2, false, 1.f, View);
+	Volley->Advance(.01f, View);
+	TestEqual(TEXT("a third bolt in flight"), Volley->Flights(), 1);
+	bRow = false;
+	for (int32 Step = 0; Step < 40 && Volley->Flights() > 0; ++Step) Volley->Advance(1.f / 55.f, View);
+	TestEqual(TEXT("the bolt went"), Volley->Flights(), 0);
+	TestEqual(TEXT("no star without its row"), Volley->StarsSpawned, Stars);
+	// Clear (the landing page, another run) takes the numbers and bolts.
+	Volley->Present({FVector2D(960, 900)}, [First](FVector2D& Out) { Out = First; return true; }, 2, false, 1.f, View);
+	Volley->Advance(.01f, View);
+	Volley->Clear();
+	TestTrue(TEXT("cleared: no bolt and no number"), Volley->Flights() == 0 && Volley->Popups() == 0);
+	return !HasAnyErrors();
+}
 #endif

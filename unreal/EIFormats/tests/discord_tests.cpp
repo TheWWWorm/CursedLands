@@ -66,6 +66,86 @@ EI_TEST_CASE(testDiscordIpcPaths, "discord activity: the IPC endpoints per platf
 	CHECK(unix[20] == "/tmp/discord-ipc-0" && unix[39] == "/tmp/app/com.discordapp.Discord/discord-ipc-9");
 }
 
+EI_TEST_CASE(testDiscordActivityForEveryScene, "AUD-5aa164d: the activity names the menu, a campaign on either seat and Trials") {
+	using namespace ei::discord;
+	const auto t = [](const char* k) { return std::string("T:") + k; };
+	const auto a = [](const char* k) { return std::string("A:") + k; };
+	Scene menu;
+	Activity x = activityFor(menu, t, a);
+	CHECK(x.details == "T:Main menu" && x.state.empty());
+	Scene camp;
+	camp.kind = Scene::Kind::Campaign;
+	camp.zone = "Gipat: Swamps";
+	x = activityFor(camp, t, a);
+	CHECK(x.details == "T:Campaign" && x.state == "Gipat: Swamps");
+	camp.coop = true;  // a guest's campaign too (before: Main menu)
+	CHECK(activityFor(camp, t, a).details == "T:Co-op campaign");
+	camp.lmp = true;
+	camp.paused = true;
+	x = activityFor(camp, t, a);
+	CHECK(x.details == "T:Multiplayer" && x.state == "Gipat: Swamps \xC2\xB7 T:Paused");
+	Scene trials;  // before: Main menu
+	trials.kind = Scene::Kind::Trials;
+	trials.round = 7;
+	trials.stage = "fight";
+	x = activityFor(trials, t, [](const char* k) { return std::string(k) == "Round %d" ? std::string("Runde %d") : std::string("A:") + k; });
+	CHECK(x.details == "A:Trials of the Allods" && x.state == "Runde 7 \xC2\xB7 A:Battle");
+	trials.stage = "prepare";
+	trials.online = true;
+	x = activityFor(trials, t, a);
+	CHECK(x.details == "A:Trials of the Allods \xC2\xB7 T:Multiplayer" && x.state.find("A:Preparation") != std::string::npos);
+	trials.stage = "won"; CHECK(activityFor(trials, t, a).state.find("A:Victory") != std::string::npos);
+	trials.stage = "lost"; CHECK(activityFor(trials, t, a).state.find("A:Defeat") != std::string::npos);
+	// 128 bytes at most, on a character boundary.
+	std::string longZone;
+	for (int i = 0; i < 70; ++i) longZone += "\xD0\x96";  // 140 bytes of Cyrillic
+	camp.zone = longZone;
+	camp.paused = false;
+	CHECK(activityFor(camp, t, a).state.size() == 128);
+	// The state reaches the client and a change of state alone is sent.
+	FakeEndpoint end;
+	end.accept = "/tmp/discord-ipc-0";
+	Client c;
+	const auto paths = ipcPaths(false, nullptr);
+	c.tick(end, paths, 1.0, true, PackagedApplicationId, Activity{"Campaign", "Ruins"}, 100, 42);
+	end.reply(1, "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\",\"data\":{}}");
+	c.tick(end, paths, 2.0, true, PackagedApplicationId, Activity{"Campaign", "Ruins"}, 100, 42);
+	auto f = end.frames();
+	CHECK(f.size() == 2 && f[1].second.find("\"details\":\"Campaign\",\"state\":\"Ruins\"") != std::string::npos);
+	c.tick(end, paths, 20.0, true, PackagedApplicationId, Activity{"Campaign", "Village"}, 100, 42);
+	CHECK(end.frames().size() == 3 && end.frames()[2].second.find("\"state\":\"Village\"") != std::string::npos);
+}
+
+// AUD-c1532cc (Godot's fake peer sequence; the client was made one protocol for every platform by CL-534): READY split
+// across two reads and late, then an ERROR and a reconnect, after which the same activity is sent again.
+EI_TEST_CASE(testDiscordReadySplitAndReconnect, "AUD-c1532cc: a READY split across reads, an ERROR and a reconnect") {
+	using namespace ei::discord;
+	FakeEndpoint end;
+	end.accept = "/tmp/discord-ipc-0";
+	Client c;
+	const auto paths = ipcPaths(false, nullptr);
+	const std::string id = PackagedApplicationId;
+	c.tick(end, paths, 0.0, true, id, "Ruins", 100, 42);
+	end.reply(1, "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\",\"data\":{}}");
+	std::vector<uint8_t> rest(end.answer.begin() + 13, end.answer.end());
+	end.answer.resize(13);  // the header and five bytes of the payload
+	c.tick(end, paths, 4.0, true, id, "Ruins", 100, 42);
+	CHECK(end.isOpen() && !c.ready && end.frames().size() == 1);  // half a frame: no activity yet
+	end.answer = rest;
+	c.tick(end, paths, 8.0, true, id, "Ruins", 100, 42);
+	auto f = end.frames();
+	CHECK(c.ready && f.size() == 2 && f[1].second.find("\"details\":\"Ruins\"") != std::string::npos);
+	end.reply(1, "{\"evt\":\"ERROR\",\"data\":{\"code\":1000}}");
+	c.tick(end, paths, 9.0, true, id, "Ruins", 100, 42);
+	CHECK(!end.isOpen() && !c.ready);
+	c.tick(end, paths, 39.0, true, id, "Ruins", 100, 42);  // the retry, 30 s after the first connect
+	CHECK(end.isOpen() && c.connects == 2 && end.frames().size() == 3 && end.frames()[2].first == 0);
+	end.reply(1, "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\",\"data\":{}}");
+	c.tick(end, paths, 40.0, true, id, "Ruins", 100, 42);
+	f = end.frames();
+	CHECK(f.size() == 4 && f[3].first == 1 && f[3].second.find("\"details\":\"Ruins\"") != std::string::npos);
+}
+
 EI_TEST_CASE(testDiscordClientProtocol, "discord activity: handshake, READY, PING and SET_ACTIVITY through any transport") {
 	using namespace ei::discord;
 	FakeEndpoint end;

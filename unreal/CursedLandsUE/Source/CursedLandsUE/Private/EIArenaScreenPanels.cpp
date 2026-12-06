@@ -336,6 +336,23 @@ FString SEIArenaScreen::UnitSummary(const FString& Prototype, int32 Family, int3
 		const auto Rate = [](const ei::arena::BudgetStats& S) { return FString::Printf(TEXT("%.2f"), S.regeneration); };
 		Lines.Add(EIArenaText::T(TEXT("Recovery: %s health/s")).Replace(TEXT("%s"), *(Three ? Series(Rate, Rows) : Rate(Current))));
 	}
+	// CL-584: ArenaUnitInfo.summary's spells (the port had left them out): each damaging spell and its hit at every
+	// rank, then "Casting disabled" under a Berserker item or a no-cast effect on the fighter.
+	{
+		std::vector<std::vector<ei::arena::SpellPreview>> Spells;
+		if (Three) { const auto Ranks = Rules->rankSpells(Family, FieldArmy(), TCHAR_TO_UTF8(*Item)); Spells.assign(Ranks.begin(), Ranks.end()); }
+		else Spells.push_back(Rules->previewSpells(TCHAR_TO_UTF8(*Prototype)));
+		UEIGameDataSubsystem* Data = M ? UEIGameDataSubsystem::Get(M) : nullptr;
+		const auto Title = [Data](const std::string& Code) { return Data && Data->IsOpen() ? ei::spells::title(Data->Game(), Code) : Code; };
+		const std::string Text = aui::spellLine(Spells, Three ? Rank : 0, Title, TCHAR_TO_UTF8(*EIArenaText::T(TEXT("Spells: "))), TCHAR_TO_UTF8(*EIArenaText::T(TEXT("per pulse"))));
+		if (!Text.empty())
+		{
+			Lines.Add(UTF8_TO_TCHAR(Text.c_str()));
+			bool NoCast = Three && Current.castingDisabled;
+			if (Unit) for (const auto& Buff : Unit->Buffs) NoCast = NoCast || Buff.second.noCast;
+			if (NoCast) Lines.Add(EIArenaText::T(TEXT("Casting disabled")));
+		}
+	}
 	const double General = Current.armor[6];
 	TArray<FString> Weak, Strong;
 	for (int32 Type = 0; Type < 6; ++Type)
@@ -389,7 +406,8 @@ void SEIArenaScreen::RailCreature(const FString& Prototype, int32 Uid, int32 Fam
 		RailBody->AddSlot().AutoHeight().Padding(0, 4, 0, 0)[Wrap(EIArenaText::Hook(Family), Sans(13), Accent)];
 		RailBody->AddSlot().AutoHeight().Padding(0, 6.5f, 0, 0)[StarLegend(EIArenaText::T(TEXT("★ / ★★ / ★★★ · Current rank in bold")), 12, Muted())];
 	}
-	RailBody->AddSlot().AutoHeight().Padding(0, 4, 0, 0)[Rich(UnitSummary(Prototype, Family, Rank, Item, Unit), 13)];
+	RailText = UnitSummary(Prototype, Family, Rank, Item, Unit);
+	RailBody->AddSlot().AutoHeight().Padding(0, 4, 0, 0)[Rich(RailText, 13)];
 	if (Unit && Family >= 0 && (!Item.IsEmpty() || [&] { for (const auto& Pair : ei::arena::allianceCounts(FieldArmy())) if (Pair.second >= 2) return true; return false; }()))
 		RailBody->AddSlot().AutoHeight().Padding(0, 4.5f, 0, 0)[Wrap(EIArenaText::T(TEXT("Stats include equipment and alliances. Triggered effects activate in battle.")), Sans(12), Muted())];
 	if (Offer < 0 && (Uid > 0 || Unit))

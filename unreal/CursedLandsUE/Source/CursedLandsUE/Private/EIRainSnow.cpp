@@ -18,6 +18,7 @@
 #include "EISkyDome.h"
 #include "Misc/CommandLine.h"
 #include "EIUnrealConvert.h"
+#include "EIViewTangents.h"
 #include "EIWindSubsystem.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/StaticMesh.h"
@@ -41,6 +42,9 @@ AEIRainSnow::AEIRainSnow()
 {
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.TickGroup = TG_PostUpdateWork;  // after the camera has moved
+	// AUD-a12b089: the camera moves while the game is paused, and the drops and flakes are drawn round it (Tick
+	// holds the storm's clock in a pause; rain_snow.gd sits under the always-processing presentation root).
+	PrimaryActorTick.bTickEvenWhenPaused = true;
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 }
 
@@ -162,24 +166,21 @@ void AEIRainSnow::EndPlay(const EEndPlayReason::Type Reason)
 	Super::EndPlay(Reason);
 }
 
-void AEIRainSnow::Build()
+namespace
 {
-	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
-	UMaterialInterface* Base = UEIGameDataSubsystem::LoadBase(RainSnowPath);
-	if (!Data || !Data->IsOpen() || !Base)
+// AUD-1cb919c (Godot shares them across instances): the snow sway table and the drop grid do not depend on the
+// zone, so every zone's rain uses one copy of each, built by the first and kept for the process (rooted).
+UTexture2D* SharedCurves()
+{
+	static TWeakObjectPtr<UTexture2D> Shared;
+	if (Shared.IsValid())
 	{
-		return;
-	}
-	Material = UMaterialInstanceDynamic::Create(Base, this);
-	Texture = EIUnreal::MakeTexture(Data->Game().loadImage("rainsnow"), true, true);
-	if (Texture)
-	{
-		Material->SetTextureParameterValue(TEXT("Tex"), Texture);
+		return Shared.Get();
 	}
 	// The snow sway curves (curve_coefficients): 128 segments x 5 rows of
 	// cubic coefficients, read exactly (Load) by the vertex shader.
 	const std::array<std::array<float, 512>, 5> C = ei::weather::snowCurves(1);
-	Curves = UTexture2D::CreateTransient(128, 5, PF_A32B32G32R32F);
+	UTexture2D* Curves = UTexture2D::CreateTransient(128, 5, PF_A32B32G32R32F);
 	if (Curves)
 	{
 		Curves->SRGB = false;
@@ -193,7 +194,18 @@ void AEIRainSnow::Build()
 		}
 		Mip.BulkData.Unlock();
 		Curves->UpdateResource();
-		Material->SetTextureParameterValue(TEXT("Curves"), Curves);
+		Curves->AddToRoot();
+		Shared = Curves;
+	}
+	return Curves;
+}
+
+UStaticMesh* SharedGrid(UMaterialInterface* Material)
+{
+	static TWeakObjectPtr<UStaticMesh> Shared;
+	if (Shared.IsValid())
+	{
+		return Shared.Get();
 	}
 	// 81 x 81 triangles in the original's order (rows by the y offset, far to
 	// near): UV0 the cell offset, UV1.x the corner. The positions only give the
@@ -228,7 +240,36 @@ void AEIRainSnow::Build()
 	In.UV = &UV;
 	In.UV1 = &UV1;
 	In.Indices = &Indices;
-	UStaticMesh* Mesh = EIUnreal::BuildMesh(this, In, Material);
+	UStaticMesh* Mesh = EIUnreal::BuildMesh(GetTransientPackage(), In, Material);
+	if (Mesh)
+	{
+		Mesh->AddToRoot();
+		Shared = Mesh;
+	}
+	return Mesh;
+}
+}
+
+void AEIRainSnow::Build()
+{
+	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
+	UMaterialInterface* Base = UEIGameDataSubsystem::LoadBase(RainSnowPath);
+	if (!Data || !Data->IsOpen() || !Base)
+	{
+		return;
+	}
+	Material = UMaterialInstanceDynamic::Create(Base, this);
+	Texture = EIUnreal::MakeTexture(Data->Game().loadImage("rainsnow"), true, true);
+	if (Texture)
+	{
+		Material->SetTextureParameterValue(TEXT("Tex"), Texture);
+	}
+	Curves = SharedCurves();
+	if (Curves)
+	{
+		Material->SetTextureParameterValue(TEXT("Curves"), Curves);
+	}
+	UStaticMesh* Mesh = SharedGrid(Base);
 	Grid = NewObject<UStaticMeshComponent>(this);
 	Grid->SetMobility(EComponentMobility::Movable);
 	Grid->SetStaticMesh(Mesh);
@@ -248,6 +289,12 @@ void AEIRainSnow::Build()
 void AEIRainSnow::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (GetWorld()->IsPaused())
+	{
+		// Paused: the storm holds (game_sound.gd's weather clock), its drops follow the camera.
+		Draw();
+		return;
+	}
 	Accumulator += DeltaSeconds;
 	int32 N = 0;
 	// As many steps as the units' logic runs in the frame (AUD-4eb1162: 8, the rest dropped, so a fast-speed hitch
@@ -290,22 +337,28 @@ void AEIRainSnow::Tick(float DeltaSeconds)
 		}
 	}
 	UpdateFlashes();
+	// AUD-6871134: the debt past the frame's steps is dropped before the clock is published, so wind, wet surfaces
+	// and the drawn streaks read one time (rain_snow.gd and game_sound.gd read one tick counter and remainder);
+	// dropped after, the published phase ran ahead of the drawn one and went back on the next frame.
+	if (Accumulator >= TickSeconds)
+	{
+		Accumulator = FMath::Fmod(Accumulator, TickSeconds);
+	}
 	// The surface weather: wet in 18 s, dry in 80 s; snow and dry zones keep it 0.
 	ViewNow = float(Ticks) + Accumulator / TickSeconds;
 	Rain = bGameZone ? ei::surface::rainIntensity(View, ViewNow) : 0.0f;
-	Wetness = ei::surface::advanceWetness(Wetness, Rain, DeltaSeconds);
+	// AUD-9b9baca (surface_weather.gd _on_options): with the option off both surface channels are 0 and the wetness
+	// does not build up out of sight, so switching it on in a storm starts from dry ground; the rain still falls.
+	const bool bSurfaces = EIGraphicsSettings::On("gfx_weather_surfaces");
+	Wetness = bSurfaces ? ei::surface::advanceWetness(Wetness, Rain, DeltaSeconds) : 0.0f;
 	if (!Collection)
 	{
 		Collection = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/Game/EI/MPC_EIWeather.MPC_EIWeather"), nullptr, LOAD_NoWarn | LOAD_Quiet);
 	}
 	if (Collection)
 	{
-		UKismetMaterialLibrary::SetScalarParameterValue(GetWorld(), Collection, TEXT("Wetness"), EIGraphicsSettings::On("gfx_weather_surfaces") ? Wetness : 0.0f);
-		UKismetMaterialLibrary::SetScalarParameterValue(GetWorld(), Collection, TEXT("Rain"), Rain);
-	}
-	if (Accumulator >= TickSeconds)
-	{
-		Accumulator = FMath::Fmod(Accumulator, TickSeconds);
+		UKismetMaterialLibrary::SetScalarParameterValue(GetWorld(), Collection, TEXT("Wetness"), Wetness);
+		UKismetMaterialLibrary::SetScalarParameterValue(GetWorld(), Collection, TEXT("Rain"), bSurfaces ? Rain : 0.0f);
 	}
 	Draw();
 }
@@ -463,13 +516,11 @@ void AEIRainSnow::Draw()
 	}
 	const FVector Eye = Cam->GetCameraLocation();
 	const FRotationMatrix Axes(Cam->GetCameraRotation());
-	FVector2D Size(16.0, 9.0);
-	if (GetWorld()->GetGameViewport())
-	{
-		GetWorld()->GetGameViewport()->GetViewportSize(Size);
-	}
-	const double TanH = FMath::Tan(FMath::DegreesToRadians(double(Cam->GetFOVAngle()) * 0.5));
-	const double TanV = TanH * Size.Y / FMath::Max(1.0, Size.X);
+	// The flakes' clip-space offsets in world units: the view's tangents as the renderer projects it (AUD-ff2106b:
+	// the default camera keeps its vertical FOV, so the horizontal FOV over the viewport's aspect made the flakes
+	// 3.95 times their size on a portrait screen and 0.744 on an ultrawide one).
+	double TanH = 1.0, TanV = 1.0;
+	EIViewTangents::ForPlayer(Cam->GetOwningPlayerController(), Cam->GetCameraCacheView(), TanH, TanV);
 	Grid->SetWorldLocation(Eye);
 	Material->SetVectorParameterValue(TEXT("CamEI"), FLinearColor(float(Eye.X / 100.0), float(-Eye.Y / 100.0), float(Eye.Z / 100.0), 0.0f));
 	Material->SetVectorParameterValue(TEXT("Forward"), FLinearColor(Axes.GetUnitAxis(EAxis::X)));

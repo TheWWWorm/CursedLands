@@ -283,6 +283,114 @@ FString UEICoopFrontend::BringHint() const
 	if (BringSlot == NewHeroSlot) return EIText::T(TEXT("A new hero at the start of this story. Progress returns in a new save “Co-op: <host>”."));
 	return EIText::T(TEXT("Bring this save's hero and equipment. New progress returns in a separate save “Co-op: <host>”; this save stays unchanged."));
 }
+void UEICoopFrontend::ReceiveHeroOffers(const TArray<FEICoopHeroOffer>& Offers, bool bRefused)
+{
+	HeroOffers = Offers;
+	if (bRefused)
+	{
+		bHeroAnswered = false;
+		bHeroRefused = true;
+		Status = EIText::T(TEXT("Another player took that hero. Choose again."));
+	}
+	const TArray<FString> Choices = HeroChoices();
+	if (Choices.Contains(HeroPick) && !HeroPickTaken()) return;
+	// The hero of this player's name, else the first free one, else a new hero.
+	HeroPick = TEXT("new");
+	const FString Mine = PlayerName.TrimStartAndEnd().ToLower();
+	for (const FEICoopHeroOffer& O : HeroOffers)
+		if (!O.bOccupied && O.Key == Mine) {HeroPick = TEXT("offer:") + O.Key;return;}
+	for (const FEICoopHeroOffer& O : HeroOffers)
+		if (!O.bOccupied) {HeroPick = TEXT("offer:") + O.Key;return;}
+}
+TArray<FString> UEICoopFrontend::HeroChoices() const
+{
+	TArray<FString> Out;
+	for (const FEICoopHeroOffer& O : HeroOffers) Out.Add(TEXT("offer:") + O.Key);
+	Out.Add(TEXT("new"));
+	for (const FString& Slot : StartSlots) if (!Slot.IsEmpty()) Out.Add(TEXT("import:") + Slot);
+	return Out;
+}
+FString UEICoopFrontend::HeroTitleOf(const FString& Choice) const
+{
+	if (Choice.StartsWith(TEXT("offer:")))
+	{
+		const FString Key = Choice.Mid(6);
+		for (const FEICoopHeroOffer& O : HeroOffers)
+			if (O.Key == Key)
+				return EIText::T(O.bOccupied ? TEXT("%s (another player is this hero)") : TEXT("Continue as %s")).Replace(TEXT("%s"), *O.Name);
+		return FString();
+	}
+	if (Choice == TEXT("new")) return EIText::T(TEXT("Create a new hero"));
+	const FString Slot = Choice.Mid(7);
+	const int32 At = StartSlots.IndexOfByKey(Slot);
+	return EIText::T(TEXT("Import the hero from your save “%s”")).Replace(TEXT("%s"), StartTitles.IsValidIndex(At) ? *StartTitles[At] : *Slot);
+}
+FString UEICoopFrontend::HeroHint() const
+{
+	if (HeroPick.StartsWith(TEXT("offer:")))
+	{
+		const FString Key = HeroPick.Mid(6);
+		for (const FEICoopHeroOffer& O : HeroOffers)
+		{
+			if (O.Key != Key) continue;
+			// Its class, experience and gear by their shown names, never the items' ids.
+			const UWorld* World = CurrentWorld(GetGameInstance());
+			auto* Data = World ? UEIGameDataSubsystem::Get(World) : nullptr;
+			TArray<FString> Items;
+			for (const FString& Item : O.Gear)
+			{
+				const std::string Title = Data && Data->IsOpen() ? ei::play::itemTitle(Data->Game(), TCHAR_TO_UTF8(*Item)) : std::string();
+				if (!Title.empty()) Items.Add(UTF8_TO_TCHAR(Title.c_str()));
+			}
+			FString Out = EIText::T(TEXT("%s, %d experience.")).Replace(TEXT("%s"), *ClassTitle(O.Prototype))
+				.Replace(TEXT("%d"), *FString::FromInt(FMath::RoundToInt(O.Experience)));
+			Out += TEXT(" ") + (Items.IsEmpty() ? EIText::T(TEXT("No equipment.")) : EIText::T(TEXT("Equipment: %s.")).Replace(TEXT("%s"), *FString::Join(Items, TEXT(", "))));
+			if (O.bOccupied) Out += TEXT(" ") + EIText::T(TEXT("Another player is playing this hero."));
+			return Out;
+		}
+		return FString();
+	}
+	if (HeroPick == TEXT("new")) return EIText::T(TEXT("A new hero of the class below, made for this game."));
+	return EIText::T(TEXT("Bring this save's hero and equipment. New progress returns in a separate save “Co-op: <host>”; this save stays unchanged."));
+}
+bool UEICoopFrontend::HeroPickTaken() const
+{
+	if (!HeroPick.StartsWith(TEXT("offer:"))) return false;
+	const FString Key = HeroPick.Mid(6);
+	for (const FEICoopHeroOffer& O : HeroOffers) if (O.Key == Key) return O.bOccupied;
+	return true;
+}
+void UEICoopFrontend::StepHeroPick(int32 Step)
+{
+	const TArray<FString> Choices = HeroChoices();
+	const int32 N = Choices.Num();
+	if (N > 0) HeroPick = Choices[(FMath::Max(0, Choices.IndexOfByKey(HeroPick)) + Step + N) % N];
+}
+bool UEICoopFrontend::AnswerHero(const UObject* Context)
+{
+	const UWorld* World = Context ? Context->GetWorld() : CurrentWorld(GetGameInstance());
+	auto* PC = World ? Cast<AEICoopSessionPlayerController>(World->GetFirstPlayerController()) : nullptr;
+	if (!ChoosingHero() || HeroPickTaken() || !PC) return false;
+	bHeroRefused = false;
+	if (HeroPick.StartsWith(TEXT("offer:")))
+		PC->ServerSessionClaimHero(uint8(ei::coopguest::HeroClaim::Continue), HeroPick.Mid(6));
+	else if (HeroPick == TEXT("new"))
+	{
+		BringSlot.Reset();
+		PC->ServerSessionClaimHero(uint8(ei::coopguest::HeroClaim::New), HeroClass());
+	}
+	else
+	{
+		BringSlot = HeroPick.Mid(7);
+		FEICoopGuestBring Bring;
+		if (!TakeBring(PC, Bring)) {Status = EIText::T(TEXT("The source save cannot be read."));return false;}
+		PC->ServerGuestBring(EICoopGuest::Pack(Bring));
+		PC->ServerSessionClaimHero(uint8(ei::coopguest::HeroClaim::Import), FString());
+	}
+	bHeroAnswered = true;
+	Status.Reset();
+	return true;
+}
 bool UEICoopFrontend::TakeBring(const UObject* Context, FEICoopGuestBring& Out)
 {
 	if (BringSlot.IsEmpty()) return false;
@@ -510,6 +618,9 @@ bool UEICoopFrontend::ScreenUp() const {return Panel.IsValid() && Panel->IsUp();
 void UEICoopFrontend::EndSessionState()
 {
 	bHosting = bJoining = bInGame = false;
+	HeroOffers.Reset();
+	HeroPick.Reset();
+	bHeroAnswered = bHeroRefused = false;
 	GuestResumeFile.Reset();
 	GuestResumeKey.Invalidate();
 	bLocalOnly = bAutoStart = false;
@@ -933,6 +1044,10 @@ void UEICoopFrontend::ChatReceived(int32 Seat, const FString& Name, const FStrin
 void UEICoopFrontend::Notice(const FString& Text)
 {
 	if (FieldNotice(GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr, Text)) return;
+	OverlayNotice(Text);
+}
+void UEICoopFrontend::OverlayNotice(const FString& Text)
+{
 	if (OverlayWidget.IsValid()) OverlayWidget->AddNotice(Text);
 }
 bool UEICoopFrontend::FieldNotice(UWorld* World, const FString& Text)

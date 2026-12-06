@@ -4,6 +4,8 @@
 // _check_exits, _lever_unit and village_move_limit (game/session.gd). The decisions
 // are ei::controls (EIFormats_controls.h); this is their Unreal side.
 #include "EIPlayerController.h"
+#include "Engine/Engine.h"
+#include "HAL/IConsoleManager.h"
 #include "EIDeathNotice.h"
 #include "EIShaderWarmup.h"
 #include "EIFieldInput.h"
@@ -681,10 +683,21 @@ void AEIPlayerController::SeatLeverQuestIds(TArray<int32>& Out) const
 
 void AEIPlayerController::BoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd)
 {
+	// AUD-51d6be1: Game.my_units' order, the face strip's: the roster (Party) first, then other commanded units in
+	// world order. The first hit is the first selected, whose belt, spells and commands the HUD shows; the actor
+	// iterator's spawn order had put an authored companion created before the protagonist first.
 	const auto Inside = EIFieldBodiesInBox<AEIUnit*>(*this, A, B, [&](auto Visit)
 	{
+		TSet<const AEIUnit*> Seen;
+		for (const TWeakObjectPtr<AEIUnit>& Member : Party)
+		{
+			AEIUnit* Unit = Member.Get();
+			if (!Unit || Seen.Contains(Unit)) continue;
+			Seen.Add(Unit);
+			if (CommandsUnit(Unit) && Unit->IsAlive()) Visit(Unit, Unit);
+		}
 		for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
-			if (CommandsUnit(*It) && It->IsAlive()) Visit(*It, *It);
+			if (!Seen.Contains(*It) && CommandsUnit(*It) && It->IsAlive()) Visit(*It, *It);
 	});
     if(Inside.empty())return;
     std::vector<AEIUnit*> Before;
@@ -1288,11 +1301,22 @@ void AEIPlayerController::ControlsSmoke()
 		ClockAt = FPlatformTime::Seconds() + 1.0;
 		UEICampaignSubsystem* Clock = UEICampaignSubsystem::Get(this);
 		const auto Shown = [&]() { return FString::Printf(TEXT("field=%d,game=%d,dilation=%.3f,paused=%d"), Clock ? Clock->FieldSpeed : -1, GameSpeed, UGameplayStatics::GetGlobalTimeDilation(this), IsPaused() ? 1 : 0); };
+		// CL-557 (-EIPlayClockSave=fastkeep): the fast clock stays on through the load, as the player had it; the
+		// loaded world's frames and its clock's pace over 2 s, then again after the speed is turned off and on.
+		static double PaceReal = 0.0, PaceWorld = 0.0;
+		static uint64 PaceFrames = 0;
+		const auto PaceStart = [&]() { PaceReal = FPlatformTime::Seconds(); PaceWorld = GetWorld()->GetTimeSeconds(); PaceFrames = GFrameCounter; };
+		const auto Pace = [&]()
+		{
+			const double Real = FMath::Max(1e-3, FPlatformTime::Seconds() - PaceReal);
+			return FString::Printf(TEXT("fps=%.1f,rate=%.2f"), double(GFrameCounter - PaceFrames) / Real, (GetWorld()->GetTimeSeconds() - PaceWorld) / Real);
+		};
+		const bool bKeep = ClockCase == TEXT("fastkeep");
 		switch (ClockStep)
 		{
 		case 0:
 			ClockStep = 1;
-			if (ClockCase == TEXT("fast")) SetClockSector(2);
+			if (ClockCase == TEXT("fast") || bKeep) SetClockSector(2);
 			else if (ClockCase == TEXT("pause")) SetClockSector(0);
 			else if (Clock) Clock->FieldSpeed = 1;
 			break;
@@ -1304,8 +1328,8 @@ void AEIPlayerController::ControlsSmoke()
 		case 2:
 			ClockStep = 3;
 			if (ClockCase == TEXT("pause")) SetClockSector(0);
-			else SetClockSector(1);
-			if (Clock) Clock->FieldSpeed = 0;
+			else if (!bKeep) SetClockSector(1);
+			if (Clock && !bKeep) Clock->FieldSpeed = 0;
 			ClockLog += TEXT(" | before load ") + Shown();
 			break;
 		case 3:
@@ -1321,6 +1345,26 @@ void AEIPlayerController::ControlsSmoke()
 			ClockKeptLog() += TEXT(" | loaded ") + Shown() +(ClockMode->IsLoadedFromSave() ? TEXT(",from_save=1") : TEXT(",from_save=0"));
 			ClockLog = ClockKeptLog();
 			if (IsPaused()) SetPause(false);  // the run's own clock needs the world going again
+			if (bKeep) PaceStart();
+			break;
+		case 5: if (bKeep) ClockStep = 6; break;
+		case 6:
+			if (!bKeep) break;
+			ClockStep = 7;
+			ClockKeptLog() += TEXT(" | after load ") + Pace(); ClockLog = ClockKeptLog();
+			SetClockSector(1);
+			break;
+		case 7:
+			ClockStep = 8;
+			SetClockSector(2);
+			ClockKeptLog() += TEXT(" | toggled ") + Shown(); ClockLog = ClockKeptLog();
+			PaceStart();
+			break;
+		case 8: ClockStep = 9; break;
+		case 9:
+			ClockStep = 10;
+			ClockKeptLog() += TEXT(" | after toggle ") + Pace();
+			ClockLog = ClockKeptLog();
 			break;
 		default:
 			ClockLog = ClockKeptLog();
@@ -1836,6 +1880,66 @@ void AEIPlayerController::ControlsSmoke()
 				BoxSelect(S - FVector2D(1.0, 1.0), S + FVector2D(1.0, 1.0), false);
 				P.Set(TEXT("frame_over_chest_selects"), Selected.Num() >= 1 ? TEXT("1") : TEXT("0"));
 			}
+			// AUD-51d6be1: the parts' rectangles, not one box round the figure. A 2 px frame inside that box but on no
+			// part (between the limbs or beside the head) and one touching the box's edge from outside select nothing;
+			// one on a part does.
+			TArray<ei::controls::ScreenRect> Parts;
+			if (EIFieldBodyRects(*this, Third, Parts) && Parts.Num() > 1)
+			{
+				TArray<AEIUnit*> Kept;
+				for (const auto& Unit : Selected) if (Unit.IsValid()) Kept.Add(Unit.Get());
+				ei::controls::ScreenRect Box = Parts[0];
+				for (const ei::controls::ScreenRect& R : Parts)
+				{
+					Box = {FMath::Min(Box.x0, R.x0), FMath::Min(Box.y0, R.y0), FMath::Max(Box.x1, R.x1), FMath::Max(Box.y1, R.y1)};
+				}
+				const auto Selects = [&](const ei::controls::ScreenRect& F)
+				{
+					ClearSelection();
+					BoxSelect(FVector2D(F.x0, F.y0), FVector2D(F.x1, F.y1), false);
+					return Selected.Num() == 1 && Selected[0].Get() == Third;
+				};
+				bool bGap = false;
+				for (float Y = Box.y0 + 1.0f; !bGap && Y + 3.0f < Box.y1; Y += 2.0f)
+				{
+					for (float X = Box.x0 + 1.0f; X + 3.0f < Box.x1; X += 2.0f)
+					{
+						const ei::controls::ScreenRect F{X, Y, X + 2.0f, Y + 2.0f};
+						if (Parts.ContainsByPredicate([&](const ei::controls::ScreenRect& R) { return EIFieldRectOverlaps(R, F); })) continue;
+						P.Set(TEXT("frame_gap_selects"), Selects(F) ? TEXT("1") : TEXT("0"));
+						bGap = true;
+						break;
+					}
+				}
+				P.Set(TEXT("frame_gap_found"), bGap ? TEXT("1") : TEXT("0"));
+				P.Set(TEXT("frame_edge_selects"), Selects({Box.x1, (Box.y0 + Box.y1) * 0.5f, Box.x1 + 2.0f, (Box.y0 + Box.y1) * 0.5f + 2.0f}) ? TEXT("1") : TEXT("0"));
+				const ei::controls::ScreenRect& Limb = Parts[Parts.Num() / 2];
+				const float CX = (Limb.x0 + Limb.x1) * 0.5f, CY = (Limb.y0 + Limb.y1) * 0.5f;
+				P.Set(TEXT("frame_part_selects"), Selects({CX - 1.0f, CY - 1.0f, CX + 1.0f, CY + 1.0f}) ? TEXT("1") : TEXT("0"));
+				P.Set(TEXT("frame_parts"), FString::FromInt(Parts.Num()));
+				// AUD-51d6be1: a frame over First and Third selects in roster order. The roster is reversed for the
+				// check (Third before First), so the actor iterator's order (First spawned first) would put First first.
+				FVector2D SF, ST;
+				if (ProjectWorldLocationToScreen(First->GetActorLocation(), SF) && ProjectWorldLocationToScreen(Third->GetActorLocation(), ST))
+				{
+					const TArray<TWeakObjectPtr<AEIUnit>> Roster = Party;
+					const int32 IF = Party.IndexOfByKey(First), IT = Party.IndexOfByKey(Third);
+					if (IF != INDEX_NONE && IT != INDEX_NONE)
+					{
+						Party.Swap(IF, IT);
+						ClearSelection();
+						const FVector2D Pad(60.0, 140.0);
+						BoxSelect(FVector2D(FMath::Min(SF.X, ST.X), FMath::Min(SF.Y, ST.Y)) - Pad, FVector2D(FMath::Max(SF.X, ST.X), FMath::Max(SF.Y, ST.Y)) + Pad, false);
+						FString Got;
+						for (const auto& Unit : Selected)
+							Got += Unit.Get() == First ? TEXT("first ") : Unit.Get() == Third ? TEXT("third ") : TEXT("other ");
+						P.Set(TEXT("frame_roster_order"), Got.TrimEnd());
+						Party = Roster;
+					}
+				}
+				ClearSelection();
+				for (AEIUnit* Unit : Kept) AddToSelection(Unit);
+			}
 		}
 		// Real-time camera (Controls 14): pan distance per real second at both speeds.
 		Cam->Follow(nullptr);
@@ -1980,6 +2084,11 @@ void AEIPlayerController::ControlsFields(FJsonObject& J) const
 	J.SetNumberField(TEXT("controls_exits_left"), ExitsLeft);
 	J.SetNumberField(TEXT("controls_double_taps"), SpellDoubleTaps);
 	J.SetStringField(TEXT("controls_clock_log"), ClockLog);
+	// GitHub #318: the engine's developer lines over the game (texture pool and video memory warnings).
+	J.SetBoolField(TEXT("engine_screen_messages"), GAreScreenMessagesEnabled);
+	J.SetBoolField(TEXT("engine_debug_messages"), GEngine && GEngine->bEnableOnScreenDebugMessages);
+	if (const IConsoleVariable* Demoted = IConsoleManager::Get().FindConsoleVariable(TEXT("r.DemotedLocalMemoryWarning")))
+		J.SetNumberField(TEXT("engine_demoted_memory_warning"), Demoted->GetInt());
 	J.SetStringField(TEXT("controls_village_limit"), VillageLimitLog);
 	if (ControlsProbe.IsValid())
 	{

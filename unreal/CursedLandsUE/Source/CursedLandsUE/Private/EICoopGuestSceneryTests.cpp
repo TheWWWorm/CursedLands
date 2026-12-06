@@ -142,6 +142,14 @@ bool FEICoopGuestSceneryTest::RunTest(const FString& Parameters)
     const uint32 LeversBefore = EICoopGuest::LeverSignature(*Host), ObjectsBefore = EICoopGuest::ObjectSignature(*Host);
     ei::Mob Added;
     TestTrue(TEXT("the stock chest file joins the host's zone"), Host->AddMob(TEXT("zone7chest.mob"), Added) != INDEX_NONE && Host->FindLever(AddedId));
+    // AUD-c23426e: the same file again, in other letters, is refused before it is read.
+    {
+        const int32 Reads = Host->AddedMobReads, Spawns = Host->UnitSpawns.Num(), Files = Host->AddedMobs.Num();
+        ei::Mob Again;
+        TestEqual(TEXT("a repeated AddMob is refused"), Host->AddMob(TEXT("ZONE7CHEST.MOB"), Again), int32(INDEX_NONE));
+        TestEqual(TEXT("a repeated AddMob reads no file (before: the whole file)"), Host->AddedMobReads, Reads);
+        TestEqual(TEXT("and adds no units or files"), Host->UnitSpawns.Num() * 1000 + Host->AddedMobs.Num(), Spawns * 1000 + Files);
+    }
     // CL-123: an added file's burning torch. The guest's presentation exists before the scenery arrives.
     ei::Mob Torches;
     TestTrue(TEXT("the stock quest file with torches joins the host's zone"), Host->AddMob(TEXT("z7q1.mob"), Torches) != INDEX_NONE);

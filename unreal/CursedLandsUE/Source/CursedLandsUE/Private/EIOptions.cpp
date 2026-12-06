@@ -155,6 +155,7 @@ namespace EIOptions
 // A test's failing options write (AUD-48e2bae): Commit refuses as when the file cannot be written.
 bool GCommitFailsForTest = false;
 #endif
+int32 UpscalerRefusals = 0;  // UPS-a4ac929: Applies a refused upscaler failed
 FString Path()
 {
 	FString File;
@@ -213,8 +214,9 @@ bool Set(const char* Name, int32 Value)
 		EIDlss::ApplySaved();
 	}
 	if (N == "rtx_upscaling" && !EIDlss::Apply(Value, Get("pt_ray_reconstruction"))) return false;
+	// UPS-4609869: Off is set where Ray Reconstruction is unsupported too (before: every value was refused there).
 	if (N == "pt_ray_reconstruction" && (Value < 0 || Value > ei::options::ReconstructionAutomatic || (Get("rtx_upscaling") != 0 &&
-		(EIDlss::SelectionBlock(true) || !EIDlss::Apply(Get("rtx_upscaling"), Value))))) return false;
+		((ei::options::reconstructionNeedsSupport(Value) && EIDlss::SelectionBlock(true)) || !EIDlss::Apply(Get("rtx_upscaling"), Value))))) return false;
 	if (N == "fsr_upscaling" && !EIFsr::ApplyUpscaling(Value, Get("fsr_quality"))) return false;
 	if (N == "fsr_quality" && Get("fsr_upscaling") > 0 && !EIFsr::ApplyUpscaling(Get("fsr_upscaling"), Value)) return false;
 	FStore& S = Store();
@@ -336,7 +338,7 @@ namespace
 // this session (CL-163: Fullscreen stays borderless until the next launch once the Streamline proxy presented).
 bool HoldsBorderless(int32 FrameGeneration)
 {
-	return FrameGeneration > 0 || EIDlssFG::GeneratedThisSession();
+	return ei::options::holdsBorderless(FrameGeneration, FrameGeneration > 0 && EIDlssFG::CanGenerate(), EIDlssFG::GeneratedThisSession());
 }
 }
 
@@ -384,16 +386,43 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
   if(Name=="pt_mode" && !OwnPreset)continue;
 		if (const ei::options::Option* O = ei::options::find(Name))
 		{
-			S.Values[Name] = ei::options::clampValue(*O, Value);
-			S.Written.insert(Name);
+			const int32 Clamped = ei::options::clampValue(*O, Value);
+			// AUD-9849813: an unchanged automatic upscaler pick stays the start's choice, not the player's.
+			if (ei::options::commitWritesRow(Name, Clamped, S.Values[Name], S.Written)) S.Written.insert(Name);
+			S.Values[Name] = Clamped;
 		}
 	}
- ei::options::Values ToPersist=S.Values;
- if(ReplaceOffPreset || !S.Written.count("pt_mode"))ToPersist.erase("pt_mode");
+ ei::options::Values ToPersist=ei::options::persisted(S.Values,S.Written);
+ if(ReplaceOffPreset)ToPersist.erase("pt_mode");
 	const std::string Text = ei::options::serialize(ToPersist) + ei::options::serializeKeys(S.Keys);
 #if WITH_DEV_AUTOMATION_TESTS
     if(GCommitFailsForTest){S.Values=Old;S.Keys=OldKeys;S.Written=OldWritten;if(PathChanged)PathChange.Rollback();if(ChangeLighting)EIRenderLighting::ApplyPlayerMode(PreviousLighting);return false;}
 #endif
+    // UPS-a4ac929: a newly chosen upscaler is applied before the file is written. One the renderer refuses after the
+    // row's own check (DLSS unavailable at this output size, a different effective quality, FSR's runtime) fails the
+    // Apply with its reason and leaves the settings, the file and the previous upscaler as they were. Before, the
+    // refusal was dropped: the file and the row said DLSS while it was off, and FSR was blocked by that value.
+    {
+        const bool NewDlss = S.Values["rtx_upscaling"] > 0 && (S.Values["rtx_upscaling"] != Old.at("rtx_upscaling")
+            || S.Values["pt_ray_reconstruction"] != Old.at("pt_ray_reconstruction")) && !EIDlss::CommandLineOwnsSettings();
+        const bool NewFsr = S.Values["fsr_upscaling"] > 0 && S.Values["rtx_upscaling"] == 0
+            && (S.Values["fsr_upscaling"] != Old.at("fsr_upscaling") || S.Values["fsr_quality"] != Old.at("fsr_quality"));
+        const bool Refused = (NewDlss && !EIDlss::Apply(S.Values["rtx_upscaling"], S.Values["pt_ray_reconstruction"]))
+            || (NewFsr && !EIFsr::ApplyUpscaling(S.Values["fsr_upscaling"], S.Values["fsr_quality"]));
+        if (Refused)
+        {
+            S.Values = Old;
+            S.Keys = OldKeys;
+            S.Written = OldWritten;
+            if (PathChanged) PathChange.Rollback();
+            if (ChangeLighting) EIRenderLighting::ApplyPlayerMode(PreviousLighting);
+            if (NewDlss) EIDlss::Apply(Old.at("rtx_upscaling"), Old.at("pt_ray_reconstruction"));
+            if (NewFsr) EIFsr::ApplyUpscaling(Old.at("rtx_upscaling") == 0 ? Old.at("fsr_upscaling") : 0, Old.at("fsr_quality"));
+            ++UpscalerRefusals;
+            S.LastCommitError = TEXT("The upscaler could not be turned on at this output size. The previous settings were kept.");
+            return false;
+        }
+    }
     const bool Saved=FFileHelper::SaveStringToFile(FString(UTF8_TO_TCHAR(Text.c_str())), *Path(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
     if(Saved){if(PathChanged)PathChange.Keep();}
     else if(PathChanged){
@@ -469,8 +498,7 @@ bool Keep(const char* Name, int32 Value)
 	if (!O) return false;
 	S.Values[Name] = ei::options::clampValue(*O, Value);
 	S.Written.insert(Name);
-	ei::options::Values ToPersist = S.Values;
-	if (!S.Written.count("pt_mode")) ToPersist.erase("pt_mode");
+	const ei::options::Values ToPersist = ei::options::persisted(S.Values, S.Written);
 	const std::string Text = ei::options::serialize(ToPersist) + ei::options::serializeKeys(S.Keys);
 	return FFileHelper::SaveStringToFile(FString(UTF8_TO_TCHAR(Text.c_str())), *Path(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 }

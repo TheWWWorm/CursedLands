@@ -59,6 +59,7 @@ void AEISkyDome::Setup(UTexture2D* Texture, bool bCave, float Brightness)
 	TArray<FColor> Colours;
 	Colours.Init(FColor(0, 0, 0, 0), Positions.Num());
 	Mesh->CreateMeshSection(0, Positions, Triangles, Normals, UV, Colours, TArray<FProcMeshTangent>(), false);
+	bColoured = false;  // a new section starts uncoloured
 	// The camera is always inside: never cull it by its (huge) bounds.
 	Mesh->SetBoundsScale(1.0f);
 	if (UMaterialInterface* Base = UEIGameDataSubsystem::LoadBase(SkyPath))
@@ -86,6 +87,16 @@ void AEISkyDome::SetColours(const ei::daylight::Rgb& Sky, const ei::daylight::Rg
 		ShownFancy = bCaveSky || !EIGraphicsSettings::On("gfx_sky") ? 0.0f : 1.0f;
 		Material->SetScalarParameterValue(TEXT("Fancy"), ShownFancy);
 	}
+	// The vertex colours depend only on the sun and the light's travel (the dome is built once).
+	if (bColoured && ColouredSun.r == Sun.r && ColouredSun.g == Sun.g && ColouredSun.b == Sun.b
+		&& ColouredTravel.x == LightTravel.x && ColouredTravel.y == LightTravel.y && ColouredTravel.z == LightTravel.z)
+	{
+		++ColourSkips;
+		return;
+	}
+	bColoured = true;
+	ColouredSun = Sun;
+	ColouredTravel = LightTravel;
 	TArray<FColor> Colours;
 	Colours.Reserve(Positions.Num());
 	for (const ei::daylight::sky::DomeVertex& V : Dome.vertices)

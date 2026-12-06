@@ -1,5 +1,6 @@
 // Music (game/music_system.gd MusicSystem) against a fake stream deck.
 #include "../EIFormats_music.h"
+#include "../EIFormats_musicfeed.h"
 #include "ei_test.h"
 
 #include <string>
@@ -257,3 +258,30 @@ EI_TEST_CASE(testMusicZoneMode, "zone music mode at load") {
 	CHECK(music::zoneMusic(z).allod == "final");
 }
 
+// AUD-429492c: a callback that read the cursor before a rewind must not publish its old place after it.
+EI_TEST_CASE(testMusicFeedRewind, "music feed keeps a rewind posted during a callback") {
+	music::FeedCursor c;
+	const int64_t total = 100000;
+	auto first = c.take(8192, total);
+	CHECK(first.at == 0 && first.frames == 8192);
+	c.fed(first);
+	auto inFlight = c.take(4096, total);  // the callback has read frame 8192 ...
+	CHECK(inFlight.at == 8192);
+	c.seek(0, total);                     // ... the game thread rewinds at the loop marker ...
+	CHECK(c.fedFrames() == 0);            // the deck reports the rewind at once
+	c.fed(inFlight);                      // ... and the callback publishes its block (12288 before the fix)
+	CHECK(c.fedFrames() == 0 && c.seekPending());
+	auto next = c.take(4096, total);
+	CHECK(next.at == 0 && next.frames == 4096 && !c.seekPending());
+	c.fed(next);
+	CHECK(c.fedFrames() == 4096);
+	// A seek is clamped to the track; at the end the block is empty (the deck hears Ended).
+	c.seek(total + 50, total);
+	auto end = c.take(4096, total);
+	CHECK(end.at == total && end.frames == 0);
+	c.seek(-5, total);
+	CHECK(c.take(10, total).at == 0);
+	// A short tail gives only what is left.
+	c.seek(total - 3, total);
+	CHECK(c.take(4096, total).frames == 3);
+}

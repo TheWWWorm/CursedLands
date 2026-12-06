@@ -73,6 +73,10 @@ public:
 
 	// Smoke: switches started, drawn re-poses.
 	int32 Switches = 0, Reposes = 0;
+	// CL-543: the glow outline's mark on the drawn figure (not the hidden collision), as UEIFigureComponent::SetOutline.
+	void SetOutline(int32 Stencil);
+	int32 Outline() const { return OutlineStencil; }
+	bool VisualOutlined(int32 Stencil) const;  // automation
 
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
@@ -95,6 +99,7 @@ private:
 	bool bFastMoving = false;
 	float CollisionMorph = 0.0f;
 	int32 FastTotal = 0;
+	uint8 OutlineStencil = 0;
 };
 
 class APlayerController;

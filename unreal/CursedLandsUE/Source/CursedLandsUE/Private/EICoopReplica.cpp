@@ -17,7 +17,7 @@ FEICoopLook CoopReadViewLook(const ei::unitview::Appearance& Source)
     Out.PortraitTemplate=UTF8_TO_TCHAR(Source.portraitModel.c_str());Out.PortraitTexture=UTF8_TO_TCHAR(Source.portraitTexture.c_str());
     Out.Complexion=FVector(Source.complexion[0],Source.complexion[1],Source.complexion[2]);
     Out.PortraitComplexion=FVector(Source.portraitComplexion[0],Source.portraitComplexion[1],Source.portraitComplexion[2]);
-    Out.OwnArmors=Source.ownArmors;Out.OwnWeapons=Source.ownWeapons;Out.Peaceful=Source.peaceful;Out.PreserveFace=Source.preserveFace;Out.Voice=UTF8_TO_TCHAR(Source.voice.c_str());
+    Out.OwnArmors=Source.ownArmors;Out.OwnWeapons=Source.ownWeapons;Out.Peaceful=Source.peaceful;Out.PreserveFace=Source.preserveFace;Out.Skin=Source.skin;Out.Voice=UTF8_TO_TCHAR(Source.voice.c_str());
     for(const auto& Value:Source.parts)Out.Parts.Add(UTF8_TO_TCHAR(Value.c_str()));
     for(const auto& Value:Source.armors)Out.Armors.Add(UTF8_TO_TCHAR(Value.c_str()));
     for(const auto& Value:Source.weapons)Out.Weapons.Add(UTF8_TO_TCHAR(Value.c_str()));
@@ -45,6 +45,7 @@ UEIFigureComponent* AEICoopReplica::PrepareFigure(const FEICoopLook& Look)
     // complexions (CL-394). A published portrait face brings its authored complexion.
     Candidate->SetupFace(Look.PreserveFace,Look.PortraitTemplate.IsEmpty()?TOptional<FVector>():TOptional<FVector>(Look.PortraitComplexion));
     Candidate->bPeacefulGear=Look.Peaceful;  // the host's figure decided it (AEIUnit::PeacefulGear, AUD-d1e0c1b)
+    Candidate->SkinOverride=Look.Skin;  // and its skin, a story NPC's plain face (GitHub #311)
     if(!Candidate->SetupGear(Look.Template,Look.Prototype,Look.Texture,Look.Complexion,Look.Parts,
         Look.OwnArmors?&Look.Armors:nullptr,Look.OwnWeapons?&Look.Weapons:nullptr))
     {

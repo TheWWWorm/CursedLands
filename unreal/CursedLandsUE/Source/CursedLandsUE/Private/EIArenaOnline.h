@@ -64,6 +64,7 @@ private:
 		ei::arena::online::Outbox Out;  // AUD-c948f00
 		int32 Seat = -1, View = 0;
 		double PendingSince = 0;
+		bool bEnteredMatch = false;  // CL-579: the guest said it has entered the match (it reads again)
 		int64 Sequence = 0;
 		ei::arena::online::Budget Commands, Views;
 	};
@@ -88,6 +89,7 @@ private:
 	TArray<FString> HeldFrames;
 	int32 MySeat = -1;
 	int64 NextSequence = 1;
-	double LastFrameAt = 0;
+	double LastFrameAt = 0, AttachedAt = 0;  // CL-579: when this seat entered the match
+	ei::arena::online::StallClock Stalls;      // CL-579
 	bool bHost = false, bStarted = false, bConnected = false, bEntered = false;
 };

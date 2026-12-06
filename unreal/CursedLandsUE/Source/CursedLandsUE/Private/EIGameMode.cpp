@@ -10,6 +10,7 @@
 #include "EIWaterMist.h"
 #include "EIAmbientLife.h"
 #include "EIRainSnow.h"
+#include "EISandStorm.h"
 #include "EITornadoes.h"
 #include "EIQuestLights.h"
 #include "EIHeroLights.h"
@@ -523,17 +524,18 @@ int32 EIWorldPresentation::AddMob(AEIMapActor& Map, const FString& File, ei::Mob
 	return First;
 }
 
-void EIWorldPresentation::SpawnTorchFires(AEIParticles& Particles, const AEIMapActor& Map, const ei::Mob& Mob)
+void EIWorldPresentation::SpawnTorchFires(AEIParticles& Particles, AEIMapActor& Map, const ei::Mob& Mob)
 {
     for (const ei::MobObject& O : Mob.objects)
         if (O.kind == "TORCH" && O.torchStrength > 0.0f)
         {
-            const ei::Vec3 Fire{O.position.x + O.torchOffset.x, O.position.y + O.torchOffset.y,
-                Map.HeightAtEI(O.position.x, O.position.y) + O.position.z + O.torchOffset.z};
+            // AUD-99f648e: the object's place now (a reload replays a script's move or removal), not its record's.
+            ei::Vec3 Fire;
+            if (!Map.TorchFlameAt(O, Fire)) continue;
             // GitHub #237: the original's opaque lava hides a fire in its bed; the port's lava is translucent.
             if (Map.UnderLavaEI(Fire.x, Fire.y, Fire.z)) continue;
-            Particles.Spawn(0x2001, Fire, O.torchStrength);
-            Particles.AddHaze(Fire, O.torchStrength);
+            const int32 Id = Particles.SpawnAt(0x2001, Fire, O.torchStrength);
+            Map.BindTorchFire(O, &Particles, Id, Particles.AddHaze(Fire, O.torchStrength));
         }
     // GitHub #270: the map's own lasting effects (PARTICL records): the bases' torch and statue flames.
     for (const ei::MobParticle& P : Mob.particles)
@@ -595,6 +597,9 @@ EIWorldPresentation::Scene EIWorldPresentation::Spawn(AActor& Owner, AEIMapActor
                 Out.Rain->Force(Forced == TEXT("snow") ? 2 : Forced == TEXT("rain") ? 1 : 0);
         }
     }
+    // CL-547: the desert's sand storms, on every peer; the authority draws the chance, a guest shows its state.
+    if (auto* Sand = Add.operator()<AEISandStorm>())
+        Sand->Setup(Zone && ei::weather::sand::desertZone(Day->Zone.id, Day->Zone.type, Day->bCave), Authority);
     Out.Tornadoes = Add.operator()<AEITornadoes>();
     if (Out.Tornadoes)
     {

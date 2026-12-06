@@ -379,11 +379,14 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 		// "crowdprobe start", then "crowdprobe stop NAME": every drawn unit a frame (EICoopCrowdProbe), as crowd_NAME.
 		FString Verb, Name;
 		if (!Rest.Split(TEXT(" "), &Verb, &Name)) Verb = Rest;
-		if (Verb == TEXT("start")) D.Crowd.Start();
+		const UWorld* PaceWorld = Fe->GetGameInstance() ? Fe->GetGameInstance()->GetWorld() : nullptr;
+		if (Verb == TEXT("start")) { D.Crowd.Start(); D.Crowd.PaceAtStart = FEICoopCrowdProbe::PaceNow(PaceWorld); }
 		else if (Verb == TEXT("stop") && D.Crowd.bActive)
 		{
 			D.Crowd.bActive = false;
-			D.Report->SetObjectField(TEXT("crowd_") + Name, D.Crowd.Summary());
+			const TSharedRef<FJsonObject> Summary = D.Crowd.Summary();
+			FEICoopCrowdProbe::PaceFields(*Summary, D.Crowd.PaceAtStart, FEICoopCrowdProbe::PaceNow(PaceWorld));
+			D.Report->SetObjectField(TEXT("crowd_") + Name, Summary);
 		}
 		else Result = TEXT("bad crowdprobe");
 		Step(D, Line, Result);
@@ -591,7 +594,23 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 		&& !RunCombatFeedbackCommand(D, Instance, World, PC, Mode, Cmd, Rest, Result)
 		&& !RunCorpsePoolCommand(D, World, PC, Mode, Cmd, Rest, Result)
 		&& !RunLoadingCoverCommand(D, Instance, World, PC, Mode, Cmd, Rest, Result)
-		&& !EINetDriver::Do(Fe, Cmd, Rest, *D.Report, Result)) Result = TEXT("unknown");
+		&& !EINetDriver::Do(Fe, Cmd, Rest, *D.Report, Result))
+	{
+		// AUD-beda25c: a word some handler knows that did not apply here (a guest-only command in the host's script)
+		// says so; a word no handler knows (a typo, a removed command) is a script error and ends the run FAIL at once
+		// instead of passing as a recorded step.
+		static const TSet<FString> Known{
+#include "EICoopMenuDriverWords.inl"
+		};
+		if (!Known.Contains(Cmd))
+		{
+			Step(D, Line, TEXT("unknown"));
+			Finish(D, TEXT("FAIL: unknown action: ") + Line);
+			FPlatformMisc::RequestExit(false);
+			return;
+		}
+		Result = TEXT("not on this seat");
+	}
 	Step(D, Line, Result);
 }
 void CaptureLiveElectricalCue(FCoopMenuDriverState& D, UGameInstance& Instance)

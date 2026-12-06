@@ -380,6 +380,13 @@ TSharedRef<SWidget> SEIArenaScreen::BuildItemTray()
 	return Box;
 }
 
+const std::vector<ei::arena::Entry>& SEIArenaScreen::DamageArmy() const
+{
+	auto M = Mode.Get();
+	if (!M || !M->State()) return FieldArmy();
+	const auto& S = *M->State();
+	return aui::damageArmy(Stage() == "prepare", S.DamageArmyByPlayer.Find(S.Watched), FieldArmy());
+}
 FString SEIArenaScreen::DamageSignatureNow() const
 {
 	auto M = Mode.Get();
@@ -389,7 +396,7 @@ FString SEIArenaScreen::DamageSignatureNow() const
 	std::map<int, double> Ledger;
 	if (Amounts) for (const auto& P : *Amounts) Ledger[P.Key] = P.Value;
 	std::vector<int> Deployed;
-	for (const auto& E : FieldArmy()) if (E.deployed) Deployed.push_back(E.uid);
+	for (const auto& E : DamageArmy()) if (E.deployed) Deployed.push_back(E.uid);
 	return UTF8_TO_TCHAR(aui::damageSignature(aui::damageRows(Deployed, Ledger)).c_str());
 }
 
@@ -404,7 +411,7 @@ TSharedRef<SWidget> SEIArenaScreen::BuildDamage()
 	if (Amounts) for (const auto& P : *Amounts) Ledger[P.Key] = P.Value;
 	std::vector<int> Deployed;
 	std::map<int, const ei::arena::Entry*> ByUid;
-	for (const auto& E : FieldArmy()) if (E.deployed) {Deployed.push_back(E.uid);ByUid[E.uid] = &E;}
+	for (const auto& E : DamageArmy()) if (E.deployed) {Deployed.push_back(E.uid);ByUid[E.uid] = &E;}
 	const auto Sorted = aui::damageRows(Deployed, Ledger);
 	double Top = 1;
 	for (const auto& D : Sorted) {Rows.Add({ByUid[D.uid], D.amount});Top = FMath::Max(Top, D.amount);}
@@ -446,7 +453,7 @@ TSharedRef<SWidget> SEIArenaScreen::BuildSidebar()
 	const double BenchTop = HudSize().Y - 218;
 	const bool HasArmy = !FieldArmy().empty();
 	bool HasDeployed = false;
-	for (const auto& E : FieldArmy()) if (E.deployed) HasDeployed = true;
+	for (const auto& E : DamageArmy()) if (E.deployed) HasDeployed = true;  // the damage report's roster
 	const double AllianceHeight = HasArmy ? 140 : 0;
 	const double ScoutHeight = Scouting ? 56 : 0;
 	const bool Tray = Run->stage != "fight" && !TrayUnderStandings();  // CL-195: else under the standings
@@ -519,7 +526,13 @@ TSharedRef<SWidget> SEIArenaScreen::BuildStandings()
 		}
 	}
 	TSharedRef<SWidget> Panel = SNew(SBox).WidthOverride(aui::standingsWidth(bStandingsExpanded))
-		.Visibility_Lambda([this] { return RailShown() ? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible; })
+		// CL-585: only a rail in this column hides the list (before: any rail, so the level button's hover emptied it).
+		.Visibility_Lambda([this]
+		{
+			const auto Size = HudSize();
+			return RailShown() && aui::railCoversStandings(Size.X, Size.Y, RailKind != TEXT("hover"), RailKind == TEXT("creature"), bStandingsExpanded)
+				? EVisibility::Collapsed : EVisibility::SelfHitTestInvisible;
+		})
 		.MaxDesiredHeight_Lambda([this] { const auto Size = HudSize(); return FOptionalSize(float(aui::standingsBox(Size.X, Size.Y, aui::roundPanelBottom(RoundPanelHeight()), bStandingsExpanded, 100000).h)); })
 		[SAssignNew(StandingScroll, SScrollBox).ScrollBarVisibility(EVisibility::Collapsed) + SScrollBox::Slot()[Rows]];
 	StandingsWidget = Panel;

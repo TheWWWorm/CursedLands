@@ -4,6 +4,7 @@
 #include "../EIFormats_training.h"
 #include "ei_test.h"
 
+#include <cmath>
 #include <cstring>
 
 using namespace ei;
@@ -272,6 +273,40 @@ EI_TEST_CASE(testTrainingRefund, "skills reset and unlearning") {
 	CHECK(training::refund(perks, u, exp, &base, false) && near(exp, 0) && u.skills == base.skills && u.perks == base.perks);
 }
 
+EI_TEST_CASE(testTrainingRefundCredit, "a Godot hero's legacy refund credit") {
+	// AUD-4ae3f87 (training_refund.gd): the remake priced ranks in the order they were learnt; a hero that bought sword1
+	// then health1 paid 80 + 160 x 2 = 400 against the current 320, and keeps the 80 as a one-time refund credit.
+	const Database db = perksDb();
+	training::Perks perks(db);
+	CHECK(near(perks.legacyTotal({"sword1", "health1"}), 400) && near(perks.legacyTotal({"health1", "sword1"}), 320));
+	CHECK(near(perks.legacyTotal({"sword1", "SWORD1", "nope1", "health1"}), 400));  // each known rank once
+	CHECK(near(training::legacyCredit(perks, {"sword1", "health1"}, nullptr), 80));
+	CHECK(near(training::legacyCredit(perks, {"health1", "sword1"}, nullptr), 0));
+	// A version-2 record keeps its credit; an invalid one is priced again.
+	const double kept = 25, negative = -5, huge = 5.0e9, nan = std::nan("");
+	CHECK(near(training::legacyCredit(perks, {"sword1", "health1"}, &kept), 25));
+	CHECK(near(training::legacyCredit(perks, {"sword1", "health1"}, &negative), 80));
+	CHECK(near(training::legacyCredit(perks, {"sword1", "health1"}, &nan), 80));
+	CHECK(training::legacyCredit(perks, {"sword1", "health1"}, &huge) == 1.0e9);
+	// The credit adds to both resets' amount and is spent by either; unlearning a rank leaves it.
+	play::Training t, base;
+	t.perks = {"sword1", "health1"};
+	t.refundCredit = 80;
+	CHECK(near(training::refundAmount(perks, t, t, true), 400) && near(training::refundAmount(perks, t, base, false), 400));
+	play::Training u = t;
+	float exp = 0;
+	CHECK(training::unlearnRank(perks, u, exp, true, "health1") && near(exp, 240) && near(u.refundCredit, 80));
+	CHECK(training::refund(perks, u, exp, &base, true) && near(exp, 400) && u.refundCredit == 0);
+	CHECK(training::refundReason(perks, u, exp, &base, true) == "No allocated points to refund.");
+	u = t;
+	exp = 0;
+	CHECK(training::refund(perks, u, exp, &base, false) && near(exp, 400) && u.refundCredit == 0);
+	// A credit alone is something to refund.
+	play::Training only;
+	only.refundCredit = 10;
+	CHECK(training::refundReason(perks, only, 0, &base, true).empty());
+}
+
 EI_TEST_CASE(testCampUnlearn, "camp unlearning and reset button") {
 	const Database db = perksDb();
 	training::Perks perks(db);
@@ -473,6 +508,9 @@ EI_TEST_CASE(testHeldItemDamage, "held item damage") {
 	CHECK(lo == 6.0f && hi == 15.0f);  // 4 x 1.5, then + 6 x 1.5
 	CHECK(types[2] == 0.25f && types[3] == 0.75f && types[0] == 0.0f && types[6] == 0.0f);
 	CHECK(play::heldItemDamage(db, "Sword", lo, hi, types) && lo == 4.0f && hi == 10.0f);
+	// GH-312: an enchanted or worn weapon keeps its material's damage (before: the bare sword's 4..10).
+	for (const char* id : {"sword.iron|acid_fog{it;e2}", "Sword.Iron[acid_fog {it;e2}]", "sword.iron@1.25~2"})
+		CHECK(play::heldItemDamage(db, id, lo, hi, types) && lo == 6.0f && hi == 15.0f);
 	CHECK(!play::heldItemDamage(db, "ring.gold", lo, hi, types) && !play::heldItemDamage(db, "", lo, hi, types));
 }
 

@@ -1,4 +1,5 @@
 #include "EIGraphicsSettings.h"
+#include "EIVideoMemory.h"
 #include "EILocalPlayer.h"
 #include "EIWaterMirror.h"
 #include "EIGraphicsHotCVars.h"
@@ -108,13 +109,14 @@ void SetOwned(const TCHAR* Name,float Wanted) {
  V->Set(Wanted,EConsoleVariableFlags(FMath::Max(uint32(ECVF_SetByGameSetting),uint32(V->GetFlags()&ECVF_SetByMask))));
 }
 }
-bool IsOption(const FString& Name) {return Name==TEXT("gfx_grass") || Name==TEXT("gfx_biome_cover") || Name==TEXT("gfx_vegetation_interaction") || Name==TEXT("gfx_clouds") || Name==TEXT("gfx_ssao") || Name==TEXT("gfx_contact_shadows") || Name==TEXT("graphics_preset") || detail::FindRow(Name)!=nullptr;}
-bool On(const char* Name) {return ei::graphics_options::effectiveOn(EIOptions::Values(),Name);}
+bool IsOption(const FString& Name) {return Name==TEXT("gfx_grass") || Name==TEXT("gfx_vegetation_interaction") || Name==TEXT("gfx_clouds") || Name==TEXT("gfx_ssao") || Name==TEXT("gfx_contact_shadows") || Name==TEXT("graphics_preset") || detail::FindRow(Name)!=nullptr;}
+// CL-545: a nearly full video memory turns the HD textures off for the session (EIVideoMemory::Check).
+bool On(const char* Name) {return ei::graphics_options::effectiveOn(EIOptions::Values(),Name) && (std::strcmp(Name,"gfx_hd_textures")!=0 || EIVideoMemory::HdTexturesAllowed());}
 int32 Value(const char* Name) {return EIOptions::Get(Name);}
 bool AppliesNextZone(const FString& Name) {
  static const TCHAR* const Rows[]={TEXT("gfx_hd_textures"),TEXT("gfx_materials"),TEXT("gfx_sharp_units"),TEXT("gfx_detailed_heads"),TEXT("q_aniso"),
   TEXT("gfx_terrain"),TEXT("gfx_wind"),TEXT("gfx_soft_ground"),TEXT("gfx_ground_contact"),TEXT("gfx_terrain_cliffs"),TEXT("gfx_terrain_surface"),TEXT("gfx_firelight"),TEXT("gfx_torch_glow"),TEXT("gfx_foliage_light"),
-  TEXT("gfx_water"),TEXT("gfx_water_interaction"),TEXT("gfx_water_caustics"),TEXT("gfx_water_current"),TEXT("gfx_water_waves"),TEXT("gfx_waterfalls"),TEXT("gfx_heat_haze"),TEXT("gfx_weather_mist"),TEXT("gfx_rain_puddles")};
+  TEXT("gfx_water"),TEXT("gfx_water_interaction"),TEXT("gfx_water_caustics"),TEXT("gfx_water_current"),TEXT("gfx_water_waves"),TEXT("gfx_waterfalls"),TEXT("gfx_heat_haze"),TEXT("gfx_weather_mist"),TEXT("gfx_rain_puddles"),TEXT("gfx_fire_burns")};
  for(const TCHAR* R:Rows)if(Name==R)return true;
  return false;
 }
@@ -130,7 +132,8 @@ void ApplyRenderer(UWorld* World) {
  Scalability::FQualityLevels Levels=Scalability::GetQualityLevels();
  const UEIDaylightSubsystem* Day=UEIDaylightSubsystem::Get(World);
  const bool LumenCave=Day && Day->IsRunning() && Day->bCave && EIRenderLighting::EffectiveMode()==0;
- const int32 Shadow=shadowQuality(Value("q_shadows"),Phone),GI=LumenCave?caveGlobalIlluminationQuality(Value("q_rt_lighting")):globalIlluminationQuality(Value("q_rt_lighting"));
+ // CL-545: at most the level a nearly full video memory left (EIVideoMemory::Check).
+ const int32 Shadow=FMath::Min(shadowQuality(Value("q_shadows"),Phone),EIVideoMemory::ShadowCap()),GI=LumenCave?caveGlobalIlluminationQuality(Value("q_rt_lighting")):globalIlluminationQuality(Value("q_rt_lighting"));
  if(Levels.ShadowQuality!=Shadow || Levels.GlobalIlluminationQuality!=GI || Levels.ReflectionQuality!=GI){
   Levels.ShadowQuality=Shadow;Levels.GlobalIlluminationQuality=GI;Levels.ReflectionQuality=GI;Scalability::SetQualityLevels(Levels);
  }
@@ -162,9 +165,8 @@ bool Texts(const FString& Name,FString& Label,FString& Help) {
  if(Name==TEXT("gfx_clouds")) {L=TEXT("Sky clouds");H=TEXT("Wind-driven clouds follow game time and weather. Moving layer is lighter; Volume builds sunlit cloud banks, and High is sharper and costs more GPU time. Clouds appear outdoors. Cloud shadows are a separate option. Changes apply with the check mark.");}
  else if(Name==TEXT("gfx_ssao")) {L=TEXT("Ambient occlusion");H=TEXT("Allow the current renderer's ambient occlusion near surfaces. Ray-traced indirect lighting supplies its own occlusion. Off removes the additional occlusion; On restores the scene's settings. Changes apply with the check mark.");}
  else if(Name==TEXT("gfx_contact_shadows")) {L=TEXT("Contact shadows");H=TEXT("Soft ground shadows under creatures. Ray-traced indirect lighting supplies its own shadows. This controls the ground shadows without changing blood, footprints or scorch marks. Changes apply with the check mark.");}
- else if(Name==TEXT("gfx_grass")){L=TEXT("Grass blades");H=TEXT("Adds grass blades on green ground, with wind and shadows. Off also removes distant grass; ground cover is independent. Changes apply with the check mark.");}
- else if(Name==TEXT("gfx_biome_cover")){L=TEXT("Ground cover");H=TEXT("Adds meadow flowers, dry tufts, tree litter and small stones on suitable ground. Works independently of Grass blades. Off by default. Changes apply with the check mark.");}
- else if(Name==TEXT("gfx_vegetation_interaction")){L=TEXT("Grass interaction");H=TEXT("Visible creatures part grass and flowers, which gradually spring back. Requires Grass blades or Ground cover. Off by default. Changes apply with the check mark.");}
+ else if(Name==TEXT("gfx_grass")){L=TEXT("Grass blades");H=TEXT("Adds grass blades on green ground, with wind and shadows. Off also removes distant grass. Changes apply with the check mark.");}
+ else if(Name==TEXT("gfx_vegetation_interaction")){L=TEXT("Grass interaction");H=TEXT("Visible creatures part the grass, which gradually springs back. Requires Grass blades. Off by default. Changes apply with the check mark.");}
  else if(Name==TEXT("graphics_preset")){L=TEXT("Graphics preset");H=TEXT("Choosing a preset sets the graphics rows at once; Custom and Detected show that the rows were set by hand or by the test.");}
  else if(const auto* Row=detail::FindRow(Name)){L=Row->Label;H=Row->Help;}
  else return false;
@@ -175,8 +177,7 @@ bool LaunchOwns(const FString& Name) {
  return (Name==TEXT("gfx_clouds") && FParse::Param(Cmd,TEXT("EINoClouds")))
   || (Name==TEXT("gfx_ssao") && FParse::Param(Cmd,TEXT("EINoAO")))
   || (Name==TEXT("gfx_contact_shadows") && FParse::Param(Cmd,TEXT("EINoContactShadows")))
-  || ((Name==TEXT("gfx_grass") || Name==TEXT("gfx_biome_cover") || Name==TEXT("gfx_vegetation_interaction")) && FParse::Param(Cmd,TEXT("EINoGrass")))
-  || (Name==TEXT("gfx_biome_cover") && FParse::Param(Cmd,TEXT("EINoCover")))
+  || ((Name==TEXT("gfx_grass") || Name==TEXT("gfx_vegetation_interaction")) && FParse::Param(Cmd,TEXT("EINoGrass")))
   || (Name==TEXT("gfx_vegetation_interaction") && FParse::Param(Cmd,TEXT("EINoGrassInteraction")))
   || [&]{
    static const struct {const TCHAR* Row;const TCHAR* Switch;} Gates[]={{TEXT("gfx_hd_textures"),TEXT("EINoHDTextures")},{TEXT("gfx_sharp_units"),TEXT("EINoSharpUnits")},{TEXT("gfx_materials"),TEXT("EINoUnitSurfaces")},
@@ -195,7 +196,6 @@ const TCHAR* SelectionBlock(const FString& Name,UWorld* World) {
  if(LaunchOwns(Name))return TEXT("A launch option controls this setting for this session.");
  if(GUsingNullRHI)return TEXT("This setting requires an active GPU renderer.");
  if(Name==TEXT("gfx_grass") && !UEIGameDataSubsystem::LoadBase(TEXT("/Game/EI/M_EIGrass.M_EIGrass")))return TEXT("The vegetation material is unavailable in this build.");
- if(Name==TEXT("gfx_biome_cover") && !UEIGameDataSubsystem::LoadBase(TEXT("/Game/EI/M_EICover.M_EICover")))return TEXT("The vegetation material is unavailable in this build.");
  // gfx_clouds stays selectable without cloud volumes: Moving layer and Off need none, and the volume choices draw the
  // moving layer there (CloudMode, clouds.gd mode; AUD-9e21752).
  if(Name==TEXT("gfx_ssao") && !RayTracedOcclusion(World) && !detail::AORenderer(World))return TEXT("Ambient occlusion is unavailable or disabled in the current renderer.");
@@ -284,7 +284,7 @@ void Fields(UWorld* World,FJsonObject& Out) {
   Fx->SetNumberField(TEXT("unit_sharp"),Sharp);
   Out.SetObjectField(TEXT("gfx_effects"),Fx);
  }
- Out.SetBoolField(TEXT("vegetation_grass_requested"),EIOptions::Get("gfx_grass")!=0);Out.SetBoolField(TEXT("vegetation_cover_requested"),EIOptions::Get("gfx_biome_cover")!=0);Out.SetBoolField(TEXT("vegetation_interaction_requested"),EIOptions::Get("gfx_vegetation_interaction")!=0);
+ Out.SetBoolField(TEXT("vegetation_grass_requested"),EIOptions::Get("gfx_grass")!=0);Out.SetBoolField(TEXT("vegetation_interaction_requested"),EIOptions::Get("gfx_vegetation_interaction")!=0);
  TArray<TSharedPtr<FJsonValue>> VegetationActors;if(World)for(TActorIterator<AEIGrass> It(World);It;++It){auto J=MakeShared<FJsonObject>();It->GraphicsFields(*J);VegetationActors.Add(MakeShared<FJsonValueObject>(J));}Out.SetArrayField(TEXT("vegetation_actors"),VegetationActors);
 
  Out.SetNumberField(TEXT("graphics_clouds_requested"),V.Clouds);Out.SetNumberField(TEXT("graphics_clouds_effective"),Day?Day->GraphicsCloudMode:0);

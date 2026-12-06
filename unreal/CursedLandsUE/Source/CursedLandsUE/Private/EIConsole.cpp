@@ -15,6 +15,7 @@ void EIMapClearKeptMaps();  // EIMapActor.cpp
 #include "EIPlayGameMode.h"
 #include "EIPlayGameState.h"
 #include "EIPlayerController.h"
+#include "EICampaignViewController.h"
 #include "EIMapActor.h"
 #include "EIGridNav.h"
 #include "EIScriptSubsystem.h"
@@ -105,6 +106,11 @@ public:
 	SConstraintCanvas::FSlot* Slot = nullptr;
 	int32 HistoryIndex = 0;
 	FString Draft;
+	// The output rows shown, by their line's place in all printed lines, and what they were built for (AUD-3ba6726).
+	TArray<TPair<int64, TSharedRef<SWidget>>> Rows;
+	int64 RenderedEnd = 0;
+	int32 RenderedGeneration = -1;
+	FString RenderedNeedle;
 
 	FSlateFontInfo Font() const { return EIUIFont::ConsoleMono(Owner ? Owner->FontSize : 16); }
 	// game_console.gd sets its mono font on the output alone; a panel's font override does not reach its children.
@@ -399,16 +405,46 @@ public:
 		return FReply::Unhandled();
 	}
 
-	void Render()
+	// The output (game_console.gd _render_output). New output (bAppend) adds rows for its own lines and drops those
+	// that left the line limit; a filter, font, clear or capture builds them all again. A view at the end follows the
+	// new output; one scrolled up stays on the lines it shows (the original keeps it anchored; AUD-3ba6726).
+	void Render(bool bAppend = false)
 	{
-		OutputLines->ClearChildren();
+		const float At = Scroll->GetScrollOffset();
+		const bool bFollowing = Scroll->GetScrollOffsetOfEnd() - At <= 2.0f;
 		const FString Needle = Find.IsValid() ? Find->GetText().ToString() : FString();
-		for (const FString& L : Owner->Lines)
+		const int64 Base = Owner->LinesBase, End = Base + Owner->Lines.Num();
+		float Dropped = 0.0f;
+		if (!bAppend || Needle != RenderedNeedle || Owner->LinesGeneration != RenderedGeneration || End < RenderedEnd)
 		{
-			if (!Needle.IsEmpty() && !L.Contains(Needle)) continue;
-			OutputLines->AddSlot().AutoHeight()[SNew(STextBlock).Text(FText::FromString(L)).Font(Font()).AutoWrapText(true).ColorAndOpacity(FLinearColor(FColor(0xd5, 0xde, 0xed)))];
+			OutputLines->ClearChildren();
+			Rows.Reset();
+			RenderedEnd = Base;
 		}
-		Scroll->ScrollToEnd();
+		else
+		{
+			int32 Drop = 0;
+			for (; Drop < Rows.Num() && Rows[Drop].Key < Base; ++Drop)
+			{
+				Dropped += Rows[Drop].Value->GetDesiredSize().Y;
+				OutputLines->RemoveSlot(Rows[Drop].Value);
+			}
+			Rows.RemoveAt(0, Drop);
+		}
+		for (int64 I = FMath::Max(RenderedEnd, Base); I < End; ++I)
+		{
+			const FString& L = Owner->Lines[int32(I - Base)];
+			if (!Needle.IsEmpty() && !L.Contains(Needle)) continue;
+			TSharedRef<SWidget> Row = SNew(STextBlock).Text(FText::FromString(L)).Font(Font()).AutoWrapText(true).ColorAndOpacity(FLinearColor(FColor(0xd5, 0xde, 0xed)));
+			OutputLines->AddSlot().AutoHeight()[Row];
+			Rows.Emplace(I, Row);
+			++Owner->OutputRowsBuilt;
+		}
+		RenderedEnd = End;
+		RenderedNeedle = Needle;
+		RenderedGeneration = Owner->LinesGeneration;
+		if (bFollowing) Scroll->ScrollToEnd();
+		else Scroll->SetScrollOffset(FMath::Max(0.0f, At - Dropped));
 	}
 
 	void Refresh()
@@ -524,6 +560,23 @@ bool UEIConsoleSubsystem::IsOpen() const
 	return View.IsValid() && View->GetVisibility() == EVisibility::Visible;
 }
 
+#if WITH_DEV_AUTOMATION_TESTS
+TSharedRef<SWidget> UEIConsoleSubsystem::TestOpenView()
+{
+	if (!View.IsValid())
+	{
+		View = SNew(SEIConsole);
+		View->Owner = this;
+	}
+	View->SetVisibility(EVisibility::Visible);
+	View->Refresh();
+	return View.ToSharedRef();
+}
+float UEIConsoleSubsystem::TestOutputOffset() const { return View.IsValid() ? View->Scroll->GetScrollOffset() : 0.0f; }
+float UEIConsoleSubsystem::TestOutputEnd() const { return View.IsValid() ? View->Scroll->GetScrollOffsetOfEnd() : 0.0f; }
+void UEIConsoleSubsystem::TestScrollOutput(float Offset) { if (View.IsValid()) View->Scroll->SetScrollOffset(Offset); }
+#endif
+
 void UEIConsoleSubsystem::Toggle()
 {
 	UGameInstance* Instance = GetGameInstance();
@@ -559,8 +612,30 @@ void UEIConsoleSubsystem::Append(const FString& Text)
 	TArray<FString> Rows;
 	Text.ParseIntoArray(Rows, TEXT("\n"), false);
 	for (const FString& Row : Rows) Lines.Add(Row);
-	if (Lines.Num() > LineLimit) Lines.RemoveAt(0, Lines.Num() - LineLimit);
+	if (Lines.Num() > LineLimit)
+	{
+		LinesBase += Lines.Num() - LineLimit;
+		Lines.RemoveAt(0, Lines.Num() - LineLimit);
+	}
+	if (View.IsValid() && IsOpen()) View->Render(true);
+}
+
+TArray<FString> UEIConsoleSubsystem::Capture(TFunctionRef<void()> Run)
+{
+	TArray<FString> Kept = MoveTemp(Lines);
+	const int32 KeptLimit = LineLimit;
+	const int64 KeptBase = LinesBase;
+	Lines.Reset();
+	LineLimit = MAX_int32;
+	++LinesGeneration;
+	Run();
+	TArray<FString> Printed = MoveTemp(Lines);
+	Lines = MoveTemp(Kept);
+	LineLimit = KeptLimit;
+	LinesBase = KeptBase;
+	++LinesGeneration;
 	if (View.IsValid() && IsOpen()) View->Render();
+	return Printed;
 }
 
 void UEIConsoleSubsystem::Submit(const FString& LineIn)
@@ -652,6 +727,8 @@ void UEIConsoleSubsystem::Run(const FString& Line)
 	if (Cmd == TEXT("clear"))
 	{
 		Lines.Reset();
+		LinesBase = 0;
+		++LinesGeneration;
 		if (View.IsValid()) View->Render();
 		return;
 	}
@@ -678,10 +755,9 @@ void UEIConsoleSubsystem::Run(const FString& Line)
 			AEIPlayGameMode* Mode = nullptr;
 			if (GamePlayable(Mode) && Mode)
 			{
-				const int32 Before = Lines.Num();
-				RunGame(TEXT("status"), {TEXT("status")});
-				for (int32 I = Before; I < Lines.Num(); ++I) Text += Lines[I] + TEXT("\n");
-				Lines.SetNum(Before);
+				// Before: status ran into the capped output, so a full console evicted its oldest lines and the
+				// report took none of the status (AUD-facb16d).
+				for (const FString& Row : Capture([this] { RunGame(TEXT("status"), {TEXT("status")}); })) Text += Row + TEXT("\n");
 			}
 		}
 		WriteFile(Name, Text);
@@ -1177,14 +1253,17 @@ FString UEIConsoleSubsystem::CursorText() const
 	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
 	float MX = 0.0f, MY = 0.0f;
 	if (PC) PC->GetMousePosition(MX, MY);
-	if (PC && World->GetAuthGameMode<AEIPlayGameMode>())
+	// AUD-637773f: the seat's own ground picker, the one its movement clicks use (the host's field picker, a guest's
+	// HUD picker; game_console.gd projects through the field's terrain picker on every peer). It was a Visibility
+	// trace in an authority game mode only, so a guest got pixels and a prop's top read as ground.
+	AEICampaignViewController* Seat = const_cast<AEICampaignViewController*>(Cast<AEICampaignViewController>(PC));
+	const AEIMapActor* Map = World ? AEIMapActor::Find(World) : nullptr;
+	FVector Ground;
+	double X = 0.0, Y = 0.0;
+	if (Seat && Map && Seat->FieldPointerGround(Ground)
+		&& ei::console::cursorMapPoint(Ground.X / 100.0, -Ground.Y / 100.0, Map->SizeEI().X, Map->SizeEI().Y, X, Y))
 	{
-		FHitResult Hit;
-		if (PC->GetHitResultAtScreenPosition(FVector2D(MX, MY), ECC_Visibility, false, Hit))
-		{
-			const float X = float(Hit.Location.X) / 100.0f, Y = -float(Hit.Location.Y) / 100.0f;
-			return FString::Printf(TEXT("%s %.3f s: map x=%.3f, y=%.3f | teleport %.3f %.3f"), *EIText::T(TEXT("Cursor at")), Seconds, X, Y, X, Y);
-		}
+		return FString::Printf(TEXT("%s %.3f s: map x=%.3f, y=%.3f | teleport %.3f %.3f"), *EIText::T(TEXT("Cursor at")), Seconds, X, Y, X, Y);
 	}
 	return FString::Printf(TEXT("%s %.3f s: x=%.1f, y=%.1f px | %s"), *EIText::T(TEXT("Cursor at")), Seconds, MX, MY, *EIText::T(TEXT("No map ground under cursor.")));
 }

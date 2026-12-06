@@ -14,8 +14,6 @@
 #include "EICameraPawn.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
-#include "EIFormats_cliffs.h"
-#include "EIFormats_mist.h"
 #include "EIDaylightSubsystem.h"
 #include "EIGameMode.h"
 #include "EIGameData.h"
@@ -76,6 +74,9 @@ float SrgbToLinear(float C)
 AEIGrass::AEIGrass()
 {
 	PrimaryActorTick.bCanEverTick = true;
+	// Setup turns the tick on when there is grass to stream: a SetActorTickEnabled(false) before the actor's tick is
+	// registered was undone by the registration, so an actor with no grass kept ticking.
+	PrimaryActorTick.bStartWithTickEnabled = false;
 	RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 }
 
@@ -83,15 +84,16 @@ void AEIGrass::Setup(AEIMapActor* InMap, const FString& MapName)
 {
     using namespace ei::graphics_options;
     const TCHAR* Cmd=FCommandLine::Get();
-    const VegetationRequest Requested{EIOptions::Get("gfx_grass")!=0,EIOptions::Get("gfx_biome_cover")!=0,EIOptions::Get("gfx_vegetation_interaction")!=0};
-    const VegetationLaunch Launch{FParse::Param(Cmd,TEXT("EINoGrass")),FParse::Param(Cmd,TEXT("EINoCover")),FParse::Param(Cmd,TEXT("EINoGrassInteraction")),FParse::Param(Cmd,TEXT("EINoFarGrass"))};
+    // CL-571 (owner 2026-12-03): the remake's ground cover (flowers, tufts, litter, stones, snow mounds) is gone: no
+    // option asks for it; CL-587 removed its code.
+    const VegetationRequest Requested{EIOptions::Get("gfx_grass")!=0,EIOptions::Get("gfx_vegetation_interaction")!=0};
+    const VegetationLaunch Launch{FParse::Param(Cmd,TEXT("EINoGrass")),FParse::Param(Cmd,TEXT("EINoGrassInteraction")),FParse::Param(Cmd,TEXT("EINoFarGrass"))};
     UMaterialInterface* Base=Requested.grass && !Launch.noGrass?UEIGameDataSubsystem::LoadBase(TEXT("/Game/EI/M_EIGrass.M_EIGrass")):nullptr;
-    UMaterialInterface* CoverBase=Requested.cover && !Launch.noGrass && !Launch.noCover?UEIGameDataSubsystem::LoadBase(TEXT("/Game/EI/M_EICover.M_EICover")):nullptr;
-    const VegetationState Desired=vegetationState(Requested,Launch,Base!=nullptr,CoverBase!=nullptr);
+    const VegetationState Desired=vegetationState(Requested,Launch,Base!=nullptr);
     if(bGraphicsConfigured && Map.Get()==InMap && SourceMapName==MapName && GraphicsState==Desired){RefreshMaterialLighting();return;}
     RetireGraphics();Map=InMap;SourceMapName=MapName;GraphicsState=Desired;bGraphicsConfigured=true;++GraphicsRevision;
 	const ei::Terrain* Terrain = InMap ? InMap->TerrainData() : nullptr;
-	if (!Terrain || Terrain->sectors.empty() || (!GraphicsState.grass && !GraphicsState.cover))
+	if (!Terrain || Terrain->sectors.empty() || !GraphicsState.grass)
 	{
 		SetActorTickEnabled(false);
 		return;
@@ -111,10 +113,6 @@ void AEIGrass::Setup(AEIMapActor* InMap, const FString& MapName)
 		AtlasesLoaded = int32(Loaded->size());
 		AtlasLoadMs = (FPlatformTime::Seconds() - A0) * 1000.0;
 		SharedAtlases = Loaded;
-	}
-	if (!FParse::Param(FCommandLine::Get(), TEXT("EINoSoftGround")) && EIGraphicsSettings::On("gfx_soft_ground"))
-	{
-		Soft = std::make_unique<ei::surface::SoftLayer>(ei::surface::SoftLayer::of(*Terrain));
 	}
 	Prefix = Terrain->prefix;
 	Seed = ei::grass::mapSeed(TCHAR_TO_UTF8(*MapName.ToLower()));
@@ -156,68 +154,6 @@ void AEIGrass::Setup(AEIMapActor* InMap, const FString& MapName)
 		PatchMesh = EIUnreal::BuildMesh(this, In, FarMaterial, false);
 		bFar = PatchMesh != nullptr;
 	}
-	// The ground cover: its material, the region and the verified shores.
-	if (GraphicsState.cover && CoverBase)
-	{
-		CoverMaterial = UMaterialInstanceDynamic::Create(CoverBase, this);
-		UMaterialInterface* ContactBase = UEIGameDataSubsystem::LoadBase(TEXT("/Game/EI/M_EICoverContact.M_EICoverContact"));
-		if (ContactBase && !FParse::Param(FCommandLine::Get(), TEXT("EINoCoverContacts")))
-		{
-			ContactMaterial = UMaterialInstanceDynamic::Create(ContactBase, this);
-		}
-		const UEIDaylightSubsystem* D = UEIDaylightSubsystem::Get(this);
-		BiomeName = D ? ei::mist::region(D->Zone.allod, TCHAR_TO_UTF8(*MapName.ToLower()), D->bCave) : std::string("unknown");
-		CoverBiome = UTF8_TO_TCHAR(BiomeName.c_str());
-		Shores = ei::cover::Shores::of(*Terrain, *Field, BiomeName);
-		CoverShores = int32(Shores.points());
-		CoverShoreChannels = FString::Printf(TEXT("river=%d,swamp=%d,sea=%d"), int32(Shores.points(1)), int32(Shores.points(2)), int32(Shores.points(3)));
-		CoverTrees = int32(InMap->CoverTrees.count());
-		// The regional sets: the .mob units' models at their EI sites.
-		std::vector<std::pair<std::string, ei::Vec2>> Sites;
-		if (const ei::Mob* Mob = InMap->MobData())
-		{
-			for (const ei::MobObject& O : Mob->objects)
-			{
-				if (O.kind == "UNIT")
-				{
-					Sites.push_back({O.templ, {O.position.x, O.position.y}});
-				}
-			}
-		}
-		if (!FParse::Param(FCommandLine::Get(), TEXT("EINoRegionalCover")))
-		{
-			CoverRegions = ei::cover::Regions::of(*Terrain, *Field, BiomeName, Sites);
-		}
-		CoverSites = int32(CoverRegions.sites());
-		CoverPools = int32(CoverRegions.liquids());
-		// The sea bed: seagrass, kelp and shells under the authored sea.
-		if (!FParse::Param(FCommandLine::Get(), TEXT("EINoSeaCover")))
-		{
-			CoverSeaWater = ei::cover::Sea::of(*Terrain, BiomeName);
-		}
-		CoverSeaTiles = int32(CoverSeaWater.tiles());
-		CoverSeaChunks = int32(CoverSeaWater.chunks());
-		// Keep the snow mound mesh on loose or packed snow in Ingos and caves.
-		UMaterialInterface* MoundBase = ei::cover::mounds::snowBiome(BiomeName)
-			? UEIGameDataSubsystem::LoadBase(TEXT("/Game/EI/MI_EITerrainMound.MI_EITerrainMound")) : nullptr;
-		if (MoundBase && InMap->GetTerrainMaterial() && !FParse::Param(FCommandLine::Get(), TEXT("EINoMounds")))
-		{
-			MoundGrid = ei::transitions::landGrid(*Terrain);
-			MoundKinds = ei::cover::mounds::kinds(MoundGrid, Terrain->tileTypes, BiomeName);
-			MoundSnowTiles = int32(std::count(MoundKinds.begin(), MoundKinds.end(), ei::cover::mounds::Snow));
-			if (MoundSnowTiles > 0)
-			{
-				for (int32 I = 0; I < int32(Terrain->sectors.size()); ++I)
-				{
-					SectorIndex[{Terrain->sectors[size_t(I)].sx, Terrain->sectors[size_t(I)].sy}] = I;
-				}
-				MoundMaterial = UMaterialInstanceDynamic::Create(MoundBase, this);
-				MoundMaterial->CopyParameterOverrides(InMap->GetTerrainMaterial());
-			}
-		}
-		// The remake reads the family masks only for 512 px atlases of 64 px tiles.
-		bFamilies = Terrain->textureSize == 512 && Terrain->tileSize == 64;
-	}
 	// The pressure texture: linear RGBA8, wrapped (toroidal), filtered.
 	if (GraphicsState.interaction)
 	{
@@ -232,10 +168,6 @@ void AEIGrass::Setup(AEIMapActor* InMap, const FString& MapName)
 		PressureTexture->CompressionSettings = TC_VectorDisplacementmap;
 		PressureTexture->UpdateResource();
 		if(Material)Material->SetTextureParameterValue(TEXT("Pressure"), PressureTexture);
-		if (CoverMaterial)
-		{
-			CoverMaterial->SetTextureParameterValue(TEXT("Pressure"), PressureTexture);
-		}
 	}
     SetupTemporalHistory();
     SetActorTickEnabled(true);
@@ -306,6 +238,7 @@ void AEIGrass::UpdatePressure(float FX, float FY)
 	{
 		return;
 	}
+	++PressureTicks;
 	// contacts_script: the nearest 32 shown, living units at the grass.
 	struct FNear
 	{
@@ -368,10 +301,6 @@ void AEIGrass::UpdatePressure(float FX, float FY)
 		[](uint8* Data, const FUpdateTextureRegion2D* Regions) { FMemory::Free(Data); delete Regions; });
 	if(Material)Material->SetVectorParameterValue(TEXT("PressureFocus"), FLinearColor(FX, FY, 0.0f, 0.0f));
     GrassHistoryPressureFocus=FLinearColor(FX,FY,0.0f,0.0f);
-	if (CoverMaterial)
-	{
-		CoverMaterial->SetVectorParameterValue(TEXT("PressureFocus"), FLinearColor(FX, FY, 0.0f, 0.0f));
-	}
 }
 
 std::array<float, 4> AEIGrass::ColourAt(int Atlas, ei::Vec2 UV)
@@ -408,6 +337,7 @@ struct AEIGrass::FGrassJob
 	TArray<FTransform> LipTransforms;  // CL-487: tufts at a cliff lip, cast no shadow
 	TArray<float> LipCustom;
 	int32 Under = 0;
+	int32 Burnt = 0;  // CL-549: tufts left out by burns
 	double WorkMs = 0.0;
 };
 
@@ -421,7 +351,7 @@ void AEIGrass::LaunchJob(const FIntPoint& Key)
 	++Stream.Launched;
 	if (!GraphicsState.grass || !Field || !SharedAtlases)
 	{
-		return;  // cover only: nothing to place, the default task is complete
+		return;  // nothing to place, the default task is complete
 	}
 	// _chunk_job: the chunk's own copy of the scenery boxes round it, grown by the leaf envelope (and the
 	// interaction's push), so the worker reads nothing the map changes.
@@ -433,6 +363,7 @@ void AEIGrass::LaunchJob(const FIntPoint& Key)
 	Stream.SceneryMs += (FPlatformTime::Seconds() - S0) * 1000.0;
 	Job->Task = UE::Tasks::Launch(TEXT("EIGrassChunk"),
 		[Job, Field = Field, Atlases = SharedAtlases, Seed = Seed, Scenery = MoveTemp(Scenery),
+		 Burnt = EIGraphicsSettings::On("gfx_fire_burns") ? Burns : std::vector<ei::burn::Burn>(),
 		 bLips = !FParse::Param(FCommandLine::Get(), TEXT("EIGrassLipShadows"))]()  // the old look: every tuft casts
 		{
 			const double T0 = FPlatformTime::Seconds();
@@ -442,7 +373,8 @@ void AEIGrass::LaunchJob(const FIntPoint& Key)
 				return It != Atlases->end() ? AtlasColour(It->second, UV) : std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f};
 			};
 			int Under = 0;
-			const std::vector<ei::grass::Tuft> Placed = ei::grass::chunk(*Field, Colour, Seed, Job->Key.X, Job->Key.Y, Scenery, &Under);
+			std::vector<ei::grass::Tuft> Placed = ei::grass::chunk(*Field, Colour, Seed, Job->Key.X, Job->Key.Y, Scenery, &Under);
+			Job->Burnt = ei::burn::removeBurnt(Placed, Burnt);  // CL-549
 			Job->Transforms.Reserve(int32(Placed.size()));
 			Job->Custom.Reserve(int32(Placed.size()) * 7);
 			for (const ei::grass::Tuft& T : Placed)
@@ -508,313 +440,9 @@ UHierarchicalInstancedStaticMeshComponent* AEIGrass::Install(const FGrassJob& Jo
 	}
 	if (bLip) return H;
 	UnderScenery += Job.Under;
+	BurntTufts += Job.Burnt;
 	++ChunksBuilt;
 	return H;
-}
-
-int AEIGrass::FamilyAt(int Atlas, int Slot)
-{
-	if (!bFamilies)
-	{
-		return 0;
-	}
-	auto It = Families.find(Atlas);
-	if (It == Families.end())
-	{
-		UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
-		char Name[64];
-		std::snprintf(Name, sizeof Name, "%s%03d", Prefix.c_str(), Atlas);
-		It = Families.emplace(Atlas, Data && Data->IsOpen() ? ei::cover::familyMasks(ei::cliffs::originalImage(Data->Game(), Name)) : std::vector<uint8_t>()).first;
-		CoverFamilies += It->second.empty() ? 0 : 1;
-	}
-	return Slot >= 0 && Slot < int(It->second.size()) ? It->second[Slot] : 0;
-}
-
-UStaticMeshComponent* AEIGrass::BuildMounds(const FIntPoint& Key)
-{
-	AEIMapActor* M = Map.Get();
-	const ei::Terrain* Terrain = M ? M->TerrainData() : nullptr;
-	if (!MoundMaterial || !Terrain)
-	{
-		return nullptr;
-	}
-	const ei::cover::mounds::WaterAt Water = [Terrain](int X, int Y) { return Terrain->waterAt(float(X) + 0.5f, float(Y) + 0.5f); };
-	const ei::cover::mounds::BoxBlocked Blocked = [M](ei::Vec2 P, float Z0, float Z1, float R) { return M->AmbientScenery.blocks(P, Z0, Z1, R); };
-	const std::vector<ei::cover::mounds::Mound> Placed = ei::cover::mounds::records(Seed, BiomeName == "cave", Key.X, Key.Y, MoundGrid, MoundKinds, Water, Blocked);
-	if (Placed.empty())
-	{
-		return nullptr;
-	}
-	const ei::cover::mounds::TileArtAt Art = [this, Terrain](int TX, int TY, ei::cover::mounds::TileArt& Out)
-	{
-		const auto Index = SectorIndex.find({TX / ei::Terrain::TILES, TY / ei::Terrain::TILES});
-		if (Index == SectorIndex.end())
-		{
-			return false;
-		}
-		const ei::MeshArrays& A = Terrain->sectors[size_t(Index->second)].land;
-		const size_t Base = size_t((TY % ei::Terrain::TILES) * ei::Terrain::TILES + TX % ei::Terrain::TILES) * 9;
-		if (A.uv.size() < Base + 9 || A.colors.size() < Base + 9 || A.atlas.size() < Base + 9)
-		{
-			return false;
-		}
-		for (size_t I = 0; I < 9; ++I)
-		{
-			Out.uv[I] = A.uv[Base + I];
-			Out.colours[I] = A.colors[Base + I];
-		}
-		Out.atlas = A.atlas[Base];
-		return true;
-	};
-	ei::cover::mounds::MoundMesh G = ei::cover::mounds::build(Placed, MoundGrid, Art);
-	if (G.arrays.indices.empty())
-	{
-		return nullptr;
-	}
-	// On the raised soft layer, as the land under them.
-	for (ei::Vec3& V : G.arrays.positions)
-	{
-		V.z += SoftLift({V.x, V.y}, V.z);
-	}
-	std::vector<ei::Vec2> Rises;
-	Rises.reserve(G.rises.size());
-	// UV2: the rise and 1 for snow, which the tracks flatten.
-	for (size_t I = 0; I < G.rises.size(); ++I)
-	{
-		Rises.push_back({G.rises[I], 1.0f});
-	}
-	EIUnreal::FMeshInput In;
-	In.Positions = &G.arrays.positions;
-	In.Normals = &G.arrays.normals;
-	In.UV = &G.arrays.uv;
-	In.Colors = &G.arrays.colors;
-	In.Indices = &G.arrays.indices;
-	In.RemapUV = EIUnreal::AtlasRemap(G.arrays, FMath::Max(1, Terrain->texturesCount));
-	In.UV1 = &G.tiles;
-	In.UV2 = &Rises;
-	UStaticMesh* Mesh = EIUnreal::BuildMesh(this, In, MoundMaterial, false);
-	if (!Mesh)
-	{
-		return nullptr;
-	}
-	UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
-	C->SetStaticMesh(Mesh);
-	C->SetMaterial(0, MoundMaterial);
-	C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	C->SetCanEverAffectNavigation(false);
-	C->SetVisibleInRayTracing(EIRayTracedSceneRequested());
-	C->SetupAttachment(RootComponent);
-	C->RegisterComponent();
-	if (Mounds == 0)
-	{
-		MoundFirst = FVector2D(Placed.front().p.x, Placed.front().p.y);
-	}
-	Mounds += int32(G.count);
-	MoundVertices += int32(G.arrays.positions.size());
-	return C;
-}
-
-void AEIGrass::SyncCoverTrack()
-{
-	// The land's snow track (EIGroundMarks) for the plants' root anchors.
-	const UMaterialInstanceDynamic* Land = Map.IsValid() ? Map->GetTerrainMaterial() : nullptr;
-	if (!CoverMaterial || !Land)
-	{
-		return;
-	}
-	UTexture* Track = nullptr;
-	FLinearColor Origin;
-	float Now = 0.0f;
-	if (Land->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("SnowTrack")), Track) && Track)
-	{
-		CoverMaterial->SetTextureParameterValue(TEXT("SnowTrack"), Track);
-	}
-	if (Land->GetVectorParameterValue(FHashedMaterialParameterInfo(TEXT("SnowTrackOrigin")), Origin))
-	{
-		CoverMaterial->SetVectorParameterValue(TEXT("SnowTrackOrigin"), Origin);
-	}
-	if (Land->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("SnowTrackNow")), Now))
-	{
-		CoverMaterial->SetScalarParameterValue(TEXT("SnowTrackNow"), Now);
-	}
-}
-
-void AEIGrass::SyncMoundMaterial()
-{
-	// Every land parameter the map or the marks set since (atlases, snow
-	// tracks, rain cover, caustics), so the piles match the land around them.
-	AEIMapActor* M = Map.Get();
-	UMaterialInstanceDynamic* Land = M ? M->GetTerrainMaterial() : nullptr;
-	if (!MoundMaterial || !Land)
-	{
-		return;
-	}
-	for (const FTextureParameterValue& P : Land->TextureParameterValues)
-	{
-		UTexture* Mine = nullptr;
-		if (!MoundMaterial->GetTextureParameterValue(P.ParameterInfo, Mine) || Mine != P.ParameterValue)
-		{
-			MoundMaterial->SetTextureParameterValueByInfo(P.ParameterInfo, P.ParameterValue);
-		}
-	}
-	for (const FScalarParameterValue& P : Land->ScalarParameterValues)
-	{
-		float Mine = 0.0f;
-		if (!MoundMaterial->GetScalarParameterValue(P.ParameterInfo, Mine) || Mine != P.ParameterValue)
-		{
-			MoundMaterial->SetScalarParameterValueByInfo(P.ParameterInfo, P.ParameterValue);
-		}
-	}
-	for (const FVectorParameterValue& P : Land->VectorParameterValues)
-	{
-		FLinearColor Mine;
-		if (!MoundMaterial->GetVectorParameterValue(P.ParameterInfo, Mine) || Mine != P.ParameterValue)
-		{
-			MoundMaterial->SetVectorParameterValueByInfo(P.ParameterInfo, P.ParameterValue);
-		}
-	}
-}
-
-UStaticMeshComponent* AEIGrass::BuildCover(const FIntPoint& Key, int32& OutRecords, UStaticMeshComponent*& OutContacts)
-{
-	OutContacts = nullptr;
-	const double T0 = FPlatformTime::Seconds();
-	AEIMapActor* M = Map.Get();
-	const ei::grass::Field& F = *Field;
-	const ei::grass::ColourAt Colour = [this](int Atlas, ei::Vec2 UV) { return ColourAt(Atlas, UV); };
-	const ei::cover::MaskAt Mask = [this](int Atlas, int Slot) { return FamilyAt(Atlas, Slot); };
-	const ei::cover::DryAt Dry = [&F, &Colour, &Mask](ei::Vec2 P) { return ei::cover::dry(F, Colour, P, Mask); };
-	const ei::cover::InfluenceAt Trees = [M](ei::Vec2 P) { return M ? M->CoverTrees.influence(P) : ei::Vec3{}; };
-	// The remake's scenery boxes cross the root's segment (no growth).
-	const ei::cover::Blocked Blocked = [M](ei::Vec2 P, float Z0, float Z1) { return M && M->AmbientScenery.blocks(P, Z0, Z1, 0.0f); };
-	std::vector<ei::cover::Record> Placed = ei::cover::records(Seed, BiomeName, Key.X, Key.Y, Dry, Trees, Blocked, &Shores, &CoverBanks);
-	const ei::cover::Sea& SeaWater = CoverSeaWater;
-	const ei::cover::DryAt SeaAt = [&SeaWater, &F, &Colour](ei::Vec2 P) { return ei::cover::seaSurface(SeaWater, F, Colour, P); };
-	const size_t Land0 = Placed.size();
-	ei::cover::seaRecords(Seed, SeaWater, Key.X, Key.Y, SeaAt, Blocked, Placed);
-	CoverSea += int32(Placed.size() - Land0);
-	const size_t Before = Placed.size();
-	const ei::cover::HeightAt Authored = [&F](ei::Vec2 P)
-	{
-		const ei::grass::Surface S = F.sample(P.x, P.y);
-		return S.valid ? S.height : std::numeric_limits<float>::quiet_NaN();
-	};
-	ei::cover::regionalRecords(Seed, CoverRegions, Key.X, Key.Y, Dry, Blocked, Authored, Placed);
-	CoverRegional += int32(Placed.size() - Before);
-	// The roots on the raised soft layer (the land mesh carries the same lift).
-	for (ei::cover::Record& R : Placed)
-	{
-		const float Lift = SoftLift(R.p, R.height);
-		R.height += Lift;
-		CoverLifted += Lift > 0.0f ? 1 : 0;
-	}
-	const ei::cover::HeightAt Land = [this, &Authored](ei::Vec2 P)
-	{
-		const float H = Authored(P);
-		return std::isfinite(H) ? H + SoftLift(P, H) : H;
-	};
-	UStaticMeshComponent* C = nullptr;
-	if (!Placed.empty())
-	{
-		const ei::cover::Mesh G = ei::cover::build(Placed);
-		// Linear colour and the mobile share (alpha); UV0 (seed, mobile), UV1 /
-		// UV2 the vertex's offset to its plant's root (EI metres, small for the
-		// half-precision UVs).
-		std::vector<ei::Color> Colours;
-		std::vector<ei::Vec2> UV0, UV1, UV2;
-		Colours.reserve(G.positions.size());
-		for (size_t I = 0; I < G.positions.size(); ++I)
-		{
-			const ei::Color& K = G.colours[I];
-			const ei::Vec3& P = G.positions[I];
-			const ei::Vec3& R = G.roots[I];
-			Colours.push_back({SrgbToLinear(FMath::Min(K.r, 1.0f)), SrgbToLinear(FMath::Min(K.g, 1.0f)), SrgbToLinear(FMath::Min(K.b, 1.0f)), K.a});
-			UV0.push_back({G.seeds[I], K.a});
-			UV1.push_back({R.x - P.x, R.y - P.y});
-			UV2.push_back({R.z - P.z, 0.0f});
-		}
-		EIUnreal::FMeshInput In;
-		In.Positions = &G.positions;
-		In.Normals = &G.normals;
-		In.UV = &UV0;
-		In.UV1 = &UV1;
-		In.UV2 = &UV2;
-		In.Colors = &Colours;
-		In.Indices = &G.indices;
-		// biome_cover_mesh.gd lods(): the distant copy as LOD 1.
-		if (G.hasFar())
-		{
-			In.FarIndices = &G.farIndices;
-			In.FarErrorM = G.lodError;
-		}
-		if (UStaticMesh* Mesh = EIUnreal::BuildMesh(this, In, CoverMaterial, false))
-		{
-			CoverFarChunks += Mesh->GetNumLODs() > 1 ? 1 : 0;
-			C = NewObject<UStaticMeshComponent>(this);
-			C->SetStaticMesh(Mesh);
-			C->SetMaterial(0, CoverMaterial);
-			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			C->SetCanEverAffectNavigation(false);
-			C->bCastContactShadow = false;
-			C->bAffectDistanceFieldLighting = false;
-			C->SetVisibleInRayTracing(EIRayTracedSceneRequested());
-			const UEIDaylightSubsystem* CoverDay = UEIDaylightSubsystem::Get(this);
-			const bool bCoverRaster = CoverDay && CoverDay->bRasterLit && GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5;
-			C->SetLightingChannels(!bCoverRaster, bCoverRaster, false);
-			C->bReceivesDecals = false;
-			C->SetupAttachment(RootComponent);
-			C->RegisterComponent();
-		}
-		// The stones' ambient contacts: one modulated batch per chunk.
-		const ei::cover::ContactMesh Discs = ContactMaterial ? ei::cover::contacts(Placed, Land) : ei::cover::ContactMesh{};
-		if (!Discs.indices.empty())
-		{
-			const std::vector<ei::Vec3> Up(Discs.positions.size(), ei::Vec3{0.0f, 0.0f, 1.0f});
-			std::vector<ei::Vec2> Seeds;
-			Seeds.reserve(Discs.seeds.size());
-			for (const float S : Discs.seeds)
-			{
-				Seeds.push_back({S, 0.0f});
-			}
-			EIUnreal::FMeshInput Contact;
-			Contact.Positions = &Discs.positions;
-			Contact.Normals = &Up;
-			Contact.UV = &Discs.uv;
-			Contact.UV1 = &Seeds;
-			Contact.Indices = &Discs.indices;
-			if (UStaticMesh* Mesh = EIUnreal::BuildMesh(this, Contact, ContactMaterial, false))
-			{
-				UStaticMeshComponent* D = NewObject<UStaticMeshComponent>(this);
-				D->SetStaticMesh(Mesh);
-				D->SetMaterial(0, ContactMaterial);
-				D->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-				D->SetCanEverAffectNavigation(false);
-				D->SetCastShadow(false);
-				D->bAffectDistanceFieldLighting = false;
-				D->SetVisibleInRayTracing(false);
-				D->bReceivesDecals = false;
-				D->SetupAttachment(RootComponent);
-				D->RegisterComponent();
-				OutContacts = D;
-				CoverContacts += int32(Discs.discs);
-			}
-		}
-		for (const ei::cover::Record& R : Placed)
-		{
-			if (R.kind >= 0 && R.kind < ei::cover::RegionEnd)
-			{
-				++CoverKinds[R.kind];
-			}
-		}
-		CoverVertices += int32(G.positions.size());
-	}
-	OutRecords = int32(Placed.size());
-	CoverRecords += OutRecords;
-	++CoverChunks;
-	const double Ms = (FPlatformTime::Seconds() - T0) * 1000.0;
-	CoverMs += Ms;
-	CoverMaxMs = FMath::Max(CoverMaxMs, Ms);
-	return C;
 }
 
 void AEIGrass::ApplyMaterialLightingMode(int32 Mode)
@@ -892,20 +520,6 @@ void AEIGrass::Tick(float DeltaSeconds)
 	const float FX = float(FocusUE.X / 100.0), FY = float(-FocusUE.Y / 100.0);
     GrassHistoryFocus=FLinearColor(float(FocusUE.X),float(FocusUE.Y),float(FocusUE.Z),0.0f);
 	if(Material)Material->SetVectorParameterValue(TEXT("Focus"), FLinearColor(float(FocusUE.X), float(FocusUE.Y), float(FocusUE.Z), 0.0f));
-	if (CoverMaterial)
-	{
-		CoverMaterial->SetVectorParameterValue(TEXT("Focus"), FLinearColor(float(FocusUE.X), float(FocusUE.Y), float(FocusUE.Z), 0.0f));
-	}
-	if (ContactMaterial)
-	{
-		ContactMaterial->SetVectorParameterValue(TEXT("Focus"), FLinearColor(float(FocusUE.X), float(FocusUE.Y), float(FocusUE.Z), 0.0f));
-	}
-	if (MoundMaterial)
-	{
-		MoundMaterial->SetVectorParameterValue(TEXT("Focus"), FLinearColor(float(FocusUE.X), float(FocusUE.Y), float(FocusUE.Z), 0.0f));
-		SyncMoundMaterial();
-	}
-	SyncCoverTrack();
 	UpdatePressure(FX, FY);
 	const float C = ei::grass::Chunk;
 	const bool bTraceScene = EIRayTracedSceneRequested();
@@ -950,19 +564,6 @@ void AEIGrass::Tick(float DeltaSeconds)
 			Tufts -= It.Value().Count;
 			if(It.Value().Mesh)It.Value().Mesh->DestroyComponent();
 			if(It.Value().Lip)It.Value().Lip->DestroyComponent();
-			if (It.Value().Cover)
-			{
-				It.Value().Cover->DestroyComponent();
-			}
-			if (It.Value().Contacts)
-			{
-				It.Value().Contacts->DestroyComponent();
-			}
-			if (It.Value().Mounds)
-			{
-				It.Value().Mounds->DestroyComponent();
-			}
-			CoverRecords -= It.Value().CoverCount;
 			It.RemoveCurrent();
 			continue;
 		}
@@ -979,10 +580,6 @@ void AEIGrass::Tick(float DeltaSeconds)
 			{
 				TuftMesh->SetLightingChannels(!bRasterChannel, bRasterChannel, false);
 			}
-		}
-		if (UStaticMeshComponent* CoverMesh = It.Value().Cover; CoverMesh && bool(CoverMesh->LightingChannels.bChannel1) != bRasterChannel)
-		{
-			CoverMesh->SetLightingChannels(!bRasterChannel, bRasterChannel, false);
 		}
 		const bool bNear = It.Value().bNear ? D < ei::grass::NearRange + LodHysteresis : D < ei::grass::NearRange - LodHysteresis;
 		if (It.Value().Mesh && bNear != It.Value().bNear)
@@ -1025,7 +622,7 @@ void AEIGrass::Tick(float DeltaSeconds)
 	{
 		Missing += Live.Contains(FIntPoint(X, Y)) ? 0 : 1;
 	}
-	// One finished chunk a frame: HISM creation and its instance upload (and the cover, which still builds here). While
+	// One finished chunk a frame: HISM creation and its instance upload (the near chunks). While
 	// the field fills from empty, as Godot's _finish_grass_jobs, up to BUILD_US.
 	const bool bFilling = Live.Num() < FillingChunks;
 	int32 Installed = 0;
@@ -1063,16 +660,6 @@ void AEIGrass::Tick(float DeltaSeconds)
 		Chunk.Count = (Chunk.Mesh ? Chunk.Mesh->GetInstanceCount() : 0) + (Chunk.Lip ? Chunk.Lip->GetInstanceCount() : 0);
 		Tufts += Chunk.Count;
 		const double I1 = FPlatformTime::Seconds();
-		if (CoverMaterial)
-		{
-			UStaticMeshComponent* Contacts = nullptr;
-			Chunk.Cover = BuildCover(K, Chunk.CoverCount, Contacts);
-			Chunk.Contacts = Contacts;
-			const double V1 = FPlatformTime::Seconds();
-			Chunk.Mounds = BuildMounds(K);
-			Stream.CoverMs += (V1 - I1) * 1000.0;
-			Stream.MoundMs += (FPlatformTime::Seconds() - V1) * 1000.0;
-		}
 		++Installed;
 		Stream.InstallMs += (I1 - I0) * 1000.0;
 		Stream.PlaceMs += Job->WorkMs;
@@ -1150,34 +737,6 @@ void AEIGrass::UpdateFar(const FVector& FocusUE, bool bNearBusy)
 		++FarPlans;
 	}
 	FarWanted = int32(FarPlan.size());
-	// Retire a resident tile once every planned tile overlapping it is in.
-	for (auto It = Far.begin(); It != Far.end();)
-	{
-		bool bPlanned = false, bCovered = true;
-		for (const ei::fargrass::Key& K : FarPlan)
-		{
-			if (K == It->first)
-			{
-				bPlanned = true;
-				break;
-			}
-			if (ei::fargrass::contains(It->first, K) || ei::fargrass::contains(K, It->first))
-			{
-				bCovered &= Far.count(K) > 0;
-			}
-		}
-		if (!bPlanned && bCovered)
-		{
-			FarPatches -= It->second.Count;
-			It->second.Mesh->DestroyComponent();
-			It = Far.erase(It);
-			++FarRetired;
-		}
-		else
-		{
-			++It;
-		}
-	}
 	// Build missing tiles nearest first, at least one, within 3 ms. Near streaming comes first: one tile while it is busy.
 	const ei::grass::ColourAt Colour = [this](int Atlas, ei::Vec2 UV) { return ColourAt(Atlas, UV); };
 	const ei::fargrass::Blocked Blocked = [M](ei::Vec2 P, float Z0, float Z1)
@@ -1214,6 +773,7 @@ void AEIGrass::UpdateFar(const FVector& FocusUE, bool bNearBusy)
 		H->bAffectDistanceFieldLighting = false;
 		H->SetVisibleInRayTracing(false);
 		H->bReceivesDecals = false;
+		H->SetVisibility(false);  // shown with its publication group (PublishFar)
 		H->SetupAttachment(RootComponent);
 		H->RegisterComponent();
 		TArray<FTransform> Transforms;
@@ -1238,26 +798,78 @@ void AEIGrass::UpdateFar(const FVector& FocusUE, bool bNearBusy)
 		FarMaxTileMs = FMath::Max(FarMaxTileMs, (FPlatformTime::Seconds() - T0) * 1000.0);
 	}
 	FarBuildMs += (FPlatformTime::Seconds() - Start) * 1000.0;
+	PublishFar();
+}
+
+void AEIGrass::PublishFar()
+{
+	// AUD-1cb5b21 (far_grass.gd _commit_ready): a refined area's tiles appear together as their parent goes, and a
+	// coarser tile as the tiles it covers go. Before, each new child showed at once over its still shown parent, and
+	// the two tiles' nested layouts drew the same roots twice until the last child was in.
+	std::map<ei::fargrass::Key, bool> Built;
+	for (const auto& [K, Tile] : Far) Built[K] = Tile.bShown;
+	const ei::fargrass::Publication P = ei::fargrass::publish(FarPlan, Built);
+	for (const ei::fargrass::Key& K : P.show)
+	{
+		FFarTile& Tile = Far[K];
+		Tile.bShown = true;
+		if (Tile.Mesh) Tile.Mesh->SetVisibility(true);
+		++FarShown;
+	}
+	for (const ei::fargrass::Key& K : P.retire)
+	{
+		auto It = Far.find(K);
+		if (It == Far.end()) continue;
+		FarPatches -= It->second.Count;
+		if (It->second.Mesh) It->second.Mesh->DestroyComponent();
+		Far.erase(It);
+		++FarRetired;
+	}
+	if (P.show.empty() && P.retire.empty()) return;
+	int32 Overlaps = 0;
+	for (const auto& [A, TA] : Far)
+		for (const auto& [B, TB] : Far)
+			Overlaps += TA.bShown && TB.bShown && !(A == B) && ei::fargrass::contains(A, B) ? 1 : 0;
+	FarMaxShownOverlaps = FMath::Max(FarMaxShownOverlaps, Overlaps);
 }
 
 void AEIGrass::SceneryChanged(const AEIMapActor* Source,const TArray<FBox2D>& Bounds)
 {
  if(Map.Get()!=Source || Bounds.IsEmpty())return;
+ RetireRegions(Bounds);
+}
+
+AEIGrass* AEIGrass::Find(const UObject* WorldContext)
+{
+ UWorld* World=WorldContext?WorldContext->GetWorld():nullptr;
+ if(World)for(TActorIterator<AEIGrass> It(World);It;++It)return *It;
+ return nullptr;
+}
+
+void AEIGrass::Burn(const ei::burn::Burn& B)
+{
+ ei::burn::add(Burns,B);
+ if(!EIGraphicsSettings::On("gfx_fire_burns"))return;
+ ei::Vec2 Lo,Hi;
+ ei::burn::bounds(B,Lo,Hi);
+ RetireRegions({FBox2D(FVector2D(Lo.x,Lo.y),FVector2D(Hi.x,Hi.y))});
+}
+
+void AEIGrass::RetireRegions(const TArray<FBox2D>& Bounds)
+{
  const auto Affected=[&](double X,double Y,double Size){const FBox2D Tile(FVector2D(X,Y),FVector2D(X+Size,Y+Size));for(const auto& Region:Bounds)if(Tile.Intersect(Region))return true;return false;};
  // Retire only cached old/new scenery regions. The normal nearest-first
  // streaming budget rebuilds them; no work is added to ordinary Tick paths.
  for(auto It=Live.CreateIterator();It;++It)if(Affected(It.Key().X*ei::grass::Chunk,It.Key().Y*ei::grass::Chunk,ei::grass::Chunk))
  {
-  Tufts-=It.Value().Count;CoverRecords-=It.Value().CoverCount;
-  if(It.Value().Mesh)It.Value().Mesh->DestroyComponent();if(It.Value().Lip)It.Value().Lip->DestroyComponent();if(It.Value().Cover)It.Value().Cover->DestroyComponent();
-  if(It.Value().Contacts)It.Value().Contacts->DestroyComponent();if(It.Value().Mounds)It.Value().Mounds->DestroyComponent();It.RemoveCurrent();
+  Tufts-=It.Value().Count;
+  if(It.Value().Mesh)It.Value().Mesh->DestroyComponent();if(It.Value().Lip)It.Value().Lip->DestroyComponent();It.RemoveCurrent();
  }
  // A job placed from the old boxes is dropped when it finishes; the plan starts the chunk again.
  for(const auto& Job:Jobs)if(Affected(Job->Key.X*ei::grass::Chunk,Job->Key.Y*ei::grass::Chunk,ei::grass::Chunk))Job->bStale=true;
  for(auto It=Far.begin();It!=Far.end();){const double Size=std::ldexp(double(ei::fargrass::Tile),It->first.z);
   if(Affected(It->first.x*Size,It->first.y*Size,Size)){FarPatches-=It->second.Count;if(It->second.Mesh)It->second.Mesh->DestroyComponent();It=Far.erase(It);++FarRetired;}else ++It;
  }
- CoverTrees=int32(Source->CoverTrees.count());
 }
 
 
@@ -1268,20 +880,15 @@ void AEIGrass::RetireGraphics()
  GrassHistoryTextures.Reset();
  GrassHistoryFocus=GrassHistoryPressureFocus=FLinearColor::Transparent;
  SetActorTickEnabled(false);
- for(auto& Item:Live)for(auto* Component:{static_cast<USceneComponent*>(Item.Value.Mesh.Get()),static_cast<USceneComponent*>(Item.Value.Lip.Get()),static_cast<USceneComponent*>(Item.Value.Cover.Get()),static_cast<USceneComponent*>(Item.Value.Contacts.Get()),static_cast<USceneComponent*>(Item.Value.Mounds.Get())})if(IsValid(Component))Component->DestroyComponent();
+ for(auto& Item:Live)for(auto* Component:{static_cast<USceneComponent*>(Item.Value.Mesh.Get()),static_cast<USceneComponent*>(Item.Value.Lip.Get())})if(IsValid(Component))Component->DestroyComponent();
  for(auto& Item:Far)if(IsValid(Item.second.Mesh))Item.second.Mesh->DestroyComponent();
  Live.Reset();Far.clear();FarPlan.clear();FarPlanFocus=FVector2D(-1.e9,-1.e9);FarPlanTime=-1;bFar=false;
- Material=nullptr;AppliedGroundNormal=-1.0f;FarMaterial=nullptr;CoverMaterial=nullptr;ContactMaterial=nullptr;MoundMaterial=nullptr;
+ Material=nullptr;AppliedGroundNormal=-1.0f;FarMaterial=nullptr;
  NearMesh=nullptr;FarMesh=nullptr;PatchMesh=nullptr;PressureTexture=nullptr;
- Field.reset();Soft.reset();Pressure=ei::grass::Pressure{};LastPressureTime=-1;PendingPressure=0;
- MoundGrid={};MoundKinds.clear();SectorIndex.clear();Shores={};CoverRegions={};CoverSeaWater={};
- Families.clear();Atlases.clear();bFamilies=false;BiomeName.clear();CoverBiome.Empty();CoverShoreChannels.Empty();
+ Field.reset();Pressure=ei::grass::Pressure{};LastPressureTime=-1;PendingPressure=0;PressureTicks=0;
+ Atlases.clear();
  Tufts=ChunksBuilt=NearChunks=UnderScenery=0;BuildMs=0;
- FarPatches=FarBuilt=FarRetired=FarPlans=FarBias=FarWanted=FarCoarse=0;FarBuildMs=FarMaxTileMs=0;
- CoverChunks=CoverRecords=CoverVertices=CoverShores=CoverTrees=CoverFamilies=CoverRegional=CoverSites=CoverPools=0;
- CoverSea=CoverSeaTiles=CoverSeaChunks=CoverContacts=CoverLifted=CoverFarChunks=0;CoverMs=CoverMaxMs=0;CoverBanks={};
- Mounds=MoundSnowTiles=MoundVertices=0;MoundFirst=FVector2D(-1,-1);
- for(auto& Kind:CoverKinds)Kind=0;
+ FarPatches=FarBuilt=FarRetired=FarPlans=FarBias=FarWanted=FarCoarse=FarShown=FarMaxShownOverlaps=0;FarBuildMs=FarMaxTileMs=0;
 }
 void AEIGrass::ResetStreamStats(const UWorld* World)
 {
@@ -1316,8 +923,6 @@ void AEIGrass::AppendBenchStats(const UWorld* World, FJsonObject& Out)
 		J->SetNumberField(TEXT("place_ms_per_chunk"), S.PlaceMs / N);
 		J->SetNumberField(TEXT("scenery_ms_per_chunk"), S.SceneryMs / N);
 		J->SetNumberField(TEXT("install_ms_per_chunk"), S.InstallMs / N);
-		J->SetNumberField(TEXT("cover_ms_per_chunk"), S.CoverMs / N);
-		J->SetNumberField(TEXT("mound_ms_per_chunk"), S.MoundMs / N);
 		J->SetNumberField(TEXT("chunk_ms_max"), S.MaxChunkMs);
 		J->SetNumberField(TEXT("game_thread_ms_per_frame"), S.Frames ? S.FrameMs / S.Frames : 0.0);
 		J->SetNumberField(TEXT("game_thread_ms_frame_max"), S.MaxFrameMs);
@@ -1336,14 +941,14 @@ void AEIGrass::GraphicsFields(FJsonObject& Out)const
  const auto Identity=[](const UObject* Object){if(!Object)return FString();FObjectKey Key(Object);TArray<uint8> Bytes;FMemoryWriter Writer(Bytes,false);Writer<<Key;return BytesToHex(Bytes.GetData(),Bytes.Num());};
  Out.SetStringField(TEXT("actor_identity"),Identity(this));Out.SetStringField(TEXT("map_identity"),Identity(Map.Get()));Out.SetStringField(TEXT("pressure_texture_identity"),Identity(PressureTexture.Get()));
  Out.SetNumberField(TEXT("actor_id"),GetUniqueID());Out.SetNumberField(TEXT("map_id"),Map.IsValid()?Map->GetUniqueID():0);Out.SetNumberField(TEXT("revision"),GraphicsRevision);Out.SetNumberField(TEXT("water_clears"),WaterClears);Out.SetNumberField(TEXT("chunks_built"),ChunksBuilt);Out.SetNumberField(TEXT("tufts"),Tufts);
- Out.SetBoolField(TEXT("grass"),GraphicsState.grass);Out.SetBoolField(TEXT("cover"),GraphicsState.cover);Out.SetBoolField(TEXT("interaction"),GraphicsState.interaction);Out.SetBoolField(TEXT("far"),bFar);
- Out.SetBoolField(TEXT("ticking"),IsActorTickEnabled());Out.SetNumberField(TEXT("chunks"),Live.Num());Out.SetNumberField(TEXT("tufts"),Tufts);Out.SetNumberField(TEXT("lip_tufts"),LipTufts);Out.SetNumberField(TEXT("cover_records"),CoverRecords);Out.SetNumberField(TEXT("cover_vertices"),CoverVertices);
- int32 Registered=0,RenderStates=0,GrassComponents=0,CoverComponents=0;TArray<TSharedPtr<FJsonValue>> Components;
- for(const auto& Item:Live){GrassComponents+=Item.Value.Mesh!=nullptr;CoverComponents+=Item.Value.Cover!=nullptr;}
+ Out.SetBoolField(TEXT("grass"),GraphicsState.grass);Out.SetBoolField(TEXT("cover"),false)/* CL-571, CL-587: no ground cover; the cover keys stay at none */;Out.SetBoolField(TEXT("interaction"),GraphicsState.interaction);Out.SetBoolField(TEXT("far"),bFar);
+ Out.SetBoolField(TEXT("ticking"),IsActorTickEnabled());Out.SetNumberField(TEXT("chunks"),Live.Num());Out.SetNumberField(TEXT("tufts"),Tufts);Out.SetNumberField(TEXT("lip_tufts"),LipTufts);Out.SetNumberField(TEXT("cover_records"),0);Out.SetNumberField(TEXT("cover_vertices"),0);
+ int32 Registered=0,RenderStates=0,GrassComponents=0;TArray<TSharedPtr<FJsonValue>> Components;
+ for(const auto& Item:Live)GrassComponents+=Item.Value.Mesh!=nullptr;
  TArray<UStaticMeshComponent*> Meshes;GetComponents<UStaticMeshComponent>(Meshes);
  // Diagnostic getters only: no renderer proxy/TLAS pointer is read here.
  const auto ComponentRole=[&](const UStaticMeshComponent* Mesh){
-  for(const auto& Item:Live){if(Mesh==Item.Value.Mesh||(Item.Value.Lip&&Mesh==Item.Value.Lip))return Item.Value.bNear?TEXT("near_blades"):TEXT("coarse_blades");if(Mesh==Item.Value.Cover)return TEXT("cover");if(Mesh==Item.Value.Contacts)return TEXT("contacts");if(Mesh==Item.Value.Mounds)return TEXT("mounds");}
+  for(const auto& Item:Live){if(Mesh==Item.Value.Mesh||(Item.Value.Lip&&Mesh==Item.Value.Lip))return Item.Value.bNear?TEXT("near_blades"):TEXT("coarse_blades");}
   for(const auto& Item:Far)if(Mesh==Item.second.Mesh)return TEXT("far_patches");return TEXT("unclassified");
  };
  for(const auto* Mesh:Meshes)if(IsValid(Mesh)){
@@ -1383,10 +988,10 @@ void AEIGrass::GraphicsFields(FJsonObject& Out)const
  TArray<TSharedPtr<FJsonValue>> CVars;
  for(const TCHAR* Name:{TEXT("r.RayTracing.Enable"),TEXT("r.RayTracing.Geometry.InstancedStaticMeshes"),TEXT("r.RayTracing.Geometry.InstancedStaticMeshes.EvaluateWPO"),TEXT("r.RayTracing.Geometry.InstancedStaticMeshes.Culling"),TEXT("r.RayTracing.Geometry.InstancedStaticMeshes.SimulationCount"),TEXT("r.RayTracing.Geometry.InstancedStaticMeshes.SimulationClusterRadius"),TEXT("r.RayTracing.Geometry.InstancedStaticMeshes.LowScaleCullRadius"),TEXT("r.RayTracing.Geometry.InstancedStaticMeshes.CullClusterRadius"),TEXT("r.RayTracing.Geometry.StaticMeshes.WPO")}){auto C=MakeShared<FJsonObject>();auto* Variable=IConsoleManager::Get().FindConsoleVariable(Name);C->SetStringField(TEXT("name"),Name);C->SetBoolField(TEXT("available"),Variable!=nullptr);if(Variable){C->SetNumberField(TEXT("value"),Variable->GetFloat());C->SetNumberField(TEXT("flags"),uint32(Variable->GetFlags()));}CVars.Add(MakeShared<FJsonValueObject>(C));}
  RT->SetArrayField(TEXT("cvars"),CVars);Out.SetObjectField(TEXT("ray_tracing_diagnostics"),RT);
- Out.SetNumberField(TEXT("near_chunks"),NearChunks);Out.SetNumberField(TEXT("far_tiles"),FarTiles());Out.SetNumberField(TEXT("far_patches"),FarPatches);Out.SetNumberField(TEXT("chunks_built_total"),ChunksBuilt);Out.SetNumberField(TEXT("build_ms_cumulative_cpu"),BuildMs);Out.SetNumberField(TEXT("far_build_ms_cumulative_cpu"),FarBuildMs);
+ Out.SetNumberField(TEXT("near_chunks"),NearChunks);Out.SetNumberField(TEXT("far_tiles"),FarTiles());Out.SetNumberField(TEXT("far_patches"),FarPatches);Out.SetNumberField(TEXT("far_shown"),FarShown);Out.SetNumberField(TEXT("far_shown_overlaps_max"),FarMaxShownOverlaps);Out.SetNumberField(TEXT("chunks_built_total"),ChunksBuilt);Out.SetNumberField(TEXT("build_ms_cumulative_cpu"),BuildMs);Out.SetNumberField(TEXT("far_build_ms_cumulative_cpu"),FarBuildMs);
 
- Out.SetArrayField(TEXT("components"),Components);Out.SetNumberField(TEXT("registered"),Registered);Out.SetNumberField(TEXT("render_states"),RenderStates);Out.SetNumberField(TEXT("grass_components"),GrassComponents);Out.SetNumberField(TEXT("cover_components"),CoverComponents);
- Out.SetNumberField(TEXT("pressure_texture_id"),PressureTexture?PressureTexture->GetUniqueID():0);Out.SetBoolField(TEXT("pressure_resource"),PressureTexture && PressureTexture->GetResource());Out.SetNumberField(TEXT("pressure_updates"),PressureUpdates());Out.SetNumberField(TEXT("pressure_contacts"),PressureContacts());
- TArray<TSharedPtr<FJsonValue>> MIDs;for(auto* M:{Material.Get(),FarMaterial.Get(),CoverMaterial.Get(),ContactMaterial.Get(),MoundMaterial.Get()})if(M){auto J=MakeShared<FJsonObject>();J->SetNumberField(TEXT("id"),M->GetUniqueID());J->SetStringField(TEXT("identity"),Identity(M));J->SetBoolField(TEXT("owned"),M->GetOuter()==this);MIDs.Add(MakeShared<FJsonValueObject>(J));}Out.SetArrayField(TEXT("mids"),MIDs);
+ Out.SetArrayField(TEXT("components"),Components);Out.SetNumberField(TEXT("registered"),Registered);Out.SetNumberField(TEXT("render_states"),RenderStates);Out.SetNumberField(TEXT("grass_components"),GrassComponents);Out.SetNumberField(TEXT("cover_components"),0);
+ Out.SetNumberField(TEXT("pressure_texture_id"),PressureTexture?PressureTexture->GetUniqueID():0);Out.SetBoolField(TEXT("pressure_resource"),PressureTexture && PressureTexture->GetResource());Out.SetNumberField(TEXT("pressure_updates"),PressureUpdates());Out.SetNumberField(TEXT("pressure_contacts"),PressureContacts());Out.SetNumberField(TEXT("pressure_ticks"),PressureTicks);
+ TArray<TSharedPtr<FJsonValue>> MIDs;for(auto* M:{Material.Get(),FarMaterial.Get()})if(M){auto J=MakeShared<FJsonObject>();J->SetNumberField(TEXT("id"),M->GetUniqueID());J->SetStringField(TEXT("identity"),Identity(M));J->SetBoolField(TEXT("owned"),M->GetOuter()==this);MIDs.Add(MakeShared<FJsonValueObject>(J));}Out.SetArrayField(TEXT("mids"),MIDs);
 }
 

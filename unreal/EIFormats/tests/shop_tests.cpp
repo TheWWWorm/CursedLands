@@ -6,6 +6,7 @@
 #include "ei_test.h"
 
 #include <cstring>
+#include <optional>
 
 using namespace ei;
 
@@ -474,6 +475,39 @@ EI_TEST_CASE(testShopRepair, "trader repairs") {
 	CHECK(shops::repair(db, 3, {"sword.bronze@25~0.5"}, full, charges) && shops::goodsCount(full, "sword.bronze") == 1);
 	shops::Goods other = {{"sword.bronze@10~1", 1}};
 	CHECK(!shops::repair(db, 3, {"sword.bronze@25~1"}, other, charges) && shops::goodsCount(other, "sword.bronze@10~1") == 1);
+	// AUD-85a25ee: a repair works on the bag's stacks, not on every copy: half a million unrelated copies are two rows,
+	// and the result is the copy list's restacked (the first copy of the first matching stack repaired, stacks merged
+	// in their first place, the exact copy before a recharged one).
+	{
+		const auto byCopies = [&db](const std::vector<std::string>& items, shops::Goods bag, int& purse) {
+			std::vector<std::string> list;
+			for (const auto& [item, n] : bag)
+				for (int i = 0; i < n; ++i) list.push_back(item);
+			if (!shops::repair(db, 3, items, {&list}, purse)) return std::optional<shops::Goods>();
+			shops::Goods out;
+			for (const std::string& item : list) shops::addGoods(out, item, 1);
+			return std::optional<shops::Goods>(out);
+		};
+		const std::vector<std::pair<std::vector<std::string>, shops::Goods>> cases = {
+			{{"sword.bronze@25"}, {{"skin", 3}, {"sword.bronze@25", 3}, {"sword.bronze", 1}}},
+			{{"sword.bronze@25", "sword.bronze@25"}, {{"sword.bronze@25", 2}, {"skin", 1}}},
+			{{"sword.bronze@25~1"}, {{"sword.bronze@25~2", 2}, {"sword.bronze@25~1", 1}}},
+			{{"sword.bronze@25~2", "sword.bronze@25~2"}, {{"sword.bronze@25~1.5", 1}, {"skin", 1}, {"sword.bronze@25~2", 1}}},
+			{{"sword.bronze@25", "sword.bronze@25"}, {{"sword.bronze@25", 1}}},
+		};
+		for (const auto& [items, start] : cases) {
+			int a = 100, b = 100;
+			shops::Goods bag = start;
+			const std::optional<shops::Goods> want = byCopies(items, start, a);
+			const bool done = shops::repair(db, 3, items, bag, b);
+			CHECK(done == want.has_value() && a == b && (done ? bag == *want : bag == start));
+		}
+		shops::Goods big = {{"skin", 500000}, {"sword.bronze@25", 1}};
+		int purse = 100;
+		size_t rows = 0;
+		CHECK(shops::repair(db, 3, {"sword.bronze@25"}, big, purse, shops::Edition::Campaign, &rows));
+		CHECK(rows == 2 && purse == 86 && (big == shops::Goods{{"skin", 500000}, {"sword.bronze", 1}}));
+	}
 	// The exact copy before a recharged one.
 	std::vector<std::string> pair{"sword.bronze@25~2", "sword.bronze@25~1"}, none;
 	CHECK(shops::repair(db, 5, {"sword.bronze@25~1"}, {&pair, &none}, charges)
@@ -520,6 +554,9 @@ EI_TEST_CASE(testShopConstruct, "trader item constructor") {
 	CHECK(unit > 0 && plan > 0);
 	CHECK(shops::constrCost(db, "", "bp:sword", "bronze", "", {{"material.bronze", 1}}, r3) == built + 3 * unit + plan);
 	CHECK(shops::constrCost(db, "sword.bronze", "", "", "", {}, r3) == shops::deconstructPrice(db, "sword.bronze", r3));
+	// GitHub #324 item 5: a trader's item costs its purchase and its take-apart together.
+	CHECK(shops::constrCost(db, "sword.bronze", "", "", "", {}, r3, 0, false, true)
+		== shops::deconstructPrice(db, "sword.bronze", r3) + shops::buyPrice(db, "sword.bronze", r3));
 	CHECK(shops::constrCost(db, "", "bp:sword", "", "", {}, r3) == 0);
 	// Built from the bag: blueprint and units used up, the sword added.
 	shops::Shop shop;
@@ -562,6 +599,22 @@ EI_TEST_CASE(testShopConstruct, "trader item constructor") {
 	shops::Goods recharged = {{"sword.bronze@25~1", 1}};
 	int apartFee = 1000;
 	CHECK(shops::deconstruct(db, 3, "sword.bronze@25~2", recharged, apartFee) && shops::goodsCount(recharged, "sword.bronze@25~1") == 0 && apartFee < 1000);
+	// GitHub #324 item 5: a trader's sword bought and taken apart in one deal, all or nothing.
+	{
+		shops::Shop stall;
+		stall.goods = {{"sword.bronze", 1}};
+		shops::Goods mine;
+		const int both = shops::buyPrice(db, "sword.bronze", r3) + shops::deconstructPrice(db, "sword.bronze", r3);
+		int poor = both - 1, purse = both + 5;
+		CHECK(!shops::deconstructGoods(db, 3, "sword.bronze", stall, mine, poor) && poor == both - 1 && shops::goodsCount(stall.goods, "sword.bronze") == 1 && mine.empty());
+		CHECK(shops::deconstructGoods(db, 3, "sword.bronze", stall, mine, purse) && purse == 5);
+		CHECK(shops::goodsCount(stall.goods, "sword.bronze") == 0 && shops::goodsCount(mine, "bp:sword") == 1 && shops::goodsCount(mine, "material.bronze") == 4);
+		int more = 100000;
+		CHECK(!shops::deconstructGoods(db, 3, "sword.bronze", stall, mine, more) && more == 100000);
+		shops::Shop skins;
+		skins.goods = {{"skin", 1}};
+		CHECK(!shops::deconstructGoods(db, 3, "skin", skins, mine, more));
+	}
 
 	// The screen (CampView "itemconstr"): cells, centre, help, side button.
 	CHECK(camp::constrReadyRect().x == 200 && camp::constrReadyRect().y == 250 && camp::constrBpRect().x == 300 && camp::constrSpellRect().y == 300);
@@ -582,9 +635,17 @@ EI_TEST_CASE(testShopConstruct, "trader item constructor") {
 	CHECK(camp::constrTake(db, c, "material.bronze", false) && c.mat == "bronze");
 	camp::ConstrView v = camp::constrView(db, c);
 	CHECK(v.result == "sword.bronze" && v.matUnit == "material.bronze" && v.mats == 4 && v.bp == "bp:sword");
+	// GitHub #324 item 1: with 3 units in the bag and the goods together, 3 of the 4 cells fill (before: all 4).
+	CHECK(camp::constrView(db, c, 3).mats == 3 && camp::constrView(db, c, 3).result == "sword.bronze");
+	CHECK(camp::constrView(db, c, 9).mats == 4 && camp::constrView(db, c, 0).mats == 0);
+	// GitHub #324: the cells left empty are the needed ones (before: no count, drawn as nothing).
+	CHECK(camp::constrView(db, c, 3).needed == 1 && camp::constrView(db, c, 9).needed == 0 && camp::constrView(db, c, 0).needed == 4 && v.needed == 0);
+	CHECK(camp::constrView(db, {"", "bp:sword", "", ""}).needed == 4 && camp::constrView(db, camp::ConstrPile{}).needed == 0);
 	CHECK(!camp::constrTake(db, c, "spell:heal", true) && c.spell.empty());
-	CHECK(!camp::constrTake(db, c, "sword.bronze", false));
-	CHECK(camp::constrTake(db, c, "sword.bronze@25", true) && c.ready == "sword.bronze@25" && c.bp.empty() && c.mat.empty());
+	// GitHub #324 item 5: a trader's item is piled to be bought and taken apart (before: refused from the goods).
+	CHECK(camp::constrTake(db, c, "sword.bronze", false) && c.ready == "sword.bronze" && c.readyFromShop && c.bp.empty());
+	CHECK(camp::constrGoodsUsed(db, c, "sword.bronze", 0, 1) == 1 && camp::constrBagLeft(db, c, "sword.bronze", 1) == 1);
+	CHECK(camp::constrTake(db, c, "sword.bronze@25", true) && c.ready == "sword.bronze@25" && !c.readyFromShop && c.bp.empty() && c.mat.empty());
 	v = camp::constrView(db, c);
 	CHECK(v.result == "sword.bronze@25" && v.bp.empty() && v.matUnit.empty() && v.mats == 0);
 	camp::constrDrop(c, "cready");
@@ -610,6 +671,54 @@ EI_TEST_CASE(testShopConstruct, "trader item constructor") {
 	CHECK(camp::constrMaterialRefused(db, c, "material.oak") && !camp::constrMaterialRefused(db, c, "material.bronze") && !camp::constrMaterialRefused(db, c, "material.Bronze"));
 	CHECK(camp::constrMaterialRefused(db, camp::ConstrPile{}, "material.oak") && camp::constrMaterialRefused(db, camp::ConstrPile{}, "material.bronze")
 		&& !camp::constrMaterialRefused(db, c, "bp:sword") && !camp::constrMaterialRefused(db, c, "sword.bronze"));
+	// GitHub #324 item 7: one refusal rule for the red rows and the cancel sound, spells included (before: only
+	// materials were red, and a spell the pile could not take looked takeable).
+	CHECK(camp::constrRefused(db, c, "material.oak") && !camp::constrRefused(db, c, "material.bronze") && !camp::constrRefused(db, c, "bp:sword"));
+	CHECK(camp::constrRefused(db, c, "spell:heal") == !camp::spellFits(db, c, "spell:heal") && camp::constrRefused(db, camp::ConstrPile{}, "spell:heal"));
+	CHECK(camp::constrRefused(db, camp::ConstrPile{}, "material.bronze") && !camp::constrRefused(db, camp::ConstrPile{}, "bp:sword"));
+	// GitHub #324 item 4: a settled deal keeps its pieces in the pile (before: the pile emptied every time).
+	{
+		const camp::ConstrPile made = camp::constrAfterDeal(db, false, {"sword.bronze"});
+		CHECK(made.ready == "sword.bronze" && made.bp.empty() && made.mat.empty());
+		CHECK(camp::constrAfterDeal(db, false, {"skin"}).empty() && camp::constrAfterDeal(db, false, {}).empty());
+		const camp::ConstrPile parts = camp::constrAfterDeal(db, true, {"bp:sword", "material.Bronze"});
+		CHECK(parts.ready.empty() && parts.bp == "bp:sword" && parts.mat == "bronze" && parts.spell.empty() && camp::constrReadyBuilds(parts));
+		CHECK(camp::constrAfterDeal(db, true, {"bp:sword", "material.oak"}).mat.empty());
+	}
+	// GitHub #324 item 6: a pile kept across shop pages drops what is no longer at hand.
+	{
+		std::map<std::string, int> bag, shop;
+		const camp::HeldCount held = [&](const std::string& id, const std::string& from) {
+			const auto& m = from == "shop" ? shop : bag;
+			const auto it = m.find(id);
+			return it == m.end() ? 0 : it->second;
+		};
+		camp::ConstrPile kept{"", "bp:sword", "bronze", ""};
+		bag = {{"bp:sword", 1}};
+		shop = {{"material.bronze", 4}};
+		camp::constrKeepHeld(kept, held);
+		CHECK(kept.bp == "bp:sword" && kept.mat == "bronze");
+		shop.clear();
+		camp::constrKeepHeld(kept, held);
+		CHECK(kept.bp == "bp:sword" && kept.mat.empty());
+		bag.clear();
+		camp::constrKeepHeld(kept, held);
+		CHECK(kept.empty());
+		camp::ConstrPile ready{"sword.bronze@25", "", "", ""};
+		camp::constrKeepHeld(ready, held);
+		CHECK(ready.empty());
+		camp::SpellPile s;
+		s.spell = "heal";
+		s.from = "bag";
+		s.runes = {"rune:power", "rune:power"};
+		s.runeFrom = {"bag", "shop"};
+		bag = {{"keystone:heal", 1}, {"rune:power", 1}};
+		camp::spellKeepHeld(s, held);
+		CHECK(s.spell == "heal" && s.runes == std::vector<std::string>{"rune:power"} && s.runeFrom == std::vector<std::string>{"bag"});
+		bag.clear();
+		camp::spellKeepHeld(s, held);
+		CHECK(s.empty() && s.runes.empty());
+	}
 	CHECK(camp::constrPasses(db, "bp:sword") && camp::constrPasses(db, "material.bronze") && camp::constrPasses(db, "sword.bronze@25") && camp::constrPasses(db, "spell:heal") && !camp::constrPasses(db, "skin"));
 	// GitHub #136: the goods' "All items" in the constructor: made weapons and armour only (before: constrPasses).
 	CHECK(camp::constrGoodsPasses(db, "sword.bronze@25") && !camp::constrGoodsPasses(db, "bp:sword") && !camp::constrGoodsPasses(db, "material.bronze"));
@@ -670,6 +779,23 @@ Database constrSpellDb() {
 	return db;
 }
 }  // namespace
+
+EI_TEST_CASE(testSpellTextSkipsForbiddenRunes, "a spell's text skips the runes its prototype forbids (ACC-8375b38)") {
+	const Database db = constrSpellDb();
+	// Heal's "mods" flags allow range and effect runes, not targets (type 1). The original's text spells
+	// (CreateSpellFromText -> AddModifier, refused by AllowsModifier) skip such a rune and still make the spell.
+	const spells::Spell plain = spells::parse(db, "heal"), targets = spells::parse(db, "heal{t1}");
+	CHECK(plain.proto && targets.proto);
+	CHECK(targets.mana == plain.mana && targets.complex == plain.complex && targets.price == plain.price && targets.targets == plain.targets);
+	const spells::Spell effect = spells::parse(db, "heal{e1}"), mixed = spells::parse(db, "heal{t1;e1;t1}");
+	CHECK(effect.mana > plain.mana && effect.complex == plain.complex + 2);
+	CHECK(mixed.mana == effect.mana && mixed.complex == effect.complex && mixed.price == effect.price && mixed.effect == effect.effect);
+	// The text is kept as written (the wiki and the constructor read the runes themselves).
+	CHECK(mixed.mods.size() == 3 && mixed.mods[0] == "t1");
+	// Runes of type 5 and over (mana here) always apply, with no cap on the text's count.
+	const spells::Spell many = spells::parse(db, "heal{m1;m1;m1;m1;m1;m1;m1;m1;m1}");
+	CHECK(many.complex == plain.complex + 9);
+}
 
 EI_TEST_CASE(testConstructMaterialSource, "item constructor material source selection") {
 	const Database db = itemDb();
@@ -849,4 +975,45 @@ EI_TEST_CASE(testTrainingDealShowsTheCost, "GitHub #292: the skills screen's dea
     CHECK(ei::camp::dealAmount(staged.total) == "-350");
     // A refund (unlearning) gives experience back: shown as a gain.
     CHECK(ei::camp::dealAmount(ei::camp::trainingDeal(-120, true).total) == "+120");
+}
+
+EI_TEST_CASE(testConstantSpellsSameAfterOneParse, "shops constant spells give the same casts, charges and countdowns as their item tests (AUD-2f8aba7)") {
+	using namespace ei;
+	const Database db = chargedDb();
+	// constantSpells against the per-item tests it is made of (constantSpell, firesWhenStruck, spendCharge), over
+	// forty ticks of a mixed loadout, hurt on some ticks: plain gear, an "it" wand, a constant wand and two healing ones.
+	std::vector<std::string> gear = {"staff.oak", "wand.oak|p3{it}", "wand.oak|p3{ic}", "wand.oak|healing{ic}", "wand.oak|healing{ic}"};
+	std::vector<std::string> mirror = gear;
+	std::map<std::string, int> cd, mirrorCd;
+	for (int t = 0; t < 40; ++t) {
+		const bool hurt = t % 3 != 0;
+		std::vector<int> fired, expected;
+		shops::constantSpells(db, gear, cd, [&] { return hurt; }, [&](int i, const std::string& sp) {
+			fired.push_back(i);
+			CHECK(sp == shops::constantSpell(db, gear[size_t(i)]));
+		});
+		std::map<std::string, int> next, copies;
+		bool healed = false;
+		for (size_t i = 0; i < mirror.size(); ++i) {
+			const std::string sp = shops::constantSpell(db, mirror[i]);
+			if (sp.empty()) continue;
+			const std::string item = shops::unworn(mirror[i]);
+			const std::string key = item + "#" + std::to_string(copies[item]++);
+			const int n = mirrorCd.count(key) ? mirrorCd[key] : 0;
+			if (n >= 1) { next[key] = n - 1; continue; }
+			next[key] = n;
+			const bool heal = !shops::firesWhenStruck(db, sp);
+			if (heal && (healed || !hurt)) continue;
+			const spells::Spell p = spells::parse(db, sp);
+			if (!shops::spendCharge(db, mirror[i], float(p.mana), true)) continue;
+			healed = healed || heal;
+			next[key] = int(p.duration) - 3 < 1 ? 8 : int(p.duration) - 3;
+			expected.push_back(int(i));
+		}
+		mirrorCd = next;
+		CHECK(fired == expected);
+		CHECK(gear == mirror);
+		CHECK(cd == mirrorCd);
+	}
+	CHECK(gear[0] == "staff.oak" && gear[1] == "wand.oak|p3{it}");
 }

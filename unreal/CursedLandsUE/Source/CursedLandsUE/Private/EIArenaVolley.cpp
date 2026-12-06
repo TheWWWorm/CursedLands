@@ -19,16 +19,16 @@ void SEIArenaVolley::Construct(const FArguments& Args)
 void SEIArenaVolley::Present(const TArray<FVector2D>& Starts, TFunction<bool(FVector2D&)> Target, int32 Damage, bool bFriendly, float HudK, const FVector2D& View)
 {
 	if (Damage <= 0) return;
-	Follow = MoveTemp(Target);
+	const FTarget Follow = MakeShared<TFunction<bool(FVector2D&)>>(MoveTemp(Target));
 	ViewPixels = View;
 	float Delay = 0;
 	for (const FVector2D& Start : Starts)
 	{
-		Events.Add({Delay, Start, float(aui::VolleyMissileSize) * HudK});
+		Events.Add({Delay, Start, float(aui::VolleyMissileSize) * HudK, Follow});
 		Delay += float(aui::VolleyGap);
 	}
 	FVector2D To;
-	if (!Follow || !Follow(To)) return;
+	if (!*Follow || !(*Follow)(To)) return;
 	const aui::VolleyPoint At = aui::volleyPopupAt(To.X, To.Y, FString::FromInt(Damage).Len(), HudK, View.X, View.Y);
 	Numbers.Add({Damage, bFriendly, 0.f, FVector2D(At.x, At.y)});
 	Tail = FMath::Max(Tail, Delay + float(aui::VolleyTail));
@@ -40,20 +40,29 @@ void SEIArenaVolley::Clear()
 	Missiles.clear();
 	Fading.clear();
 	Numbers.Reset();
-	Follow = nullptr;
 	Tail = 0;
 	Accumulator = 0;
 }
 
 void SEIArenaVolley::Tick55()
 {
-	FVector2D Pixels;
-	const bool bTarget = Follow && Follow(Pixels);
-	const aui::VolleyPoint To = bTarget ? aui::volleyMetres(Pixels.X, Pixels.Y) : aui::VolleyPoint{};
 	for (size_t I = Missiles.size(); I-- > 0;)
 	{
 		FMissile& M = Missiles[I];
-		const bool bArrived = bTarget ? aui::volleyStep(M.At, To, M.Ticks) : true;
+		// Its own result's row, read each tick as the standings move.
+		FVector2D Pixels;
+		const bool bTarget = M.Target && *M.Target && (*M.Target)(Pixels);
+		const aui::VolleyPoint To = bTarget ? aui::volleyMetres(Pixels.X, Pixels.Y) : aui::VolleyPoint{};
+		// Its row is gone (the standings hidden or rebuilt without it): the bolt goes out where it is, no hit star
+		// (AUD-614cba0; before, it counted as arrived and starred at its current point).
+		if (!bTarget)
+		{
+			ei::fx::stop(M.E);
+			Fading.push_back(std::move(M.E));
+			Missiles.erase(Missiles.begin() + I);
+			continue;
+		}
+		const bool bArrived = aui::volleyStep(M.At, To, M.Ticks);
 		ei::fx::update(M.E, ei::Vec3{float(M.At.x), float(M.At.y), 1.f});
 		if (!bArrived) continue;
 		// The hit star where it lands; the bolt's own sparks finish on their own.
@@ -73,6 +82,13 @@ void SEIArenaVolley::Tick55()
 	}
 	for (size_t I = Fading.size(); I-- > 0;)
 		if (!ei::fx::update(Fading[I], Fading[I].ofs)) Fading.erase(Fading.begin() + I);
+}
+
+bool SEIArenaVolley::FlightAt(int32 Index, FVector2D& Metres) const
+{
+	if (Index < 0 || Index >= int32(Missiles.size())) return false;
+	Metres = FVector2D(Missiles[size_t(Index)].At.x, Missiles[size_t(Index)].At.y);
+	return true;
 }
 
 FVector2D SEIArenaVolley::PaintedAt(const FVector2D& Metres, const FVector2D& Local) const
@@ -98,6 +114,7 @@ void SEIArenaVolley::Advance(float Real, const FVector2D& View)
 			if (Bolt.E.k128 != 0.f && Event.Size != Bolt.E.k128) ei::fx::scale(Bolt.E, Event.Size / Bolt.E.k128);
 			Bolt.At = aui::volleyMetres(Event.Start.X, Event.Start.Y);
 			Bolt.Size = Event.Size;
+			Bolt.Target = Event.Target;
 			Bolt.E.ofs = Bolt.E.wp = ei::Vec3{float(Bolt.At.x), float(Bolt.At.y), 1.f};
 			Missiles.push_back(std::move(Bolt));
 			++Launches;

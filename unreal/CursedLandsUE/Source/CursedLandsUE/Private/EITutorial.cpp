@@ -649,11 +649,14 @@ void EITutorial::AuthorityFacts(UWorld& World, const TSet<const AEIUnit*>& Mine,
 	// tutorial_context.gd sample()'s facts for one player, decided where the units live (CL-370): each unit of Mine
 	// (game.my_units()) with its _action_serial and the healing spell it could cast now (the seat offers the first
 	// selected one's), and each enemy in a fight with one of them (world.is_enemy).
+	// Only heroes (has_meta("hero")), each with its order_failed, which keeps a failed order's movement from
+	// passing the movement lesson (AUD-5db09b1: neither was filled).
 	for (const AEIUnit* U : Mine)
-		if (const int64 Id = U ? IdOf(*U) : 0)
+		if (const int64 Id = U && U->IsPartyHero() ? IdOf(*U) : 0)
 		{
 			const ei::tutorial::HeroSample H = HeroRow(*U, Db, true);
-			Rows.Add({Id, H.actions, UTF8_TO_TCHAR(H.healSpell.c_str())});
+			const AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController());
+			Rows.Add({Id, H.actions, UTF8_TO_TCHAR(H.healSpell.c_str()), AI && AI->OrderFailed()});
 		}
 	Fights(World, Mine, Map, Net, [&](const AEIUnit& Opponent)
 	{
@@ -682,6 +685,7 @@ void EITutorial::FillSample(ei::tutorial::Sample& S, const TArray<FEICoopTutoria
 		if (!B.bKnown || !B.bAlive) continue;
 		ei::tutorial::HeroSample H = HeroAt(Row.Entity, B);
 		H.actions = Row.Actions;
+		H.orderFailed = Row.OrderFailed;
 		if (FirstSelected && Row.Entity == FirstSelected) H.healSpell = TCHAR_TO_UTF8(*Row.ReadyHeal);
 		S.heroes.push_back(MoveTemp(H));
 	}

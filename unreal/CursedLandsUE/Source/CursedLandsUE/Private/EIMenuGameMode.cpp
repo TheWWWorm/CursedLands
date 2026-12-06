@@ -280,7 +280,9 @@ void AEIMenuGameMode::FinishStartup(const FString& Root, bool bPrepared, FString
 {
 	const bool bAfterFilms = bStartupScenePending;
 	UEILoadingScreen* Loading = UEILoadingScreen::Get(this);
-	if (bAfterFilms && Loading) Loading->Splash();
+	// main.gd startup: the startup image is presented before the menu is created (AUD-acece53). Splash draws its
+	// first frame at once (the remake's force_draw), so the island's build runs under it with or without the films.
+	if (Loading && (bAfterFilms || (bPrepared && GetWorld()->GetGameViewport()))) Loading->Splash();
 	bool bLoaded = bPrepared && BuildIsland(Root, false, Error);
 	// An old copy a finished import replaced goes once the new one has opened (nothing has the old
 	// one open); when the new one fails, the old copy is taken back and kept.
@@ -374,6 +376,9 @@ bool AEIMenuGameMode::BuildIsland(const FString& Root, bool bRemember, FString& 
 	const TCHAR* Cmd = FCommandLine::Get();
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	const UEILoadingScreen* Cover = UEILoadingScreen::Get(this);
+	IslandCovered = Cover && Cover->IsUp() ? 1 : 0;
+	UE_LOG(LogTemp, Display, TEXT("EI menu island build (covered %d)"), IslandCovered);
 	Map = GetWorld()->SpawnActor<AEIMapActor>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
 	// gfx_wind, as in the game (figure.gd sway reads it on the menu's map too): GitHub #173, the menu's trees
 	// swayed with Wind in foliage off.
@@ -557,7 +562,8 @@ void AEIMenuGameMode::OpenArena()
 	bBusy = true;
 	if (ArenaEntry) ArenaEntry->SetVisibility(EVisibility::Collapsed);
 	UEIAudioSubsystem::Ui(this,TEXT("buttons\\menu\\ok.wav"));
-	UEILoadingScreen::OpenModeLevel(this, TEXT("game=arena?EIArenaMode=0"));
+	// The player's last Trials mode (AUD-728cf56; AEIArenaGameMode::StartPlay, ei::arena::entryMode).
+	UEILoadingScreen::OpenModeLevel(this, TEXT("game=arena"));
 }
 
 int32 AEIMenuGameMode::MusicVoices(bool bPlayingOnly)
@@ -872,6 +878,7 @@ bool AEIMenuGameMode::OfferPreviousCrash(TFunction<void()> OnClosed)
 	};
 	TSharedRef<SWidget> Box = Diagnostics->MakeBox(GetWorld(), true, Close);
 	*Shown = Box;
+	CrashBoxClose = Close;
 	Viewport->AddViewportWidgetContent(Box, 1500);
 	FString SaveDir;
 	const bool bSave = FParse::Value(FCommandLine::Get(), TEXT("EICrashSaveDir="), SaveDir);
@@ -886,6 +893,16 @@ bool AEIMenuGameMode::OfferPreviousCrash(TFunction<void()> OnClosed)
 			return false;
 		}));
 	}
+	return true;
+}
+
+bool AEIMenuGameMode::DriverCloseCrashBox()
+{
+	if (!CrashBoxClose) return false;
+	// The box's own OK: the same Close a click runs, which continues the startup.
+	const TFunction<void()> Close = MoveTemp(CrashBoxClose);
+	CrashBoxClose = nullptr;
+	Close();
 	return true;
 }
 
@@ -1107,9 +1124,18 @@ void AEIMenuGameMode::UseDataFolder(const FString& Folder)
 			return;
 		}
 	}
-	else if (!LoadIsland(Path, true, Error))
+	else
 	{
-		if (Error.IsEmpty()) Error = EIText::T(TEXT("The folder could not be opened."));
+		// The first run's chosen folder: its data first (the startup image is read from it), then the startup
+		// image over the window while the island builds, as a launch with a known folder (AUD-acece53).
+		UEILoadingScreen* Loading = UEILoadingScreen::Get(this);
+		const bool bPrepared = PrepareIsland(Path, true, Error);
+		if (bPrepared && Loading) Loading->Splash();
+		if (!bPrepared || !BuildIsland(Path, true, Error))
+		{
+			if (Error.IsEmpty()) Error = EIText::T(TEXT("The folder could not be opened."));
+		}
+		if (Loading && Loading->IsUp()) Loading->End();
 	}
 	if (!Error.IsEmpty())
 	{
@@ -1216,6 +1242,20 @@ void AEIMenuGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	ModPanel.Reset();
 	Super::EndPlay(EndPlayReason);
 }
+
+void AEIMenuGameMode::SetMenuView(UCameraComponent& View, int32 W, int32 H)
+{
+	if (W <= 0 || H <= 0) return;
+	// CameraRig.ORIGINAL_FOV is vertical: the horizontal angle for this window, and the window's own aspect with it.
+	// GH-300: the engine's MaintainYFOV reads the FOV as horizontal at the camera's AspectRatio (16:9 by default), so
+	// on a 21:9 window the menu showed a taller angle than the boards' hit areas (and the original's) assume.
+	const float Aspect = float(W) / float(H);
+	const float V = FMath::DegreesToRadians(MenuVerticalFov);
+	View.SetAspectRatio(Aspect);
+	View.SetFieldOfView(FMath::RadiansToDegrees(2.0f * FMath::Atan(FMath::Tan(V * 0.5f) * Aspect)));
+}
+
+float AEIMenuGameMode::MenuVerticalFovDegrees() { return MenuVerticalFov; }
 
 void AEIMenuGameMode::RefreshBoardBounds(const APlayerController& Controller, int32 Width, int32 Height)
 {
@@ -1350,9 +1390,8 @@ bool AEIMenuGameMode::ClickBoard(const FString& Reg)
 	for (size_t I = 0; I < ei::menu::Boards.size() && I < Rects.size(); ++I)
 	{
 		if (!Reg.Equals(UTF8_TO_TCHAR(ei::menu::Boards[I].reg), ESearchCase::IgnoreCase)) continue;
-		const float K = float(H) / 600.0f;
-		const auto& R = Rects[I];
-		const int32 Board = BoardAt(float(W) * 0.5f + ((R[0] + R[2]) * 0.5f - 400.0f) * K, (R[1] + R[3]) * 0.5f * K);
+		const auto R = ei::menu::windowRect(Rects[I], float(W), float(H));
+		const int32 Board = BoardAt((R[0] + R[2]) * 0.5f, (R[1] + R[3]) * 0.5f);
 		if (Board < 0) return false;
 		Act(Board);
 		return true;
@@ -1851,12 +1890,7 @@ void AEIMenuGameMode::Tick(float DeltaSeconds)
 	}
 	int32 W = 0, H = 0;
 	PC->GetViewportSize(W, H);
-	// CameraRig.ORIGINAL_FOV is vertical: the horizontal angle for this window.
-	if (Camera && W > 0 && H > 0)
-	{
-		const float V = FMath::DegreesToRadians(MenuVerticalFov);
-		Camera->GetCameraComponent()->SetFieldOfView(FMath::RadiansToDegrees(2.0f * FMath::Atan(FMath::Tan(V * 0.5f) * float(W) / float(H))));
-	}
+	if (Camera) SetMenuView(*Camera->GetCameraComponent(), W, H);
 	if (!PlayLog.IsEmpty())
 	{
 		Elapsed += DeltaSeconds;
@@ -2293,11 +2327,11 @@ void AEIMenuGameMode::Smoke()
 					OptionsScreen->Key(EKeys::Right);
 				}
 				OptionsScreen->ClickAt(SEIOptions::GroupPoint(2), false);
-				for (const char* Name : {"power_mouse", "camera_reverse_x", "camera_reverse_y"})
-				{
-					OptionsScreen->ClickAt(SEIOptions::RowPoint(ei::options::find(Name)->row, false), false);
-					OptionsScreen->Key(EKeys::Right);
-				}
+				OptionsScreen->ClickAt(SEIOptions::RowPoint(ei::options::find("power_mouse")->row, false), false);
+				OptionsScreen->Key(EKeys::Right);
+				// The inverts are check boxes, which Right leaves alone (it steps sliders and lists): a click on the box.
+				for (const char* Name : {"camera_reverse_x", "camera_reverse_y"})
+					OptionsScreen->ClickAt(SEIOptions::RowPoint(ei::options::find(Name)->row, true), false);
 				OptionsScreen->HoverAt(SEIOptions::RowPoint(0, false));
 			}
 			if (FParse::Value(FCommandLine::Get(), TEXT("EIMenuLightingMode="), Wanted))
@@ -2547,6 +2581,7 @@ void AEIMenuGameMode::WriteLog()
 	J->SetStringField(TEXT("folder_switch_before"), SwitchRootBefore);
 	J->SetStringField(TEXT("folder_last_error"), LastFolderError);
 	J->SetBoolField(TEXT("menu_island"), Map != nullptr);
+	J->SetNumberField(TEXT("menu_island_covered"), IslandCovered);
 	// AUD-ca96409: one island and one dome in the menu's world, and the sun at its start value.
 	int32 MapActors = 0, Domes = 0;
 	for (TActorIterator<AEIMapActor> It(GetWorld()); It; ++It) ++MapActors;
@@ -2724,6 +2759,13 @@ bool AEIMenuGameMode::WikiMayOpen() const
   && !(LoadScreen.IsValid() && LoadScreen->IsUp())
   && !(LoadBox.IsValid() && LoadBox->IsUp())
   && !(OptionsBox.IsValid() && OptionsBox->IsUp());
+}
+
+TSharedPtr<SEIOptions> AEIMenuGameMode::DriverOptionsPage(int32 Group)
+{
+	if (!OptionsScreen.IsValid() || !OptionsScreen->IsUp()) OpenOptions();
+	if (OptionsScreen.IsValid()) OptionsScreen->ShowGroup(Group);
+	return OptionsScreen;
 }
 
 TSharedPtr<SEIOptions> AEIMenuGameMode::WikiTestOpenOptions()

@@ -789,7 +789,7 @@ bool FEICoopWorldRolesTest::RunTest(const FString& Parameters)
     auto* Map=World->SpawnActor<AEIMapActor>();
     if(!TestNotNull(TEXT("presentation map"),Map))return false;
     const auto ClientScene=EIWorldPresentation::Spawn(*PC,*Map,TEXT("zone1"));
-    TestEqual(TEXT("complete common scene on client"),ClientScene.Actors.Num(),11);  // CL-212: AEIOrderMarks on both peers; ONE-da93c5b: AEIGroundMarks too
+    TestEqual(TEXT("complete common scene on client"),ClientScene.Actors.Num(),12);  // CL-212: AEIOrderMarks on both peers; ONE-da93c5b: AEIGroundMarks too; CL-547: AEISandStorm
     if(TestNotNull(TEXT("replica weather"),ClientScene.Rain))
         TestTrue(TEXT("client weather does not invent authority events"),ClientScene.Rain->bHeld && ClientScene.Rain->bMenu);
     if(TestNotNull(TEXT("replica tornadoes"),ClientScene.Tornadoes))

@@ -493,6 +493,32 @@ static void testModel() {
 	CHECK(model.parts[1].bone.size() == 24);
 }
 
+EI_TEST_CASE(testGipathOgreSkullBelt, "AUD-4cf32f2: the Gipath ogre takes the early ogre's skull-belt hips") {
+	// A model whose hips the early ogre (unmoog) replaces: unmoog1 only, and only with the same material and group.
+	Writer lnk;
+	lnk.u32(2).u32(2).str("bd").u32(0).u32(2).str("hp").u32(2).str("bd");
+	const auto named = [&](const char* file, const Bytes& hips) { return makeRes({{file, lnk.b}, {"bd", makeFig8(0)}, {"hp", hips}}); };
+	const Bytes early = makeFig8(50);
+	Bytes otherMaterial = early;
+	otherMaterial[32] = 8;  // the FIG8 header's material (7 in makeFig8)
+	const auto hipsX = [](const ResArchive& figures, const char* templ, const char* part) {
+		for (const auto& p : fig::loadModel(figures, templ).parts)
+			if (p.name == part && p.hasFig) return fig::build(p.fig, {0, 0, 0}).positions.at(0).x;
+		return -1.0f;
+	};
+	const auto figures = ResArchive::fromBytes(makeRes({{"unmoog1.mod", named("unmoog1", makeFig8(0))},
+		{"unmoog2.mod", named("unmoog2", makeFig8(0))}, {"unmoog.mod", named("unmoog", early)}}));
+	CHECK(figures != nullptr);
+	if (!figures) return;
+	CHECK(near(hipsX(*figures, "unmoog1", "hp"), 50));  // the early ogre's hips (before: its own, 0)
+	CHECK(near(hipsX(*figures, "unmoog1", "bd"), 0));   // every other part its own
+	CHECK(near(hipsX(*figures, "unmoog2", "hp"), 0));   // the Hadagan ogre keeps its hips
+	CHECK(near(hipsX(*figures, "unmoog", "hp"), 50));
+	const auto mismatched = ResArchive::fromBytes(makeRes({{"unmoog1.mod", named("unmoog1", makeFig8(0))},
+		{"unmoog.mod", named("unmoog", otherMaterial)}}));
+	CHECK(mismatched && near(hipsX(*mismatched, "unmoog1", "hp"), 0));  // another material: no swap
+}
+
 static Bytes makeTrack(const std::vector<Quat>& rot, const std::vector<Vec3>& pos) {
 	Writer t;
 	t.u32(uint32_t(rot.size()));
@@ -543,6 +569,34 @@ static void testAnimation() {
 	// Looping clips wrap; one past the end is the first key again.
 	anim::pose(model, {-1, 0}, {{0, 0, 0}, {0, 0, 0}}, &idle, idle.length * 1.0001f + idle.length, 1, pos, rot);
 	CHECK(near(pos[0].z, 1, 1e-2f));
+	// AUD-2776ce1: a cross-fade blends the parts' keys, then composes them, so an attachment keeps its length. Two
+	// clips whose root faces 90 degrees apart, a child 1 m out: blending the composed positions put it 0.707 m away.
+	{
+		AnimClip still, turned;
+		still.length = turned.length = 1.0f;
+		still.tracks["body"].rot = {Quat{}};
+		turned.tracks["body"].rot = {z90};
+		std::vector<Vec3> blended, a, b;
+		std::vector<Quat> blendedRot, aRot, bRot;
+		const std::vector<int> parent{-1, 0};
+		const std::vector<Vec3> bone{{0, 0, 0}, {1, 0, 0}};
+		anim::poseBlend(model, parent, bone, &turned, 0, &still, 0, 0.5f, 1, blended, blendedRot);
+		const float length = std::sqrt(blended[1].x * blended[1].x + blended[1].y * blended[1].y + blended[1].z * blended[1].z);
+		CHECK(near(length, 1.0f, 1e-5f));
+		CHECK(near(blended[1].x, std::cos(PI_F / 4), 1e-5f) && near(blended[1].y, std::sin(PI_F / 4), 1e-5f));
+		// The ends are the clips' own poses.
+		anim::pose(model, parent, bone, &turned, 0, 1, a, aRot);
+		anim::pose(model, parent, bone, &still, 0, 1, b, bRot);
+		anim::poseBlend(model, parent, bone, &turned, 0, &still, 0, 0.0f, 1, blended, blendedRot);
+		CHECK(near(blended[1].x, a[1].x) && near(blended[1].y, a[1].y) && near(blendedRot[1].z, aRot[1].z));
+		anim::poseBlend(model, parent, bone, &turned, 0, &still, 0, 1.0f, 1, blended, blendedRot);
+		CHECK(near(blended[1].x, b[1].x) && near(blended[1].y, b[1].y) && near(blendedRot[1].w, bRot[1].w));
+		// A root's translation blends too: halfway between two clips' root keys.
+		still.tracks["body"].pos = {{0, 0, 1}};
+		turned.tracks["body"].pos = {{0, 0, 3}};
+		anim::poseBlend(model, parent, bone, &turned, 0, &still, 0, 0.5f, 2, blended, blendedRot);
+		CHECK(near(blended[0].z, 4) && near(blended[1].z, 4));
+	}
 
 	Writer adb;
 	adb.str("ADB").u8(0).u32(0);
@@ -899,14 +953,16 @@ static void testRanged() {
 	const Bytes bare = row({{0, str("Bare")}, {1, str("Human")}, {14, f(9)}, {18, u(8)}});
 	const Bytes hero = row({{0, str("Bowman")}, {1, str("Human")}, {14, f(0.5f)}, {33, str("Bow")}});
 	const Bytes heroBare = row({{0, str("Fist")}, {1, str("Human")}, {14, f(0.5f)}});
+	const Bytes heroWeak = row({{0, str("Weak")}, {1, str("Human")}, {14, f(0.5f)}, {33, str("Sword")}});
 	Writer units;
-	units.bytes(table({})).bytes(table({race})).bytes(table({toad, club, archer, second, bare, hero, heroBare}));
+	units.bytes(table({})).bytes(table({race})).bytes(table({toad, club, archer, second, bare, hero, heroBare, heroWeak}));
 	units.bytes(table({row({{0, str("Bowman")}, {4, f(30)}, {7, Bytes{12, 20, 0, 0, 0, 0}}}),
-		row({{0, str("Fist")}, {4, f(30)}, {7, Bytes{12, 20, 0, 0, 0, 0}}})}));  // dex 30, melee 12, archery 20
+		row({{0, str("Fist")}, {4, f(30)}, {7, Bytes{12, 20, 0, 0, 0, 0}}}),  // dex 30, melee 12, archery 20
+		row({{0, str("Weak")}, {4, f(10)}, {7, Bytes{2, 0, 0, 0, 0, 0}}})}));  // dex 10, melee 2
 	const Bytes bow = row({{0, str("Bow")}, {1, str("Bow")}, {23, f(16)}, {24, f(3)}, {25, f(2)}});
 	const Bytes sword = row({{0, str("Sword")}, {1, str("Sword")}, {23, f(0.2f)}, {24, f(5)}, {25, f(3)}});
 	Writer items;
-	items.bytes(table({row({{0, str("Oak")}})})).bytes(table({bow, sword})).bytes(table({}));
+	items.bytes(table({row({{0, str("Oak")}}), row({{0, str("Mith")}, {10, f(2)}})})).bytes(table({bow, sword})).bytes(table({}));  // Mith: damage x 2
 	auto res = ResArchive::fromBytes(makeRes({{"units.udb", dbField(0, units.b)}, {"items.idb", dbField(0, items.b)}}));
 	CHECK(res != nullptr);
 	if (!res) return;
@@ -943,8 +999,22 @@ static void testRanged() {
 	// Heroes: a bow uses archery and has no parry; unarmed keeps the prototype's range.
 	const play::UnitStats h = play::heroStats(db, "Bowman");
 	CHECK(h.ranged && h.archery == 20 && h.melee == 12 && near(h.reach, 16) && near(h.toHit, 25) && h.parry == 0);
+	// ACC-24b89a2: unarmed, game.exe 0x555ada uses the prototype's to_hit and parry (default 5), not melee 12 +
+	// (dex 30 - 25) = 17 as before.
 	const play::UnitStats fist = play::heroStats(db, "Fist");
-	CHECK(!fist.ranged && near(fist.toHit, 17) && near(fist.reach, 1.3f) && near(fist.range, 0.5f));
+	CHECK(!fist.ranged && near(fist.toHit, 5) && near(fist.parry, 5) && near(fist.reach, 1.3f) && near(fist.range, 0.5f));
+	// ACC-24b89a2: game.exe 0x555a00 sets no floor: melee 2 + (dex 10 - 25) + the sword's attack 0 / defence 0 is
+	// -13 for both (before: floored at 1); the hit roll keeps its own floor of 0.
+	const play::UnitStats weak = play::heroStats(db, "Weak");
+	CHECK(weak.armed && near(weak.toHit, -13) && near(weak.parry, -13));
+	CHECK(play::hitRoll(int(weak.toHit), 0.0f, 0, {0, 0}) == 0.0f && play::hitProbability(5, int(weak.parry), 0.0f, {0, 0}) == 1.0);
+	// GH-312: a spell in the weapon ("|spell{...}", the raw "[spell {...}]") or its wear ("@lost~spent") keeps the
+	// material's damage (before: the material read as "mith|acid{it}", not found, so the bare 5..8).
+	for (const char* id : {"sword.mith", "sword.mith|acid{it;e2}", "Sword.Mith[acid {it;e2}]", "sword.mith@1.5~2", "sword.mith|acid{it}@1.5"}) {
+		const std::vector<std::string> held{id};
+		const play::UnitStats k = play::heroStats(db, "Fist", nullptr, &held);
+		CHECK(k.armed && near(k.damageMin, 10) && near(k.damageMax, 16));
+	}
 	// Arrows (AUD-e7f0860, 67aa70): 1.3333334 m of planar distance a logic tick, z scaled alike, arriving once the
 	// planar distance is under a step.
 	const float arrowTick = play::LogicTick;
@@ -1160,18 +1230,36 @@ static void testTheft() {
 	CHECK(t.npcRow && t.science == 7 && near(play::stealValue(t, false), 12));
 	CHECK(near(play::stealValue(h, true), 7));  // Dex 28 - 25 + 4
 	CHECK(play::stealWorks(7, 3) && !play::stealWorks(7, 7) && !play::stealWorks(7, 12));
+	// ACC-2457ef6: the danger's nearby reach is the larger of sight and hearing.
+	CHECK(play::dangerReach(10, 12, 5) && play::dangerReach(5, 0, 5) && !play::dangerReach(13, 12, 5));
 	CHECK(near(play::stealReach(0.5f, 0.45f), 1.55f));
-	// Pockets: a quest-bag item first, one per theft; then the rest at once.
-	std::vector<std::string> pockets = {"money*3", "fang", "letter", "ring"};
-	play::Theft a = play::stealFrom(pockets, {"Letter", "Ring"}, false);
-	CHECK(a.taken == std::vector<std::string>{"letter"} && !a.emptied && pockets.size() == 3);
-	play::Theft b = play::stealFrom(pockets, {"Letter", "Ring"}, false);
-	CHECK(b.taken == std::vector<std::string>{"ring"} && pockets.size() == 2);
-	play::Theft c = play::stealFrom(pockets, {"Letter", "Ring"}, false);
-	CHECK(c.emptied && c.taken == (std::vector<std::string>{"money*3", "fang"}) && pockets.empty());
-	// Looted: nothing more (the quest bag is still searched first).
+	// Pockets (game.exe 0x531400): a carried (quest-bag) item first, one per theft; then one belt item per theft,
+	// drawn among the filled slots; then the rest at once (WorldServer::Loot).
+	std::vector<std::string> pockets = {"money*3", "fang", "potion", "elixir", "letter", "ring"};
+	const std::vector<std::string> quest = {"Letter", "Ring"};
+	std::vector<std::string> belt = {"Potion", "Elixir"};
+	std::vector<int> asked;
+	const auto pickLast = [&asked](int n) { asked.push_back(n); return n - 1; };
+	play::Theft a = play::stealFrom(pockets, quest, belt, false, pickLast);
+	CHECK(a.taken == std::vector<std::string>{"letter"} && !a.emptied && pockets.size() == 5 && asked.empty());
+	play::Theft b = play::stealFrom(pockets, quest, belt, false, pickLast);
+	CHECK(b.taken == std::vector<std::string>{"ring"} && pockets.size() == 4);
+	// Before: the third theft took the whole pocket, belt and money together.
+	play::Theft c = play::stealFrom(pockets, quest, belt, false, pickLast);
+	CHECK(c.taken == std::vector<std::string>{"elixir"} && !c.emptied && pockets.size() == 3);
+	CHECK(asked == std::vector<int>{2});
+	belt = {"Potion"};  // the caller clears the robbed slot
+	play::Theft d = play::stealFrom(pockets, quest, belt, false, pickLast);
+	CHECK(d.taken == std::vector<std::string>{"potion"} && !d.emptied && pockets.size() == 2);
+	CHECK(asked == (std::vector<int>{2, 1}));
+	belt.clear();
+	play::Theft e = play::stealFrom(pockets, quest, belt, false, pickLast);
+	CHECK(e.emptied && e.taken == (std::vector<std::string>{"money*3", "fang"}) && pockets.empty());
+	// Looted: nothing more (the carried items and the belt are still searched first).
 	std::vector<std::string> rest = {"fang"};
-	CHECK(play::stealFrom(rest, {}, true).taken.empty() && rest.size() == 1);
+	CHECK(play::stealFrom(rest, {}, {}, true, pickLast).taken.empty() && rest.size() == 1);
+	std::vector<std::string> beltOnly = {"fang", "potion"};
+	CHECK(play::stealFrom(beltOnly, {}, {"potion"}, true, pickLast).taken == std::vector<std::string>{"potion"});
 	// The steal clip: AC_SPECIAL modifier 20, no weapon bits.
 	CHECK(anim::adbCode("steal", 0x10000, 32) == (0x40000u | 20u * 0x400000u));
 }
@@ -1325,7 +1413,10 @@ static void testPerks() {
 	// Load: Str 30 x 12; the sword weighs 1 without a weight field.
 	CHECK(near(h.maxLoad, 360) && near(h.load, 1) && play::runRefusal(h.load, h.maxLoad, false) == 0);
 	CHECK(play::runRefusal(400, 360, true) == 2 && play::runRefusal(10, 360, true) == 1);
-	CHECK(near(play::itemWeight(db, "nothing"), 1) && near(play::equipmentWeight(db, {"sword[3]", "bow"}), 4));
+	// ACC-a21dc30: each item once (game.exe 0x5307b0 never reads a stack's count), and a spell container a spell (at
+	// most the 8 spell slots; the "spell container" weighs 1 without a record here).
+	CHECK(near(play::itemWeight(db, "nothing"), 1) && near(play::equipmentWeight(db, {"sword[3]", "bow"}), 2));
+	CHECK(near(play::equipmentWeight(db, {"sword"}, 3), 4) && near(play::equipmentWeight(db, {}, 12), 8));
 	// Vitality / spirit: their % on the regeneration.
 	CHECK(near(play::regenStep(40, 60, 0.01f, 0.05f, true, false, 1, 50, 100).health, 0.6f));
 	CHECK(near(play::regenStep(40, 60, 0.01f, 0.05f, true, false, 1, 50, 100).stamina, 6));
@@ -4002,4 +4093,26 @@ EI_TEST_CASE(testHitAbsorbWornStopped, "AUD-37f3d8f: worn protection's share is 
 	// No layers, no worn share; the weapon wear is the armour's whole absorption.
 	const play::HitAbsorb bare = play::absorbHit(10, types, armour, {}, 0.0f, 3.0f);
 	CHECK(near(bare.damage, 24) && bare.wornStopped == 0 && near(bare.wear.weapon, 2));
+}
+
+EI_TEST_CASE(testAbsorbHitPlainShortcut, "absorbHit plain equals the floorless pass, with or without a floor (AUD-bcfdec7)") {
+    using namespace ei::play;
+    const std::array<float, 7> types{0.6f, 0.4f, 0, 0, 0, 0, 0}, armour{3, 1, 0, 0, 0, 0, 0};
+    WornLayer helm;
+    helm.sum = {2, 2, 0, 0, 0, 0, 0};
+    helm.items = {0};
+    const std::vector<WornLayer> worn{helm};
+    for (float damage : {1.0f, 6.0f, 20.0f, 80.0f})
+        for (float floorAt : {0.0f, 0.1f, 0.25f}) {
+            const HitAbsorb hit = absorbHit(damage, types, armour, worn, floorAt, 1.5f);
+            const float plain = absorbWear(damage, types, armour, worn, 0.0f, nullptr, nullptr);
+            const float armoured = absorbWear(damage, types, armour, worn, floorAt, nullptr, nullptr);
+            const std::vector<WornLayer> none;
+            const float natural = absorbWear(damage, types, armour, none, floorAt, nullptr, nullptr);
+            CHECK(hit.plain == plain);
+            CHECK(hit.armoured == armoured);
+            CHECK(hit.wornStopped == std::max(0.0f, natural - armoured));
+            CHECK(hit.damage == armoured * 1.5f);
+            if (floorAt == 0.0f) CHECK(hit.plain == hit.armoured);
+        }
 }

@@ -111,7 +111,23 @@ public:
 	void TurnNorth()
 	{
 		Yaw = TargetYaw = -90.0f;
+		// Either style's turn stops (AUD-d9e950d: the Original's kept turning after the jump).
 		TurnVelocity = 0.0f;
+		OrigYawV = OrigYawT = 0.0f;
+	}
+	// camera_rig.gd _stop_velocities: pan, turn, pitch and zoom motion of both styles end (a shortcut's recall).
+	void StopMotion()
+	{
+		PanVelocity = FVector2D::ZeroVector;
+		TurnVelocity = 0.0f;
+		OrigPanV = FVector2D::ZeroVector;
+		OrigYawV = OrigPitchV = OrigZoomV = OrigYawT = OrigPitchT = 0.0f;
+		Original.Drag = FVector2D::ZeroVector;
+	}
+	bool HasMotion() const
+	{
+		return !PanVelocity.IsNearlyZero() || TurnVelocity != 0.0f || !OrigPanV.IsNearlyZero() || OrigYawV != 0.0f
+			|| OrigPitchV != 0.0f || OrigZoomV != 0.0f;
 	}
 	float ViewYaw() const { return Yaw; }
 	// CameraRig.pose / set_pose (saves): the look-at point, the yaw and
@@ -130,10 +146,15 @@ public:
 		Tilt = FMath::Clamp(InTilt, -20.0f, 20.0f);
 		if (InTilt >= 20.0f) OrigPitch = FMath::Clamp(InTilt, ei::camera::MinPitch, ei::camera::MaxPitch);
 	}
-	// A style's own slot (ei::viewslots): the modern tilt or the original pitch, the other kept.
+	// A style's own slot (ei::viewslots): the modern tilt or the original pitch, the other kept; every motion stops
+	// (camera_rig.gd view_slot). The Original style's distance keeps its own hard limits (the field's 70 m, a
+	// village's 30 m), not the Modern ceiling (AUD-d9e950d: a stored 80 m view came back at 45 or 72 m).
 	void SetStyleView(float InDistance, float InAngle, bool bModern)
 	{
-		Distance = TargetDistance = FMath::Clamp(InDistance, MinDistance, MaxDistance);
+		const ei::camera::DistanceLimits& L = ei::camera::distanceLimits(LookLimit.r > 0.0f);
+		Distance = TargetDistance = bModern ? FMath::Clamp(InDistance, MinDistance, MaxDistance)
+			: FMath::Clamp(InDistance, L.minLimit * 100.0f, L.maxLimit * 100.0f);
+		StopMotion();
 		if (bModern) Tilt = FMath::Clamp(InAngle, -20.0f, 20.0f);
 		else OrigPitch = FMath::Clamp(InAngle, ei::camera::MinPitch, ei::camera::MaxPitch);
 	}
@@ -208,6 +229,7 @@ private:
 	float OrigPitch = 45.0f;  // degrees below the horizon
 	FVector2D OrigPanV = FVector2D::ZeroVector;
 	float OrigYawV = 0.0f, OrigPitchV = 0.0f, OrigZoomV = 0.0f, OrigYawT = 0.0f, OrigPitchT = 0.0f;
+	friend class FEICameraRecallTest;  // CursedLands.Campaign.Camera.ShortcutRecallStopsAndKeepsLimits (AUD-d9e950d)
 	TWeakObjectPtr<class UEIFigureComponent> EyeFigure;
 	bool bSeeThroughActive = false;
 	float LookAtHeight(const FVector& At) const;

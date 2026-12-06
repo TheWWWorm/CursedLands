@@ -937,6 +937,10 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 				{
 					Mode->Map->SetRelation(Member->Side, Target->Side, 2);
 					auto* AI = CastChecked<AEIUnitAI>(Member->GetController());
+					// A player's attack order holds its target until a walk order (game.exe CommandAttack 0x5d3c30,
+					// released by CommandWalk 0x5d39e0; ACC-9bf084d): a script stop does not end it. The reset gives
+					// the player's walk first, so the host's first call does not carry over (CL-116), then stops it.
+					AI->OrderMove(Member->GetActorLocation(), false);
 					AI->ScriptResetTarget();
 					AI->ScriptStop();
 					const FVector At = Target->GetActorLocation() + Offset[Index++];
@@ -956,6 +960,7 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 				D.Report->SetBoolField(Prefix + TEXT("_mask"), AI->HatesSide(Target->Side));
 				D.Report->SetBoolField(Prefix + TEXT("_attack"), EICoopCommand::UnitClick(World, Target, Unit, EICoopCommand::Commander(Unit)).hostile);
 				D.Report->SetBoolField(Prefix + TEXT("_target"), AI->CurrentTarget() == Target);
+				D.Report->SetBoolField(Prefix + TEXT("_commanded"), AI->CommandedTargetUnit() == Target);
 				Record(D, Prefix + TEXT("_calls"), AI->PartyCallJoins);
 				// CL-441: the hostility owner each unit shares its personal mask with (Hostility::hate partyOwner).
 				Record(D, Prefix + TEXT("_owner"), double(EICoopCommand::Commander(Unit)));

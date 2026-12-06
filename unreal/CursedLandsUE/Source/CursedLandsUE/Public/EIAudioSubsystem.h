@@ -116,7 +116,9 @@ public:
 	// SpellSounds: a spell's one-shot (priority 1000) at a point, 3D at MinM /
 	// MaxM; and its loop there (circle.wav), which the caller moves and stops.
 	// False / nullptr when the sound is missing (or no audio).
-	static bool SpellSound(const UObject* WorldContext, const FString& Path, const FVector& Location, float MinM = 10.0f, float MaxM = 50.0f);
+	// OutPlaying: the sound playing on this seat, for a caller that stops it later (a Fireworks burst, AUD-e166ff6).
+	static bool SpellSound(const UObject* WorldContext, const FString& Path, const FVector& Location, float MinM = 10.0f, float MaxM = 50.0f,
+		TWeakObjectPtr<UAudioComponent>* OutPlaying = nullptr);
 	static UAudioComponent* SpellLoop(const UObject* WorldContext, const FString& Path, const FVector& Location);
 	// Weather.on_tornado: a looped 3D sound at a point (full within MinM, silent
 	// at MaxM) that the caller moves and stops; nullptr when missing.
@@ -141,6 +143,7 @@ public:
 	// Smoke counters.
 	int32 ReactsRequested = 0, ReactsUnheard = 0;
 	int32 AcksRequested = 0, AcksPlayed = 0, AcksSilent = 0, AcksDropped = 0, AcksQueued = 0, AcksRepeated = 0;
+	int32 AcksAttackBusy = 0;  // AUD-e71294b: attack lines left unsaid while the unit's attack sound played
 	int32 SfxDecoded = 0, SfxMissing = 0;
 	FString LastMissing;  // the last sfx.res path not found or not decodable
 	float SfxSecondsDecoded = 0.0f;
@@ -208,18 +211,30 @@ private:
 	friend class FEICoopGuestStateIsolationTest;
 	friend class FEICoopWorldRolesTest;
 	friend class FEICoopVoiceIdentityTest;
+	friend class FEIVoiceHandoffTest;  // AUD-5953ee8
+	friend class FEIFieldLineLipsTest;  // CL-561
+	friend class FEIAckAttackChannelTest;  // AUD-e71294b
+	friend class FEIPannedOneShotTest;  // CursedLands.Campaign.Audio.PannedOneShotKeepsItsSide (AUD-4707db2)
 	friend class FEISpatialFalloffTest;  // CursedLands.Campaign.Audio.HorizontalFalloffAndCameraFade (AUD-7f88426)
 	friend class FEITorchRemovedTest;  // CursedLands.Campaign.Audio.RemovedTorchSilent (AUD-ee8940c)
+	friend class FEISharedOneShotPcmTest;  // CursedLands.Campaign.Audio.OneShotsShareCachedPcm (AUD-a4293f2)
 	struct FVoice
 	{
 		double Until = 0.0;  // the playing line's end (game seconds)
 		TArray<TPair<int32, FString>> Pending;  // urgent lines waiting
+		// AUD-5953ee8 (game_sound.gd _ack_tick counter 3): when the line at the front of Pending starts, three world
+		// ticks after the line before it ended (game seconds; -1: no line at the front yet).
+		double NextAt = -1.0;
 		int32 Code = -1;  // the playing line's code
 		TWeakObjectPtr<UAudioComponent> Sound;
 		TMap<FString, double> LastPlayed;
 		// A say_block line playing until this time holds the unit's block flag.
 		double BlockUntil = -1.0;
+		// CL-561: this line opened the speaker's lips (its figure speaks until Until).
+		bool bLips = false;
 	};
+	// CL-561: the figure that speaks a line, a unit's on the host or a replica's on a guest (the seat's own body).
+	static class UEIFigureComponent* SpeakerFigure(AActor* Speaker);
 	bool EnsureOpen();
 	// UnitSounds.VoiceState: the clip and frame last seen, and the playing
 	// idle / attack voices (stopped by an attack or death clip).
@@ -246,6 +261,10 @@ private:
 	UAudioComponent* PlayLoop(const FString& Path, const FVector& At, USoundAttenuation* Att, float Volume, bool bAmbience = false);
 	UAudioComponent* PlayAmbientWave(USoundWaveProcedural* Wave, const FVector& At, USoundAttenuation* Att, float Volume, bool bLoop);
 	UAudioComponent* Play2DPanned(const FString& Path, float Volume, float Pan, bool bLoop);
+	// A panned one-shot keeps its pan while it plays: each listener update moves it to PanPoint again, as the ambient
+	// beds are (AUD-4707db2: a randomized MOB sound kept its first world point, so moving the camera changed its side).
+	TArray<TPair<TWeakObjectPtr<UAudioComponent>, float>> PannedOneShots;
+	void FollowPannedOneShots();
 	USoundAttenuation* AttenuationFor(float MinM, float MaxM, bool bAttenuate = true);
 	// SoundMixer.volume_pan for every 3D sound: the horizontal distance (a vertical capsule; ei::audio::horizontalFalloff)
 	// times the camera-height fade (ei::ambient::camFade of the listener's height), which the loops follow (AUD-7f88426).

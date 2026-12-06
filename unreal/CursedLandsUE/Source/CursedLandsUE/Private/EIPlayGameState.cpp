@@ -4,6 +4,7 @@
 #include "EIOptions.h"
 #include "EIScriptSubsystem.h"
 
+#include "EIArenaHooks.h"
 #include "EIAudioSubsystem.h"
 #include "EIBriefings.h"
 #include "EICampaignViewController.h"
@@ -280,12 +281,18 @@ void AEIPlayGameState::TakeTheft(AEIUnit* Thief, AEIUnit* Target)
 	{
 		Pockets.push_back(TCHAR_TO_UTF8(*P));
 	}
-	std::vector<std::string> Quest;
+	std::vector<std::string> Quest, Belt;
 	for (const FString& Q : Target->QuestItems)
 	{
 		Quest.push_back(TCHAR_TO_UTF8(*Q));
 	}
-	const ei::play::Theft T = ei::play::stealFrom(Pockets, Quest, Target->bLooted);
+	for (const FString& Q : Target->QuickItems)
+	{
+		Belt.push_back(TCHAR_TO_UTF8(*Q));
+	}
+	// ACC-3503977: one item per theft, a belt item drawn from the shared stream as game.exe's 0x531400.
+	const ei::play::Theft T = ei::play::stealFrom(Pockets, Quest, Belt, Target->bLooted,
+		[Target](int32 N) { return EIArenaHooks::RandomRange(Target, 0, N - 1); });
 	TArray<FString> Left, Taken;
 	for (const std::string& P : Pockets)
 	{

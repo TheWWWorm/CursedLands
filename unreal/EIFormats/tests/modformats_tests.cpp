@@ -9,11 +9,13 @@
 #include "modformats_vectors.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <thread>
 
 namespace {
 namespace fs = std::filesystem;
@@ -653,6 +655,35 @@ EI_TEST_CASE(testInnoSetupImport, "EIInnoSetup unpacks without running, refuses 
 	CHECK(!fs::exists(out / "game.exe"));
 	CHECK(!fs::exists(out / "__support"));
 	CHECK(progress.fraction() > 0.99f);
+	// AUD-4bec6cf: two workers at most on a handheld, four elsewhere, one fewer than the processors.
+	CHECK(gi::extractThreads(8, true) == 2 && gi::extractThreads(8, false) == 4);
+	CHECK(gi::extractThreads(2, false) == 1 && gi::extractThreads(1, true) == 1 && gi::extractThreads(0, false) == 1);
+	CHECK(gi::extractThreads(3, false) == 2 && gi::extractThreads(16, false) == 4);
+	{
+		// A chunk's decoded bytes count while it decodes: a cancel taken at the first credit stops inside the chunk
+		// (before: nothing counted until the whole chunk was decoded, so the chunk was written regardless).
+		std::vector<InnoRow> big = innoRequired();
+		Bytes large(48u << 20);
+		for (size_t i = 0; i < large.size(); ++i) large[i] = uint8_t(i * 2654435761u >> 24);
+		big.push_back({"{app}\\res\\big.res", large});
+		big.back().compressed = true;
+		writeBytes(t.path / "big.exe", buildInno(big));
+		const gi::InnoSetup bigSetup = gi::innoOpen(t.path / "big.exe");
+		CHECK(bigSetup.error.empty());
+		gi::Progress watched;
+		std::atomic<bool> finished{false};
+		std::thread watcher([&] {
+			while (!finished.load()) {
+				if (watched.counted() > 0) { watched.cancel = true; return; }
+			}
+		});
+		const gi::Problem p = gi::innoExtract(bigSetup, t.path / "big", watched, 1);
+		finished = true;
+		watcher.join();
+		CHECK(p.empty());
+		CHECK(watched.counted() < watched.total.load() && watched.fraction() < 1.0f);
+		CHECK(!fs::exists(t.path / "big/res/big.res"));
+	}
 	// A wrong SHA-1 stops the import.
 	std::vector<InnoRow> bad = innoRequired();
 	bad[2].badSha = true;
@@ -868,7 +899,27 @@ EI_TEST_CASE(testModManifestSchema, "ModSchema accepts the contract and refuses 
 		CHECK(error("{" + base + R"(,"overrides":[{"archive":"textures.res","entry":"x.mmp","file":")" + modjson::canonical(Json::makeString(path)).substr(1)
 			+ R"(}]})") == "Invalid override path.");
 	}
-	CHECK(error("{" + base + R"(,"overrides":[{"archive":"database.res","entry":"x.mmp","file":"f"}]})") == "Mods can replace textures.res, redress.res, menus.res, sfx.res, speech.res and movies.");
+	CHECK(error("{" + base + R"(,"overrides":[{"archive":"aiinfo.res","entry":"x.mmp","file":"f"}]})") == "Mods can replace and add files in textures.res, redress.res, menus.res, figures.res, texts.res, textslmp.res, database.res, sfx.res, speech.res, movies, maps, config and camera.");
+	// GH-308: database.res takes the game's database files (before: refused as another archive), and such a package
+	// is a gameplay package.
+	for (const char* entry : {"units.udb", "ITEMS.IDB", "perks.pdb", "spells.sdb", "quests.qdb", "levers.ldb", "prints.db"})
+		CHECK(error("{" + base + R"(,"overrides":[{"archive":"database.res","entry":")" + std::string(entry) + R"(","file":"f"}]})").empty());
+	CHECK(error("{" + base + R"(,"overrides":[{"archive":"database.res","entry":"x.mmp","file":"f"}]})") == "Database overrides must be the game's database files (UDB, IDB, PDB, SDB, QDB, LDB or DB).");
+	{
+		Json m;
+		CHECK(modjson::parse("{" + base + R"(,"overrides":[{"archive":"database.res","entry":"units.udb","file":"f"}]})", m) && gameplay(m));
+		CHECK(modjson::parse("{" + base + R"(,"overrides":[{"archive":"figures.res","entry":"a.mod","file":"f"}]})", m) && !gameplay(m));
+	}
+	// GH-308 stage 1: figures.res takes a model's files (before: refused as another archive).
+	for (const char* entry : {"unmobi.mod", "UNMOBI.BON", "newbeast.anm", "newbeast.fig"})
+		CHECK(error("{" + base + R"(,"overrides":[{"archive":"figures.res","entry":")" + std::string(entry) + R"(","file":"f"}]})").empty());
+	CHECK(error("{" + base + R"(,"overrides":[{"archive":"figures.res","entry":"x.mmp","file":"f"}]})") == "Figure overrides must be MOD, FIG, BON or ANM files.");
+	// GH-308 stage 1: texts.res and textslmp.res take text entries by their names (spaces, no extension).
+	for (const char* archive : {"texts.res", "textslmp.res"})
+		CHECK(error("{" + base + R"(,"overrides":[{"archive":")" + std::string(archive) + R"(","entry":"quest q72h","file":"f"}]})").empty());
+	CHECK(error("{" + base + R"(,"overrides":[{"archive":"texts.res","entry":"Map.txt","file":"f"}]})") == "The campaign's map list (map.txt) cannot be replaced by a mod.");
+	CHECK(error("{" + base + R"(,"overrides":[{"archive":"textslmp.res","entry":"map-lmp.txt","file":"f"}]})") == "The campaign's map list (map.txt) cannot be replaced by a mod.");
+	CHECK(overlaidArchives() == std::vector<std::string>({"textures.res", "redress.res", "menus.res", "figures.res", "texts.res", "textslmp.res"}));
 	CHECK(error("{" + base + R"(,"overrides":[{"archive":"textures.res","entry":"x.dll","file":"f"}]})") == "Texture overrides must be MMP files.");
 	CHECK(error("{" + base + R"(,"overrides":[{"archive":"sfx.res","entry":"a.wav","file":"f"}]})").empty());
 	// CL-205: flip_vertical is a texture override's (or the package's) true or false.
@@ -1349,6 +1400,31 @@ EI_TEST_CASE(testModResourceDownload, "A resource download becomes a texture pac
 	CHECK(mounted.overrides.at("textures.res").size() == 3);
 	CHECK(mounted.patches.empty());
 	CHECK(!gameplay(store.catalog().at("web.hd@2").manifest));
+	{
+		// GH-306: a texture pack stays on Current defaults; a gameplay package needs its own profile.
+		CHECK(cosmeticOnly(store.catalog(), mounted.order) && cosmeticOnly(store.catalog(), {}));
+		CHECK(!cosmeticOnly(store.catalog(), {"missing@1"}));
+		Settings next;
+		next.profiles["default"].values["old"] = 1;
+		CHECK(chooseDefaultPackages(next, store.catalog(), profile.packages, mounted.order));
+		CHECK(next.profiles.at("default").packages == profile.packages && next.profiles.at("default").values.empty());
+		CHECK(chooseDefaultPackages(next, store.catalog(), {}, {}) && next.profiles.at("default").packages.empty());
+		auto scripted = store.catalog();
+		scripted.at("web.hd@2").manifest.object["script"] = Json::makeObject();
+		Settings untouched;
+		CHECK(!cosmeticOnly(scripted, mounted.order));
+		CHECK(!chooseDefaultPackages(untouched, scripted, profile.packages, mounted.order) && untouched.profiles.empty());
+		// The default profile then mounts the pack, and its saves still copy into a named profile (before: any package
+		// in the record refused the copy).
+		Settings chosen, stored;
+		CHECK(chooseDefaultPackages(chosen, store.catalog(), profile.packages, mounted.order));
+		CHECK(decodeSettings(encodeSettings(chosen), stored));
+		CHECK(stored.profiles.at("default").packages == profile.packages);
+		CHECK(unmoddedRecord(snapshot(store.catalog(), mounted.order, {}, "cursed_lands", "default")));
+		CHECK(unmoddedRecord(snapshot(store.catalog(), {}, {}, "cursed_lands", "default")));
+		CHECK(!unmoddedRecord(snapshot(scripted, mounted.order, {}, "cursed_lands", "default")));
+		CHECK(!unmoddedRecord(Json::makeObject()));
+	}
 	for (const char* mode : {"campaign_coop", "original_multiplayer"}) {
 		CHECK(allowsCosmeticMultiplayer(store.catalog(), mounted.order, mode));
 		CHECK(!allowsCosmeticMultiplayer(store.catalog(), {}, mode));
@@ -1374,6 +1450,126 @@ EI_TEST_CASE(testModResourceDownload, "A resource download becomes a texture pac
 	fs::create_directories(t.path / "work");
 	DownloadStatus second;
 	CHECK(downloadAndPrepare(missing, t.path / "work", t.path / "mods", web.fetcher(), second).error.key == "Missing entry in the resource download.");
+}
+
+EI_TEST_CASE(testModTextOverrides, "GH-308: a mod replaces and adds the game's text entries") {
+	TempDir t;
+	const fs::path root = t.path / "mods";
+	Store store(root);
+	store.rescan();
+	const std::string manifest = R"({"api":1,"id":"a.words","version":"1.0.0","title":"Words","description":"d","campaigns":["cursed_lands"],
+	 "overrides":[{"archive":"texts.res","entry":"Quest Q72h","file":"texts/q72h.txt"},{"archive":"texts.res","entry":"quest q999","file":"texts/q999.txt"},
+	 {"archive":"textslmp.res","entry":"string lmp_pers_new","file":"texts/pers.txt"}]})";
+	const fs::path zip = zipFile(t, "w.eimod", {{"mod.json", bytesOf(manifest)}, {"texts/q72h.txt", bytesOf("A new quest text")},
+	 {"texts/q999.txt", bytesOf("An added quest")}, {"texts/pers.txt", bytesOf("New hero")}});
+	CHECK(!store.importPackage(zip, "n1"));
+	CHECK(store.catalog().count("a.words@1.0.0") == 1);
+	// Text overrides stay cosmetic: they keep Current defaults and co-op (each seat titles from its own texts).
+	CHECK(cosmeticOnly(store.catalog(), {"a.words@1.0.0"}));
+	ProfileMods profile;
+	profile.packages = {"a.words@1.0.0"};
+	Mounted mounted = mount(store.catalog(), profile, "cursed_lands");
+	CHECK(mounted.error.empty());
+	CHECK(mounted.overrides.at("texts.res").size() == 2 && mounted.overrides.at("texts.res").count("quest q72h") == 1);
+	// The game's lookups (GameData::text, texts.res then textslmp.res) read the mounted files.
+	writeBytes(t.path / "texts.res", buildRes({{"quest q72h", bytesOf("Original quest")}, {"map.txt", bytesOf("zone1")}}));
+	writeBytes(t.path / "textslmp.res", buildRes({{"string lmp_pers_new", bytesOf("Old hero")}}));
+	ei::GameData game;
+	game.codePage = 1252;
+	game.texts = ei::ResArchive::open(ar::toUtf8(t.path / "texts.res"));
+	game.textsLmp = ei::ResArchive::open(ar::toUtf8(t.path / "textslmp.res"));
+	CHECK(game.text("quest q72h") == "Original quest");
+	CHECK(game.text("quest q999").empty());
+	game.texts->overrides = std::make_shared<const std::map<std::string, std::string>>(mounted.overrides.at("texts.res"));
+	game.textsLmp->overrides = std::make_shared<const std::map<std::string, std::string>>(mounted.overrides.at("textslmp.res"));
+	CHECK(game.text("Quest Q72h") == "A new quest text");
+	CHECK(game.text("quest q999") == "An added quest");
+	CHECK(game.text("string lmp_pers_new") == "New hero");
+	CHECK(game.text("map.txt") == "zone1");
+}
+
+EI_TEST_CASE(testModLooseOverrides, "GH-308: a mod replaces and adds map and lighting files in the game folders") {
+	TempDir t;
+	const fs::path root = t.path / "mods";
+	Store store(root);
+	store.rescan();
+	const std::string manifest = R"({"api":1,"id":"a.maps","version":"1.0.0","title":"Maps","description":"d","campaigns":["cursed_lands"],
+	 "overrides":[{"archive":"maps","entry":"Zone9.mob","file":"maps/zone9.mob"},{"archive":"maps","entry":"zone99.mpr","file":"maps/zone99.mpr"},
+	 {"archive":"config","entry":"lightsgipat.ini","file":"config/lightsgipat.ini"}]})";
+	const fs::path zip = zipFile(t, "m.eimod", {{"mod.json", bytesOf(manifest)}, {"maps/zone9.mob", bytesOf("mod script")},
+	 {"maps/zone99.mpr", bytesOf("new terrain")}, {"config/lightsgipat.ini", bytesOf("[light]")}});
+	CHECK(!store.importPackage(zip, "n1"));
+	CHECK(store.catalog().count("a.maps@1.0.0") == 1);
+	// Replaced maps change the game (terrain, scripts, side quests): a gameplay package with its own profile.
+	CHECK(!cosmeticOnly(store.catalog(), {"a.maps@1.0.0"}));
+	ProfileMods profile;
+	profile.packages = {"a.maps@1.0.0"};
+	Mounted mounted = mount(store.catalog(), profile, "cursed_lands");
+	CHECK(mounted.error.empty());
+	const std::map<std::string, std::string> loose = looseOverrides(mounted.overrides);
+	CHECK(loose.size() == 3 && loose.count("maps/zone9.mob") == 1 && loose.count("config/lightsgipat.ini") == 1);
+	// The game's own files, then the same lookups with the mod mounted.
+	writeBytes(t.path / "game/maps/zone9.mob", bytesOf("original script"));
+	writeBytes(t.path / "game/maps/zone8.mob", bytesOf("untouched"));
+	writeBytes(t.path / "game/config/lightsgipat.ini", bytesOf("[old]"));
+	ei::GameData game;
+	game.root = ar::toUtf8(t.path / "game");
+	CHECK(game.readFile("maps/zone9.mob") == bytesOf("original script"));
+	CHECK(game.readFile("maps/zone99.mpr").empty());
+	game.looseOverrides = std::make_shared<const std::map<std::string, std::string>>(loose);
+	CHECK(game.readFile("maps/zone9.mob") == bytesOf("mod script"));
+	CHECK(game.readFile("Maps/ZONE9.mob") == bytesOf("mod script"));
+	CHECK(game.readFile("maps/zone99.mpr") == bytesOf("new terrain"));
+	CHECK(game.findFile("maps/zone99.mpr") == loose.at("maps/zone99.mpr"));  // archives opened by path read it too
+	CHECK(game.readFile("config/lightsgipat.ini") == bytesOf("[light]"));
+	CHECK(game.readFile("maps/zone8.mob") == bytesOf("untouched"));
+	// A map load borrows the open game's data (GameData::share) and reads the mod's map too.
+	ei::GameData borrowed;
+	borrowed.share(game);
+	CHECK(borrowed.readFile("maps/zone9.mob") == bytesOf("mod script"));
+	// Only the folders' own map and lighting files.
+	CHECK(looseEntry("maps", "zone1.mq") && looseEntry("config", "lightscaveingos.ini") && looseEntry("camera", "mainmenu.cam"));
+	CHECK(!looseEntry("camera", "mainmenu.txt") && looseEntry("config", "AI.reg"));
+	{
+		// ai.reg is read when the game data opens: a mount reads it again, and so does the unmount.
+		writeBytes(t.path / "game/config/ai.reg", bytesOf("[Global]\nSpeed=1\n"));
+		writeBytes(t.path / "ai/ai.reg", bytesOf("[Global]\nSpeed=2\n"));
+		// (Text, not the reg magic: a file read again parses empty, so a marker left in ai shows it was not read.)
+		ei::GameData rules;
+		rules.root = ar::toUtf8(t.path / "game");
+		const auto mark = [&rules] { rules.ai["Marker"]["kept"] = ei::reg::Value{}; };
+		mark();
+		rules.setLooseOverrides(std::make_shared<const std::map<std::string, std::string>>(
+			looseOverrides({{"maps", {{"zone9.mob", ar::toUtf8(t.path / "ai/ai.reg")}}}})));
+		CHECK(!rules.ai.empty());  // no ai.reg among the overrides: not read again
+		rules.setLooseOverrides(std::make_shared<const std::map<std::string, std::string>>(
+			looseOverrides({{"config", {{"ai.reg", ar::toUtf8(t.path / "ai/ai.reg")}}}})));
+		CHECK(rules.readFile("config/ai.reg") == bytesOf("[Global]\nSpeed=2\n"));
+		CHECK(rules.ai.empty());  // read again at the mount
+		mark();
+		rules.setLooseOverrides(nullptr);
+		CHECK(rules.ai.empty());  // and again when the mod goes
+		Json m;
+		CHECK(modjson::parse(R"({"api":1,"id":"a.ai","version":"1.0.0","title":"AI","description":"d","campaigns":["cursed_lands"],"overrides":[{"archive":"config","entry":"ai.reg","file":"ai.reg"}]})", m));
+		CHECK(manifestError(m).empty() && gameplay(m));
+	}
+	{
+		ei::GameData cams;
+		cams.root = ar::toUtf8(t.path / "game");
+		writeBytes(t.path / "game/camera/mainmenu.cam", bytesOf("game path"));
+		writeBytes(t.path / "cam/mainmenu.cam", bytesOf("mod path"));
+		cams.looseOverrides = std::make_shared<const std::map<std::string, std::string>>(
+			looseOverrides({{"camera", {{"mainmenu.cam", ar::toUtf8(t.path / "cam/mainmenu.cam")}}}}));
+		CHECK(cams.readFile("camera/mainmenu.cam") == bytesOf("mod path"));
+	}
+	CHECK(!looseEntry("maps", "zone1.txt") && !looseEntry("maps", "sub/zone1.mob") && !looseEntry("config", "movie.ini")
+		&& !looseEntry("config", "keyboard.ini"));
+	for (const char* bad : {R"({"archive":"maps","entry":"map.txt","file":"x.txt"})", R"({"archive":"config","entry":"keyboard.ini","file":"x.ini"})",
+		 R"({"archive":"stream","entry":"a.mp3","file":"x.mp3"})"}) {
+		Json m;
+		CHECK(modjson::parse(std::string(R"({"api":1,"id":"a.bad","version":"1.0.0","title":"Bad","description":"d","campaigns":["cursed_lands"],"overrides":[)") + bad + "]}", m));
+		CHECK(!manifestError(m).empty());
+	}
 }
 
 EI_TEST_CASE(testResArchiveOverrides, "A mounted override replaces an entry and leaves the archive itself alone") {

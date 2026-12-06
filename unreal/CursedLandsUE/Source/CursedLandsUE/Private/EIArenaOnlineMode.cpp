@@ -75,6 +75,14 @@ void AEIArenaGameMode::OnlineStart()
 		Online->Close();
 		return;
 	}
+	// CL-579 (tests): -EIArenaOnlineStall=host:N or guest:N holds that seat's game thread for N seconds here, as a
+	// long load of the match does, so the pair can show the other seat waits for it.
+	if (FString Stall, StallRole, Seconds; FParse::Value(FCommandLine::Get(), TEXT("EIArenaOnlineStall="), Stall) && Stall.Split(TEXT(":"), &StallRole, &Seconds)
+		&& (StallRole == TEXT("host")) == Online->IsHost())
+	{
+		UE_LOG(LogTemp, Display, TEXT("EIArenaOnlineStall: %s holds %s s"), *StallRole, *Seconds);
+		FPlatformProcess::Sleep(FCString::Atof(*Seconds));
+	}
 	if (Online->IsHost())
 	{
 		auto* League = static_cast<ei::arena::Tournament*>(Run());
@@ -927,6 +935,17 @@ void AEIArenaGameMode::RoundFightBegins()
 {
 	if (!Arena) return;
 	++Arena->RoundStarts;
+	// The fighting armies, kept with this round's damage until the next fight (AUD-e66d1a7).
+	Arena->DamageArmyByPlayer.Reset();
+	if (auto* Fight = Run())
+	{
+		if (Arena->Mode)
+		{
+			auto* Teams = static_cast<ei::arena::Tournament*>(Fight);
+			for (const int P : Teams->alivePlayers()) Arena->DamageArmyByPlayer.Add(P, Teams->company(P).army);
+		}
+		else Arena->DamageArmyByPlayer.Add(0, Fight->army);
+	}
 	Arena->Selected = 0;
 	Arena->PickedItem = 0;
 	ApplyBattleSpeed();

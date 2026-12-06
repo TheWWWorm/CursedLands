@@ -75,9 +75,9 @@ void AEIMapActor::UploadSceneryCover()
 void AEIMapActor::RefreshSceneryCaches(int64 Nid)
 {
     auto Found=Data->Scenery.Objects.find(Nid);if(Found==Data->Scenery.Objects.end())return;const auto& Object=Found->second;
-    AmbientScenery.eraseObject(Nid);CoverTrees.erase(Nid);CrownSpans.eraseObject(Nid);Data->Scenery.Cover.erase(Nid);
+    AmbientScenery.eraseObject(Nid);CrownSpans.eraseObject(Nid);Data->Scenery.Cover.erase(Nid);
     if(Object.bRemoved)return;
-    const auto Origin=SceneryOrigin(*Data->Terrain,Object.Current);bool bTree=false,bLeaf=false,bCrown=false;
+    const auto Origin=SceneryOrigin(*Data->Terrain,Object.Current);bool bLeaf=false,bCrown=false;
     std::vector<ei::sight::PartBox> Boxes;
     const auto Ground=[this](float X,float Y){return Data->Terrain->heightAt(X,Y);};
     for(int32 Index:Object.Parts)
@@ -87,7 +87,6 @@ void AEIMapActor::RefreshSceneryCaches(int64 Nid)
         {
             if(Info.Bounds.valid && !(Part.templ.size()>=2 && (Part.templ[0]|32)=='e' && (Part.templ[1]|32)=='f'))AmbientScenery.addBox(Nid,Part.position,Part.rotation,Info.Bounds.low,Info.Bounds.high);
             if(!bLeaf && Info.bSways && ei::ambient::broadleaf(Part.templ)){AmbientScenery.addTree(Nid,{Part.objectPosition.x,Part.objectPosition.y});bLeaf=true;}
-            if(!bTree){CoverTrees.add(Nid,{Part.objectPosition.x,Part.objectPosition.y},ei::cover::treeKind(Part.templ,Info.bSways));bTree=true;}
             const bool bIsCrown=Part.part.rfind("crown",0)==0;
             const auto Box=Part.part.rfind("empty",0)==0 ? ei::sight::Box() : ei::sight::figBox(*Part.fig,Part.complexion);
             if(Box.valid){const ei::Vec3 O{Part.partOffset.x+Box.centre.x,Part.partOffset.y+Box.centre.y,Part.partOffset.z+Box.centre.z};Boxes.push_back({{O.x+Box.min.x,O.y+Box.min.y,O.z+Box.min.z},{O.x+Box.max.x,O.y+Box.max.y,O.z+Box.max.z},bIsCrown?ei::sight::KindCrown:ei::sight::KindSolid});bCrown=bCrown||bIsCrown;}
@@ -105,9 +104,6 @@ void AEIMapActor::RefreshSceneryCaches(int64 Nid)
 bool AEIMapActor::ApplySceneryChanges(const std::vector<ei::navheight::ObjectChange>& Changes)
 {
     if(!Data)return true;const double Start=FPlatformTime::Seconds();auto& Scene=Data->Scenery;
-    // A moved object's chunks and boxes change: the fades start over from them.
-    if(!SeeThroughCurrent.IsEmpty())SeeThroughClear();
-    bSeeThroughBuilt=false;
     struct FTarget {ei::Vec3 Relative;bool bRemoved;};std::map<int64,FTarget> Targets;
     for(const auto& Change:Changes)if(const auto Found=Scene.Objects.find(Change.nid);Found!=Scene.Objects.end())
     {
@@ -164,6 +160,11 @@ bool AEIMapActor::ApplySceneryChanges(const std::vector<ei::navheight::ObjectCha
         if(Chunk.bLeaves){Stats.Add(TEXT("scenery_leaf_chunks_rebuilt"),Stats.FindRef(TEXT("scenery_leaf_chunks_rebuilt"))+1);Stats.Add(TEXT("scenery_leaves_regrown"),double(Geometry.Mesh.positions.size()/ei::leaves::VerticesPerLeaf));}if(!Mesh && !Geometry.Mesh.indices.empty()){return BuildFailure(TEXT("chunk"),ChunkIndex);}
         Replacements.push_back({ChunkIndex,Chunk.Material,Chunk.bNoFootprint,Mesh});
     }
+    // A moved object's chunks and boxes change: the fades start over from them. Only here, once something moves and
+    // every mesh is built: an unchanged position or a rejected build left the shown fades cleared and the camera's
+    // boxes to be rebuilt for the whole zone (AUD-b1f63f4).
+    if(!SeeThroughCurrent.IsEmpty())SeeThroughClear();
+    bSeeThroughBuilt=false;
     // Commit after every required cooked mesh has been prepared. Unaffected
     // source chunks and all their static draw/raytracing instances stay intact.
     auto Release=[this](UStaticMeshComponent* Component)
@@ -184,8 +185,8 @@ bool AEIMapActor::ApplySceneryChanges(const std::vector<ei::navheight::ObjectCha
     TArray<FBox2D> Dirty;
     auto BoundsAt=[&](const FEISceneryObject& Object,const ei::Vec3& Relative)
     {
-        FBox2D Bounds(ForceInit);const auto Origin=SceneryOrigin(*Data->Terrain,Relative);float Reach=ei::cover::SceneryRadius;
-        for(int32 Index:Object.Parts){const auto& Info=Scene.Parts[size_t(Index)];if(!Info.Bounds.valid)continue;const auto Part=ei::scenery::placedAt(Info.Part,Origin);if(ei::cover::treeKind(Part.templ,Info.bSways)>0)Reach=ei::cover::TreeRange;
+        FBox2D Bounds(ForceInit);const auto Origin=SceneryOrigin(*Data->Terrain,Relative);const float Reach=ei::grass::SceneryRadius+ei::grass::Pressure::Push;  // the grass's clearance (CL-587)
+        for(int32 Index:Object.Parts){const auto& Info=Scene.Parts[size_t(Index)];if(!Info.Bounds.valid)continue;const auto Part=ei::scenery::placedAt(Info.Part,Origin);
             for(int32 Corner=0;Corner<8;++Corner){const auto P=ei::rotate(Part.rotation,{Corner&1?Info.Bounds.high.x:Info.Bounds.low.x,Corner&2?Info.Bounds.high.y:Info.Bounds.low.y,Corner&4?Info.Bounds.high.z:Info.Bounds.low.z});Bounds+=FVector2D(P.x+Part.position.x,P.y+Part.position.y);}}
         if(Bounds.bIsValid)Dirty.Add(Bounds.ExpandBy(Reach));
     };
@@ -227,12 +228,13 @@ bool AEIMapActor::ApplySceneryChanges(const std::vector<ei::navheight::ObjectCha
         if(Object.bCacheOnly && !Object.bRemoved && !FindLever(Pair.first)){SpawnLevers();if(auto Lever=FindLever(Pair.first))Lever->SetActorLocation(EIUnreal::PosD(Origin),false,nullptr,ETeleportType::TeleportPhysics);}
         if(!Object.bRemoved)BoundsAt(Object,Object.Current);
         RefreshSceneryCaches(Pair.first);
+        PlaceTorch(Pair.first);  // AUD-99f648e: its fire light, halo, flame and haze go with a torch
     }
     UploadSceneryCover();NotifySceneryChanged(Dirty);
     Stats.Add(TEXT("scenery_mutations"),Stats.FindRef(TEXT("scenery_mutations"))+Targets.size());Stats.Add(TEXT("scenery_chunk_rebuilds"),Stats.FindRef(TEXT("scenery_chunk_rebuilds"))+Replacements.size());
     double Builds=0;for(const auto& Pair:Promoted)Builds+=Pair.second.size();Stats.Add(TEXT("scenery_dynamic_builds"),Stats.FindRef(TEXT("scenery_dynamic_builds"))+Builds);
     const double Elapsed=Ms(Start);Stats.Add(TEXT("scenery_mutation_ms"),Stats.FindRef(TEXT("scenery_mutation_ms"))+Elapsed);Stats.Add(TEXT("scenery_mutation_max_ms"),FMath::Max(Stats.FindRef(TEXT("scenery_mutation_max_ms")),Elapsed));
-    Stats.Add(TEXT("ambient_boxes"),double(AmbientScenery.boxes()));Stats.Add(TEXT("ambient_trees"),double(AmbientScenery.trees()));Stats.Add(TEXT("cover_trees"),double(CoverTrees.count()));Stats.Add(TEXT("sight_crown_objects"),double(CrownSpans.objects()));Stats.Add(TEXT("sight_crown_cells"),double(CrownSpans.cells()));
+    Stats.Add(TEXT("ambient_boxes"),double(AmbientScenery.boxes()));Stats.Add(TEXT("ambient_trees"),double(AmbientScenery.trees()));Stats.Add(TEXT("sight_crown_objects"),double(CrownSpans.objects()));Stats.Add(TEXT("sight_crown_cells"),double(CrownSpans.cells()));
     return true;
 }
 

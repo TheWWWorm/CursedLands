@@ -94,6 +94,17 @@ class CURSEDLANDSUE_API UEIGridNav : public UEIAuthoritySubsystem
 
 public:
 	static UEIGridNav* Get(const UObject* WorldContext);
+	// CL-566 (owner, Q-129): a player's move order to a unit standing still takes its first step in the order's own
+	// frame instead of at the next 55 ms tick (0-55 ms later, as the original and Godot). Held around a player's ground
+	// order (AEIPlayerController::IssueGroundOrder, every seat's one path); a script's or an AI's order keeps the tick.
+	struct FFirstStepNow
+	{
+		explicit FFirstStepNow(UEIGridNav* InNav) : Nav(InNav) { if (Nav) ++Nav->FirstStepScopes; }
+		~FFirstStepNow() { if (Nav) --Nav->FirstStepScopes; }
+		UEIGridNav* Nav;
+	};
+	int32 FirstStepsNow = 0;  // first steps taken in their order's frame (CL-566)
+	int32 RetryWaits = 0, RetryArrivals = 0;  // GH-325: waits for a way shut by units, and orders that arrived after one
 	// Whether this world's units move on the grid.
 	bool Applies() const;
 	// Applies() for one unit (an AEIUnit, its controller or one of their components). In the Autochess arena
@@ -185,6 +196,7 @@ public:
 	double BuildPrepareWaitMs = 0.0;  // the game thread waiting for BeginPrepare's worker
 	double BuildDoneAtS = -1.0;   // the world's clock when the routes were ready
 	int32 Queries = 0, QueryFailures = 0, BlockedRoutes = 0;
+	int32 DrawPasses = 0;         // frames whose units were drawn (CL-566: marks read the units after this)
 	int32 RecastTasksPeak = 0;    // Recast build tasks seen by this world's ticks
 	int32 RecastInvokersPeak = 0; // and navigation invokers
 	TMap<FString, int32> RouteRefusals;
@@ -201,11 +213,13 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEIScriptedLeaderFollowTest;
+	friend class FEIMoveThroughWandererTest;  // GitHub #325
 	friend class FEIGridReplanKeepsStrideTest;
 	friend class FEIDirectIdleOnDeckTest;
 	friend class FEICampaignDeferredMoveTest;
 	friend class FEITacticalVillageExitTest;
 	friend class FEICampaignMechanismCastTest;
+	friend class FEICastSightTest;
 	friend class FEIScriptUnitFloorTest;
 	friend class FEICampaignEntryPlacementTest;
 	friend class FEIScriptFuturePositionTest;
@@ -214,6 +228,9 @@ private:
 	friend class FEIGridAuthoredStandingFloorTest;
 	friend class FEICampaignPostureRouteTest;
 	friend class FEICampaignGaitNeighbourAckTest;
+	friend class FEIGridCasterQueueTest;  // CursedLands.Campaign.Movement.CastersQueueOnSharedTarget (AUD-9d50b8d)
+	friend class FEIGridHandleRowsTest;  // CursedLands.Campaign.Movement.RowsByHandle (AUD-7388ed7)
+	friend class FEIPadLineWalkTest;  // CursedLands.Campaign.Movement.PadStickLine (AUD-1627236)
 #endif
 	struct FRow
 	{
@@ -239,6 +256,15 @@ private:
 		bool bWasMoving = false;
 		bool bWritten = false;
 		int32 StepsAhead = 0;  // ticks its AI has stepped it this frame, before the world's pass
+		// GH-325 (owner, Q-126): a way shut by units keeps the order's goal for a while (bounded retries) instead of
+		// ending it: the tick the wait ends (-1: not waiting), how many waits this order had, and whether the wait
+		// came from a partial route without headway (that one still ends silently, as an arrival).
+		int64 RetryUntil = -1;
+		int32 RetryWindows = 0;
+		bool bRetryArrives = false;
+		// CL-566: ordered from standing still under FFirstStepNow; its first step is drawn from the frame's phase.
+		bool bStartNow = false;
+		float StartPhase = -1.0f;
 		// Direct control steered on the grid (_do_direct_move): the guided corner route, and whether Draw places it.
 		ei::direct::TerrainGuide DirectGuide;
 		bool bDirectGrid = false;
@@ -252,6 +278,9 @@ private:
 	float GroundZ(const FVector& At, const FVector& FromFeet, const AEIUnit* Ignore = nullptr) const;
 	void Register(FRow& Row);
 	FRow* RowOf(const AEIUnit* Unit);
+	// The row registered with the grid under a unit handle (AUD-7388ed7: the blocker, the wait chain and the
+	// relocations searched every row for it).
+	FRow* RowOfHandle(int32 Handle) const;
 	void LogicTick(double Now);
 	void UnitTick(FRow& Row, double Now);
 	void UpdateStandingFloor(FRow& Row, AEIUnit& Unit, const FVector& At, bool bAcquire);
@@ -271,8 +300,14 @@ private:
 	bool bPrepared = false;
 	TArray<TUniquePtr<FRow>> Rows;
 	TMap<TWeakObjectPtr<const AEIUnit>, FRow*> ByUnit;
+	TMap<int32, FRow*> ByHandle;  // the rows with a handle (>= 0); the grid never reuses one
 	int64 CompletedTicks = 0;
 	float Accumulated = 0.0f;
+	int32 FirstStepScopes = 0;
+	bool StartRetry(FRow& Row, bool bArrives);
+	bool FarFromGoal(const FRow& Row) const;
+	bool UnitsNear(const FRow& Row) const;
+	friend class FEIFirstStepNowTest;
 	bool bBuildFailed = false;
 	int8 AppliesCache = -1;
 };

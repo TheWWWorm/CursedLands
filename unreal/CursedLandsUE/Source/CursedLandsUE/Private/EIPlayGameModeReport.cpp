@@ -722,6 +722,10 @@ void AEIPlayGameMode::WriteSmokeReport(UNavigationSystemV1* Nav)
 			J->SetStringField(TEXT("hero_idle_clip"), Hero->StandingIdleClip());
 			J->SetNumberField(TEXT("hero_limp"), Hero->LimpModifier());
 			J->SetStringField(TEXT("hero_walk_clip"), Hero->StandingWalkClip());
+			// AUD-36eb748: the hero's gait from rest began with its start clip, then this cycle.
+			J->SetNumberField(TEXT("hero_move_starts"), Hero->MoveStartsShown);
+			J->SetStringField(TEXT("hero_move_start"), Hero->LastMoveStart);
+			J->SetStringField(TEXT("hero_move_start_cycle"), Hero->LastMoveStartCycle);
 			{
 				int32 Relaxed = 0, Crosses = 0, Living = 0;
 				for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
@@ -1064,6 +1068,7 @@ void AEIPlayGameMode::WriteSmokeReport(UNavigationSystemV1* Nav)
 		{
 			J->SetNumberField(TEXT("hero_strikes"), AI->Strikes);
 			J->SetNumberField(TEXT("hero_hits"), AI->Hits);
+			J->SetNumberField(TEXT("hero_misses_at_sound_frame"), Party[0]->MissesAtSoundFrame);  // AUD-d59c337
 			J->SetNumberField(TEXT("hero_strikes_timed_by_hit_frame"), AI->ImpactsFromFrame);
 			J->SetStringField(TEXT("hero_state"), AI->StateName());
 		}

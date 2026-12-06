@@ -4,7 +4,7 @@
 
 namespace ei::coopview {
 constexpr uint32_t Protocol=3;
-constexpr const char* Rules="native-coop-views-v3-hud-scale1-ground2-target1-feedback1-exit1;move-stop-attack-cast;campaign-coop;authoritative;zone1;max2";
+constexpr const char* Rules="native-coop-views-v3-hud-scale1-ground2-target1-body1-feedback1-exit1;move-stop-attack-cast;campaign-coop;authoritative;zone1;max2";
 struct Metadata {
     uint64_t entity=0,epoch=0,version=0;
     unitview::HumanOwner owner=-1;
@@ -12,6 +12,7 @@ struct Metadata {
     bool party=false,hasBody=false;
     uint8_t enabledActions=0;
     uint8_t targetTraits=0;
+    unitview::HumanOwner bodyOwner=-1;  // an LMP body's player (AUD-2f31b03)
     float maxHealth=0,maxStamina=0,radius=0;
     bool hasPanelScale=false;
     float infoScale=1,altitude=0;
@@ -53,7 +54,7 @@ inline bool valid(const Metadata& meta) {
     if(!meta.entity || !meta.epoch || !meta.version || meta.owner < -1 ||
        unsigned(meta.name.kind)>unsigned(unitview::NameKind::Literal) || meta.name.value.size()>1024 ||
        !std::isfinite(meta.maxHealth) || meta.maxHealth<=0 || !std::isfinite(meta.maxStamina) || meta.maxStamina<0 ||
-       !std::isfinite(meta.radius) || meta.radius<0 || meta.enabledActions>15 || meta.targetTraits>3 || meta.spells.size()>8 ||
+       !std::isfinite(meta.radius) || meta.radius<0 || meta.enabledActions>15 || meta.targetTraits>3 || meta.bodyOwner < -1 || meta.spells.size()>8 ||
        !std::isfinite(meta.weaponRange) || !std::isfinite(meta.weaponReach) || !unitview::valid(meta.ground) || !bounded(meta.belt,8,128))return false;
     for(const auto& spell:meta.spells)if(spell.code.empty() || spell.code.size()>128)return false;
     if(meta.hasPanelScale && (!std::isfinite(meta.infoScale) || meta.infoScale<=0 || !std::isfinite(meta.altitude)))return false;
@@ -61,6 +62,7 @@ inline bool valid(const Metadata& meta) {
     for(const auto* value:{&look.prototype,&look.model,&look.texture,&look.portraitModel,&look.portraitTexture,&look.voice})
         if(value->size()>256)return false;
     if(!bounded(look.parts,64,256) || !bounded(look.armors,16,256) || !bounded(look.weapons,16,256))return false;
+    if(look.skin<-2 || look.skin>99)return false;  // gear::PlainSkin .. a redress skin index (GitHub #311)
     for(float value:look.complexion)if(!std::isfinite(value))return false;
     for(float value:look.portraitComplexion)if(!std::isfinite(value))return false;
     if(meta.hasBody)for(const auto& part:meta.body)
@@ -80,6 +82,7 @@ class Stream {
     void staticFields(Metadata value) {
         value_.identity.owner=value.owner;value_.name=std::move(value.name);
         value_.party=value.party;value_.hasBody=value.hasBody;value_.enabledActions=value.enabledActions;value_.targetTraits=value.targetTraits;
+        value_.bodyOwner=value.bodyOwner;
         value_.maxHealth=value.maxHealth;value_.maxStamina=value.maxStamina;value_.radius=value.radius;
         value_.ground=value.ground;
         value_.combat.range=value.weaponRange;value_.combat.reach=value.weaponReach;value_.combat.ranged=value.ranged;

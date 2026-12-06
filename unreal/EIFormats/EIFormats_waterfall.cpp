@@ -325,24 +325,62 @@ const Surface::Bucketed* Surface::sector(int sx, int sy) const {
 	return &b;
 }
 
+void Surface::setLevels(const std::vector<float>& levels) {
+	levels_ = levels;
+	levels_.resize(64, 0.0f);
+}
+
+void Surface::setWaves(const waves::State* state, const std::vector<float>* phaseGrid) {
+	const bool on = state && phaseGrid && phaseGrid->size() >= 33 * 33;
+	waves_ = on ? state : nullptr;
+	phaseGrid_ = on ? phaseGrid : nullptr;
+	float wave = 0;
+	if (on)
+		for (const TerrainMaterial& m : terrain_.materials)
+			if (m.type != 4) wave = std::max(wave, std::fabs(m.wave));
+	sway_ = on ? 3.0f * std::fabs(state->amplitude) * wave : 0.0f;
+}
+
+Vec3 Surface::posed(const MeshArrays& m, uint32_t index, int material) const {
+	Vec3 p = m.positions[index];
+	if (waves_) {
+		// As the map's wave UVs (EIMapActor water layer): the raw material's wave unless type 4, the vertex's cell
+		// floor(p + 0.5) mod 32 and its phase-grid value.
+		const uint16_t raw = m.material[index];
+		const TerrainMaterial* mat = raw < terrain_.materials.size() ? &terrain_.materials[raw] : nullptr;
+		const float wave = mat && mat->type != 4 ? mat->wave : 0.0f;
+		if (wave != 0.0f) {
+			const int cx = ((int(std::floor(p.x + 0.5f)) % 32) + 32) % 32, cy = ((int(std::floor(p.y + 0.5f)) % 32) + 32) % 32;
+			p = waves::vertex(*waves_, p, cx, cy, 0, wave, (*phaseGrid_)[size_t(cy * 33 + cx)]);
+		}
+	}
+	p.z += levels_[size_t(material)];
+	return p;
+}
+
 SurfaceHit Surface::sample(Vec2 point) const {
 	SurfaceHit best;
 	if (!std::isfinite(point.x) || !std::isfinite(point.y)) return best;
-	const float reach = 128.0f / 252.0f;
+	const float reach = 128.0f / 252.0f + sway_;
 	const int fx = int(std::floor((point.x - reach) / 32.0f)), fy = int(std::floor((point.y - reach) / 32.0f));
 	const int lx = int(std::floor((point.x + reach) / 32.0f)), ly = int(std::floor((point.y + reach) / 32.0f));
 	for (int sy = std::max(0, fy); sy < std::min(terrain_.sectorsY, ly + 1); ++sy)
 		for (int sx = std::max(0, fx); sx < std::min(terrain_.sectorsX, lx + 1); ++sx) {
 			const Bucketed* b = sector(sx, sy);
 			if (!b) continue;
-			const int bx = int(std::floor(point.x / 2.0f)) - b->x0, by = int(std::floor(point.y / 2.0f)) - b->y0;
-			if (bx < 0 || by < 0 || bx >= b->w || by >= b->h) continue;
+			// The buckets hold the still triangles; a swaying one can reach the point from a neighbouring bucket.
+			const int bx0 = std::max(0, int(std::floor((point.x - sway_) / 2.0f)) - b->x0);
+			const int bx1 = std::min(b->w - 1, int(std::floor((point.x + sway_) / 2.0f)) - b->x0);
+			const int by0 = std::max(0, int(std::floor((point.y - sway_) / 2.0f)) - b->y0);
+			const int by1 = std::min(b->h - 1, int(std::floor((point.y + sway_) / 2.0f)) - b->y0);
 			const MeshArrays& m = *b->mesh;
+			for (int by = by0; by <= by1; ++by)
+			for (int bx = bx0; bx <= bx1; ++bx)
 			for (uint32_t at : b->buckets[size_t(by * b->w + bx)]) {
 				const uint32_t ia = m.indices[at], ib = m.indices[at + 1], ic = m.indices[at + 2];
 				const int ma = std::min(63, int(m.material[ia]) % 64), mb = std::min(63, int(m.material[ib]) % 64), mc = std::min(63, int(m.material[ic]) % 64);
-				const Vec3 a = m.positions[ia], bb = m.positions[ib], c = m.positions[ic];
-				const double az = a.z + levels_[size_t(ma)], bz = bb.z + levels_[size_t(mb)], cz = c.z + levels_[size_t(mc)];
+				const Vec3 a = posed(m, ia, ma), bb = posed(m, ib, mb), c = posed(m, ic, mc);
+				const double az = a.z, bz = bb.z, cz = c.z;
 				const double abx = bb.x - a.x, aby = bb.y - a.y, acx = c.x - a.x, acy = c.y - a.y;
 				const double apx = point.x - a.x, apy = point.y - a.y;
 				const double det = abx * acy - aby * acx;

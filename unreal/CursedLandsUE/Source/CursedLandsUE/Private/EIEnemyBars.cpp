@@ -4,6 +4,7 @@
 #include "EIBriefings.h"
 #include "EICameraPawn.h"
 #include "EICoopGuest.h"
+#include "EIDirectAim.h"
 #include "EIDirectInput.h"
 #include "EICoopReplica.h"
 #include "EICoopSessionPlayerController.h"
@@ -28,13 +29,14 @@ AEIUnit* AEIPlayerController::AimedEnemyBarTarget() const
 	if (!ei::enemybars::wantsAimedTarget(Aim)) return nullptr;
 	FVector Eye; FRotator Look;
 	GetPlayerViewPoint(Eye, Look);
-	FCollisionObjectQueryParams Objects;
-	Objects.AddObjectTypesToQuery(ECC_Pawn);
-	Objects.AddObjectTypesToQuery(ECC_WorldStatic);
-	Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
-	FHitResult Hit;
-	return GetWorld()->LineTraceSingleByObjectType(Hit, Eye, Eye + Look.Vector()*10000.0f, Objects,
-		FCollisionQueryParams(SCENE_QUERY_STAT(EIEnemyBarAim), false, Actor)) ? Cast<AEIUnit>(Hit.GetActor()) : nullptr;
+	return AimedBarUnit(*Actor, Eye, Look.Vector());
+}
+
+AEIUnit* AEIPlayerController::AimedBarUnit(AEIUnit& Actor, const FVector& Eye, const FVector& Direction)
+{
+	// enemy_bars.gd aimed := game.pick_unit(centre, actor): a shown unit, not the raw first collision (a pawn ray took a
+	// fogged or hidden body and kept the bar off the hostile the spell picker chose).
+	return Cast<AEIUnit>(EIDirectAim::PickSpellTarget(Actor, Eye, Direction.GetSafeNormal()).Body);
 }
 
 void AEIHUD::EnemyBarHostility(const AEIUnit& Unit, const AEIUnit* Lead, bool& bPartyEnemyTo, bool& bEnemyToParty)
@@ -45,6 +47,13 @@ void AEIHUD::EnemyBarHostility(const AEIUnit& Unit, const AEIUnit* Lead, bool& b
 	const AEIUnitAI* AI = Cast<AEIUnitAI>(Unit.GetController());
 	bPartyEnemyTo = LeadAI && LeadAI->IsHostile(&Unit);
 	bEnemyToParty = AI && AI->IsHostile(Lead);
+}
+
+bool AEIHUD::EnemyBarMayShow(const ei::enemybars::View& View, ei::enemybars::Unit Candidate)
+{
+	// The selector's own rule with the relationship granted, so the gates never drift from it.
+	Candidate.enemyToParty = true;
+	return !ei::enemybars::entries(View, {Candidate}).empty();
 }
 
 bool AEIHUD::EnemyBarFighting(AEIUnit& Unit, const TArray<AEIUnit*>& Party, const AEIUnit* Aimed)
@@ -252,6 +261,10 @@ void AEIHUD::UpdateEnemyBars(float DeltaSeconds)
 		if (!IsValid(U)) continue;
 		Unit Candidate = EnemyBarUnit(U);
 		Candidate.directLeader = U == DirectLeader;
+		if (!EnemyBarMayShow(V, Candidate))
+		{
+			continue;  // entries() drops it whatever its relationship: no hostility or engagement queries
+		}
 		EnemyBarHostility(*U, Party.IsEmpty() ? nullptr : Party[0], Candidate.partyEnemyTo, Candidate.enemyToParty);
 		Candidate.fighting = EnemyBarFighting(*U, Party, Aimed);
 		Candidates.push_back(Candidate);

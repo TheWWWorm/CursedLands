@@ -295,6 +295,9 @@ void UEIArenaOnline::EnterArena()
 void UEIArenaOnline::Attach(AEIArenaGameMode* Mode)
 {
 	Game = Mode;
+	// CL-579: the silence limit stays at the load's until the host speaks after this; the host learns the guest reads.
+	AttachedAt = FPlatformTime::Seconds();
+	if (Mode && Remote) Queue(*Remote, ChessText(Value::Object{{"t", "entered"}}));
 	for (const FString& Json : HeldFrames) if (Mode) Mode->OnlineFrame(ChessParse(Json));
 	HeldFrames.Reset();
 }
@@ -356,6 +359,11 @@ void UEIArenaOnline::FromClient(FPeer& Peer, const FString& Json)
 	}
 	if (Peer.Seat < 0) return;
 	const double Now = FPlatformTime::Seconds();
+	if (Kind == "entered")
+	{
+		Peer.bEnteredMatch = true;
+		return;
+	}
 	if (Kind == "view")
 	{
 		const int64 Seat = Row.get("seat").integer();
@@ -466,6 +474,17 @@ void UEIArenaOnline::Pump(FPeer& Peer, bool bHostSide)
 bool UEIArenaOnline::Tick(float DeltaSeconds)
 {
 	const double Now = FPlatformTime::Seconds();
+	// CL-579: time this seat could not run (a load) counts against nobody.
+	if (const double Held = Stalls.held(Now); Held > 0)
+	{
+		if (LastFrameAt > 0) LastFrameAt += Held;
+		if (Remote) Remote->PendingSince += Held;
+		for (const auto& Peer : Peers)
+		{
+			Peer->PendingSince += Held;
+			Peer->Out.hold(Held);
+		}
+	}
 	if (Listener)
 	{
 		bool bPending = false;
@@ -486,7 +505,9 @@ bool UEIArenaOnline::Tick(float DeltaSeconds)
 		Pump(Peer, true);
 		const bool bLost = Peer.Socket->GetConnectionState() == SCS_ConnectionError || ChessClosed(Peer.Socket);
 		// An admitted peer that takes nothing for the silence timeout, or past the message limit, is let go (AUD-c948f00).
-		if (bLost || Peer.Out.stalled(Now) || (Peer.Seat < 0 && Now - Peer.PendingSince > ei::arena::online::HelloTimeout))
+		// CL-579: a guest still loading the match reads nothing; it has the load's limit until it says it entered.
+		const double Limit = ei::arena::online::silenceLimit(!bStarted || Peer.bEnteredMatch);
+		if (bLost || Peer.Out.stalled(Now, Limit) || (Peer.Seat < 0 && Now - Peer.PendingSince > ei::arena::online::HelloTimeout))
 		{
 			const int32 Seat = Peer.Seat;
 			if (auto* Net = ChessNet()) Net->DestroySocket(Peer.Socket);
@@ -514,7 +535,8 @@ bool UEIArenaOnline::Tick(float DeltaSeconds)
 		}
 		if (!bConnected && Now - Remote->PendingSince > ei::arena::online::HelloTimeout) Fail(TEXT("Could not connect to the host."));
 		else if (MySeat < 0 && Now - Remote->PendingSince > ei::arena::online::HelloTimeout) Fail(TEXT("Could not connect to the host."));
-		else if (bStarted && LastFrameAt > 0 && Game.IsValid() && Now - LastFrameAt > ei::arena::online::SilenceTimeout) Fail(TEXT("Connection to the host was lost."));
+		else if (bStarted && LastFrameAt > 0 && Game.IsValid() && Now - LastFrameAt > ei::arena::online::silenceLimit(LastFrameAt >= AttachedAt))
+			Fail(TEXT("Connection to the host was lost."));
 	}
 	return true;
 }

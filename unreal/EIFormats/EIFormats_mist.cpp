@@ -56,7 +56,7 @@ std::array<float, 2> densityWeights(double gameHours, float wet) {
 	return {clamp01(dawn + 0.6f * night + wet), clamp01(0.65f + 0.2f * night + 0.35f * dawn + 0.35f * wet)};
 }
 
-Source source(const std::string& r, const LiquidAt& liquid, const GroundAt& ground, Vec2 p) {
+Source source(const std::string& r, const LiquidAt& liquid, const GroundAt& ground, Vec2 p, const FloorAt& floor) {
 	Source out;
 	if (!allowedRegion(r)) return out;
 	const float g = ground(p);
@@ -64,24 +64,25 @@ Source source(const std::string& r, const LiquidAt& liquid, const GroundAt& grou
 	if (!std::isfinite(g) || !w.valid) return out;
 	if (w.height <= g + 0.06f) return out;
 	if ((w.type != WaterGround && w.type != SwampGround) || (r == "ingos" && w.type == WaterGround)) return out;
+	if (floor && floor(p) > w.height + FloorClearance) return out;
 	out.valid = true;
 	out.height = w.height;
 	out.type = w.type;
 	return out;
 }
 
-Mask cellMask(const std::string& r, const LiquidAt& liquid, const GroundAt& ground, int cx, int cy) {
+Mask cellMask(const std::string& r, const LiquidAt& liquid, const GroundAt& ground, int cx, int cy, const FloorAt& floor) {
 	Mask m;
 	float low = INFINITY, high = -INFINITY;
 	const float half = Step * 0.5f - 0.01f;
 	for (int i = 0; i < Grid * Grid; ++i) {
 		const int px = i % Grid, py = i / Grid;
 		const Vec2 c{float(cx) * Cell + (float(px) + 0.5f) * Step, float(cy) * Cell + (float(py) + 0.5f) * Step};
-		const Source hit = source(r, liquid, ground, c);
+		const Source hit = source(r, liquid, ground, c, floor);
 		if (!hit.valid) continue;
 		bool valid = true;
 		for (const Vec2 o : {Vec2{-half, -half}, Vec2{half, -half}, Vec2{-half, half}, Vec2{half, half}}) {
-			const Source corner = source(r, liquid, ground, {c.x + o.x, c.y + o.y});
+			const Source corner = source(r, liquid, ground, {c.x + o.x, c.y + o.y}, floor);
 			if (!corner.valid || corner.type != hit.type || std::fabs(corner.height - hit.height) > 0.30f) {
 				valid = false;
 				break;

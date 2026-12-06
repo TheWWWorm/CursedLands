@@ -2,7 +2,9 @@
 // before the party is placed. World.simulate_absence runs whole world ticks in a
 // loop on the load; here the same work is UWorld::Tick at the fixed 55 ms, outside
 // the engine's frame, so units, AI, grid movement, spells, traps and levers run as
-// they do in play. No scripts run, the clock stands still and the party is not there.
+// they do in play. The party is not there and the clock stands still. The zone's
+// restored scripts run a step a tick, as game.exe's catch-up runs them (0x57a060 ->
+// 0x58dcd0(1)), seeing no player (UEIScriptSubsystem::TickAuthority; ACC-53f4846).
 #include "EIPlayGameMode.h"
 
 #include "EIAmbientLife.h"
@@ -27,6 +29,7 @@
 #include "EIRainSnow.h"
 #include "EIRayShadows.h"
 #include "EIScript.h"
+#include "EIScriptSubsystem.h"
 #include "EISkyDome.h"
 #include "EITraps.h"
 #include "EIUnit.h"
@@ -249,6 +252,19 @@ void AEIPlayGameMode::RunAbsence()
 	}
 	const bool bAudio = World->bAllowAudioPlayback;
 	World->bAllowAudioPlayback = false;
+	UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(this);
+	const int32 PassesBefore = Script ? Script->PassesRun() : 0;
+	// -EIAbsenceProbe: what the scripts see of the party, during the catch-up and once it is back.
+	FString Probe;
+	const bool bProbe = FParse::Value(FCommandLine::Get(), TEXT("EIAbsenceProbe="), Probe);
+	const auto Ask = [Script](const TCHAR* Expression)
+	{
+		FString Text;
+		int32 Kind = 0;
+		if (!Script || !Script->ConsoleEval(Expression, true, Text, Kind)) return FString(TEXT("-"));
+		return Text;
+	};
+	FString AwayMercs, AwayClock, AwayGuestClock;
 	bAbsenceRunning = true;
 	UEIFigureComponent::bPosesDeferred = true;
 	double FlushSeconds = 0.0;
@@ -264,6 +280,12 @@ void AEIPlayGameMode::RunAbsence()
 		++GFrameCounter;
 		World->Tick(LEVELTICK_All, ei::play::LogicTick);
 		++AbsenceTicksRun;
+		if (bProbe && Step == 0)
+		{
+			AwayMercs = Ask(TEXT("GetMercsNumber(0)"));
+			AwayClock = Ask(TEXT("GSGetVar(0, \"gtime\")"));
+			AwayGuestClock = Ask(TEXT("GSGetVar(1, \"gtime\")"));  // a co-op guest's seat
+		}
 		if ((Step & 31) == 31)
 		{
 			const double FlushAt = FPlatformTime::Seconds();
@@ -322,6 +344,7 @@ void AEIPlayGameMode::RunAbsence()
 		}
 	}
 	AbsenceMs = (FPlatformTime::Seconds() - Started) * 1000.0;
+	const int32 AbsenceScriptPasses = Script ? Script->PassesRun() - PassesBefore : 0;
 
 	// What it did, for the smoke's fields and the comparison with the remake.
 	TArray<FString> Rows;
@@ -343,12 +366,15 @@ void AEIPlayGameMode::RunAbsence()
 		const FEIUnitSpawn* Spawn = Map && Map->UnitSpawns.IsValidIndex(U.SpawnIndex) ? &Map->UnitSpawns[U.SpawnIndex] : nullptr;
 		Rows.Add(ProbeRow(U, B->Location, B->HP, Spawn ? Spawn->Nid : -1));
 	}
-	UE_LOG(LogTemp, Display, TEXT("EI absence: %d steps in %.0f ms (%.0f ms draining the render thread), %d awake, %d moved, %d far moved, %d died, %.1f HP gained, %.1f lost"),
-		AbsenceTicksRun, AbsenceMs, FlushSeconds * 1000.0, AbsenceUnits, AbsenceMoved, AbsenceFarMoved, AbsenceDied, AbsenceHpGained, AbsenceHpLost);
-	FString Probe;
-	if (FParse::Value(FCommandLine::Get(), TEXT("EIAbsenceProbe="), Probe))
+	UE_LOG(LogTemp, Display, TEXT("EI absence: %d steps in %.0f ms (%.0f ms draining the render thread), %d awake, %d moved, %d far moved, %d died, %.1f HP gained, %.1f lost, %d script passes"),
+		AbsenceTicksRun, AbsenceMs, FlushSeconds * 1000.0, AbsenceUnits, AbsenceMoved, AbsenceFarMoved, AbsenceDied, AbsenceHpGained, AbsenceHpLost, AbsenceScriptPasses);
+	if (bProbe)
 	{
-		FFileHelper::SaveStringToFile(FString::Printf(TEXT("{\"engine\":\"ue\",\"zone\":\"%s\",\"steps\":%d,\"ms\":%.1f,\"at\":[%.3f,%.3f],\"units\":[\n%s\n]}\n"),
-			*CurrentZone, AbsenceTicksRun, AbsenceMs, DeployStart.X, DeployStart.Y, *FString::Join(Rows, TEXT(",\n"))), *Probe);
+		const FString Scripts = FString::Printf(TEXT("\"script_passes\":%d,\"away_mercs\":\"%s\",\"away_gtime\":\"%s\",\"back_mercs\":\"%s\",\"back_gtime\":\"%s\",\"away_guest_gtime\":\"%s\",\"back_guest_gtime\":\"%s\""),
+			AbsenceScriptPasses, *AwayMercs.ReplaceCharWithEscapedChar(), *AwayClock.ReplaceCharWithEscapedChar(),
+			*Ask(TEXT("GetMercsNumber(0)")).ReplaceCharWithEscapedChar(), *Ask(TEXT("GSGetVar(0, \"gtime\")")).ReplaceCharWithEscapedChar(),
+			*AwayGuestClock.ReplaceCharWithEscapedChar(), *Ask(TEXT("GSGetVar(1, \"gtime\")")).ReplaceCharWithEscapedChar());
+		FFileHelper::SaveStringToFile(FString::Printf(TEXT("{\"engine\":\"ue\",\"zone\":\"%s\",\"steps\":%d,\"ms\":%.1f,\"at\":[%.3f,%.3f],%s,\"units\":[\n%s\n]}\n"),
+			*CurrentZone, AbsenceTicksRun, AbsenceMs, DeployStart.X, DeployStart.Y, *Scripts, *FString::Join(Rows, TEXT(",\n"))), *Probe);
 	}
 }

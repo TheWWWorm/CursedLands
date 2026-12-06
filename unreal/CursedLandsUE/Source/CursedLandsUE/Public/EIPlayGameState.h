@@ -70,7 +70,7 @@ public:
 	static FString ShowSaid(const UObject* Context, const FString& Speaker, const FString& Said);
 	void AddFieldMessage(const FString& Text, const FLinearColor& Color = FLinearColor::White);
 	// Session.steal at the steal clip's hit frame: with the thief's value above
-	// the target's, one theft from its pockets (ei::play::stealFrom) goes to the
+	// the target's, one theft from its pockets (ei::play::stealFrom: one item, carried then belt, else all) goes to the
 	// party with the pickup lines; otherwise the target hates the thief's side.
 	void TakeTheft(AEIUnit* Thief, AEIUnit* Target);
 	int32 TheftsTried = 0, TheftsWorked = 0, TheftsFailed = 0, TheftsEmpty = 0, ItemsStolen = 0, MoneyStolen = 0;

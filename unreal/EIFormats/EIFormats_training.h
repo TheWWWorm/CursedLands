@@ -160,6 +160,9 @@ public:
 	// costs (curve(its cost) - curve(its prerequisite's cost)) x Perk Power
 	// Base ^ (ranks bought before it), rounded (roundedPrice).
 	double total(const std::vector<std::string>& known);
+	// Perks.legacy_total: the remake's older price of the ranks in the order they were learnt, each known rank once,
+	// the i-th costing its rank price x Perk Power Base ^ i, rounded (AUD-4ae3f87).
+	double legacyTotal(const std::vector<std::string>& known) const;
 	// Perks.cost: the total with the rank less the total without it (at least
 	// 1); 0 for a known or unknown code.
 	int64_t cost(const std::vector<std::string>& known, const std::string& code);
@@ -215,18 +218,23 @@ std::vector<std::pair<int, int>> skillNumbers(int skill, int level, float dex);
 
 // TrainingRefund (game/training_refund.gd): the remake's "Reset skills..."
 // and right-click unlearning. Heroes trained in the port were always priced
-// by the current rules, so the remake's legacy pricing credit is zero here.
+// by the current rules; a hero imported from Godot brings its legacy pricing
+// credit (Training::refundCredit, AUD-4ae3f87).
+// prepare: a valid version-2 record's credit (finite, at least 0, at most
+// 1e9, sanitize's ceiling), else the legacy total less the current total.
+double legacyCredit(Perks& p, const std::vector<std::string>& known, const double* stored);
 // _skill_value: each skill's levels from 0, a step costing
 // max(1, spanCost(n, n + 1)).
 double skillValue(const play::Training& t);
-// amount: the skill value plus Perks.total_price; a partial reset (restore
-// the starting allocation, `baseline` = heroTraining) less the baseline's.
+// amount: the skill value plus Perks.total_price plus the credit; a partial
+// reset (restore the starting allocation, `baseline` = heroTraining) less the
+// baseline's skill value and total.
 double refundAmount(Perks& p, const play::Training& t, const play::Training& baseline, bool full);
 // reason: "" when the reset can run, else its English RemakeText key. A null
 // baseline is a hero without an npcs row.
 std::string refundReason(Perks& p, const play::Training& t, float exp, const play::Training* baseline, bool full);
 // refund: skills and perks to the baseline (partial) or nothing (full), the
-// amount added to the unspent experience.
+// amount added to the unspent experience; the credit is spent (start).
 bool refund(Perks& p, play::Training& t, float& exp, const play::Training* baseline, bool full);
 // rank_value: a skill's last level (max(1, its step)), a known rank no other
 // known rank requires (the total with it less the total without it), else 0.

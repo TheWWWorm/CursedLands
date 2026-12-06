@@ -34,10 +34,15 @@ public:
 	int32 LiveParticles() const;
 	int32 Flights() const { return int32(Missiles.size()); }
 	int32 Popups() const { return Numbers.Num(); }
+	// A bolt in flight: where it is on the plane (metres), for tests.
+	bool FlightAt(int32 Index, FVector2D& Metres) const;
 
 private:
-	struct FEvent { float Left = 0; FVector2D Start = FVector2D::ZeroVector; float Size = 0; };
-	struct FMissile { ei::fx::Emitter E; ei::arena::ui::VolleyPoint At; float Size = 0; int32 Ticks = 0; };
+	// Each result's own row (arena_result_volley.gd: the target travels with its event). AUD-bbd78d6: one shared
+	// Follow sent every pending and flying bolt to the last result's row when two boards finished together.
+	using FTarget = TSharedPtr<TFunction<bool(FVector2D&)>>;
+	struct FEvent { float Left = 0; FVector2D Start = FVector2D::ZeroVector; float Size = 0; FTarget Target; };
+	struct FMissile { ei::fx::Emitter E; ei::arena::ui::VolleyPoint At; float Size = 0; int32 Ticks = 0; FTarget Target; };
 	struct FPopup { int32 Number = 0; bool bFriendly = false; float Age = 0; FVector2D At = FVector2D::ZeroVector; };
 	struct FArt { TStrongObjectPtr<UTexture2D> Texture; FSlateBrush Brush; };
 	const FArt* ArtFor(const ei::fx::Emitter& E) const;
@@ -47,7 +52,6 @@ private:
 	std::vector<FMissile> Missiles;
 	std::vector<ei::fx::Emitter> Fading;
 	TArray<FPopup> Numbers;
-	TFunction<bool(FVector2D&)> Follow;
 	FVector2D ViewPixels = FVector2D::ZeroVector;
 	float Accumulator = 0, Tail = 0;
 	uint32 Seed = 0x2a51;

@@ -16,6 +16,7 @@
 #include "EIPlayGameMode.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
+#include "EIUnitFog.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -141,6 +142,22 @@ FEICoopGuestEvent EncodeCorpsePools(const AEIGroundMarks& Marks,const FEICoopSes
         Event.Hours.Append(Hours,UE_ARRAY_COUNT(Hours));
     }
     return Event;
+}
+// AUD-142d01a: under LMP a pose carries the fog verdict of the peer it goes to (the capture holds the host's).
+void PeerFog(FEICoopMotion& Pose,const AEIUnit& Unit,int64 Owner) {
+    const UEIUnitFogSubsystem* Fog=UEIUnitFogSubsystem::Get(&Unit);
+    if(!Fog || !Fog->LmpFog() || Unit.bScriptHidden)return;
+    const bool Fogged=Fog->FoggedFor(&Unit,Owner);
+    Pose.Visible=!Fogged;Pose.Fogged=Fogged;
+}
+bool CaptureGameplayPose(FEICoopSessionGameplayState& Game,AEIUnit& Unit,int64 Entity,FEICoopMotion& Out);
+// CL-602: a unit's spawn row for one peer, the baseline's and a later spawn's alike: its pose with that peer's own fog
+// verdict. Lane 8's rows skipped PeerFog, so under LMP a unit spawned mid-game reached a guest with the host seat's
+// verdict (shown if the host's party saw it) until its first motion row.
+bool CapturePeerSpawnPose(FEICoopSessionGameplayState& Game,AEIUnit& Unit,int64 Entity,int64 Owner,FEICoopMotion& Out) {
+    if(!CaptureGameplayPose(Game,Unit,Entity,Out))return false;
+    PeerFog(Out,Unit,Owner);
+    return true;
 }
 bool CaptureGameplayPose(FEICoopSessionGameplayState& Game,AEIUnit& Unit,int64 Entity,FEICoopMotion& Out) {
     const auto Cached=Game.Metadata.Find(Entity);if(!Cached)return false;
@@ -384,8 +401,11 @@ bool UEICoopSessionSubsystem::PrepareGameplayPeer(AEICoopSessionPlayerController
     }
     else
     {
+        // GH-316: a game from a save first asks the guest which of its heroes it is (or a new or brought one).
+        if (!bRetained && !bLmp && !OfferSavedHeroes(*Peer, Mode->GetWorld()->GetRealTimeSeconds())) return false;
         if (!bRetained) ApplyBring(*Peer, Owner, Controller->SessionDisplayName());
-        if (!bRetained && !bLmp) AdoptSavedClassHero(Owner, Controller->SessionDisplayName(), Peer->Brought.IsValid());
+        if (!bRetained && !bLmp) AdoptSavedClassHero(Owner, SavedRowKey(*Peer, Controller->SessionDisplayName()),
+            Controller->SessionDisplayName(), Peer->Brought.IsValid());
         if (Peer->CharacterPrototype.IsEmpty()) return false;
         Carried = A.CarriedHeroes.Find(Owner);
         if (bLmp && !Carried)
@@ -426,7 +446,12 @@ bool UEICoopSessionSubsystem::PrepareGameplayPeer(AEICoopSessionPlayerController
     // A party that came back into the session's world by an exit stands at its entrance too.
     const bool bMoved = !Game.HeldZone.IsEmpty() || (A.LmpOwners.has(Owner) && A.LmpOwners.generationOf(Owner) > 1);
     const bool bAtEntrance = bMoved && EILmpWorlds::DeploySpot(*Mode, A.LmpOwners.entranceOf(Owner), Entrance);
-    auto* Unit = Carried ? EICoopSessionCharacter::DeployRecord(*Mode, Owner, *Carried, Record, Error, bAtEntrance ? &Entrance : nullptr)
+    // CL-556: a hero coming back from the host's save of this zone stands where the save had it (before: beside the
+    // host's hero after every load). A travel record, an LMP world or an entrance keeps its own place.
+    const FEISavedUnit* SavedSpot = Carried && !bLmp && !bAtEntrance ? A.CheckpointBodies.Find(Owner) : nullptr;
+    if (SavedSpot && (SavedSpot->bImportNoPosition || A.CheckpointZone.IsEmpty() || A.CheckpointZone != Mode->CurrentZone))
+        SavedSpot = nullptr;
+    auto* Unit = Carried ? EICoopSessionCharacter::DeployRecord(*Mode, Owner, *Carried, Record, Error, bAtEntrance ? &Entrance : nullptr, SavedSpot)
         : EICoopSessionCharacter::DeployNew(*Mode, Owner, Peer->CharacterPrototype, Controller->SessionDisplayName(), Record, Error);
     if (Unit)
     {
@@ -779,7 +804,7 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
             for(auto& Stream:Delivery->VisualStreams)Stream.reset();
             Delivery->PanelRequest={};Delivery->PanelDetails={};Delivery->SampledPanelSequence=0;Delivery->NextPanelSample=0;
             for(uint64 Id:Game.EntityIds)if(auto Unit=Game.Entities.FindRef(int64(Id)).Get()) {
-                FEICoopSessionSpawn Row;if(!CaptureGameplayPose(Game,*Unit,int64(Id),Row.Motion))continue;
+                FEICoopSessionSpawn Row;if(!CapturePeerSpawnPose(Game,*Unit,int64(Id),Peer->Owner.value,Row.Motion))continue;
                 Row.View=Game.Metadata.FindChecked(int64(Id));Delivery->SentMetadata.Add(int64(Id),Row.View.Shape.Version);Delivery->Rows.Add(MoveTemp(Row));
             }
             if(Delivery->Rows.Num()!=H.Count || !Delivery->Permit.target(EICoopSessionWire::Header(H))){UE_LOG(LogTemp,Warning,TEXT("Session baseline preparation failed: %d of %d rows, zone %s map %s mob %s owned %lld host %lld held %s"),Delivery->Rows.Num(),H.Count,*H.Zone,*H.Map,*H.Mob,H.Owned,H.Host,*Game.HeldZone);FailGameplay(TEXT("session baseline preparation failed"));return;}
@@ -823,8 +848,9 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
                 if(!CaptureGameplayPose(Game,*Unit,Id,Cached.Pose))return;
                 Cached.Serial=Game.Serial;Cached.Bytes=0;
             }
+            FEICoopMotion Pose=Cached.Pose;PeerFog(Pose,*Unit,Peer->Owner.value);
             if(!ScheduledHero && !ei::coop::motionDue(Now,Last?Last->Time:-1,Hero,Near,
-                !Last || !EICoopViewWire::SameMotionState(Last->Pose,Cached.Pose)))return;
+                !Last || !EICoopViewWire::SameMotionState(Last->Pose,Pose)))return;
             if(!Cached.Bytes)Cached.Bytes=EICoopViewWire::MotionBytes(Cached.Pose);
             if(!Cached.Bytes)return;
             const size_t Total=ChunkBytes+Cached.Bytes;
@@ -832,7 +858,7 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
             // packets fit the target without silently dropping that entity.
             if(!Delivery->Chunk.IsEmpty() && Total>ei::coop::MotionBudget::Packet){ChunkFull=true;return;}
             if(!Delivery->SnapshotBytes.motionReady(Now,Total,Connection->CurrentNetSpeed)){++FEICoopCrowdProbe::Send().ByteStalls;ChunkFull=true;return;}
-            Delivery->Chunk.Add(Cached.Pose);ChunkBytes=Total;
+            Delivery->Chunk.Add(Pose);ChunkBytes=Total;
         };
         const auto SentMotion=[&] {
             Delivery->SnapshotBytes.motionSent(ChunkBytes);
@@ -948,7 +974,7 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
                 if(Delivery->SentMetadata.Contains(int64(Id)))continue;
                 if(auto* Unit=Game.Entities.FindRef(int64(Id)).Get()) {
                     FEICoopSessionSpawn Row;
-                    if(!CaptureGameplayPose(Game,*Unit,int64(Id),Row.Motion))continue;
+                    if(!CapturePeerSpawnPose(Game,*Unit,int64(Id),Peer->Owner.value,Row.Motion))continue;
                     Row.View=Game.Metadata.FindChecked(int64(Id));Added.Add(MoveTemp(Row));
                 }
             }

@@ -23,7 +23,7 @@ CURSEDLANDSUE_API bool EIPathTracingRequested();
 // the sun stays as tuned.
 CURSEDLANDSUE_API float EIFullLight();
 // The path tracer or the ray traced lighting tier (Lumen without -EINoRT) was
-// requested: grass, ground cover and snow mounds join the ray tracing scene
+// requested: the grass joins the ray tracing scene
 // and the WPO of instanced meshes and the soft-ground land is evaluated there,
 // so they cast traced shadows.
 CURSEDLANDSUE_API bool EIRayTracedSceneRequested();

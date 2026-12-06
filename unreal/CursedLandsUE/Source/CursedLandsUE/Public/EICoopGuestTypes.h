@@ -207,6 +207,7 @@ struct FEICoopTutorialRow
 	UPROPERTY() int64 Entity = 0;
 	UPROPERTY() int32 Actions = 0;
 	UPROPERTY() FString ReadyHeal;
+	UPROPERTY() bool OrderFailed = false;  // unit.gd order_failed (AUD-5db09b1)
 };
 
 // A list of entities: FEICoopGuestView::PartyHostile's value (a TMap cannot hold arrays).
@@ -300,6 +301,9 @@ struct FEICoopGuestView
 	// AEIRainSnow::State on the host (0 dry, 1 rain, 2 snow).
 	UPROPERTY() uint8 Weather = 0;
 	UPROPERTY() float WeatherFade = 0.0f;  // the fade (ticks) the host's change took (CL-384)
+	// CL-547: AEISandStorm::State on the host (0 calm, 1 sand storm) and the fade its change took.
+	UPROPERTY() uint8 Sand = 0;
+	UPROPERTY() float SandFade = 0.0f;
 	// UEIScriptSubsystem::WaterLevels: material -> (ticks, offset, step); the whole list, an empty one clears.
 	UPROPERTY() TMap<int32, FVector> WaterLevels;
 	// AEIQuestLights: the entities whose figure the quest light whitens (white_units), and the village units with a
@@ -351,6 +355,19 @@ struct FEICoopGuestBring
 };
 
 // CoopProgress.package: what comes back to the guest's own "Co-op: <host>" save.
+// GH-316: a hero the host's save holds for guests (ei::coopguest::SavedHero), offered to a joining guest.
+USTRUCT()
+struct FEICoopHeroOffer
+{
+	GENERATED_BODY()
+	UPROPERTY() FString Key;
+	UPROPERTY() FString Name;
+	UPROPERTY() FString Prototype;
+	UPROPERTY() float Experience = 0.0f;
+	UPROPERTY() TArray<FString> Gear;
+	UPROPERTY() bool bClassHero = false;
+	UPROPERTY() bool bOccupied = false;
+};
 USTRUCT()
 struct FEICoopGuestProgress
 {

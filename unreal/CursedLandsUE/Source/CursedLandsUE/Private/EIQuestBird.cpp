@@ -48,6 +48,34 @@ bool AEIQuestBird::HeroTakesBird(const AActor* Hero)
 	return EIUnitView::ReadPresentation(const_cast<AActor*>(Hero), Shown) && Shown.Alive;
 }
 
+AEIQuestBird* AEIQuestBird::Prepare(UWorld* World)
+{
+	if (!World)
+	{
+		return nullptr;
+	}
+	if (AEIQuestBird* Existing = Find(World))
+	{
+		return Existing;
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AEIQuestBird* Bird = World->SpawnActor<AEIQuestBird>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (!Bird || !Bird->Build())
+	{
+		if (Bird)
+		{
+			Bird->Destroy();
+		}
+		return nullptr;
+	}
+	// As after a flight: hidden and still until a visit.
+	Bird->SetActorHiddenInGame(true);
+	Bird->SetActorTickEnabled(false);
+	Bird->bPrepared = true;
+	return Bird;
+}
+
 AEIQuestBird* AEIQuestBird::Visit(const UObject* WorldContext, AActor* Hero)
 {
 	UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;

@@ -1,5 +1,6 @@
 // The global travel map (ui/travel_map.gd TravelMap) and its screen.
 #include "EITravelMap.h"
+#include "EITravelClouds.h"
 #include "EIPadPanel.h"
 
 #include "Components/AudioComponent.h"
@@ -12,6 +13,8 @@
 #include "EIFormats_hud.h"
 #include "EIFormats_talk.h"
 #include "EIGameData.h"
+#include "EIOptions.h"
+#include "EISaveScreens.h"
 #include "EIPortraits.h"
 #include "EIScriptSubsystem.h"
 #include "EIText.h"
@@ -112,6 +115,7 @@ public:
 	}
 	TWeakObjectPtr<AEITravelMap> Map;
 	FSlateBrush ViewBrush, SaveloadBrush, LayerBrush[3];
+	mutable FSlateBrush PreviewBrush;  // the hovered section's map (CL-550), set while painting
 	bool bSaveload = false;
 	FVector2f Pointer = FVector2f(-1.0f, -1.0f);
 	mutable EITip::FState Tip;  // the buttons' tips (TipLayer)
@@ -292,6 +296,21 @@ public:
 			{
 				Text({420, 60.0f + 20.0f * I, 330, 20}, M->HoverQuests[I], false);
 			}
+			// CL-550: the section's map under the panel, right-aligned with it, at most 200 x 200 in the 800 frame
+			// (drawn from the full-size picture, so it stays sharp at 1440 and 2160 lines).
+			if (UTexture2D* Pic = M->HoverPreview.Get(); Pic && Pic->GetSizeX() > 0 && Pic->GetSizeY() > 0)
+			{
+				const float Aspect = float(Pic->GetSizeX()) / float(Pic->GetSizeY());
+				const float Pw = Aspect >= 1.0f ? 200.0f : 200.0f * Aspect, Ph = Aspect >= 1.0f ? 200.0f / Aspect : 200.0f;
+				const float Top = 20.0f + 55.0f + 20.0f * N + 14.0f;
+				const ei::hud::Rect Bg{780.0f - Pw - 12.0f, Top, Pw + 12.0f, Ph + 12.0f};
+				Panel(Bg, {Bg.x - 5.0f, Bg.y - 5.0f, Bg.w + 10.0f, Bg.h + 10.0f});
+				const ei::hud::Rect A = Anch({Bg.x + 6.0f, Bg.y + 6.0f, Pw, Ph});
+				PreviewBrush.SetResourceObject(Pic);
+				PreviewBrush.ImageSize = FVector2D(Pic->GetSizeX(), Pic->GetSizeY());
+				FSlateDrawElement::MakeBox(Out, Layer + 7, Px(X800(A.x), A.y * k, A.w * k, A.h * k), &PreviewBrush, ESlateDrawEffect::None, FLinearColor::White);
+				++M->PreviewsDrawn;
+			}
 		}
 		// The remake's controls (_build_extra, a bottom-centred column 8 px up,
 		// 4 px apart): a button per route into another allod, "Other islands"
@@ -413,7 +432,7 @@ public:
 			M->DragTurn(Pointer.X - DragX);
 			DragX = Pointer.X;
 		}
-		else if (M)
+		else if (M && !M->bPinnedHover)
 		{
 			const FVector2f P = To800(G, Local);
 			M->Hover(P.X, P.Y);
@@ -1057,13 +1076,15 @@ bool AEITravelMap::PlaceCentre(const FString& Zone, float& X800, float& Y800) co
 {
 	for (const TArray<FFigure>* L : {&BriefFigs, &PieceFigs})
 	{
-		for (const FFigure& F : *L)
+		for (int32 Index = 0; Index < L->Num(); ++Index)
 		{
+			const FFigure& F = (*L)[Index];
 			if (F.Id != Zone || F.Tris.empty())
 			{
 				continue;
 			}
-			// The screen centre of its first triangle that projects (a point inside the figure).
+			// The screen centre of its first triangle that projects and picks this figure itself (CL-550: before, any
+			// piece's hit was taken, so a centre over a neighbouring piece pointed at that one).
 			for (size_t K = 0; K + 2 < F.Tris.size(); K += 3)
 			{
 				float Sx = 0, Sy = 0, Ax = 0, Ay = 0;
@@ -1074,7 +1095,7 @@ bool AEITravelMap::PlaceCentre(const FString& Zone, float& X800, float& Y800) co
 					Ax += Sx / 3.0f;
 					Ay += Sy / 3.0f;
 				}
-				if (bOk && (L == &BriefFigs ? BriefAt(Ax, Ay) : PieceAt(Ax, Ay)) >= 0)
+				if (bOk && (L == &BriefFigs ? BriefAt(Ax, Ay) : PieceAt(Ax, Ay)) == Index)
 				{
 					X800 = Ax;
 					Y800 = Ay;
@@ -1118,6 +1139,7 @@ void AEITravelMap::Hover(float X, float Y)
 	{
 		HoverName.Reset();
 		HoverQuests.Reset();
+		HoverPreview = nullptr;
 		return;
 	}
 	const FFigure& F = bBrief ? BriefFigs[H] : PieceFigs[H];
@@ -1130,6 +1152,7 @@ void AEITravelMap::Hover(float X, float Y)
 	}
 	HoverName = Name;
 	HoverQuests = bBrief ? TArray<FString>() : F.Quests;
+	HoverPreview = !bBrief && EIOptions::Get("travel_previews") > 0 ? EISaves::ZonePicture(this, F.Id) : nullptr;
 }
 
 void AEITravelMap::SmokePressFirst()
@@ -1288,8 +1311,8 @@ void AEITravelMap::UpdateClouds(float Dt)
 	for (int32 I = 0; I < Texels; ++I)
 	{
 		const float V = FMath::Lerp(CloudA[I], CloudB[I], Fade);
-		// (119, 248, 2): alpha = 255 - 255 (248 / 255)^max(0, v - 119).
-		Opacity[I] = 1.0f - FMath::Pow(248.0f / 255.0f, FMath::Max(0.0f, V - 119.0f));
+		// (119, 248, 2): alpha = 255 - 255 (248 / 255)^max(0, v - 119), from a table (AUD-cc46079: a pow per texel per tick).
+		Opacity[I] = EITravelClouds::Opacity(V);
 	}
 	for (int32 L = 0; L < NumLayers && L < AstralLayers.Num(); ++L)
 	{

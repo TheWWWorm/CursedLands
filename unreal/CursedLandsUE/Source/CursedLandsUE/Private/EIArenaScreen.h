@@ -47,6 +47,10 @@ public:
 	void ClearTestPointer();
 	TOptional<FVector2D> WidgetCentre(const FString& Key) const;
 	const class AEIUnit* HoverUnit() const { return HoveredUnit.Get(); }
+	// arena_pve_screen.gd _open_wiki (AUD-4ee5a66): the creature page under the pointer (a board unit, a card, the rail),
+	// empty for the wiki's home; WikiBlocked: an Arena modal is up (the key opens nothing, as _modal_layer.visible).
+	FString WikiPage() const;
+	bool WikiBlocked() const { return Modal != ModalNone; }
 	bool PointerPixels(FVector2D& Out) const;
 	void OpenModal(int32 Kind);
 	void CloseModal();
@@ -77,6 +81,8 @@ private:
 	TSharedPtr<class SEIArenaVolley> Volley;
 	struct FLoss { int32 Player = 0, Damage = 0, Frames = 2; TArray<FVector2D> Starts; };
 	TArray<FLoss> Losses;
+	// The run whose results the volley shows (aui::volleyOutlived, AUD-614cba0).
+	const void* VolleyRun = nullptr;
 	TArray<FVector2D> VolleyStarts(int32 Team) const;
 	bool WidgetPixels(const FString& Key, FVector2D& Out) const;
 	// _update_commander and the landing page's preview.
@@ -100,6 +106,7 @@ private:
 	double RoundPanelHeight() const;
 	TSet<FString> FiguresShown;
 	FString ShownKey, RailKey, RailKind, TipText, TipTitle, TipItem, SeenStage, BuiltStateKey;
+	FString RailText;  // the rail's stats text (UnitSummary) as last built, for the state dumps (CL-584)
 	ei::arena::ui::HoverTracker Hover;
 	ei::arena::ui::TooltipTimer Tip;
 	ei::arena::ui::RoundBanner Banner;
@@ -173,6 +180,8 @@ private:
 	std::string Stage() const;
 	ei::arena::Tournament* League() const;
 	const std::vector<ei::arena::Entry>& FieldArmy() const;
+	// The damage report's roster: the fought army while preparing (aui::damageArmy, AUD-e66d1a7), else FieldArmy.
+	const std::vector<ei::arena::Entry>& DamageArmy() const;
 	int32 StandingResult(int32 Player) const;
 	FLinearColor StandingColor(int32 Player) const;
 	void UpdateBanner(float Dt, bool Covered);
@@ -200,6 +209,13 @@ private:
 	TSharedRef<SWidget> BuildDamage();
 	FString DamageSignatureNow() const;
 	TSharedPtr<SBox> DamageHost;
+	// CL-582: the evolution notice's own host (Godot's ArenaEvolutionNotice node): it opens and closes in place.
+	TSharedPtr<SBox> NoticeHost;
+	void ShowNotice();
+	// CL-582: a rebuild that starts in Tick runs inside Slate's paint, after this frame's layout pass; it lays itself
+	// out at once. The counts are for the state dumps.
+	void RefreshFromTick();
+	int32 TickRebuilds = 0, UnlaidRebuilds = 0, NoticesShown = 0;
 	FString DamageShown;
 	float DamageCheck = 0;
 	TSharedRef<SWidget> BuildStandings();

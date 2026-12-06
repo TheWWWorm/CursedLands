@@ -104,7 +104,8 @@ void TickGate()
 	// CL-163: never in exclusive fullscreen (ei::options::windowMode). A window still exclusive here (a launch with the
 	// stored mode, or a mode change in flight) is moved to borderless and generation waits for it.
 	const bool bExclusive = EIOptions::ActualWindowMode() == 1;
-	if (bExclusive && bRequested && EIOptions::Get("display_mode") == 1 && Now >= NextWindowFix)
+	// UPS-db36c3c: only where generation can run; elsewhere the stored choice leaves exclusive fullscreen alone.
+	if (bExclusive && bRequested && Gate.supported && EIOptions::Get("display_mode") == 1 && Now >= NextWindowFix)
 	{
 		NextWindowFix = Now + 2.0;
 		EIOptions::ApplyDisplayMode(1);
@@ -182,6 +183,8 @@ const TCHAR* SelectionBlock(int32 DlssQuality)
 bool Generating() {return bDlssgGenerating;}
 
 bool GeneratedThisSession() {return bGeneratedThisSession;}
+
+bool CanGenerate() {return DlssFGSupportBlock() == ei::dlssg::Block::None;}
 
 void SuspendForViewportChange()
 {

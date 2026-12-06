@@ -20,6 +20,8 @@ class CURSEDLANDSUE_API UEIGamepadSubsystem : public UTickableWorldSubsystem
     GENERATED_BODY()
   public:
     friend class FEIPadWheelModifierTest;
+    friend class FEICoopOneFieldCursorTest;  // AUD-3fefdea: the pad's edge rule on both seats
+    friend class FEICoopOnePadExamineTest;  // AUD-d83bb06: leaving the pad ends the examination
     friend class FEITutorialWheelGateTest;  // AUD-f35284f
     friend class FEICoopOnePadFieldStepTest;
     friend class FEICoopOnePadInteractTest;  // CL-501: the spell point
@@ -93,6 +95,22 @@ class CURSEDLANDSUE_API UEIGamepadSubsystem : public UTickableWorldSubsystem
     bool Field() const;
     bool WheelOpen() const;
     bool Pointer() const;
+    // pad_field.gd rig.pad_no_edge (pad and not cursor_mode): while the pad drives without the seat's pad pointer,
+    // the hidden mouse neither edge-scrolls the camera nor shows the edge arrows (AUD-3fefdea).
+    static bool NoEdgeScroll(const APlayerController* Seat);
+    // unit_panel.gd ignore_hover, the same rule: while the pad drives without the seat's pad pointer the hidden mouse
+    // names no unit to the unit panel (AUD-d83bb06).
+    static bool IgnoresHover(const APlayerController* Seat) { return NoEdgeScroll(Seat); }
+    // pad_field.gd _on_mode, once a frame for the seat: input leaving the pad ends its examination (AUD-d83bb06).
+    void NoteDriving(APlayerController* Seat);
+    // The glyph family a pad_glyphs choice shows with this pad (Auto: the connected hardware, a Steam Deck), for the
+    // options' draft value as for the game's (AUD-a4f379d: the binding page passed no hardware and showed Xbox).
+    std::string FamilyFor(int32 Glyphs) const;
+    static std::string FamilyFor(const UObject* Context, int32 Glyphs);
+#if WITH_DEV_AUTOMATION_TESTS
+    bool bWasDriving = false;  // Driving() at the last NoteDriving
+    FString HardwareForTest;  // stands in for the connected pad's hardware identifier
+#endif
     bool IgnoreMouse() const
     {
         return FPlatformTime::Seconds() < State.ignoreMouseUntil;

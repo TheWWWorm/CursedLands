@@ -138,6 +138,58 @@ void collect(Vec2 f, int sx, int sy, float range, const Key& k, int bias, std::v
 }
 }  // namespace
 
+Publication publish(const std::vector<Key>& plan, const std::map<Key, bool>& built) {
+	Publication out;
+	std::map<Key, bool> state = built;  // shown, as this frame's decisions leave it
+	std::map<Key, bool> retired;
+	const auto planned = [&plan](const Key& k) { return std::find(plan.begin(), plan.end(), k) != plan.end(); };
+	const auto shown = [&](const Key& k) {
+		const auto it = state.find(k);
+		return it != state.end() && it->second && !retired.count(k);
+	};
+	const auto retire = [&](const Key& k) {
+		if (retired.count(k)) return;
+		retired[k] = true;
+		out.retire.push_back(k);
+	};
+	for (const Key& k : plan) {
+		const auto b = state.find(k);
+		if (b == state.end() || b->second) continue;
+		const Key* ancestor = nullptr;
+		for (const auto& [s, on] : state)
+			if (on && !retired.count(s) && !planned(s) && !(s == k) && contains(s, k)) {
+				ancestor = &s;
+				break;
+			}
+		if (ancestor) {
+			const Key a = *ancestor;
+			bool ready = true;
+			for (const Key& g : plan)
+				if (contains(a, g) && !state.count(g)) ready = false;
+			if (!ready) continue;
+			for (const Key& g : plan)
+				if (contains(a, g) && !shown(g)) {
+					state[g] = true;
+					out.show.push_back(g);
+				}
+			retire(a);
+		} else {
+			state[k] = true;
+			out.show.push_back(k);
+			for (const auto& [s, on] : state)
+				if (on && !(s == k) && !planned(s) && contains(k, s)) retire(s);
+		}
+	}
+	for (const auto& [s, on] : state) {
+		if (planned(s) || retired.count(s)) continue;
+		bool waits = false;
+		for (const Key& g : plan)
+			if ((contains(s, g) || contains(g, s)) && !shown(g)) waits = true;
+		if (!on || !waits) retire(s);
+	}
+	return out;
+}
+
 Plan plan(Vec2 focus, int sizeX, int sizeY, float range, int limit) {
 	Plan p;
 	while (Tile * float(1 << p.root) < float(std::max(sizeX, sizeY))) ++p.root;

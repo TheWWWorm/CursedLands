@@ -2,6 +2,11 @@
 #include "EIFigureComponent.h"
 #include "EIPortraits.h"
 #include "EIWiki.h"
+#include "EIWikiCampaign.h"
+#include "EIWikiPlanJson.h"
+#include "EIWikiPlanner.h"
+#include "EIGameData.h"
+#include "EIText.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Engine/World.h"
@@ -204,6 +209,29 @@ void EIWikiFigureSmoke::Start(UWorld* World)
 			J->SetBoolField(TEXT("reset_clicked"), Click(*P, FName(TEXT("WikiPreviewReset"))));
 			J->SetNumberField(TEXT("turn_after_reset"), P->PreviewTurn);
 			J->SetNumberField(TEXT("zoom_after_reset"), P->PreviewZoom);
+			// AUD-ad6c51e: -EIWikiPlanLink=<campaign> imports a build link of that campaign into the open campaign's
+			// planner. Installed (-EIWikiRoots), the wiki switches to it and its planner takes the plan; else the
+			// planner refuses it and keeps its plan.
+			if (FString Link; FParse::Value(FCommandLine::Get(), TEXT("EIWikiPlanLink="), Link))
+			{
+				P->OpenPlanner();
+				const TSharedPtr<SEIWikiPlanner> Before = P->PlannerNow() ? StaticCastSharedRef<SEIWikiPlanner>(P->PlannerNow()->AsShared()) : TSharedPtr<SEIWikiPlanner>();
+				const ei::wiki::plan::Plan* Had = Before.IsValid() ? Before->CurrentPlan() : nullptr;
+				J->SetBoolField(TEXT("plan_link_planner_open"), Before.IsValid() && Before->IsUp() && Had);
+				J->SetStringField(TEXT("plan_link_home"), Had ? FString(UTF8_TO_TCHAR(Had->campaign.c_str())) : FString());
+				const FString Was = Had ? EIWikiPlanJson::Encode(*Had) : FString();
+				if (Before.IsValid()) Before->ImportText(EIWikiPlanJson::Url(ei::wiki::plan::blank(TCHAR_TO_UTF8(*Link)), EIText::Language()));
+				const SEIWikiPlanner* After = P->PlannerNow();
+				const ei::wiki::plan::Plan* Now = After ? After->CurrentPlan() : nullptr;
+				if (UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(W)) J->SetStringField(TEXT("plan_link_wiki_campaign"), EIWikiCampaign::Selected(*Data));
+				J->SetStringField(TEXT("plan_link_plan_campaign"), Now ? FString(UTF8_TO_TCHAR(Now->campaign.c_str())) : FString());
+				J->SetBoolField(TEXT("plan_link_planner_up"), After && After->IsUp());
+				J->SetNumberField(TEXT("plan_link_imports"), After ? After->Imports : -1);
+				J->SetNumberField(TEXT("plan_link_refusals"), Before.IsValid() ? Before->Refusals : -1);
+				J->SetBoolField(TEXT("plan_link_same_planner"), After == Before.Get());
+				J->SetBoolField(TEXT("plan_link_plan_kept"), After == Before.Get() && Now && EIWikiPlanJson::Encode(*Now) == Was);
+				J->SetNumberField(TEXT("plan_link_switches"), P->PlanCampaignSwitches);
+			}
 			break;
 		default:
 		{

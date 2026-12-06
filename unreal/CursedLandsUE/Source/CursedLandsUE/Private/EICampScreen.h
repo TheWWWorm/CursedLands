@@ -113,6 +113,8 @@ public:
 	// trade screens bWhole (Shift) moves the whole stack (ei::camp::stackCount).
 	void Move(const FString& Item, const FString& Where, bool bWhole = false);
 	int32 PileMoves = 0, PileRefusals = 0;
+	int32 RefusalSounds = 0;
+	int32 PilesKept = 0;  // GitHub #324: page changes that kept the constructors' piles (smoke)  // GitHub #324: the item constructor's refused row clicks that played the cancel sound
 	int32 ReadyBuilds = 0;  // GitHub #131 case 4: builds taken by a click on the preview
 	// _transfer_available: a goods ("shop") or bag ("bag") copy the trade
 	// screen's pile would take now.
@@ -154,7 +156,11 @@ public:
 	int32 BagLeft(const FString& Item) const;
 	int32 GoodsStock(const FString& Item) const;
 	int32 GoodsLeft(const FString& Item) const;
+	// GoodsLeft with the item's stock already read (AUD-033e72d: the screen's tick reads the stock list once).
+	int32 GoodsLeftOf(const FString& Item, int32 Stock) const;
+	mutable int32 StockReads = 0;  // AUD-033e72d: shop stock lists built (one per tick, not one per row)
 	int32 Price(const FString& Item, bool bBuy) const;
+	mutable int32 PriceLookups = 0;  // AUD-4d8604f: Price calls (a quote prices each item of a pile once)
 	ei::camp::TradeDeal Deal() const;
 	// _on_yes: the piles settled (Session._trade_apply; buy.wav and the piles
 	// emptied, else the offer stays), the repair pile or, in the dressing
@@ -169,6 +175,10 @@ public:
 	int32 DealsSettled = 0, DealsRefused = 0;
 	void CancelDeal();
 	void ClearPiles();
+	// GitHub #324 item 6: the buy, sell and repair piles only; the constructors keep theirs across pages.
+	void ClearTradePiles();
+	// GitHub #324 item 6: the kept constructor piles lose the parts no longer at hand.
+	void KeepHeldPiles();
 	// The left widget's mode help (MODE_HELP, "camphelp <id>").
 	FString ModeHelpTitle, ModeHelpText;
 	bool bFilterChosen = false;

@@ -1,4 +1,6 @@
 #include "EIAudioSubsystem.h"
+#include "EICoopReplica.h"
+#include "EIFigureComponent.h"
 #include "EIFormats_coopguest.h"
 #include "EIUnitView.h"
 #include "EIMods.h"
@@ -156,6 +158,9 @@ struct FEISfxStore
 	FString AcksKey;
 	ei::acks::Table Acks;
 	TSharedPtr<TMap<FString, TSharedPtr<ei::audio::Pcm>>> Pcm;
+	// AUD-a4293f2: every decoded cache entry by address, so MakeWave plays it from its own buffer. The weak pointer
+	// proves the address is still that entry (a freed one's address may hold another Pcm later).
+	TMap<const ei::audio::Pcm*, TWeakPtr<ei::audio::Pcm>> Cached;
 };
 FEISfxStore& SfxStore()
 {
@@ -195,6 +200,7 @@ bool UEIAudioSubsystem::EnsureOpen()
 		Store.Path = Path;
 		Store.Overrides = MoveTemp(Overrides);
 		Store.Pcm = MakeShared<TMap<FString, TSharedPtr<ei::audio::Pcm>>>();
+		Store.Cached.Reset();
 	}
 	SfxArchive = Store.Archive;
 	Cache = Store.Pcm;
@@ -237,6 +243,7 @@ TSharedPtr<ei::audio::Pcm> UEIAudioSubsystem::SfxShared(const FString& Path)
 	}
 	++SfxDecoded;
 	SfxSecondsDecoded += Pcm->seconds();
+	SfxStore().Cached.Add(Pcm.Get(), Pcm);
 	return Pcm;
 }
 
@@ -255,7 +262,12 @@ USoundWaveProcedural* UEIAudioSubsystem::MakeLoopWave(const TSharedPtr<ei::audio
 USoundWaveProcedural* UEIAudioSubsystem::MakeWave(const ei::audio::Pcm& Pcm, bool bVoice, bool bLoop)
 {
 	// EIPcmWave.h: a generator that ends with its samples, so a one-shot gives its voice back.
-	USoundWaveProcedural* Wave = EIAudioRetain::NewPcmWave(Pcm.samples.data(), int32(Pcm.samples.size()), bLoop);
+	// A cached sample plays from the cache's buffer; another (a decoded line) is copied for the wave.
+	TSharedPtr<ei::audio::Pcm> Shared;
+	if (const TWeakPtr<ei::audio::Pcm>* Known = SfxStore().Cached.Find(&Pcm)) Shared = Known->Pin();
+	USoundWaveProcedural* Wave = Shared.Get() == &Pcm
+		? EIAudioRetain::NewPcmWave(Shared.ToSharedRef(), bLoop)
+		: EIAudioRetain::NewPcmWave(Pcm.samples.data(), int32(Pcm.samples.size()), bLoop);
 	EIAudioRetain::HoldFor(Wave, Pcm.seconds());
 	Wave->SetSampleRate(Pcm.rate);
 	Wave->NumChannels = Pcm.channels;
@@ -472,6 +484,14 @@ void UEIAudioSubsystem::Play(AActor* Unit, int32 Code, const FString& Wav)
 	}
 	FVoice& V = Voices.FindOrAdd(Unit);
 	const double Now = GetWorld()->GetTimeSeconds();
+	// AUD-e71294b: the attack lines (2, 0x1c) are not said over the unit's attack sound, as game_sound.gd _ack_play.
+	const bool bAttackChannel = ei::acks::usesAttackChannel(Code);
+	if (const FUnitVoice* Channel = bAttackChannel ? UnitStates.Find(Unit) : nullptr;
+		Channel && ei::unitsound::voiceWaits(Now, Channel->AttackUntil))
+	{
+		++AcksAttackBusy;
+		return;
+	}
 	// The mixer does not repeat a unit's line within 5000 ms.
 	if (const double* Last = V.LastPlayed.Find(Wav); Last && Now - *Last < 5.0)
 	{
@@ -500,6 +520,27 @@ void UEIAudioSubsystem::Play(AActor* Unit, int32 Code, const FString& Wav)
 	// Playing is 2D, full volume, centred, in the speech category.
 	V.Code = Code;
 	V.Sound = UGameplayStatics::SpawnSound2D(this, MakeWave(*Pcm), 1.0f);
+	// CL-561: a line said in the world moves the speaker's lips while it plays, as a conversation's (DialogueMouth):
+	// the figure in the world, and so the bottom panel's figure, which copies its unit's speech (CopySpeechFrom).
+	// Every seat plays its lines here, with its own body for the speaker.
+	if (UEIFigureComponent* Lips = SpeakerFigure(Unit))
+	{
+		Lips->SetSpeaking(true);
+		V.bLips = true;
+	}
+	if (bAttackChannel)
+	{
+		// units.set_attack: the line holds the attack channel, so the animation's attack sound waits for it. A unit
+		// not yet heard is entered as out of range, so its first frame starts silently (UnitFrame).
+		FUnitVoice* Channel = UnitStates.Find(Unit);
+		if (!Channel)
+		{
+			Channel = &UnitStates.Add(Unit);
+			Channel->bFar = true;
+		}
+		Channel->Attack = V.Sound;
+		Channel->AttackUntil = V.Until;
+	}
 }
 
 float UEIAudioSubsystem::Speech(const UObject* WorldContext, const FString& Brief, int32 N)
@@ -613,7 +654,8 @@ void UEIAudioSubsystem::ScriptFx(const UObject* WorldContext, const FString& Pat
 	}
 }
 
-bool UEIAudioSubsystem::SpellSound(const UObject* WorldContext, const FString& Path, const FVector& Location, float MinM, float MaxM)
+bool UEIAudioSubsystem::SpellSound(const UObject* WorldContext, const FString& Path, const FVector& Location, float MinM, float MaxM,
+	TWeakObjectPtr<UAudioComponent>* OutPlaying)
 {
 	UEIAudioSubsystem* Self = Get(WorldContext);
 	const ei::audio::Pcm* Pcm = Self && Self->EnsureOpen() && !Path.IsEmpty() ? Self->Sfx(Path) : nullptr;
@@ -623,7 +665,8 @@ bool UEIAudioSubsystem::SpellSound(const UObject* WorldContext, const FString& P
 	}
 	EIArenaHooks::Sound(Self, 2, Path, Location, MinM, MaxM, nullptr);
 	++Self->SpellSoundsPlayed;
-	Self->Spawn3D(Self->MakeWave(*Pcm, false), Location, Self->AttenuationFor(MinM, MaxM));
+	UAudioComponent* Playing = Self->Spawn3D(Self->MakeWave(*Pcm, false), Location, Self->AttenuationFor(MinM, MaxM));
+	if (OutPlaying) *OutPlaying = Playing;
 	return true;
 }
 
@@ -1031,6 +1074,7 @@ void UEIAudioSubsystem::UpdateListener()
 	bListenerSet = true;
 	ListenerSetAt = GetWorld()->GetRealTimeSeconds();
 	UpdateSpatialFade();
+	FollowPannedOneShots();
 }
 
 UAudioComponent* UEIAudioSubsystem::Spawn3D(USoundBase* Wave, const FVector& At, USoundAttenuation* Att)
@@ -1136,7 +1180,16 @@ UAudioComponent* UEIAudioSubsystem::Play2DPanned(const FString& Path, float Volu
 		return PlayLoop(Path, PanPoint(Pan), Att, Volume, /*bAmbience=*/true);
 	}
 	const ei::audio::Pcm* Pcm = Sfx(Path);
-	return Pcm ? PlayAmbientWave(MakeWave(*Pcm, false), PanPoint(Pan), Att, Volume, false) : nullptr;
+	UAudioComponent* C = Pcm ? PlayAmbientWave(MakeWave(*Pcm, false), PanPoint(Pan), Att, Volume, false) : nullptr;
+	if (C) PannedOneShots.Add({C, Pan});  // SoundMixer passes a stereo pan: it follows the listener
+	return C;
+}
+
+void UEIAudioSubsystem::FollowPannedOneShots()
+{
+	// A finished one-shot destroys itself (bAutoDestroy), so its entry goes with it.
+	PannedOneShots.RemoveAll([](const TPair<TWeakObjectPtr<UAudioComponent>, float>& S) { return !S.Key.IsValid() || !S.Key->IsRegistered(); });
+	for (const TPair<TWeakObjectPtr<UAudioComponent>, float>& S : PannedOneShots) S.Key->SetWorldLocation(PanPoint(S.Value));
 }
 
 int32 UEIAudioSubsystem::AmbientCount(int32 Type)
@@ -1430,6 +1483,15 @@ void UEIAudioSubsystem::UnitFrame(const EIUnitView::Presentation& U,const FSound
 	{
 		Stop(St.Idle);
 		St.IdleUntil = 0.0;
+		// AUD-d59c337: unit_sounds.gd ACT_ATTACK: a blow rolled a miss at the swing's start sounds "weapons\miss.wav" when
+		// the clip crosses its sound frame, besides the attack voice (the original's miss branch, 534b60). The host's
+		// unit decides it; Miss sends it to every guest.
+		if (AEIUnit* Native = Cast<AEIUnit>(U.Actor); Native && Native->bStrikeMiss && voiceFrame(Rec.soundFrame, Prev, Cur))
+		{
+			Native->bStrikeMiss = false;
+			++Native->MissesAtSoundFrame;
+			Miss(Native);
+		}
 	}
 	else if (Act == DEATH)
 	{
@@ -1784,6 +1846,13 @@ void UEIAudioSubsystem::CountVoices()
 	}
 }
 
+UEIFigureComponent* UEIAudioSubsystem::SpeakerFigure(AActor* Speaker)
+{
+	if (AEIUnit* Unit = Cast<AEIUnit>(Speaker)) return Unit->IsAlive() ? Unit->Figure : nullptr;
+	if (AEICoopReplica* Replica = Cast<AEICoopReplica>(Speaker)) return Replica->Dead ? nullptr : Replica->Figure.Get();
+	return nullptr;
+}
+
 void UEIAudioSubsystem::TickVoices(double Now)
 {
 	for (auto It = Voices.CreateIterator(); It; ++It)
@@ -1796,16 +1865,36 @@ void UEIAudioSubsystem::TickVoices(double Now)
 			continue;
 		}
 		FVoice& V = It.Value();
+		if (V.bLips && Now >= V.Until)
+		{
+			V.bLips = false;
+			if (UEIFigureComponent* Lips = SpeakerFigure(U)) Lips->SetSpeaking(false);
+		}
 		if (V.BlockUntil >= 0.0 && Now >= V.BlockUntil)
 		{
 			V.BlockUntil = -1.0;
 			if (auto* Simulation = Cast<AEIUnit>(U)) Simulation->bScriptBlocked = false;
 		}
-		if (Now >= V.Until && !V.Pending.IsEmpty())
+		if (V.Pending.IsEmpty())
 		{
-			const TPair<int32, FString> Next = V.Pending[0];
-			V.Pending.RemoveAt(0);
-			Play(U, Next.Key, Next.Value);
+			V.NextAt = -1.0;
+		}
+		else if (Now >= V.Until)
+		{
+			// A queued line reaches the front when the one before it ends and counts down three ticks (165 ms at
+			// normal speed) before it plays, as Godot's queue does; a line said to a silent unit still plays at once
+			// (Queue).
+			if (V.NextAt < 0.0)
+			{
+				V.NextAt = Now + 3.0 * double(ei::play::LogicTick);
+			}
+			if (Now >= V.NextAt)
+			{
+				V.NextAt = -1.0;
+				const TPair<int32, FString> Next = V.Pending[0];
+				V.Pending.RemoveAt(0);
+				Play(U, Next.Key, Next.Value);
+			}
 		}
 	}
 }

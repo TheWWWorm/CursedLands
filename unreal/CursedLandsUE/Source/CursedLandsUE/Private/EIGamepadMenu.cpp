@@ -36,12 +36,14 @@ bool AEIMenuGameMode::GamepadNavigate(FKey Key)
     };
     struct FTarget { FString Id; ei::pad::SnapRect Rect; TFunction<void()> Press; int32 Board = -1; };
     TArray<FTarget> Targets;
-    const float K = FMath::Min(W / 800.f, H / 600.f);
-    for (int32 I = 0; I < int32(Rects.size()); ++I)
+    // menu_scene.gd: the snap targets are the boards the pointer tests (BoardAt: the projected ones when there are),
+    // placed by the pointer's own transform. Before: 800 x 600 letterboxed, so in a square or portrait window the
+    // cursor landed on another board or in a gap (AUD-abe3887).
+    const std::vector<std::array<float, 4>>& Hit = ProjectedBoards.empty() ? Rects : ProjectedBoards;
+    for (int32 I = 0; I < int32(Hit.size()); ++I)
     {
-        const auto& R = Rects[size_t(I)];
-        const float X0 = (W - 800 * K) * .5f, Y0 = (H - 600 * K) * .5f;
-        Targets.Add({FString::Printf(TEXT("board %d"), I), {X0 + R[0] * K, Y0 + R[1] * K, X0 + R[2] * K, Y0 + R[3] * K}, [this, I] { Act(I); }, I});
+        const auto R = ei::menu::windowRect(Hit[size_t(I)], float(W), float(H));
+        Targets.Add({FString::Printf(TEXT("board %d"), I), {R[0], R[1], R[2], R[3]}, [this, I] { Act(I); }, I});
     }
     for (const FPadStone& S : PadStones)
     {
@@ -107,6 +109,10 @@ void AEIMenuGameMode::PadPathSmoke()
         return;
     }
     const bool bTaken = GamepadNavigate(Key);
-    PadPathLog += FString::Printf(TEXT("%s>%s%s "), *Step, *PadFocus, bTaken ? TEXT("") : TEXT("(refused)"));
+    // The board under the cursor the snap placed (the pointer's hover test), "@-1" for none.
+    float CX = 0.f, CY = 0.f;
+    const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+    const int32 Under = PC && PC->GetMousePosition(CX, CY) ? BoardAt(CX, CY) : -1;
+    PadPathLog += FString::Printf(TEXT("%s>%s@%d%s "), *Step, *PadFocus, Under, bTaken ? TEXT("") : TEXT("(refused)"));
 }
 

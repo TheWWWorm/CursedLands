@@ -98,7 +98,8 @@ void FEIDataImport::Start(const TArray<FString>& Paths, bool bDiscs, const FStri
 				if (!Create()) return {"Could not create the private import folder.", {}};
 				Work->Folder = Destination;
 				Work->Stage = 1;
-				Problem = gi::innoExtract(Setup, Destination, Progress);
+				Problem = gi::innoExtract(Setup, Destination, Progress,
+					gi::extractThreads(unsigned(FPlatformMisc::NumberOfCoresIncludingHyperthreads()), PLATFORM_ANDROID || PLATFORM_IOS));
 			}
 			if (!Problem.empty()) return Problem;
 			if (Progress.cancel.load()) return {"Import cancelled.", {}};

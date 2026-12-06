@@ -16,6 +16,7 @@
 #include "EITraps.h"
 #include "EIArenaHooks.h"
 
+#include "Components/AudioComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Dom/JsonObject.h"
 #include "EIAudioSubsystem.h"
@@ -354,6 +355,12 @@ void UEISpellSubsystem::FireworkSoundTick(float DeltaTime)
 		if (F.Left <= 0.0f)
 		{
 			++SoundEnds;
+			// The burst still playing stops before the end cue (AUD-e166ff6).
+			if (UAudioComponent* Burst = F.Burst.Get())
+			{
+				Burst->Stop();
+				++FireworkBurstsStopped;
+			}
 			PlaySpellSound(TEXT("magic\\Firework\\end.wav"), F.At, 10.0f, 50.0f);
 			FireworkSounds.RemoveAt(I);
 			continue;
@@ -364,7 +371,7 @@ void UEISpellSubsystem::FireworkSoundTick(float DeltaTime)
 		}
 		const FString Wave = FString::Printf(TEXT("magic\\Firework\\%d.wav"), FMath::RandRange(1, 5));
 		const float Seconds = UEIAudioSubsystem::SfxSeconds(this, Wave);
-		PlaySpellSound(Wave, F.At, 10.0f, 50.0f);
+		PlaySpellSound(Wave, F.At, 10.0f, 50.0f, &F.Burst);
 		++FireworkWaves;
 		// A missing wave ends the chain (the original frees the compound).
 		F.WaveLeft = Seconds > 0.0f ? Seconds : F.Left + 1.0f;

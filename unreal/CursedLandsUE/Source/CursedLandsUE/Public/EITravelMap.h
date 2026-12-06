@@ -100,6 +100,13 @@ public:
 	bool bHoverBrief = false;
 	FString HoverName;
 	TArray<FString> HoverQuests;
+	// CL-550 (the EID3D renderer's world map previews): the hovered explored section's map (EISaves::ZonePicture, the
+	// zone's #maps picture, north up) while travel_previews is on; null for a village, an unexplored piece or Off.
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> HoverPreview;
+	int32 PreviewsDrawn = 0;  // automation: paints that drew it
+	// -EIPlayTravelMap's hover (EITravelFlow): the view's mouse moves (Slate synthesizes them) leave it for its shot.
+	bool bPinnedHover = false;
 	FLinearColor Highlight = FLinearColor(0.0f, 1.0f, 0.0f);
 	UMaterialInstanceDynamic* ViewMaterial() const { return ViewMat; }
 	// The astral layers' textures and their island heights (the screen draws
@@ -135,6 +142,7 @@ private:
 	friend class FEICoopOneRouteMapTest;  // an open map without the game's data
 	friend class FEICoopOneTravelObjectivesTest;
 	friend class FEIObjectivesFrameReleaseTest;  // AUD-f0d2cbd
+	friend class FEITravelPreviewTest;  // CL-550
 
 	struct FFigure
 	{

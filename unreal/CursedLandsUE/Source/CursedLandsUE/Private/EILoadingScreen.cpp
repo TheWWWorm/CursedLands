@@ -15,6 +15,7 @@
 #include "Engine/GameEngine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
+#include "ShaderCompiler.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "Fonts/FontMeasure.h"
@@ -569,7 +570,9 @@ void UEILoadingScreen::Splash()
 
 void UEILoadingScreen::Step(int32 Frame)
 {
-	if (bUp && !bFinishing && FailedWorld.IsExplicitlyNull())
+	// The startup image is its own screen (main.gd StartupScreen): the menu island's map load under it does not
+	// advance it; its stages play at its finish (AUD-acece53).
+	if (bUp && !bFinishing && !bSplash && FailedWorld.IsExplicitlyNull())
 	{
 		Show(Frame);
 	}
@@ -685,12 +688,28 @@ void UEILoadingScreen::End()
 	bFinishing = true;
 	Drawn = 0;
 	Stable = 0;
+	CoverTicks = 0;
+	bCoverTickFallback = false;
+	LastViewportDraw = 0.0;
 	if (!View.IsValid() || !Window.IsValid())
 	{
 		Remove();
 		return;
 	}
+	if (!ViewportDrawn.IsValid()) ViewportDrawn = UGameViewportClient::OnViewportRendered().AddUObject(this, &UEILoadingScreen::OnViewportDrawn);
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UEILoadingScreen::TickCover));
+}
+
+void UEILoadingScreen::OnViewportDrawn(FViewport*)
+{
+	// A presented draw of the world under the cover (frame_post_draw). It is steady when it follows the last within
+	// 100 ms and no shader is still compiling for it (loading_screen.gd also waits on its pipeline compilations).
+	if (!bFinishing || bSplash) return;
+	const double Now = FPlatformTime::Seconds();
+	const bool bCompiling = GShaderCompilingManager && GShaderCompilingManager->IsCompiling();
+	Stable = LastViewportDraw > 0.0 && Now - LastViewportDraw < 0.1 && !bCompiling ? Stable + 1 : 0;
+	LastViewportDraw = Now;
+	++Drawn;
 }
 
 bool UEILoadingScreen::TickCover(float Delta)
@@ -711,9 +730,19 @@ bool UEILoadingScreen::TickCover(float Delta)
 	}
 	bSplash = false;
 	// Keep the cover through the finished world's first real draws (first-use
-	// pipelines hitch them), bounded for animated scenes.
-	++Drawn;
-	Stable = Delta < 0.1f ? Stable + 1 : 0;
+	// pipelines hitch them), bounded for animated scenes. The draws are the viewport's own (OnViewportDrawn); a run
+	// where no viewport draws within 10 s counts ticks instead, so the cover cannot stay forever.
+	++CoverTicks;
+	if (!bCoverTickFallback && Drawn == 0 && CoverTicks > 600)
+	{
+		bCoverTickFallback = true;
+		UE_LOG(LogTemp, Warning, TEXT("EILoading cover: no viewport draw after %d ticks, counting ticks"), CoverTicks);
+	}
+	if (bCoverTickFallback)
+	{
+		++Drawn;
+		Stable = Delta < 0.1f ? Stable + 1 : 0;
+	}
 	CoverFrames = Drawn;
 	if (ei::loading::coverDone(Drawn, Stable))
 	{
@@ -778,6 +807,11 @@ void UEILoadingScreen::Remove()
 		FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
 		TickHandle.Reset();
 	}
+	if (ViewportDrawn.IsValid())
+	{
+		UGameViewportClient::OnViewportRendered().Remove(ViewportDrawn);
+		ViewportDrawn.Reset();
+	}
 	if (bUp)
 	{
 		++Removed;
@@ -820,6 +854,8 @@ void UEILoadingScreen::Fields(FJsonObject& J) const
 	J.SetNumberField(TEXT("loading_attached"), Target ? AttachedLoadingCovers(*Target) : -1);
 	J.SetNumberField(TEXT("loading_removed"), Removed);
 	J.SetNumberField(TEXT("loading_cover_frames"), CoverFrames);
+	J.SetNumberField(TEXT("loading_cover_ticks"), CoverTicks);
+	J.SetBoolField(TEXT("loading_cover_tick_fallback"), bCoverTickFallback);
 	J.SetNumberField(TEXT("loading_shots"), Shots);
 	J.SetNumberField(TEXT("loading_shot_luma"), ShotLuma);
 }

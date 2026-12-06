@@ -16,7 +16,7 @@
 namespace
 {
 const FLinearColor GuidePlate(FColor(0x21, 0x1b, 0x11));
-const FLinearColor GuideFrame(FColor(0x82, 0x73, 0x4a));
+const FLinearColor GuideFrameColor(FColor(0x82, 0x73, 0x4a));
 const FLinearColor GuideHeading(FColor(0xdf, 0xc5, 0x76));
 const FLinearColor GuideBody(FColor(0xff, 0xf9, 0xbb));
 
@@ -291,16 +291,16 @@ int32 SEIGuide::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&
 	};
 	auto Frame = [&](const FBox2f& R, int32 Lr)
 	{
-		Box(FBox2f(R.Min, FVector2f(R.Max.X, R.Min.Y + 1.0f)), GuideFrame, Lr);
-		Box(FBox2f(FVector2f(R.Min.X, R.Max.Y - 1.0f), R.Max), GuideFrame, Lr);
-		Box(FBox2f(R.Min, FVector2f(R.Min.X + 1.0f, R.Max.Y)), GuideFrame, Lr);
-		Box(FBox2f(FVector2f(R.Max.X - 1.0f, R.Min.Y), R.Max), GuideFrame, Lr);
+		Box(FBox2f(R.Min, FVector2f(R.Max.X, R.Min.Y + 1.0f)), GuideFrameColor, Lr);
+		Box(FBox2f(FVector2f(R.Min.X, R.Max.Y - 1.0f), R.Max), GuideFrameColor, Lr);
+		Box(FBox2f(R.Min, FVector2f(R.Min.X + 1.0f, R.Max.Y)), GuideFrameColor, Lr);
+		Box(FBox2f(FVector2f(R.Max.X - 1.0f, R.Min.Y), R.Max), GuideFrameColor, Lr);
 	};
 	// The whole view dimmed; the plate with its frame (the left 3 px), the title and x.
 	Box(FBox2f(FVector2f::ZeroVector, Size), FLinearColor(0.0f, 0.0f, 0.0f, 0.45f), Layer);
 	Box(F.Panel, GuidePlate.CopyWithNewOpacity(float(0xf5) / 255.0f), Layer + 1);
 	Frame(F.Panel, Layer + 2);
-	Box(FBox2f(F.Panel.Min, FVector2f(F.Panel.Min.X + 3.0f, F.Panel.Max.Y)), GuideFrame, Layer + 2);
+	Box(FBox2f(F.Panel.Min, FVector2f(F.Panel.Min.X + 3.0f, F.Panel.Max.Y)), GuideFrameColor, Layer + 2);
 	const float K = F.K;
 	Text(EIText::T(TEXT("Getting started")), F.Panel.Min.X + 14.0f * K, F.Panel.Min.Y + 8.0f * K, F.HeadPx, GuideHeading, Layer + 3);
 	Box(F.Close, GuidePlate.CopyWithNewOpacity(float(0xe8) / 255.0f), Layer + 2);
@@ -323,7 +323,7 @@ int32 SEIGuide::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&
 		const FBox2f Row(FVector2f(F.List.Min.X + 2.0f, Y), FVector2f(F.List.Max.X - 2.0f, Y + F.EntryH));
 		if (Entries[I] == Current || I == Hover)
 		{
-			Box(Row, GuideFrame.CopyWithNewOpacity(Entries[I] == Current ? 0.45f : 0.2f), Layer + 3);
+			Box(Row, GuideFrameColor.CopyWithNewOpacity(Entries[I] == Current ? 0.45f : 0.2f), Layer + 3);
 		}
 		const TArray<FString> Fit = EITutorial::WrapText(EntryTitle(Entries[I]), F.List.GetSize().X - 16.0f * K, F.Px);
 		Text(Fit.IsEmpty() ? FString() : Fit[0], Row.Min.X + 6.0f * K, Y + 2.0f * K, F.Px, Entries[I] == Current ? GuideHeading : GuideBody, Layer + 4);

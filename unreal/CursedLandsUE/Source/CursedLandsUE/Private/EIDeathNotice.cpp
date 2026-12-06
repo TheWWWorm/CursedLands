@@ -531,6 +531,12 @@ void AEIPlayGameMode::DeathNoticeTick()
 // 55 % the button pressed, or (revive) the companion sent to help the hero up.
 void AEIPlayGameMode::DeathNoticeSmoke()
 {
+	// -EIPlayKillHero: the main hero is killed at 40 % (GH-304: the game-over box comes after the death clip).
+	static const bool bKill = FParse::Param(FCommandLine::Get(), TEXT("EIPlayKillHero"));
+	if (bKill && HeroFellAt < 0.0f && Elapsed >= PlaySeconds * 0.4f && !Party.IsEmpty() && Party[0] && Party[0]->IsAlive())
+	{
+		Party[0]->TakeDamage(1e6f, FDamageEvent(), nullptr, nullptr);
+	}
 	static FString Mode;
 	static const bool bOn = FParse::Value(FCommandLine::Get(), TEXT("EIPlayDeathNotice="), Mode);
 	AEIPlayerController* PC = Cast<AEIPlayerController>(GetWorld()->GetFirstPlayerController());
@@ -587,6 +593,9 @@ void AEIPlayGameMode::DeathNoticeFields(FJsonObject& J) const
 	J.SetStringField(TEXT("death_notice_choice"), DeathNoticeChoice);
 	J.SetStringField(TEXT("death_notice_result"), DeathNoticeResult);
 	J.SetNumberField(TEXT("death_notice_smoke_steps"), DeathNoticeSmokeStep);
+	J.SetNumberField(TEXT("hero_fell_at"), HeroFellAt);
+	J.SetNumberField(TEXT("hero_death_reported_at"), HeroDeathReportedAt);
+	J.SetNumberField(TEXT("hero_death_clip"), HeroDeathClip);
 	if (const APlayerController* PC = GetWorld()->GetFirstPlayerController())
 	{
 		if (const AEIHUD* Hud = Cast<AEIHUD>(PC->GetHUD()))

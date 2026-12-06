@@ -15,6 +15,12 @@ struct FEICoopCrowdProbe
 	struct FUnit { const AActor* Actor = nullptr; int64 Entity = 0; };
 	void Add(double Now, double Dt, const TArray<FUnit>& Shown);
 	TSharedRef<FJsonObject> Summary() const;
+	// The seat's pace over the span on the real clock (CL-557): engine frames (GFrameNumber, one a frame even when
+	// the engine splits it into world steps), the world's seconds, and the world steps the engine ran before frames.
+	struct FPace { double Real = 0, World = 0; uint32 Frames = 0; int32 Steps = 0, Split = 0; float Dilation = 1; };
+	static FPace PaceNow(const UWorld* World);
+	FPace PaceAtStart;
+	static void PaceFields(FJsonObject& Out, const FPace& From, const FPace& To);
 
 	// The host's motion sending over the probe's span, all guests together (EICoopSessionGameplay.cpp counts).
 	struct FSend

@@ -158,7 +158,8 @@ public:
 	// hero knows) used up; or a bag item taken apart into its blueprint,
 	// material units and spell. True when paid.
 	bool Construct(const FString& Bp, const FString& Mat, const FString& Spell, bool bPreferShopMaterials = false);
-	bool Deconstruct(const FString& Item);
+	// bFromShop: a trader's item, bought and taken apart in one deal (GitHub #324 item 5).
+	bool Deconstruct(const FString& Item, bool bFromShop = false);
 	int32 Constructs = 0, Deconstructs = 0, ConstrRefused = 0;
 	// Spells.party_limits for the spell's school: the party's best rounded
 	// knowledge and best whole maximum stamina.

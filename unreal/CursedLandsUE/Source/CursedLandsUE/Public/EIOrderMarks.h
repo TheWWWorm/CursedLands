@@ -8,6 +8,7 @@ class AEIUnit;
 class AEIMapActor;
 class AEIParticles;
 class UProceduralMeshComponent;
+class APostProcessVolume;
 
 // _send_motion_notice's content: the dots' mode, a ring or a cross, the dots and the target (EI metres, z up).
 struct FEIOrderNotice
@@ -58,8 +59,25 @@ public:
 	// One rule for every seat: a selected living unit's figure is drawn white under either select_type
 	// (CWorldClient::Select 0x566030 -> SetLit 0x51c9e0, GH-273) when selection_glow allows it, re-applied every
 	// frame (parts can be rebuilt); select_type 1 adds the green triangle (0x56afe0) under the shown ones.
-	void PresentSelection(const TSet<const AActor*>& Selected, bool bDirect);
-	int32 WhiteUnits = 0;
+	// CL-543: the same pass marks the glow outline's figures (ei::camera::outlineStencil from hover_outline): the
+	// body under the seat's pointer (Hovered) and, with the third choice, the selected ones; the outline volume is
+	// on only while a figure is marked.
+	// The usable object under the pointer (HoveredLever) is marked the same way, and with talk_outline the
+	// characters this seat's talk light is on (LitTalk) are marked 3.
+	void PresentSelection(const TSet<const AActor*>& Selected, bool bDirect, const AActor* Hovered = nullptr, class AEILever* HoveredLever = nullptr);
+	int32 WhiteUnits = 0, OutlinedUnits = 0;
+	// The usable object under the local view's pointer outside a village: the seat's own lever pick
+	// (SeatPointerLever, the one the Use cursor and the click ask), the same call on every seat.
+	static class AEILever* ViewerHoverLever(UWorld& World);
+	// The body under the local view's pointer, the other seat-specific part: the host's unit pick (UnitUnderCursor,
+	// the leader skipped in mouse look), a guest's HUD pick matched to its replica by entity. Null for none.
+	static const AActor* ViewerHover(UWorld& World);
+	bool OutlineShown() const;
+	// AUD-d9eb09d: the triangles' mesh section writes (only when their vertices change) and clears.
+	int32 TriangleWrites = 0, TriangleClears = 0;
+	// CL-566: the grid's draw passes when the marks last ticked; equal to the grid's own count when they read the
+	// units where this frame draws them.
+	int32 GridPassesAtTick = -1;
 
 	// Smoke: orders shown, path dot effects and their dots, rings and crosses,
 	// the units the triangle was last drawn under, the last order ("mode cross dots").
@@ -73,6 +91,13 @@ public:
 private:
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UProceduralMeshComponent> Triangles;
+	TArray<FVector> ShownTriangles;  // the vertices in the section now
+	UPROPERTY(Transient)
+	TObjectPtr<APostProcessVolume> OutlineVolume;  // unbound, M_EIOutline's blendable (CL-543)
+	TWeakObjectPtr<class AEILever> OutlinedLever;  // the object marked now, cleared when the pointer leaves it
+	void ShowOutline(bool bAny);
+	bool bOutlineMissing = false;
+	bool bTriangleMaterial = false;
 	TWeakObjectPtr<AEIMapActor> Map;
 	// OrderMarks._paused_marks: a unit's marks made while paused, replaced by its next order.
 	TMap<int64, TArray<int32>> PausedMarks;  // by the unit's UniqueID

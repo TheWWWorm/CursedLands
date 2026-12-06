@@ -194,6 +194,7 @@ EEICoopSessionReply UEICoopSessionSubsystem::Hello(AEICoopSessionPlayerControlle
     {
         Peer->ResumeKey=FGuid::NewGuid();
         Controller->ClientSessionResumeKey(Peer->ResumeKey);
+        OfferLobbyHeroes(*Peer);  // GH-316
     }
     AnnouncePlayer(Name.TrimStartAndEnd(),ei::netmenu::PlayerNotice::Joined);
     Controller->ClientSessionWorldStatus(int64(Authority->Epoch),uint8(WorldPhase()));

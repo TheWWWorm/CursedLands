@@ -1,6 +1,7 @@
 // See EIFormats.h. Each section names the GDScript decoder it mirrors; keep
 // behavioural changes in sync with those files.
 #include "EIFormats.h"
+#include "EIFormats_noticedpoint.h"
 #include "EIFormats_growth.h"
 #include "EIFormats_mobimport.h"
 #include "EIFormats_spells.h"
@@ -177,7 +178,11 @@ Bytes ResArchive::read(const std::string& name) const {
 		}
 	}
 	auto it = entries_.find(key);
-	if(it==entries_.end())return fallback?fallback->read(key):Bytes{};
+	if (it == entries_.end()) {
+		for (const auto& l : layers)
+			if (l && l->has(key)) return l->read(key);
+		return fallback ? fallback->read(key) : Bytes{};
+	}
 	Bytes bytes=range(it->second.first,it->second.second);
 	if(entryFilter)return entryFilter(key,bytes);
 	return bytes;
@@ -1290,6 +1295,23 @@ static std::map<std::string, std::vector<float>> parseBones(const ResArchive& fi
 	return out;
 }
 
+// Remake (figure.gd DETAILED_PARTS, AUD-4cf32f2): the Gipath ogre (unmoog1) takes the early ogre's hips (unmoog.mod,
+// legacy format), which carry a skull on the belt; every other part and bone of the shipped model is the same. Its
+// skins (Ogre00/01) have the skull painted; the Hadagan ogre's (unmoog2, Ogre02) does not, so it keeps its own. The
+// part is taken only when its material and texture group match the shipped one.
+static void detailedParts(const ResArchive& figures, const std::string& file, std::map<std::string, Fig>& figs) {
+	struct Swap { const char* model; const char* part; const char* from; const char* fromPart; };
+	static const Swap swaps[] = {{"unmoog1", "hp", "unmoog", "hp"}};
+	for (const Swap& s : swaps) {
+		const auto it = figs.find(s.part);
+		if (file != s.model || it == figs.end() || !figures.has(std::string(s.from) + ".mod")) continue;
+		const auto pkg = ResArchive::fromBytes(figures.read(std::string(s.from) + ".mod"));
+		if (!pkg || !pkg->has(s.fromPart)) continue;
+		Fig f = parse(pkg->read(s.fromPart));
+		if (f.valid() && f.material == it->second.material && f.textureGroup == it->second.textureGroup) it->second = std::move(f);
+	}
+}
+
 FigModel loadModel(const ResArchive& figures, const std::string& templateName) {
 	FigModel model;
 	std::string templ = lower(templateName);
@@ -1307,6 +1329,7 @@ FigModel loadModel(const ResArchive& figures, const std::string& templateName) {
 				names.push_back(entry);
 			}
 		}
+		detailedParts(figures, file, figs);
 		auto links = parseLnk(pkg->read(file));
 		if (links.empty())
 			for (auto& n : names) links.emplace_back(n, "");
@@ -1436,6 +1459,7 @@ void GameData::share(const GameData& from) {
 	codePage = from.codePage;
 	language = from.language;
 	officialAstral = from.officialAstral;
+	looseOverrides = from.looseOverrides;  // GH-308: a map load borrowing the game's data reads the mods' maps
 	db = from.db;
 	ai = from.ai;
 	tiledesc = from.tiledesc;
@@ -1669,14 +1693,7 @@ bool GameData::open(const std::string& rootPath, std::string* error) {
 		const auto campaign=daylight::parseCampaign(text::toUtf8(texts->read("map.txt"),codePage));
 		officialAstral=campaignprofile::detect(campaign)==campaignprofile::Id::Astral;
 	}
-	if(database) {
-		if(officialAstral)database->entryFilter=[](const std::string& name,const Bytes& bytes){return astral::databaseEntry(name,bytes);};
-		db=std::make_shared<Database>(Database::load(*database));
-		// game_data.gd: the quest items of the original's multiplayer quests (script ids 71,
-		// 80-86) ship only in databaseLMP.res; the campaign plays those quests too.
-		if (const auto multiplayer = ResArchive::open(findFile("res/databaselmp.res")))
-			db->appendMissing("quest_items", Database::loadItems(*multiplayer).table("quest_items"));
-	}
+	loadDatabase();
 	if (!textures || !figures) {
 		if (error) *error = "Could not read res/textures.res or res/figures.res under " + rootPath;
 		return false;
@@ -1686,8 +1703,23 @@ bool GameData::open(const std::string& rootPath, std::string* error) {
 	return true;
 }
 
+void GameData::loadDatabase() {
+	if (!database) return;
+	if(officialAstral)database->entryFilter=[](const std::string& name,const Bytes& bytes){return astral::databaseEntry(name,bytes);};
+	db=std::make_shared<Database>(Database::load(*database));
+	// game_data.gd: the quest items of the original's multiplayer quests (script ids 71,
+	// 80-86) ship only in databaseLMP.res; the campaign plays those quests too.
+	if (const auto multiplayer = ResArchive::open(findFile("res/databaselmp.res")))
+		db->appendMissing("quest_items", Database::loadItems(*multiplayer).table("quest_items"));
+}
+
 std::string GameData::findFile(const std::string& rel) const {
 	namespace fs = std::filesystem;
+	if (looseOverrides) {
+		std::string key = lower(rel);
+		std::replace(key.begin(), key.end(), '\\', '/');
+		if (const auto it = looseOverrides->find(key); it != looseOverrides->end()) return it->second;
+	}
 	fs::path p = toPath(root) / toPath(rel);
 	if (fs::exists(p)) return fromPath(p);
 	fs::path q = toPath(root) / toPath(lower(rel));
@@ -1698,10 +1730,23 @@ std::string GameData::findFile(const std::string& rel) const {
 	return fromPath(found.empty() ? p : found);
 }
 
+void GameData::setLooseOverrides(std::shared_ptr<const std::map<std::string, std::string>> overrides) {
+	const auto hasAi = [](const std::shared_ptr<const std::map<std::string, std::string>>& o) {
+		return o && o->count("config/ai.reg") != 0;
+	};
+	const bool reread = hasAi(looseOverrides) || hasAi(overrides);
+	looseOverrides = std::move(overrides);
+	if (reread && !root.empty()) ai = reg::parse(readFile("config/ai.reg"));
+}
+
 Bytes GameData::readFile(const std::string& rel) const {
 	bool opened = false;
 	Bytes bytes = readWholeFile(toPath(findFile(rel)), &opened);
 	if (!opened) return {};
+	// A mod's own file is read as it is: the official Lost in Astral fixes (astral::mapFile) are for the game's.
+	std::string key = lower(rel);
+	std::replace(key.begin(), key.end(), '\\', '/');
+	if (looseOverrides && looseOverrides->count(key)) return bytes;
 	if(officialAstral)return astral::mapFile(rel,bytes);
 	return bytes;
 }
@@ -1719,11 +1764,31 @@ FigModel GameData::model(const std::string& templ) const {
 	return fig::loadModel(figureArchive(templ), templ);
 }
 
+struct GameData::FigureViews {
+	std::map<std::string, std::shared_ptr<ResArchive>> views;  // per template, over the archives in its layers
+};
+
 const ResArchive& GameData::figureArchive(const std::string& templ) const {
-	const std::string mod = lower(templ) + ".mod";
-	if (menus && (!figures || !figures->has(mod)) && menus->has(mod)) return *menus;
 	static const ResArchive empty;
-	return figures ? *figures : empty;
+	const std::string t = lower(templ);
+	bool inFigures = false, menusOnly = false;
+	for (const char* ext : {".mod", ".fig", ".bon", ".anm"}) {
+		if (figures && figures->has(t + ext)) inFigures = true;
+		else if (menus && menus->has(t + ext)) menusOnly = true;
+	}
+	if (!menusOnly) return figures ? *figures : empty;
+	if (!inFigures) return *menus;
+	// Split between the archives: a view whose every file comes from figures.res, else menus.res.
+	static std::mutex guard;
+	std::lock_guard<std::mutex> lock(guard);
+	auto& self = const_cast<GameData&>(*this);
+	if (!self.figureViews_) self.figureViews_ = std::make_shared<FigureViews>();
+	auto& view = figureViews_->views[t];
+	if (!view || view->layers.size() != 2 || view->layers[0] != figures || view->layers[1] != menus) {
+		view = std::make_shared<ResArchive>();
+		view->layers = {figures, menus};
+	}
+	return *view;
 }
 
 Vec3 rotate(const Quat& q, const Vec3& v) {
@@ -1938,38 +2003,71 @@ Vec3 samplePos(const AnimTrack& t, float frame) {
 	});
 }
 
+namespace {
+float clipFrame(const AnimClip* clip, float time) {
+	if (!clip || clip->length <= 0) return 0;
+	float t = clip->loop ? std::fmod(std::max(time, 0.0f), clip->length) : std::clamp(time, 0.0f, clip->length);
+	return t * FPS;
+}
+
+// Part i's key in the clip: its rotation, and for a root its translation (its bone offset without one).
+void partKey(const FigModel& model, const std::vector<int>& parent, const std::vector<Vec3>& bone, const AnimClip* clip,
+		float frame, float heightK, size_t i, Quat& key, Vec3& root) {
+	const AnimTrack* track = nullptr;
+	if (clip) {
+		auto it = clip->tracks.find(model.parts[i].name);
+		if (it != clip->tracks.end()) track = &it->second;
+	}
+	// A built part without a track gets an identity key (weapon mounts follow the hand).
+	key = track ? sampleRot(*track, frame) : Quat{};
+	if (parent[i] >= 0) return;
+	if (track && !track->pos.empty()) {
+		Vec3 t = samplePos(*track, frame);
+		root = {t.x * heightK, t.y * heightK, t.z * heightK};
+	} else {
+		root = bone[i];
+	}
+}
+
+void composePart(const std::vector<int>& parent, const std::vector<Vec3>& bone, size_t i, const Quat& key, const Vec3& root,
+		std::vector<Vec3>& pos, std::vector<Quat>& rot) {
+	int p = parent[i];
+	if (p < 0) {
+		rot[i] = key;
+		pos[i] = root;
+	} else {
+		rot[i] = mul(key, rot[p]);
+		Vec3 r = rotate(rot[p], bone[i]);
+		pos[i] = {pos[p].x + r.x, pos[p].y + r.y, pos[p].z + r.z};
+	}
+}
+}  // namespace
+
 void pose(const FigModel& model, const std::vector<int>& parent, const std::vector<Vec3>& bone, const AnimClip* clip,
 		float time, float heightK, std::vector<Vec3>& pos, std::vector<Quat>& rot) {
+	poseBlend(model, parent, bone, clip, time, nullptr, 0.0f, 0.0f, heightK, pos, rot);
+}
+
+void poseBlend(const FigModel& model, const std::vector<int>& parent, const std::vector<Vec3>& bone, const AnimClip* clip,
+		float time, const AnimClip* from, float fromTime, float w, float heightK, std::vector<Vec3>& pos, std::vector<Quat>& rot) {
 	const size_t n = model.parts.size();
 	pos.assign(n, {});
 	rot.assign(n, {});
-	float frame = 0;
-	if (clip && clip->length > 0) {
-		float t = clip->loop ? std::fmod(std::max(time, 0.0f), clip->length) : std::clamp(time, 0.0f, clip->length);
-		frame = t * FPS;
-	}
+	const float frame = clipFrame(clip, time);
+	const bool blend = from && w > 0;
+	const float fromFrame = blend ? clipFrame(from, fromTime) : 0;
 	for (size_t i = 0; i < n; ++i) {
-		const AnimTrack* track = nullptr;
-		if (clip) {
-			auto it = clip->tracks.find(model.parts[i].name);
-			if (it != clip->tracks.end()) track = &it->second;
+		Quat key;
+		Vec3 root;
+		partKey(model, parent, bone, clip, frame, heightK, i, key, root);
+		if (blend) {
+			Quat old;
+			Vec3 oldRoot;
+			partKey(model, parent, bone, from, fromFrame, heightK, i, old, oldRoot);
+			key = slerp(key, old, w);
+			root = {root.x + (oldRoot.x - root.x) * w, root.y + (oldRoot.y - root.y) * w, root.z + (oldRoot.z - root.z) * w};
 		}
-		// A built part without a track gets an identity key (weapon mounts follow the hand).
-		Quat key = track ? sampleRot(*track, frame) : Quat{};
-		int p = parent[i];
-		if (p < 0) {
-			rot[i] = key;
-			if (track && !track->pos.empty()) {
-				Vec3 t = samplePos(*track, frame);
-				pos[i] = {t.x * heightK, t.y * heightK, t.z * heightK};
-			} else {
-				pos[i] = bone[i];
-			}
-		} else {
-			rot[i] = mul(key, rot[p]);
-			Vec3 r = rotate(rot[p], bone[i]);
-			pos[i] = {pos[p].x + r.x, pos[p].y + r.y, pos[p].z + r.z};
-		}
+		composePart(parent, bone, i, key, root, pos, rot);
 	}
 }
 
@@ -2352,7 +2450,8 @@ Plan plan(const Database* db, const ResArchive* redress, const FigModel& model, 
 
 	// --- the skin: characters (race type 0x32) use the redress "skin_%02d";
 	// creatures their map record's texture, else the race's list.
-	const int skinIndex = unit.skin >= 0 ? unit.skin : proto ? int(Database::number(*proto, "skin", 0)) : 0;
+	const int protoSkin = proto ? int(Database::number(*proto, "skin", 0)) : 0;
+	const int skinIndex = gear::skinIndex(unit.skin, p.mask, protoSkin);
 	std::string skin = format("skin_%02d", skinIndex);
 	if (race && int(Database::number(*race, "type_id", 0)) != 0x32) {
 		const std::vector<std::string> skins = strings(*race, "textures");
@@ -2366,7 +2465,8 @@ Plan plan(const Database* db, const ResArchive* redress, const FigModel& model, 
 
 	// --- hair "hr.%02d"; a helm selects its armoured variant or hides it
 	p.hair = unit.hair >= 0 ? unit.hair : proto ? int(Database::number(*proto, "hair", 0)) : 0;
-	p.faceSkin = proto ? int(Database::number(*proto, "skin", 0)) : 0;
+	// GitHub #311: the detailed head wears the body's skin, a plain one too (before: always the prototype's).
+	p.faceSkin = gear::skinIndex(unit.skin, p.mask, protoSkin);
 	p.commander = proto && Database::number(*proto, "_arena_commander", 0) != 0;
 	p.hairPart = format("hr.%02d", p.hair);
 	if (!has.count(p.hairPart)) p.hairPart.clear();
@@ -3240,6 +3340,10 @@ UnitStats unitStats(const Database& db, const std::string& prototype, const std:
 	if (it != proto->end()) s.wears = it->second.strings;
 	s.weapon = Database::text(*proto, "weapon");
 	s.secondWeapon = Database::text(*proto, "second_weapon");
+	// GH-313: a unique item's '[spell {runes}]' in the remake's enchanted form, as the map kit (mapUnitKit).
+	for (std::string& a : s.wears) a = canonicalEquipment(db, a);
+	s.weapon = canonicalEquipment(db, s.weapon);
+	s.secondWeapon = canonicalEquipment(db, s.secondWeapon);
 	const float absorption = num("absorption", 0);
 	s.detonation = num("detonation", 0);
 	s.realWeaponType = int(uint32_t(num("real_weapon_type_id", 7)) & 0xffu);
@@ -3347,15 +3451,17 @@ MapUnitKit mapUnitKit(const Database& db, const std::string& prototype, const st
 	const DbRow* proto = db.find("monster_prototypes", prototype);
 	if (!proto) return kit;
 	kit.found = true;
+	// GH-313: a unique item's spell comes as '[spell {runes}]': the remake's '|spell{runes}' form, so its name,
+	// material, glow and spell read as an enchanted item's (Items.unworn -> canonical_equipment).
 	for (const char* key : {"weapon", "second_weapon"}) {
 		const std::string w = lower(gear::trim(Database::text(*proto, key)));
-		if (!w.empty() && w != "none") kit.weapons.push_back(w);
+		if (!w.empty() && w != "none") kit.weapons.push_back(canonicalEquipment(db, w));
 	}
 	const auto wears = proto->find("wears");
 	if (wears != proto->end()) {
 		for (const std::string& a : wears->second.strings) {
 			const std::string t = lower(gear::trim(a));
-			if (!t.empty() && t != "<null>") kit.armors.push_back(t);
+			if (!t.empty() && t != "<null>") kit.armors.push_back(canonicalEquipment(db, t));
 		}
 	}
 	const auto slotOf = [&db](const std::string& id) {
@@ -3364,7 +3470,7 @@ MapUnitKit mapUnitKit(const Database& db, const std::string& prototype, const st
 	};
 	if (imports) {
 		for (const std::string& raw : armors) {
-			const std::string a = lower(raw), slot = slotOf(a);
+			const std::string a = canonicalEquipment(db, lower(raw)), slot = slotOf(a);
 			bool placed = false;
 			for (int i = int(kit.armors.size()) - 1; i >= 0 && !slot.empty() && !placed; --i) {
 				if (slotOf(kit.armors[size_t(i)]) == slot) {
@@ -3375,7 +3481,7 @@ MapUnitKit mapUnitKit(const Database& db, const std::string& prototype, const st
 			if (!placed) kit.armors.push_back(a);
 		}
 		for (const std::string& w : weapons) {
-			if (kit.weapons.size() < 4) kit.weapons.push_back(lower(w));
+			if (kit.weapons.size() < 4) kit.weapons.push_back(canonicalEquipment(db, lower(w)));
 		}
 	}
 	if (kit.weapons.size() > 4) kit.weapons.resize(4);
@@ -3423,6 +3529,19 @@ Stack parseStack(const std::string& spec) {
 		&& inner.size() > size_t(inner[0] == '-' || inner[0] == '+');
 	if (number) return {nativeSpellItem(base), std::max(1, std::atoi(inner.c_str()))};
 	return {base + "|" + noSpaces(inner), 1};
+}
+
+std::string canonicalEquipment(const Database& db, const std::string& id) {
+	const std::string raw = trimmed(lower(id.substr(0, id.find('@'))));
+	if (raw.find('[') == std::string::npos || raw.empty() || raw.back() != ']' || raw.find('|') != std::string::npos) return id;
+	const std::string fixed = parseStack(raw).id;
+	if (fixed.find('|') == std::string::npos) return id;
+	const std::string base = fixed.substr(0, fixed.find('|'));
+	const size_t dot = base.rfind('.');
+	if (dot == std::string::npos || !db.find("materials", base.substr(dot + 1))) return id;
+	if (!db.find("armors", base.substr(0, dot)) && !db.find("weapons", base.substr(0, dot))) return id;
+	if (!spells::parse(db, fixed.substr(fixed.find('|') + 1)).proto) return id;
+	return fixed + (id.find('@') != std::string::npos ? "@" + id.substr(id.find('@') + 1) : std::string());
 }
 
 std::vector<std::string> rollLoot(const UnitStats& stats, const std::vector<std::string>& quickItems,
@@ -3717,17 +3836,30 @@ float stealReach(float thiefRadius, float targetRadius) {
 	return float(double(thiefRadius) + double(targetRadius) + 0.6000000238418579);
 }
 
-Theft stealFrom(std::vector<std::string>& pockets, const std::vector<std::string>& questItems, bool looted) {
+Theft stealFrom(std::vector<std::string>& pockets, const std::vector<std::string>& questItems,
+	const std::vector<std::string>& quickItems, bool looted, const std::function<int(int)>& pick) {
 	Theft t;
-	std::vector<std::string> bag;
-	for (const std::string& q : questItems) bag.push_back(lower(q));
-	for (size_t i = 0; i < pockets.size(); ++i) {
-		if (std::find(bag.begin(), bag.end(), pockets[i]) != bag.end()) {
-			t.taken.push_back(pockets[i]);
-			pockets.erase(pockets.begin() + std::ptrdiff_t(i));
-			return t;
-		}
+	const auto take = [&](const std::string& id) {
+		const auto it = std::find(pockets.begin(), pockets.end(), lower(id));
+		if (it == pockets.end()) return false;
+		t.taken.push_back(*it);
+		pockets.erase(it);
+		return true;
+	};
+	// 0x531400: the first carried item, the rest moved down.
+	for (const std::string& q : questItems)
+		if (take(q)) return t;
+	// Else one random filled quick slot (the shared generator, mod the filled count), the slot cleared.
+	std::vector<std::string> filled;
+	for (const std::string& q : quickItems)
+		if (std::count(pockets.begin(), pockets.end(), lower(q)) > std::count(filled.begin(), filled.end(), lower(q)))
+			filled.push_back(lower(q));
+	if (!filled.empty()) {
+		const int n = int(filled.size());
+		take(filled[size_t(std::clamp(pick ? pick(n) : 0, 0, n - 1))]);
+		return t;
 	}
+	// Else WorldServer::Loot: the whole roll, once.
 	if (!looted) {
 		t.taken = pockets;
 		pockets.clear();
@@ -4073,12 +4205,9 @@ bool namedWeaponRatings(const Database& db, const std::string& prototype, const 
 }
 
 bool heldItemDamage(const Database& db, const std::string& weapon, float& lo, float& hi, float (&types)[7]) {
-	std::string base = lower(weapon), material;
-	const size_t dot = base.rfind('.');
-	if (dot != std::string::npos && dot > 0) {
-		material = base.substr(dot + 1);
-		base = base.substr(0, dot);
-	}
+	// GH-312: Items.info's "<base>.<material>" without the spell ("|spell{...}", "[spell {...}]") or the wear
+	// ("@lost~spent"): a spell is an extra effect and keeps the material's damage.
+	const auto [base, material] = gear::itemId(weapon);
 	const DbRow* w = base.empty() ? nullptr : db.find("weapons", base);
 	if (!w) return false;
 	const DbRow* mat = material.empty() ? nullptr : db.find("materials", material);
@@ -4200,17 +4329,13 @@ UnitStats heroStats(const Database& db, const std::string& prototype, const std:
 		s.protoWeaponWeight = Database::number(*proto, "weapon_weight", 1);  // AttackParams.speed (ACC-edd7267)
 	}
 	float wAtt = 0, wDef = 0;
-	bool ranged = false;
+	bool ranged = false, held = false;
 	std::string weapon = s.weapon;
 	if (lower(weapon) == "none") weapon.clear();
 	if (!weapon.empty()) {
-		// Items.info: "<base>.<material>".
-		std::string base = lower(weapon), material;
-		const size_t dot = base.rfind('.');
-		if (dot != std::string::npos && dot > 0) {
-			material = base.substr(dot + 1);
-			base = base.substr(0, dot);
-		}
+		// Items.info: "<base>.<material>", without the spell or the wear (GH-312: an enchanted mithril kris dealt
+		// the bare kris's 1-7, its material read as "mithrill|acid_fog{...}").
+		const auto [base, material] = gear::itemId(weapon);
 		if (const DbRow* w = db.find("weapons", base)) {
 			const DbRow* mat = material.empty() ? nullptr : db.find("materials", material);
 			const float m = mat ? Database::number(*mat, "damage", 1) : 1.0f;
@@ -4221,6 +4346,7 @@ UnitStats heroStats(const Database& db, const std::string& prototype, const std:
 			wAtt = Database::number(*w, "attack", 0);
 			wDef = Database::number(*w, "defence", 0);
 			s.armed = true;
+			held = true;
 			s.weaponActions = Database::number(*w, "actions", 30);
 			s.heldWeaponWeight = itemWeight(db, lower(weapon));  // the item's weight, prototype x material
 			s.heldWeaponType = int(Database::number(*w, "type_id", -1));
@@ -4233,8 +4359,15 @@ UnitStats heroStats(const Database& db, const std::string& prototype, const std:
 	}
 	// Combat.hero_stats: archery for a bow or crossbow, else melee.
 	s.ranged = ranged;
-	s.toHit = std::max(1.0f, float(ranged ? s.archery : s.melee) + (s.dex - 25.0f) + wAtt);
-	s.parry = ranged ? 0.0f : std::max(1.0f, float(s.melee) + (s.dex - 25.0f) + wDef);
+	// ACC-24b89a2: game.exe's GetAttackParams 0x555a00 stores _ftol(0x526c70 skill sum + the weapon's attack/defence)
+	// with no lower bound (a total under 1 is 0 or negative; the hit roll itself stays >= 0), and 0x526c70 already
+	// holds the skill level's term, so the sum is truncated after the perk below. Before: floored at 1.
+	// An unarmed hero (0x555ada) keeps the stored attack and defence the prototype gave it at creation (0x5136d0:
+	// to_hit, parry), with no skill or attribute term. Before: skill + dex - 25 for it too.
+	if (held) {
+		s.toHit = float(ranged ? s.archery : s.melee) + (s.dex - 25.0f) + wAtt;
+		s.parry = ranged ? 0.0f : float(s.melee) + (s.dex - 25.0f) + wDef;
+	}
 	// Perks.apply: +modifier Attack and Defence for the held weapon's family
 	// (no Defence for bows and crossbows), health / mana % on the pools,
 	// quickness % on the actions.
@@ -4247,8 +4380,8 @@ UnitStats heroStats(const Database& db, const std::string& prototype, const std:
 	}
 	const std::string family = weaponPerk(heldType);
 	const float wp = family.empty() ? 0.0f : perkBest(db, s.perks, family);
-	s.toHit += wp;
-	if (!ranged) s.parry += wp;
+	s.toHit = std::trunc(s.toHit + wp);
+	if (!ranged) s.parry = std::trunc(s.parry + wp);
 	s.hp *= 1.0f + s.healthPerk / 100.0f;
 	s.mana *= 1.0f + s.manaPerk / 100.0f;
 	s.actions *= 1.0f + perkBest(db, s.perks, "quickness") / 100.0f;
@@ -4463,6 +4596,7 @@ int fearPriority(FearState& s, const FearInput& in, const std::function<float(fl
 
 FearMove fearStep(FearState& s, const FearInput& in, int flag, const std::function<float(float, float)>& randRange) {
 	FearMove m;
+	bool noticed = false;  // the point is the noticed one (z = 0), not where the unit or its foe stands
 	if (in.threat) {
 		m.hasPoint = true;
 		m.point = in.threatPos;
@@ -4476,10 +4610,12 @@ FearMove fearStep(FearState& s, const FearInput& in, int flag, const std::functi
 		m.hasPoint = true;
 		m.point = in.suspicionPos;
 		m.clearSuspicion = flag == 0 || in.suspicionLevel < 501.0f;
+		noticed = true;
 	}
 	if (!m.hasPoint || in.fleeing) return m;
 	const float dx = in.pos.x - m.point.x, dy = in.pos.y - m.point.y;
-	if (std::sqrt(dx * dx + dy * dy) >= s.r) return m;
+	// From the noticed point the unit's height counts (ACC-2c6eb93).
+	if ((noticed ? noticedPointDistance(dx, dy, in.z) : std::sqrt(dx * dx + dy * dy)) >= s.r) return m;
 	if (s.hasSpot) {
 		m.dest = s.spot;
 		s.hasSpot = false;
@@ -4953,12 +5089,10 @@ float itemWeight(const Database& db, const std::string& id) {
 	return float(double(row ? Database::number(*row, "weight", 1) : 1.0f) * (mat ? Database::number(*mat, "weight", 1) : 1.0f));
 }
 
-float equipmentWeight(const Database& db, const std::vector<std::string>& items) {
+float equipmentWeight(const Database& db, const std::vector<std::string>& items, int spells) {
 	float w = 0;
-	for (const std::string& it : items) {
-		const Stack st = parseStack(it);
-		w += itemWeight(db, st.id) * float(st.count);
-	}
+	for (const std::string& it : items) w += itemWeight(db, parseStack(it).id);
+	if (spells > 0) w += float(std::min(spells, 8)) * itemWeight(db, "spell container");
 	return w;
 }
 
@@ -5264,7 +5398,8 @@ HitAbsorb absorbHit(float damage, const std::array<float, 7>& types, const std::
 		const std::vector<WornLayer>& worn, float minimumFraction, float multiplier) {
 	HitAbsorb out;
 	const float armoured = out.armoured = absorbWear(damage, types, armour, worn, minimumFraction, &out.perType, &out.wear);
-	out.plain = absorbWear(damage, types, armour, worn, 0.0f, nullptr, nullptr);
+	// Without a floor the plain figure is the armoured one; only a floor needs the second pass (AUD-bcfdec7).
+	out.plain = minimumFraction <= 0.0f ? armoured : absorbWear(damage, types, armour, worn, 0.0f, nullptr, nullptr);
 	if (!worn.empty())
 		out.wornStopped = std::max(0.0f, absorbWear(damage, types, armour, {}, minimumFraction, nullptr, nullptr) - armoured);
 	out.damage = armoured * multiplier;
@@ -5760,10 +5895,11 @@ bool hasDeploy(const Zone& z, int entrance) {
 	return entrance >= 1 && entrance <= int(z.exits.size()) && z.exits[size_t(entrance - 1)].hasDeploy;
 }
 
-float deployFacingDegrees(const Zone& z, int entrance) {
-	if (entrance < 1 || entrance > int(z.exits.size())) return 0.0f;
-	const ZoneExit& e = z.exits[size_t(entrance - 1)];
-	return e.hasDeployAngle ? e.deployAngle - 90.0f : e.viewDegrees;
+float deployFacingDegrees(const Zone& z, int entrance, Vec2 start, float mapWidth, float mapHeight) {
+	// ACC-53f4846: game.exe 0x590700 turns the party by one angle, the exit's #deployangle or else
+	// atan2(start - map centre) - pi/2 (0x5908d5..0x5908ff); #view only places the camera. The body faces that
+	// angle less a quarter turn, as with #deployangle: without it the party faces the map centre.
+	return deployLineRadians(z, entrance, start, mapWidth, mapHeight) * 180.0f / 3.1415927f - 90.0f;
 }
 
 float deployLineRadians(const Zone& z, int entrance, Vec2 start, float mapWidth, float mapHeight) {
@@ -8349,11 +8485,14 @@ void controlLightningBlast(Emitter& e, Control& c) {
 	if (c.d > 9) e.flags &= ~Emit;
 }
 
+constexpr uint32_t ExitSeatBlocked = 0x00ffb040u;
 // sp_exit: stars in the exit rectangle (half extents k118 x k11c, turned by
 // k120 / k124) on the ground, white (open) or red (v130.x != 0, closed).
+// GH-314: v130.x 2 is an exit open to the party that this seat cannot lead it out of (a co-op guest in the campaign):
+// amber, so it is not taken for the story's red.
 bool spawnExit(Emitter& e, Particle& p) {
 	e.d0 = std::min(40, int(std::lround(e.k118 * e.k11c)));
-	p.color = e.v130.x == 0.0f ? White : 0x00ff6060u;
+	p.color = e.v130.x == 0.0f ? White : e.v130.x == 2.0f ? ExitSeatBlocked : 0x00ff6060u;
 	p.life = 15;
 	p.frame = int(e.rnd() & 15u);
 	p.frameTimer = 1;

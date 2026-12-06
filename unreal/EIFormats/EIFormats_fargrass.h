@@ -18,6 +18,7 @@
 
 #include <array>
 #include <functional>
+#include <map>
 #include <vector>
 
 namespace ei {
@@ -66,6 +67,16 @@ struct Plan {
 	int bias = 0, root = 0;
 };
 Plan plan(Vec2 focus, int sizeX, int sizeY, float range, int limit = MaxTiles);
+
+// far_grass.gd _commit_ready (AUD-1cb5b21): which built tiles to show and which to retire this frame. `built` maps
+// each built tile to whether it is shown. A refinement shows a shown ancestor's planned descendants only all together,
+// retiring the ancestor then; a tile with no shown ancestor is shown at once, retiring the shown tiles it covers (a
+// coarsening). A tile no longer planned is retired once no planned tile it overlaps waits hidden (a hidden one at
+// once). So a parent and its child are never shown together, and an area never goes bare between them.
+struct Publication {
+	std::vector<Key> show, retire;
+};
+Publication publish(const std::vector<Key>& plan, const std::map<Key, bool>& built);
 
 // mesh(): the six turned blades (EI, z up); UV (blade, tip 0 / 1).
 struct Mesh {

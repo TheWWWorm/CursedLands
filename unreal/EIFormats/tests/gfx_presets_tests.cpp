@@ -46,6 +46,35 @@ EI_TEST_CASE(testGfxWatchdog,"the low-FPS watchdog's count, target and when it m
  const Record back=parseRecord(serializeRecord(w));
  CHECK(back.tier==3 && back.fps==30 && back.lowered==2 && back.values.at("q_aniso")==1);
 }
+EI_TEST_CASE(testGfxOriginalLookRoundTrip,"AUD-c6d0338: Original look off brings back the detected tier it went on over") {
+ const Values b=base();
+ Record r;r.empty=false;r.version=RecordVersion;r.tier=2;r.values=tierValues(2,b);
+ Values now=b;for(const auto& [k,v]:r.values)now[k]=v;
+ // A gfx_* value the detected tier sets apart from a new installation's: the case the toggle lost.
+ std::string key;for(const auto& [k,v]:r.values)if(k.rfind("gfx_",0)==0 && b.count(k) && b.at(k)!=v){key=k;break;}
+ CHECK(!key.empty());
+ if(key.empty())return;
+ const int from=originalLookFrom(r,now);
+ CHECK(from==2);
+ const Values on=originalLookValues(true,r,from,b);
+ for(const auto& [k,v]:on)CHECK(v==0);
+ const Values off=originalLookValues(false,r,from,b);
+ CHECK(off.at(key)==r.values.at(key) && off.at(key)!=b.at(key));  // before: the new installation's value
+ for(const auto& [k,v]:off)CHECK(r.values.count(k) ? v==r.values.at(k) : v==b.at(k));
+ // Not over the detection (changed since, or no tier): the new installation's values.
+ Values edited=now;edited[key]=b.at(key);
+ CHECK(originalLookFrom(r,edited)==-1);
+ CHECK(originalLookValues(false,r,-1,b).at(key)==b.at(key));
+ Record later=r;later.tier=3;  // a newer test: its own tier, not the one Original look went on over
+ CHECK(originalLookValues(false,later,2,b).at(key)==b.at(key));
+ Record orig=r;orig.tier=OriginalTier;CHECK(originalLookFrom(orig,now)==-1);
+ // The record keeps the tier through its file; off again clears it; a missing record becomes a manual one.
+ const Record kept=parseRecord(serializeRecord(originalLookRecord(r,true,from,"f")));
+ CHECK(kept.originalLookFrom==2 && kept.tier==2 && kept.values==r.values);
+ CHECK(parseRecord(serializeRecord(originalLookRecord(kept,false,2,"f"))).originalLookFrom==-1);
+ const Record fresh=originalLookRecord(Record(),true,-1,"fp");
+ CHECK(!fresh.empty && fresh.manual==1 && fresh.tier==-1 && fresh.fingerprint=="fp" && fresh.originalLookFrom==-1);
+}
 EI_TEST_CASE(testGfxRowsAreComplete,"every preset key is an option row with a choice for each stored value") {
  for(const std::string& k:keys()){
   const auto* o=ei::options::find(k);CHECK(o!=nullptr);

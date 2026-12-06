@@ -653,8 +653,20 @@ void AEIPlayerController::DirectSmokeInput()
 	const float Times[] = {1, 1.25f, 1.9f, 2.15f, 2.6f, 4.6f, 5.0f, 5.3f, 5.7f, 6.0f, 6.5f, 6.8f};
 	const FKey Keys[] = {EKeys::F6,EKeys::F6,EKeys::F6,EKeys::F6,EKeys::W,EKeys::W,EKeys::Tab,EKeys::Tab,EKeys::Tab,EKeys::Tab,EKeys::F6,EKeys::F6};
 	if (DirectSmokeStep >= UE_ARRAY_COUNT(Times) || Age < Times[DirectSmokeStep]) return;
+	if (DirectSmokeStep == 4 && (Selected[0]->InAction() || Selected[0]->bScriptBlocked))
+	{
+		// The zone1 start plays the hero's wake clip (uspecial25, about 7.4 s; Session._start_pose, ei::script::wakesUp),
+		// during which he cannot walk (CL-608): the walk waits for it, the later steps keeping their spacing.
+		DirectSmokeAt += GetWorld()->GetDeltaSeconds();
+		return;
+	}
 	if (DirectSmokeStep == 4)
 	{
+		// The walk was laid out along UE yaw -90, open ground from the zone1 deploy spot. Since ACC-53f4846 the party
+		// faces away from the map centre, where the stone blocks stop the walk after 1.1 m (2 m along -90; CL-608), so
+		// the view is turned to the fixture's heading first (as EIDirectRangedSmoke does).
+		constexpr double FixtureYaw = -90.0;
+		if (FMath::Abs(FMath::FindDeltaAngleDegrees(DirectHeading, FixtureYaw)) > 0.5) { DirectHeading = FixtureYaw; return; }
 		DirectSmokeOrigin = Selected[0]->GetActorLocation();
 		DirectSmokeHeading = DirectHeading;
 		InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::MouseX, IE_Axis, 40.0f, 1));

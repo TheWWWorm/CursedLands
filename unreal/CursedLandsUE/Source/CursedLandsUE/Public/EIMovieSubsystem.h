@@ -84,6 +84,8 @@ public:
 	int32 Requested = 0, Played = 0, Finished = 0, Skipped = 0, Unplayed = 0, Queued = 0;
 	int32 FramesDecoded = 0, FramesShown = 0, FramesCut = 0, DecodeErrors = 0, TravelHeld = 0, WorldPauses = 0, Shots = 0;
 	int32 Width = 0, Height = 0, FrameCount = 0, AudioSamples = 0, AudioRate = 0, AudioChannels = 0;
+	// The sound track's packets decoded so far, and those decoded before the first frame (AUD-be158a4).
+	int32 AudioFrames = 0, AudioStartFrames = 0;
 	float Fps = 0.0f, DecodeMs = 0.0f, AudioDecodeMs = 0.0f, ShownSeconds = 0.0f;
 	FString Current, Names, LastUnplayed, LastError;
 	bool bSmokeMovies = false;
@@ -96,6 +98,11 @@ private:
 	friend class FEICoopPresentationHoldTest;  // CursedLands.Coop.Session.PresentationHold
 	friend class FEIMovieSkipAudioTest;  // CursedLands.Development.Movies.SkipReleasesAudio
 	friend class FEIMovieUploadPoolTest;  // CursedLands.Development.Movies.UploadReusesBuffers
+	friend class FEIMovieStreamedSoundTest;  // CursedLands.Development.Movies.SoundTrackStreamsAhead
+	// The film's sound track decoder, fed packet by packet ahead of the picture (ei::bink::audioFramesDue).
+	TUniquePtr<ei::bink::Audio> AudioTrack;
+	// Decodes and queues the sound track's packets due with frame Shown on screen.
+	void PumpAudio(int32 Shown);
 	TUniquePtr<ei::bink::Movie> Movie;
 	TSharedPtr<SEIMovieView> View;
 	UPROPERTY()

@@ -20,6 +20,7 @@
 #include "EISideQuests.h"
 #include "EIText.h"
 #include "EIUnit.h"
+#include "EIFigureComponent.h"
 #include "EIUnitAI.h"
 #include "EIUnitView.h"
 #include "EIUnrealConvert.h"
@@ -1275,6 +1276,26 @@ bool Active(const UObject* Context)
 {
 	const auto* Lmp = UEILmpSubsystem::Get(Context);
 	return Lmp && Lmp->Active();
+}
+int32 PlainStoryFaces(UWorld* World)
+{
+	if (!World) return 0;
+	// The players' heroes: their own characters, not hires or pets.
+	std::vector<std::string> Heroes;
+	for (TActorIterator<AEIUnit> It(World); It; ++It)
+		if (It->bPlayerUnit && !It->bPet && It->MercNumber < 0) Heroes.push_back(TCHAR_TO_UTF8(*It->SpawnRecord.Prototype.ToLower()));
+	int32 Changed = 0;
+	for (TActorIterator<AEIUnit> It(World); It; ++It)
+	{
+		AEIUnit* U = *It;
+		const int32 Want = ei::lmp::plainStoryFace(TCHAR_TO_UTF8(*U->SpawnRecord.Prototype), TCHAR_TO_UTF8(*U->MobName), U->bPlayerUnit, Heroes)
+			? ei::gear::PlainSkin : -1;
+		if (U->SpawnRecord.Skin == Want) continue;
+		U->SpawnRecord.Skin = Want;
+		if (U->Figure && !U->Figure->Template().IsEmpty()) U->RebuildFigure(U->bFigureOwnGear);
+		++Changed;
+	}
+	return Changed;
 }
 FString PlaceLine(const UEICoopFrontend* Frontend, const FString& InZone)
 {

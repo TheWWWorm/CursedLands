@@ -1,5 +1,6 @@
 // Engine-seam coverage only: this is NOT an actor collision/locomotion proof.
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EIFormats.h"
 #include "EIPartyFollowPath.h"
 #include "EIUnitAI.h"
 #include "EIUnit.h"
@@ -66,7 +67,13 @@ bool FEIPartyFollowPathTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("actual next native segment exists"),Path->GetPathPoints().IsValidIndex(int32(PFC->GetNextPathIndex())));
     TestFalse(TEXT("current native segment target is finite"),PFC->GetCurrentTargetLocation().ContainsNaN());
     ei::partyfollow::Prediction P;
-    TestFalse(TEXT("restarted stationary leader is not forecast from intended speed"),EIPartyFollowPath::Sample(*AI,P));
+    // AUD-dd3f833 (game.exe 5d6f90, unit.gd future_pos): a leader on a move order that has not moved yet is walking
+    // and is forecast along its route at its own speed (CL-600: this assertion still held the earlier rule, that a
+    // leader at zero speed is not forecast).
+    const float OwnSpeed=float(Leader->GetCharacterMovement()->GetMaxSpeed()/100);
+    if (!TestTrue(TEXT("restarted stationary leader on a move order is forecast"),EIPartyFollowPath::Sample(*AI,P))) return false;
+    TestTrue(FString::Printf(TEXT("at its own speed (%.2f m/s) along the route's first segment"),OwnSpeed),
+        OwnSpeed>0 && FMath::Abs(P[1].x-(10+FMath::Min(1.0f,OwnSpeed*ei::play::LogicTick)))<.001f && FMath::Abs(P[1].y-10)<.001f);
     // Possess calls DispatchRestart(false), which clears movement velocity.
     // Seed controlled movement only after possession/request initialization;
     // APawn::GetVelocity reads this real movement component (no root-velocity fake).

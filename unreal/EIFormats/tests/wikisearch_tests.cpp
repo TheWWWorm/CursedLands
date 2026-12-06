@@ -37,6 +37,28 @@ EI_TEST_CASE(testWikiSearchRanks,"wiki search exact prefix substring fuzzy and s
  CHECK(naturalCompare("Rune 2","Rune 10")<0);
 }
 
+EI_TEST_CASE(testWikiSearchRanksEqualScore,"wiki search index ranks equal one-row scores for every row (AUD-933d55b)") {
+ using namespace ei::wiki::search;
+ // The planner's item picker: title and its base-name alias (score's text), one row per catalogue choice, in order.
+ const std::vector<std::pair<std::string,std::string>> rows={
+  {"Sword","Sword"},{"Sword of stone","Sword"},{"Bronze sword","Sword"},{"Long sword",""},{"Axle",""},
+  {"Fire arrow","Fire arrow"},{"Equipment","a sword is equipped"},{"Rune 2",""},{"Rune 10",""},
+  {"GR\303\234N Stra\303\237e",""},{"\320\247\321\221\321\200\320\275\320\260\321\217 sword",""},{"Hero",""},{"",""}};
+ std::vector<Document> documents;
+ for(size_t i=0;i<rows.size();++i)documents.push_back({std::to_string(i),rows[i].first,rows[i].second,"","","",{},true});
+ Index index;index.rebuild(documents);
+ CHECK(index.size()==rows.size());
+ const unsigned long long before=scoreCalls();
+ size_t matched=0;
+ for(const char* query:{"","s","sw","swo","sword","swrod","brnoze swrod","sword of","fire\t arrow","axe","zz","rune 1","grun","\321\207\320\265\321\200","hero"," "}) {
+  const auto ranked=index.ranks(query);
+  CHECK(ranked.size()==rows.size());
+  for(size_t i=0;i<rows.size();++i){const int expected=score(query,rows[i].first,rows[i].second);CHECK(ranked[i]==expected);matched+=expected>=0;}
+ }
+ CHECK(matched>20);
+ CHECK(scoreCalls()-before==16*rows.size());  // the references above; ranks() itself calls none
+}
+
 EI_TEST_CASE(testWikiSearchFiltersAliases,"wiki search real category subfilters aliases and character priority") {
  using namespace ei::wiki::search;
  Index index;index.rebuild({

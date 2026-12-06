@@ -584,6 +584,86 @@ EI_TEST_CASE(testNavFreshOrderRetry, "nav fresh order retries a blocked block ro
 	CHECK(!mover.pathTo(NavAt(200, 46)));
 }
 
+// AUD-1627236: the stick's move order (unit.gd order.line). A clear straight way is walked as one straight line at
+// the unit's speed, the facing turning at its turn rate; a shut way, or a replan round a blocker, takes the search.
+EI_TEST_CASE(testNavStickLineWalk, "nav the stick's move walks the clear straight line and searches otherwise") {
+	nav::CellSource s = NavFlat(64);
+	for (int qy = 30; qy < 40; ++qy) NavSetQuad(s, 40, qy, 5);  // a wall north-east of the hero
+	s.costOf[5] = 100;
+	Grid grid;
+	CHECK(grid.build(s, {}));
+	nav::UnitInit init;
+	init.pos = NavAt(20, 40);
+	init.radius = 0.45f;
+	const int hero = grid.addUnit(init);
+	grid.trackUnit(hero);
+	nav::Mover mover(grid, hero);
+	mover.partyUnit = true;
+	mover.base = 0.4;    // a running hero: 0.2 m a tick
+	mover.turn = 0.004 * nav::RotateSpeedMult;
+	mover.facing = 3.14159265358979;  // facing away from the goal
+	const Vec2 start = NavAt(20, 40), goal = NavAt(50, 52);  // an oblique open line, south of the wall
+	CHECK(grid.directLine(hero, goal));
+	// Without the flag the order searches and walks the cell spline.
+	CHECK(mover.pathTo(goal) && !mover.walkingLine());
+	mover.clear();
+	mover.line = true;
+	CHECK(mover.pathTo(goal));
+	CHECK(mover.walkingLine() && mover.path.size() == 1 && mover.hasMotion());
+	if (!mover.path.empty()) CHECK(mover.path[0].x == goal.x && mover.path[0].y == goal.y);
+	const double dx = double(goal.x - start.x), dy = double(goal.y - start.y), length = std::sqrt(dx * dx + dy * dy);
+	// future_pos on the line: speed * ticks toward the goal.
+	const Vec2 ahead = mover.future(5).p;
+	CHECK(std::abs(std::hypot(double(ahead.x - start.x), double(ahead.y - start.y)) - 1.0) < 0.001);
+	int ticks = 0;
+	double previousFacing = mover.facing;
+	bool turnedGradually = true;
+	nav::Mover::Step step;
+	while (ticks < 200) {
+		mover.moving = false;
+		step = mover.stepAlongPath(1.0);
+		++ticks;
+		CHECK(!step.blocked && !step.vetoed);
+		const Vec2 at = grid.unit(hero).pos;
+		// Every step lies on the straight line from the start (cross product ~0).
+		CHECK(std::abs((double(at.x - start.x) * dy - double(at.y - start.y) * dx) / length) < 0.001);
+		const double change = std::abs(std::remainder(mover.facing - previousFacing, 2 * 3.14159265358979));
+		turnedGradually = turnedGradually && change <= mover.turn + 1e-9;
+		previousFacing = mover.facing;
+		if (step.arrived) break;
+		CHECK(std::abs(mover.moveSpeed - 0.4 * nav::SpeedScale) < 1e-9);
+	}
+	CHECK(turnedGradually);
+	CHECK(step.arrived && !mover.walkingLine());
+	CHECK(ticks == int(std::ceil(length / 0.2)));
+	CHECK(grid.unit(hero).pos.x == goal.x && grid.unit(hero).pos.y == goal.y);
+	CHECK(std::abs(std::remainder(mover.facing - std::atan2(dy, dx), 2 * 3.14159265358979)) < 1e-6);
+	// A unit standing on the line stops the walk; the replan round it (hasAvoidAt) searches.
+	nav::UnitInit standerInit;
+	standerInit.pos = NavAt(35, 46);
+	standerInit.radius = 0.5f;
+	grid.setUnitPos(hero, start);
+	grid.trackUnit(hero);
+	mover.clear();
+	CHECK(mover.pathTo(goal) && mover.walkingLine());
+	const int stander = grid.addUnit(standerInit);
+	grid.trackUnit(stander);
+	for (int i = 0; i < 200 && !step.blocked; ++i) step = mover.stepAlongPath(1.0);
+	CHECK(step.blocked && step.blocker.unit == stander);
+	mover.hasAvoidAt = true;
+	mover.avoidAt = step.blockedAt;
+	CHECK(mover.pathTo(goal) && !mover.walkingLine());
+	// A way the wall shuts is searched even with the flag.
+	mover.hasAvoidAt = false;
+	grid.removeUnit(stander);
+	grid.setUnitPos(hero, start);
+	grid.trackUnit(hero);
+	const Vec2 pastWall = NavAt(100, 70);
+	CHECK(!grid.directLine(hero, pastWall));
+	mover.clear();
+	CHECK(mover.pathTo(pastWall) && !mover.walkingLine() && mover.path.size() > 1);
+}
+
 EI_TEST_CASE(testNavPartialRouteGoesOn, "nav a partial route far from the start is marked, and planned on from its end") {
 	// GitHub #137, 5b9c90 / 5bb900: a unit stands in the only gap 41 cells out. The carrier's window fails past 15
 	// cells, so the route stops short (partial, no retry); the walk then plans on toward the goal from that end.

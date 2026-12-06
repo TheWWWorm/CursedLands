@@ -3564,6 +3564,7 @@ bool GroupRetry::retry(double now, bool hasGroup, bool memberStillMoving) {
 // -------------------------------------------------------------------- mover --
 void Mover::clear() {
 	path.clear();
+	lineWalk_ = false;
 	recoveringTopology_ = false;
 	motionCenterLine_ = false;
 	active_ = false;
@@ -3651,8 +3652,63 @@ PathResult Mover::planToObject(Vec2 to, int64_t objectKey, double limit) {
 	return result;
 }
 bool Mover::pathTo(Vec2 to, int target, int flatOverride, double limit) {
+	// unit.gd _do_move: the stick's moves ("line") take the straight line when it can be walked as it is
+	// (NavGrid.direct_line) and the walk is not replanning round a blocker, else the path search.
+	if (line && target < 0 && !hasAvoidAt && grid_->directLine(unit_, to)) {
+		clear();
+		path = {to};
+		lineWalk_ = true;
+		freshOrder = false;  // as a plan clears them
+		liftOnce.clear();
+		return true;
+	}
+	lineWalk_ = false;
 	path = plan(to, target, flatOverride, limit).path;
 	return !path.empty();
+}
+Mover::Step Mover::stepLine(double ticks, const std::function<bool(Vec2)>& allowed) {
+	// unit.gd _step_line_path: speed() * dt metres (_move_base * SPEED_SCALE * TICK a tick), the facing turned
+	// toward the goal by _turn_to (turn a tick), each point checked against the village and the movement blockers.
+	Step out;
+	double budget = base * SpeedScale * TickSeconds * std::max(0.0, ticks);
+	const double turnStep = turn * std::max(0.0, ticks);
+	while (budget > 0.0 && !path.empty()) {
+		const Vec2 pos = grid_->unit(unit_).pos, target = path.front();
+		const double dx = double(target.x) - double(pos.x), dy = double(target.y) - double(pos.y);
+		const double d = std::sqrt(dx * dx + dy * dy);
+		if (d > 0.001) {
+			const double diff = wrapAngle(std::atan2(dy, dx) - facing, -NavPi, NavPi);
+			facing = std::abs(diff) <= turnStep ? std::atan2(dy, dx) : facing + (diff < 0 ? -turnStep : turnStep);
+		}
+		const Vec2 q = d <= budget ? target : Vec2{float(double(pos.x) + dx / d * budget), float(double(pos.y) + dy / d * budget)};
+		if (allowed && !allowed(q)) {
+			out.arrived = true;
+			out.vetoed = true;
+			moveSpeed = 0;
+			return out;
+		}
+		const BlockHit hit = grid_->stepBlocker(unit_, q);
+		if (hit) {
+			out.blocked = true;
+			out.blocker = hit;
+			out.blockedAt = q;
+			moveSpeed = 0;
+			return out;
+		}
+		moving = true;
+		grid_->setUnitMoving(unit_, true);
+		grid_->setUnitPos(unit_, q);
+		if (d <= budget) {
+			budget -= d;
+			path.erase(path.begin());
+		} else {
+			budget = 0.0;
+		}
+	}
+	out.arrived = path.empty();
+	moveSpeed = moving && !out.arrived ? base * SpeedScale : 0.0;
+	if (out.arrived) lineWalk_ = false;
+	return out;
 }
 void Mover::buildBatch(Vec2 from, double angle) {
 	count_ = std::min(SplineBatch, int(cells_.size()) - offset_);
@@ -3669,8 +3725,10 @@ void Mover::buildBatch(Vec2 from, double angle) {
 bool Mover::ensureMotion() {
 	if (path.empty()) {
 		active_ = false;
+		lineWalk_ = false;
 		return false;
 	}
+	if (lineWalk_) return true;  // the straight line has no spline (unit.gd: `not order.line and _ensure_motion()`)
 	if (!planned_ && (active_ || recoveringTopology_) && pathCurrent_ && motionBase_ == base && motionTurn_ == turn) {
 		active_ = true;
 		return true;
@@ -3763,6 +3821,8 @@ bool Mover::crossesNewClosure(Vec2 from, Vec2 to, int cls) {
 	return cell != end && closed(end);
 }
 Mover::Step Mover::stepAlongPath(double ticks, const std::function<bool(Vec2)>& allowed) {
+	// unit.gd _step_along_path: straight stick movement walks its line; ordinary commands the cell spline.
+	if (walkingLine()) return stepLine(ticks, allowed);
 	Step out;
 	if (!ensureMotion()) {
 		out.arrived = true;
@@ -3840,6 +3900,18 @@ Mover::Step Mover::stepAlongPath(double ticks, const std::function<bool(Vec2)>& 
 	return out;
 }
 SplineSample Mover::future(double ticks) const {
+	if (walkingLine()) {
+		// unit.gd future_pos / pos_ahead on a line: speed() * ticks * TICK metres toward the goal, not past it.
+		const Vec2 pos = grid_->unit(unit_).pos, target = path.front();
+		const double dx = double(target.x) - double(pos.x), dy = double(target.y) - double(pos.y);
+		const double d = std::sqrt(dx * dx + dy * dy), ahead = std::min(d, base * SpeedScale * TickSeconds * std::max(0.0, ticks));
+		SplineSample out;
+		out.p = d > 0.0 ? Vec2{float(double(pos.x) + dx / d * ahead), float(double(pos.y) + dy / d * ahead)} : pos;
+		out.d = fromAngle(float(facing));
+		out.v = base;
+		out.active = true;
+		return out;
+	}
 	if (!active_) {
 		SplineSample out;
 		out.p = grid_->unit(unit_).pos;

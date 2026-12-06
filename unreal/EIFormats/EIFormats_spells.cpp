@@ -85,19 +85,27 @@ std::string withMod(const Database& db, const std::string& spell, const std::str
 	return out + lower(code) + "}";
 }
 
-bool constrRuneFits(const Database& db, const std::string& key, int runes, const std::string& code) {
-	const DbRow* row = modRow(db, code);
-	if (!row || runes >= MaxMods) return false;
-	const int type = int(Database::number(*row, "type", 9));
+namespace {
+// The original's AllowsModifier (0x68be80): a rune of type 0..4 (range, targets, area, effect, duration) needs its
+// flag in the prototype's "mods" (+0x78..+0x7c); the other runes always fit. `absent`: a prototype without "mods".
+bool protoAllowsRune(const DbRow& proto, const DbRow& rune, bool absent) {
+	const int type = int(Database::number(rune, "type", 9));
 	if (type >= 5) return true;
-	const Spell p = parse(db, key);
-	if (!p.proto) return false;
-	const auto it = p.proto->find("mods");
-	if (it == p.proto->end()) return false;
+	const auto it = proto.find("mods");
+	if (it == proto.end()) return absent;
 	const DbValue& v = it->second;
 	if (v.kind == DbValue::Kind::Bytes) return size_t(type) < v.bytes.size() && v.bytes[size_t(type)] == 1;
 	if (v.kind == DbValue::Kind::Ints) return size_t(type) < v.ints.size() && v.ints[size_t(type)] == 1;
-	return false;
+	return absent;
+}
+}
+
+bool constrRuneFits(const Database& db, const std::string& key, int runes, const std::string& code) {
+	const DbRow* row = modRow(db, code);
+	if (!row || runes >= MaxMods) return false;
+	if (int(Database::number(*row, "type", 9)) >= 5) return true;
+	const Spell p = parse(db, key);
+	return p.proto && protoAllowsRune(*p.proto, *row, false);
 }
 
 Sums constrSums(const Database& db, const std::string& key, const std::vector<std::string>& runes) {
@@ -261,6 +269,10 @@ Spell parse(const Database& db, const std::string& spell) {
 		const std::string m = spellTrim(raw);
 		const DbRow* row = modRow(db, m);
 		if (!row || m.empty()) continue;
+		// ACC-8375b38: the original's text spells (CreateSpellFromText 0x688ff0 -> AddModifier 0x684260) skip a
+		// rune the prototype does not allow and still make the spell; the stock Enlarge and Shrink potions'
+		// "e2" (items.idb) is one. `mods` keeps the text as written.
+		if (pr && !protoAllowsRune(*pr, *row, true)) continue;
 		const double v = Database::number(*row, "value", 0);
 		switch (m[0]) {
 		case 'a': p.area = std::max(0.0, p.area + v * num("area", 0)); break;
@@ -315,18 +327,30 @@ double knowledge(const Database& db, const play::Training& t, float intel, const
 	return level + double(play::perkBest(db, t.perks, perk)) + double(intel) - 25.0;
 }
 
+// 0x6100a0, 0x6188a0, 0x60ffe0 and 0x617a10 compare the truncated maximum stamina with the truncated cast cost:
+// the prototype's mana times 25 / intelligence (0x523cd0), the cost a cast takes (castCost), not the base mana
+// (GitHub #321: intelligence 24, mana 50 and a maximum of 51 is not castable; intelligence 30 lets mana 8 fit in 7).
+static int staminaNeed(const Spell& p, float intel) {
+	const float cost = castCost(p.mana, intel, true);
+	return std::isfinite(cost) ? int(cost) : std::numeric_limits<int>::max();
+}
+
+int schoolSkill(double knowledge) { return int(std::nearbyint(float(knowledge))); }
+
 bool usableBy(const Database& db, const play::Training& t, float intel, float maxStamina, const std::string& spell) {
 	const Spell p = parse(db, spell);
-	return p.proto && knowledge(db, t, intel, p.subtype) >= p.complex && double(maxStamina) >= p.mana;
+	return p.proto && schoolSkill(knowledge(db, t, intel, p.subtype)) >= p.complex && int(maxStamina) >= staminaNeed(p, intel);
 }
+
+bool castNoticed(const Spell& p) { return !p.proto || Database::number(*p.proto, "type_id", 0) != 1; }
 
 std::vector<Unmet> unmet(const Database& db, const play::Training& t, float intel, float maxStamina, const std::string& spell) {
 	std::vector<Unmet> out;
 	const Spell p = parse(db, spell);
 	if (!p.proto) return out;
-	const double know = knowledge(db, t, intel, p.subtype);
-	if (know < p.complex) out.push_back({school(p.subtype), int(know), int(std::ceil(p.complex))});
-	if (double(maxStamina) < p.mana) out.push_back({std::string(), int(maxStamina), int(std::ceil(p.mana))});
+	const int know = schoolSkill(knowledge(db, t, intel, p.subtype));
+	if (know < p.complex) out.push_back({school(p.subtype), know, int(std::ceil(p.complex))});
+	if (const int need = staminaNeed(p, intel); int(maxStamina) < need) out.push_back({std::string(), int(maxStamina), need});
 	return out;
 }
 
@@ -516,10 +540,12 @@ Vec3 fireballStep(const Vec3& pos, const Vec3& to, float speed, float clearance,
 	return at;
 }
 
-Vec3 missileFlight(const Vec3& pos, const Vec3& dest, int ticks, float clearance, const GroundFn& ground, bool& arrived) {
+Vec3 missileFlight(const Vec3& pos, const Vec3& dest, int update, float clearance, const GroundFn& ground, bool& arrived, bool& expired) {
 	const float dx = dest.x - pos.x, dy = dest.y - pos.y, dz = dest.z - pos.z;
-	arrived = std::sqrt(dx * dx + dy * dy) < MissileStep || ticks > MissileTicks;
+	arrived = std::sqrt(dx * dx + dy * dy) < MissileStep;
+	expired = !arrived && missileExpired(update);
 	if (arrived) return dest;
+	if (expired) return pos;
 	const float len = std::sqrt(dx * dx + dy * dy + dz * dz);
 	Vec3 at{pos.x + dx / len * MissileStep, pos.y + dy / len * MissileStep, pos.z + dz / len * MissileStep};
 	at.z = std::max(at.z, ground(at.x, at.y) + clearance);
@@ -552,6 +578,10 @@ SpellSoundPlan spellSoundPlan(const std::string& code) {
 		p.start = p.end = code != "litnwall";
 		p.startAtPoint = true;
 		p.loop = L::Lasting;
+	} else if (code == "vision_fog") {
+		// AUD-6700645: magic\VisionFog\start.wav at the target, for every caster (case 0x17).
+		p.dir = "VisionFog";
+		p.targets = true;
 	} else if (code == "healing" || code == "charm") {
 		// AUD-76717a7: Charm plays magic\Charm\start.wav on the tamed target, as Healing on its target.
 		p.dir = code == "charm" ? "Charm" : "Healing";

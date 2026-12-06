@@ -256,9 +256,16 @@ private:
 		float Angle = 0.0f, K = 0.0f, Yaw = 0.0f;
 		FVector At = FVector::ZeroVector;  // a board's screen point and depth
 		// The camp doll's body centre across the floor in the figure's own axes (at rest, unturned): it stands on the
-		// pedestal's point and turns about it (GitHub #133), not about the model's origin beside it.
+		// pedestal's point and turns about it (GitHub #133), not about the model's origin beside it. Measured for
+		// PivotClip, the idle it was measured over (CL-570).
 		FVector Pivot = FVector::ZeroVector;
 		bool bPivot = false;
+		FString PivotClip;
+		// CL-570: where the figure's origin (its feet) stands on the stage and the turn it was placed at; it stays
+		// while the doll stands, and a turn moves it round the torso as it stands then.
+		FVector Feet = FVector::ZeroVector;
+		FQuat Placed = FQuat::Identity;
+		bool bPlaced = false;
 		// FrameBoard's camera: what it looks at and how far off, 0 until fitted.
 		FVector FrameCentre = FVector::ZeroVector, FrameSize = FVector::ZeroVector;
 		double FrameDistance = 0;

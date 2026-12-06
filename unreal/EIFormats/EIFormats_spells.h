@@ -67,9 +67,16 @@ std::string school(const std::string& subtype);
 std::string perkSubtype(const std::string& subtype);
 // 0x527eb0: the school's skill level, the best perk of perkSubtype(subtype) and Int - 25 (Int with its perk bonus).
 double knowledge(const Database& db, const play::Training& t, float intel, const std::string& subtype);
+// The school skill a spell check compares: the original's callers (0x54b950, 0x554d00, 0x554f50, 0x6188a0,
+// 0x6100a0) take (int)ROUND((float)knowledge), fistp's round half to even (ACC-8375b38).
+int schoolSkill(double knowledge);
 // Spells.usable_by: a known prototype, knowledge of its subtype at least its
 // complexity and the maximum stamina at least its mana.
 bool usableBy(const Database& db, const play::Training& t, float intel, float maxStamina, const std::string& spell);
+// A cast that draws notice: every prototype but school 1 (type_id 1, the senses). game.exe tests the prototype's
+// +0x10 for both: 54ee10 skips the cast's noise and 0x5536b0 the caster's visibility x1.5 while casting
+// (GitHub #319). No prototype: noticed.
+bool castNoticed(const Spell& p);
 // Spells.unmet: what the spell still needs, "<school>: <have> of <need> needed."
 // and the same for stamina (an empty skill); none when the hero can take it.
 struct Unmet {
@@ -159,10 +166,17 @@ float spellLayers(float amount, const std::vector<std::array<float, 7>>& layers,
 // took x that share (for the caster's weapon). `wear` gets one entry a layer.
 float spellLayersWear(float amount, const std::vector<std::array<float, 7>>& layers, int type, float af, float share,
 	std::vector<float>& wear, float& absorbed, float minimum = 0);
-// Spells._missile_tick: 0.6667 m a logic tick towards the target; it hits once
-// within that distance or on its 400th tick.
+// A homing missile (arrow, rick_magic, acid_ray): 0.6667 m a logic tick towards
+// the target (0x67aa70); it hits once within that distance. The original's cast
+// (0x67f830) gives it a counter of 150; each update (0x681b70) first tests the
+// arrival, else counts down and, once the counter was already below zero, ends
+// the missile (state 3, 0x67e690 only releases its objects): on its 152nd update
+// a missile that has not arrived is gone with no hit, splash, end sound or hit
+// light (ACC-8375b38; the port hit at its 400th tick).
 constexpr float MissileStep = 0.6667f;
-constexpr int MissileTicks = 400;
+constexpr int MissileUpdates = 152;
+// The missile's update `update` (1 = the first) ends it unless it arrived then.
+inline bool missileExpired(int update) { return update >= MissileUpdates; }
 // Spells.cast_unit: one unfiltered target goes straight to it.
 inline bool directCast(const Spell& p) { return p.targets <= 1 && (p.filter & 0xffffu) == 0; }
 // Else: a point spell (flags 0x20000000) without the "ic" rune (0x20000)
@@ -235,10 +249,10 @@ inline float launchClearance(float z, float groundZ) { return std::min(std::max(
 // distance, the height in proportion), then at least min(to's height over its
 // ground, clearance) over the ground.
 Vec3 fireballStep(const Vec3& pos, const Vec3& to, float speed, float clearance, const GroundFn& ground);
-// _missile_tick's flight on its `ticks`-th tick: within 0.6667 m (2D) of
-// `dest`, or past 400 ticks, it arrives there; else 0.6667 m towards it (3D)
-// and at least `clearance` over the ground.
-Vec3 missileFlight(const Vec3& pos, const Vec3& dest, int ticks, float clearance, const GroundFn& ground, bool& arrived);
+// Update `update` of a missile at `pos` homing on `dest`: `arrived` within 0.6667 m (2D)
+// of it (returns dest), else `expired` on missileExpired(update) (returns pos), else
+// 0.6667 m towards it (3D) and at least `clearance` over the ground.
+Vec3 missileFlight(const Vec3& pos, const Vec3& dest, int update, float clearance, const GroundFn& ground, bool& arrived, bool& expired);
 
 // --- Spell lights (particle_system.gd _spell_light / _hit_light, spell_fx.gd SpellFx).
 // The prototype's red / green / blue (0..1) and light_radius (1 when the

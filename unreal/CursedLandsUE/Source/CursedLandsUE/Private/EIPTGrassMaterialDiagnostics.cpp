@@ -26,7 +26,7 @@ TSharedRef<FJsonObject> EIPTGrassMaterialRow(UMaterialInterface* Material)
     Row->SetObjectField(TEXT("base"),EIPTGrassObjectIdentity(Base));
     const FString Name=Base?Base->GetName():FString();
     Row->SetStringField(TEXT("family"),Name==TEXT("M_EIGrass")?TEXT("procedural_grass"):
-        Name==TEXT("M_EIFarGrass")?TEXT("far_grass"):Name==TEXT("M_EICover")?TEXT("biome_cover"):TEXT("grass_actor_other"));
+        Name==TEXT("M_EIFarGrass")?TEXT("far_grass"):TEXT("grass_actor_other"));
     TArray<TSharedPtr<FJsonValue>> Parents;
     TSet<const UMaterialInterface*> Seen;
     for(UMaterialInterface* Current=Material; Current && !Seen.Contains(Current);)

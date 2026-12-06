@@ -1,6 +1,7 @@
 // gfx_waterfalls (game/fx/waterfall_field.gd, waterfalls.gd): the remake's
 // analytic fixtures (tools/tests/waterfalls.gd), its authored snapshot rules
 // and the shell / spray built over a synthetic one-sector step.
+#include "../EIFormats_water.h"
 #include "../EIFormats_waterfall.h"
 #include "ei_test.h"
 
@@ -219,4 +220,56 @@ EI_TEST_CASE(testWaterfallFollowsTheLevel, "waterfall lip, spray and foam follow
 	bool anchored = true;
 	for (const Sprite& s : spray(field, surface, f, MaxSprites)) anchored &= near(s.anchor.z, (s.role ? 7.3f : 13.3f) + 0.09f, 1e-3f);
 	CHECK(anchored);
+}
+
+// AUD-6bb614f: a wake is admitted against the drawn liquid (water_surface.gd sample, water_interaction.gd _admit):
+// the highest triangle under the point with the material's level offset and, with waves, the shader's sway and rise.
+// The integer cell's level (the higher diagonal vertex) stood 3 m over the drawn slope of a shore triangle.
+EI_TEST_CASE(testWaterSurfaceDrawn, "the drawn liquid surface follows levels and the vertex waves") {
+	Terrain t = stepTerrain();
+	t.materials[0].wave = 1.0f;
+	const std::array<bool, 64> lava{};
+	const std::vector<float> still(64, 0.0f);
+	Surface s(t, lava, still);
+	// The step's slope between rows 15 (11 m) and 16 (5 m): 10.4 m drawn 0.1 m down it; that cell's level is 11 m.
+	CHECK(near(s.sample({17.3f, 15.5f}).height, 8.0f, 1e-3f));
+	const SurfaceHit slope = s.sample({17.3f, 15.1f});
+	CHECK(slope.valid && !slope.lava && near(slope.height, 10.4f, 1e-3f));
+	CHECK(!water::admitContact(slope.lava, 0, 10.52f, 12.3f, slope.height));  // feet clear of the drawn water
+	CHECK(water::admitContact(false, 0, 10.52f, 12.3f, 11.0f));               // the cell's level had admitted them
+	CHECK(water::admitContact(slope.lava, 0, 10.3f, 12.1f, slope.height));
+	CHECK(!water::admitContact(slope.lava, 0, 9.6f, 10.3f, slope.height));    // a body lying under the surface
+	// A flood's offset moves the surface.
+	std::vector<float> raised = still;
+	raised[0] = 0.5f;
+	s.setLevels(raised);
+	CHECK(near(s.sample({17.3f, 15.5f}).height, 8.5f, 1e-3f));
+	s.setLevels(still);
+	// Waves: at each vertex's posed place the surface is that vertex's posed height (sway in x and y, rise in z), so
+	// the sampler poses the triangles as the shader does, across the 2 m buckets the still triangles sit in.
+	waves::State w(0.4f);
+	for (int i = 0; i < 37; ++i) w.advance(0.03);
+	const std::vector<float> grid = waves::phaseGrid();
+	s.setWaves(&w, &grid);
+	bool follows = true, swayed = false, rose = false;
+	for (int vy = 4; vy <= 12; ++vy)
+		for (int vx = 10; vx <= 24; ++vx) {
+			const Vec3 base{float(vx), float(vy), 11.0f};
+			const int cx = ((int(std::floor(base.x + 0.5f)) % 32) + 32) % 32, cy = ((int(std::floor(base.y + 0.5f)) % 32) + 32) % 32;
+			const Vec3 p = waves::vertex(w, base, cx, cy, 0, 1.0f, grid[size_t(cy * 33 + cx)]);
+			const SurfaceHit h = s.sample({p.x, p.y});
+			follows &= h.valid && near(h.height, p.z, 2e-3f);
+			swayed |= std::fabs(p.x - base.x) > 0.1f || std::fabs(p.y - base.y) > 0.1f;
+			rose |= std::fabs(p.z - base.z) > 0.005f;
+		}
+	CHECK(follows && swayed && rose);
+	s.setWaves(nullptr, nullptr);
+	CHECK(near(s.sample({17.3f, 15.5f}).height, 8.0f, 1e-3f) && near(s.sample({17.3f, 10.2f}).height, 11.0f));
+	// A type-4 liquid gets no wave from the shader (its UV1 wave is 0): it stays where it is drawn.
+	Terrain t4 = stepTerrain();
+	t4.materials[0].type = 4;
+	t4.materials[0].wave = 1.0f;
+	Surface s4(t4, lava, still);
+	s4.setWaves(&w, &grid);
+	CHECK(near(s4.sample({17.3f, 10.2f}).height, 11.0f) && near(s4.sample({17.3f, 15.5f}).height, 8.0f, 1e-3f));
 }

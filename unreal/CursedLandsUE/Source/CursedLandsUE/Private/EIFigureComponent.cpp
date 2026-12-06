@@ -61,8 +61,8 @@ struct FEIFigureRig
 	const ei::FigModel* Model = nullptr;
 	ei::Vec3 Complexion;
 	ei::UnitRig Rig;
-	std::vector<ei::Vec3> Pos, PrevPos;
-	std::vector<ei::Quat> Rot, PrevRot;
+	std::vector<ei::Vec3> Pos;
+	std::vector<ei::Quat> Rot;
 	std::vector<std::vector<ei::Vec3>> Vertices;  // per drawn part, built on first use
 	std::vector<ei::Vec3> LowerPos, StridePos;
 	std::vector<ei::Quat> LowerRot, StrideRot;
@@ -226,6 +226,7 @@ bool UEIFigureComponent::SetupGear(const FString& Template, const FString& Proto
 	Unit.parts = Utf8List(MobParts);
 	Unit.texture = TCHAR_TO_UTF8(*Data->AssetName(Texture).ToLower());
 	Unit.peaceful = bPeacefulGear;
+	Unit.skin = SkinOverride;  // GitHub #311
 	if (Armors)
 	{
 		Unit.hasArmors = true;
@@ -470,6 +471,25 @@ float UEIFigureComponent::FitArena(float& RadiusCm,float& HalfHeightCm)
 		StandingClass=PostureClasses[2];
 	}
 	return Factor;
+}
+
+bool UEIFigureComponent::FlyingAnchorPart(FBox& Out, bool& bModel) const
+{
+	Out = FBox(ForceInit);
+	bModel = Rig && Rig->Model;
+	if (!bModel) return false;
+	for (const char* Name : {"hd", "bd", "hp"})
+	{
+		for (const auto& Part : Rig->Model->parts)
+		{
+			if (Part.name == Name)
+			{
+				RenderedPartBounds(UTF8_TO_TCHAR(Name), Out);
+				return true;
+			}
+		}
+	}
+	return false;
 }
 
 bool UEIFigureComponent::RenderedHeadBounds(FBox& Out, bool& bHasHead, float& AuthoredHeight) const
@@ -1209,6 +1229,15 @@ FEIFigureCarry UEIFigureComponent::CaptureCarry() const
 	Out.Rate = ClipRate();
 	Out.Severed = ShownSevered;
 	Out.Gait = CaptureDirectGait();
+	Out.Template = TemplateName;
+	if (BlendLeft > 0.0f && BlendTotal > 0.0f && Previous)
+	{
+		Out.BlendFrom = PreviousName;
+		Out.BlendFromTime = PreviousTime;
+		Out.BlendFromRate = PreviousCycleRate;
+		Out.BlendTotal = BlendTotal;
+		Out.BlendLeft = BlendLeft;
+	}
 	return Out;
 }
 
@@ -1218,6 +1247,21 @@ void UEIFigureComponent::RestoreCarry(const FEIFigureCarry& Carry)
 	// then throws only chains newly cut since (ShowSevered).
 	SetSevered(Carry.Severed, false);
 	if (!Carry.Clip.IsEmpty()) Resume(Carry.Clip, Carry.Rate, Carry.Time);
+	// The cross-fade goes on on the same template (AUD-c232ba6): Resume poses the current clip alone.
+	if (Current && !Carry.BlendFrom.IsEmpty() && Carry.BlendLeft > 0.0f && Carry.Template == TemplateName)
+	{
+		UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
+		if (const ei::AnimClip* From = Data ? Data->Clip(TemplateName, Carry.BlendFrom) : nullptr)
+		{
+			Previous = From;
+			PreviousName = Carry.BlendFrom;
+			PreviousTime = Carry.BlendFromTime;
+			PreviousCycleRate = Carry.BlendFromRate;
+			BlendTotal = Carry.BlendTotal;
+			BlendLeft = FMath::Min(Carry.BlendLeft, Carry.BlendTotal);
+			ApplyPose();
+		}
+	}
 	// An in-place rebuild of the same model keeps its direct pose (SetupGear keeps it, with the lower clip code its
 	// unit asked for); a new figure or model takes the captured gait. After Resume: the stride follows the upper clip.
 	if (!DirectPose) RestoreDirectGait(Carry.Gait);
@@ -1722,6 +1766,7 @@ bool UEIFigureComponent::StartClip(const FString& ClipIn, float Rate, float Blen
 		return false;
 	}
 	Previous = Current;
+	PreviousName = ClipName;
 	PreviousTime = Time;
 	const bool bGaitChange = bMatchCycle && Previous && Previous->loop && Next && Next->loop;
 	PreviousCycleRate.Reset();
@@ -1897,14 +1942,8 @@ bool UEIFigureComponent::AuthoredPartRotation(const FString& Name, FQuat& Out) c
 	if (Index == R.Model->parts.size()) return false;
 	std::vector<ei::Vec3> Pos;
 	std::vector<ei::Quat> Rot;
-	ei::anim::pose(*R.Model, R.Rig.parent, R.Rig.bone, Current, Time, R.Rig.heightK, Pos, Rot);
-	if (BlendLeft > 0 && Previous && BlendTotal > 0)
-	{
-		std::vector<ei::Vec3> OldPos;
-		std::vector<ei::Quat> OldRot;
-		ei::anim::pose(*R.Model, R.Rig.parent, R.Rig.bone, Previous, PreviousTime, R.Rig.heightK, OldPos, OldRot);
-		Rot[Index] = ei::anim::slerp(Rot[Index], OldRot[Index], BlendLeft / BlendTotal);
-	}
+	const float W = BlendLeft > 0 && Previous && BlendTotal > 0 ? BlendLeft / BlendTotal : 0.0f;
+	ei::anim::poseBlend(*R.Model, R.Rig.parent, R.Rig.bone, Current, Time, Previous, PreviousTime, W, R.Rig.heightK, Pos, Rot);
 	Out = EIUnreal::Rot(Rot[Index]);
 	return true;
 }
@@ -2055,19 +2094,10 @@ void UEIFigureComponent::ApplyPose()
 	}
 	if (bProfilePose) ++PoseApplications;
 	FEIFigureRig& R = *Rig;
-	ei::anim::pose(*R.Model, R.Rig.parent, R.Rig.bone, Current, Time, R.Rig.heightK, R.Pos, R.Rot);
-	if (BlendLeft > 0.0f && Previous && BlendTotal > 0.0f)
-	{
-		// Cross-fade, like the remake's AnimationPlayer blend: slerp rotations, lerp positions.
-		ei::anim::pose(*R.Model, R.Rig.parent, R.Rig.bone, Previous, PreviousTime, R.Rig.heightK, R.PrevPos, R.PrevRot);
-		const float W = BlendLeft / BlendTotal;
-		for (size_t I = 0; I < R.Pos.size(); ++I)
-		{
-			R.Rot[I] = ei::anim::slerp(R.Rot[I], R.PrevRot[I], W);
-			R.Pos[I] = {R.Pos[I].x + (R.PrevPos[I].x - R.Pos[I].x) * W, R.Pos[I].y + (R.PrevPos[I].y - R.Pos[I].y) * W,
-				R.Pos[I].z + (R.PrevPos[I].z - R.Pos[I].z) * W};
-		}
-	}
+	// Cross-fade, like the remake's AnimationPlayer blend of the parts' keys: the keys blend, then compose through the
+	// hierarchy, so an attached part keeps its distance from its parent (AUD-2776ce1).
+	const float W = BlendLeft > 0.0f && Previous && BlendTotal > 0.0f ? BlendLeft / BlendTotal : 0.0f;
+	ei::anim::poseBlend(*R.Model, R.Rig.parent, R.Rig.bone, Current, Time, Previous, PreviousTime, W, R.Rig.heightK, R.Pos, R.Rot);
 	ApplyDirectPose();
 	if (!HeadTurnLocal.Equals(FQuat::Identity, 1.0e-6f))
 	{
@@ -2174,6 +2204,49 @@ void UEIFigureComponent::RefreshLighting(int32 EffectiveMode)
     }
 }
 
+void UEIFigureComponent::SetOutline(int32 Stencil)
+{
+	Stencil = FMath::Clamp(Stencil, 0, 255);
+	if (Stencil == 0 && OutlineStencil == 0)
+	{
+		return;
+	}
+	OutlineStencil = uint8(Stencil);
+	TArray<UMeshComponent*> Drawn;
+	DrawnMeshes(Drawn);
+	for (UMeshComponent* Part : Drawn)
+	{
+		const bool bOn = Stencil > 0;
+		if (Part->bRenderCustomDepth != bOn) Part->SetRenderCustomDepth(bOn);
+		if (bOn && Part->CustomDepthStencilValue != Stencil) Part->SetCustomDepthStencilValue(Stencil);
+	}
+}
+
+int32 UEIFigureComponent::OutlinedParts(int32 Stencil) const
+{
+	TArray<UMeshComponent*> Drawn;
+	DrawnMeshes(Drawn);
+	int32 N = 0;
+	for (const UMeshComponent* Part : Drawn)
+	{
+		N += Part->bRenderCustomDepth && Part->CustomDepthStencilValue == Stencil ? 1 : 0;
+	}
+	return N;
+}
+
+uint32 UEIFigureComponent::LitKey(bool bEmission, float TracedLight) const
+{
+	uint32 Key = HashCombine(GetTypeHash(bEmission), GetTypeHash(TracedLight));
+	TArray<UMeshComponent*> Drawn;
+	DrawnMeshes(Drawn);
+	for (const UMeshComponent* Part : Drawn)
+	{
+		Key = HashCombine(Key, GetTypeHash(Part));
+		for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot) Key = HashCombine(Key, GetTypeHash(Part->GetMaterial(Slot)));
+	}
+	return Key;
+}
+
 void UEIFigureComponent::SetLit(bool bOn, uint8 Reason)
 {
 	LitReasons = bOn ? uint8(LitReasons | Reason) : uint8(LitReasons & ~Reason);
@@ -2189,6 +2262,13 @@ void UEIFigureComponent::SetLit(bool bOn, uint8 Reason)
     const bool bEmission = EIFigureSelectionEmission(bOn, HighlightLightingMode);
     // Under path tracing the white cue keeps no emission but lifts the figure's traced light (ei::gfx::tracedLight).
     const float TracedLight = ei::gfx::tracedLight(bOn, HighlightLightingMode);
+	// Nothing to write when the same cue already lies on the same parts and materials (a quest carrier asks every
+	// frame); a rebuilt part, a new material, a mode change or another emission writes again.
+	if (LitAppliedKey != 0 && LitKey(bEmission, TracedLight) == LitAppliedKey)
+	{
+		++LitSkips;
+		return;
+	}
 	// The portrait replacement is a separate draw component attached to hd.
 	TArray<UMeshComponent*> Drawn;
 	DrawnMeshes(Drawn);
@@ -2206,6 +2286,8 @@ void UEIFigureComponent::SetLit(bool bOn, uint8 Reason)
 			}
 		}
 	}
+	++LitApplies;
+	LitAppliedKey = LitKey(bEmission, TracedLight);
 }
 
 void UEIFigureComponent::SetStealth(float Amount)

@@ -5,6 +5,7 @@
 // sizes are checked before anything is written; every file's checksum afterwards.
 #include "EIFormats_archives.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -39,9 +40,18 @@ constexpr uint64_t MaxFileSize = 2147483648ull, MaxTotalSize = 8589934592ull;
 struct Progress {
 	std::atomic<bool> cancel{false};
 	std::atomic<uint64_t> total{0}, done{0};
+	// The bytes decoded so far of each innoExtract worker's current chunk, counted before the chunk is done
+	// (AUD-4bec6cf: the largest chunks showed no progress until whole; inno_setup.gd counts its active decoders).
+	static constexpr int Slots = 8;
+	std::array<std::atomic<uint64_t>, Slots> decoding{};
+	uint64_t counted() const {
+		uint64_t n = done.load();
+		for (const auto& d : decoding) n += d.load();
+		return n;
+	}
 	float fraction() const {
 		const uint64_t t = total.load();
-		return t ? float(double(done.load()) / double(t)) : 0.0f;
+		return t ? float(std::min(1.0, double(counted()) / double(t))) : 0.0f;
 	}
 };
 
@@ -64,6 +74,13 @@ struct InnoSetup {
 };
 InnoSetup innoOpen(const std::filesystem::path& path);
 Problem innoExtract(const InnoSetup& setup, const std::filesystem::path& destination, Progress& progress, int threads = 4);
+// innoExtract's workers: one fewer than the processors, at least one, at most two on a handheld and four elsewhere.
+// Each holds a whole chunk packed and decoded at once (the Russian installer's four largest: about 845 MiB);
+// inno_setup.gd caps handhelds at two (AUD-4bec6cf: four everywhere).
+inline int extractThreads(unsigned processors, bool handheld) {
+	const int n = int(processors) - 1;
+	return n < 1 ? 1 : n > (handheld ? 2 : 4) ? (handheld ? 2 : 4) : n;
+}
 
 // ---- Lost in Astral's two CDs: InstallShield 6 cabinets and loose speech and movies.
 struct DiscFile {

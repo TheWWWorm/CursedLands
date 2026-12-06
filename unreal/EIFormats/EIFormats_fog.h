@@ -29,8 +29,15 @@ float reach(float sightReach, float targetVisibility, float targetDetect, float 
 // GameUnit.eye_z offset above the stand height: 1.8 x the figure's half
 // height, x 0.2 dead or crawling and x 0.7 kneeling (posture).
 float eyeOffset(float halfZ, bool deadOrCrawl, bool kneel);
-// UnitFog.sight_list_for and sees: an eye tests a unit in its range, and at any range one the party has noticed.
-inline bool eyeTests(float distance, float eyeRange, bool noticed) { return distance < eyeRange || noticed; }
+// The original's relevance radius around an eye, 2 x its range + 5 m (the server's send radius): nothing farther is
+// known to the player at all.
+inline float relevance(float eyeRange) { return 2.0f * eyeRange + 5.0f; }
+// UnitFog.sight_list_for and sees: an eye tests a unit in its range, and one the party has noticed within the
+// relevance radius. CL-559/560/563 (owner, Q-125): before at any range, so a unit glimpsed once and later sent after a
+// hero by a script or an alarm showed from places the party had never reached, as long as it pursued.
+inline bool eyeTests(float distance, float eyeRange, bool noticed, float relevanceRadius) {
+	return distance < eyeRange || (noticed && distance < relevanceRadius);
+}
 // The observer's life sense reaches a living unit within sense x detect.
 bool lifeSees(float lifeSense, float lifeDetect, float distance, bool targetDead);
 

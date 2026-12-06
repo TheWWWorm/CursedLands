@@ -13,6 +13,7 @@
 #include "UObject/StrongObjectPtr.h"
 
 class SEditableTextBox;
+class UEIGameDataSubsystem;
 class SEIWikiConstructor;
 class SEIWikiPlanner;
 class SEIWikiLibraryView;
@@ -48,6 +49,10 @@ public:
  void Home();
  // WikiPanel._select_campaign: another installed campaign's pages, the game untouched; false when absent.
  bool SelectCampaign(const FString& Campaign);
+ // The planner's build link of another campaign (AUD-ad6c51e).
+ void ImportOtherCampaign(const FString& Campaign,const FString& Text);
+ int32 PlanCampaignSwitches=0;
+ SEIWikiPlanner* PlannerNow()const{return Planner.Get();}
  void Reload();
  // The drivers' and tests' routes to what a real press does on the page.
  void SetMapKind(int32 Kind, bool bOn);
@@ -102,6 +107,8 @@ public:
  TArray<FString> Results, ArticleLines;
  FString Current, Query;
  int32 Opens = 0, Selections = 0;
+ // AUD-d31534e: the catalogue builds (LoadPages' whole work); an open with nothing it reads changed reuses the last.
+ int32 CatalogBuilds = 0;
  virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D::ZeroVector; }
  virtual int32 OnPaint(const FPaintArgs&, const FGeometry&, const FSlateRect&, FSlateWindowElementList&, int32, const FWidgetStyle&, bool) const override;
  virtual FReply OnMouseButtonDown(const FGeometry&, const FPointerEvent&) override;
@@ -138,6 +145,9 @@ private:
  // The page's preview (ui/wiki_preview.gd), in F.Preview: a map's picture or a figure.
  ei::wiki::cut::Data CutData;
  FString CutFor;
+ // What the built catalogue was made from (CatalogIdentity); Reload and a campaign switch build it again.
+ FString CatalogFor;
+ FString CatalogIdentity(UEIGameDataSubsystem& Data) const;
  ei::wiki::preview::Descriptor Preview;
  mutable TStrongObjectPtr<UTexture2D> PreviewImage;
  mutable FSlateBrush PreviewBrush;

@@ -2,6 +2,7 @@
 #include "EIFormats_wikiunicode.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdlib>
 #include <limits>
 #include <set>
@@ -157,8 +158,11 @@ int Index::ranked(const std::u32string& raw,const Prepared& row,Profile profile)
  }
  return rank;
 }
+namespace { std::atomic<unsigned long long> scoreCount{0}; }
+unsigned long long scoreCalls() { return scoreCount.load(); }
 int score(std::string_view query,std::string_view title,std::string_view text,Profile profile) {
  // Same preparation as the cached index; exposed for original/web oracles.
+ ++scoreCount;
  Index index;index.rebuild({{"sample",std::string(title),std::string(text),"","","",{},true}},profile);
  const auto hits=index.query(query);return hits.empty()?-1:hits[0].rank;
 }
@@ -206,6 +210,16 @@ std::vector<Hit> Index::query(std::string_view value,const std::string& category
   const int compared=naturalCompare(left.title,right.title);return compared?compared<0:left.key<right.key;
  });
  std::vector<Hit> out;out.reserve(rankedRows.size());for(const auto& row:rankedRows)out.push_back({row.row->document.key,row.rank});return out;
+}
+std::vector<int> Index::ranks(std::string_view value) const {
+ const auto normalized=wikiSearchNormalize(value,mode);
+ std::vector<int> out;out.reserve(rows.size());
+ for(const auto& row:rows) {
+  int rank=ranked(normalized,row.primary,mode);
+  for(const auto& alias:row.aliases)rank=std::max(rank,ranked(normalized,alias,mode));
+  out.push_back(rank>=0?rank:-1);
+ }
+ return out;
 }
 std::vector<std::string> Index::subcategories() const {
  std::set<std::string> values;for(const auto& row:rows)if(row.document.kind=="item" && !row.document.subcategory.empty())values.insert(row.document.subcategory);

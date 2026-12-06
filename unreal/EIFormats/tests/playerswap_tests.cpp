@@ -208,6 +208,33 @@ EI_TEST_CASE(testPlayerSwapMissingSource, "player swap retains both offers while
 }
 
 #include "../EIFormats_netstatus.h"
+EI_TEST_CASE(testPlayerSwapLargeStacks, "AUD-b558b52: a pile of up to 4096 copies in eight stacks travels as its stacks") {
+    // Session.MAX_TRADE_ITEMS: a 65-copy stack fits (it was refused at 64), 4096 copies fit, 4097 do not.
+    const std::vector<std::string> sixtyFive(65, "iron ore");
+    CHECK(pileFits(sixtyFive));
+    std::vector<std::string> full(4090, "iron ore");
+    for (const char* other : {"a", "b", "c", "d", "e", "f"}) full.push_back(other);
+    CHECK(full.size() == 4096 && pileFits(full));
+    full.push_back("a");
+    CHECK(!pileFits(full));
+    // On the wire: its stacks in first-seen order, and the same copies back.
+    const std::vector<std::string> pile{"iron ore", "bow@0~2", "iron ore", "a|b", "iron ore"};
+    const std::vector<std::string> stacks = packPile(pile);
+    CHECK(stacks == std::vector<std::string>({"3|iron ore", "1|bow@0~2", "1|a|b"}));
+    std::vector<std::string> back;
+    CHECK(unpackPile(stacks, back));
+    std::vector<std::string> sorted = pile, again = back;
+    std::sort(sorted.begin(), sorted.end());
+    std::sort(again.begin(), again.end());
+    CHECK(sorted == again);
+    CHECK(packPile(sixtyFive).size() == 1 && unpackPile(packPile(sixtyFive), back) && back == sixtyFive);
+    CHECK(unpackPile({}, back) && back.empty());
+    // Refused: no count, a zero or non-numeric count, an empty item, more than MaxItems copies.
+    for (const std::vector<std::string>& bad : std::vector<std::vector<std::string>>{
+             {"iron ore"}, {"0|iron ore"}, {"x|iron ore"}, {"3|"}, {"4097|iron ore"}, {"4000|a", "97|b"}, {"99999|a"}})
+        CHECK(!unpackPile(bad, back));
+}
+
 EI_TEST_CASE(testNetStatusStates, "net_status.gd: zone, base, trading, entering and lag states") {
     using namespace ei::netstatus;
     CHECK(state(true, true, true, true, 0, false) == State::Base && state(true, false, true, true, 0, false) == State::Zone);

@@ -4,6 +4,7 @@
 #include "EICameraPawn.h"
 #include "EICamp.h"
 #include "EIDlss.h"
+#include "EIBriefings.h"
 #include "EIHUD.h"
 #include "EICampaignViewController.h"
 #include "EILoadingScreen.h"
@@ -154,6 +155,8 @@ ei::fsr::Gate ReadFsrGate()
 	// fsr_graphics.gd campaign_gate's hud.camera_blocked on this seat (AUD-ad440b4): the loading cover (a guest's new
 	// baseline too), a conversation or briefing, the aim wheel and the local panels, which the HUD flags above miss.
 	if (const auto* Seat = Cast<AEICampaignViewController>(PC); Seat && Seat->FieldCameraBlocked()) G.hudPanel = true;
+	// CL-565: the one panel-like state that still stops generation; its shot changes cut the camera.
+	if (const auto* Talk = UEIBriefingSubsystem::Get(World); Talk && Talk->IsActive()) G.conversation = true;
 	if (const UEILoadingScreen* Cover = UEILoadingScreen::Get(World); Cover && Cover->BlocksGameplayInput()) G.loading = true;
 	G.paused = World->IsPaused();
 	return G;
@@ -326,6 +329,12 @@ void ApplySaved()
 {
 	if (EIOptions::IsSet("fsr_upscaling") && EIOptions::Get("fsr_upscaling") > 0)
 		ApplyUpscaling(EIOptions::Get("fsr_upscaling"), EIOptions::Get("fsr_quality"));
+	// UPS-6f40884: the next start runs without FSR's swap chain (ei::fsr::storedFramesStale).
+	if (ei::fsr::storedFramesStale(Facts(), EIOptions::Get("fsr_frame_generation")))
+	{
+		UE_LOG(LogTemp, Display, TEXT("EIFsr: stored frame generation %d cannot run here; stored as Off"), EIOptions::Get("fsr_frame_generation"));
+		EIOptions::Keep("fsr_frame_generation", 0);
+	}
 }
 
 bool UpscalingActive()

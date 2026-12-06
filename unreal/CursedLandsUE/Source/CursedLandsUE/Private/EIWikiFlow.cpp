@@ -1,4 +1,7 @@
 #include "EIWiki.h"
+#include "EIArenaGameMode.h"
+#include "EIArenaScreen.h"
+#include "EIArenaState.h"
 #include "EICoopSessionPlayerController.h"
 #include "EICamp.h"
 #include "EICampScreen.h"
@@ -58,6 +61,8 @@ bool WikiCanOpen(UWorld* World)
  if(const auto* Mode=World->GetAuthGameMode<AEIPlayGameMode>())
  {
   if(Mode->IsGameOver() || Mode->bEscLoading)return false;
+  // Trials (AUD-4ee5a66): not over an Arena modal (arena_pve_screen.gd: not _modal_layer.visible).
+  if(const auto* Arena=Cast<AEIArenaGameMode>(Mode);Arena && Arena->State() && Arena->State()->Screen.IsValid() && Arena->State()->Screen->WikiBlocked())return false;
   if(Mode->OptionsPanel.IsValid() && Mode->OptionsPanel->IsUp())return false;
   if(Mode->SaveLoad.IsValid() && Mode->SaveLoad->IsUp())return false;
   if(Mode->MenuBox.IsValid() && Mode->MenuBox->IsUp())return false;
@@ -86,6 +91,9 @@ FWikiPointerContext WikiPointerContext(UWorld* World)
 {
  if (const auto* Camp=UEICampSubsystem::Get(World); Camp && Camp->IsOpen() && Camp->Screen.IsValid() && !Camp->Screen->HoverItem.IsEmpty())
   return {{},Camp->Screen->HoverItem};
+ // Trials: the creature under the pointer on the board, a card or the rail (arena_pve_screen.gd _open_wiki).
+ if(const auto* Arena=World->GetAuthGameMode<AEIArenaGameMode>())
+  return {Arena->State() && Arena->State()->Screen.IsValid() ? Arena->State()->Screen->WikiPage() : FString(),{}};
  if(const auto* Mode=World->GetAuthGameMode<AEIPlayGameMode>();Mode && Mode->Objectives.IsValid() && Mode->Objectives->IsUp())return {Mode->Objectives->WikiContext(),{}};
  // The seat's own pointer and unit, the one lookup (FieldWikiPointerContext, CL-364).
  FWikiPointerContext Context;

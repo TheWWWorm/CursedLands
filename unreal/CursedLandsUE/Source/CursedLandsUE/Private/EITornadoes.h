@@ -6,6 +6,7 @@
 #include "EITornadoes.generated.h"
 
 class UAudioComponent;
+namespace ei::nav { class Grid; }
 
 // The tornadoes of a "#weather tornado" zone (game/tornado.gd Tornadoes, the
 // original CEffectTornado): the host's 55 ms clock runs ei::weather::tornado,
@@ -47,6 +48,14 @@ public:
 private:
 	friend class FEICatchUpPartyTest;
 	friend class FEITornadoLogicStepTest;  // CursedLands.Campaign.Weather.TornadoLogicStep (AUD-c5c8d84)
+	friend class FEITornadoTerrainProbeTest;  // CursedLands.Campaign.Weather.TornadoWithoutGrid (AUD-579531f)
+	// What a birth asks of the ground: the navigation grid's cells, or without one (the Recast fallback,
+	// -EINoGridNav, a failed grid build) a grid of the map's terrain alone, built once off the game thread.
+	// Before, no grid meant no probe and no natural tornado (AUD-579531f).
+	ei::weather::tornado::Probe SpawnProbe();
+	TSharedPtr<ei::nav::Grid> TerrainGrid;
+	TFuture<bool> TerrainBuild;
+	bool bTerrainReady = false, bTerrainFailed = false;
 	// A long frame runs as many 55 ms steps as the units' logic does after a hitch (UEIHostilitySubsystem: 10),
 	// so a hitch no longer leaves the tornado two ticks behind them (AUD-c5c8d84: it stopped at 8).
 	static constexpr int32 MaxCatchUp = ei::play::CatchUpTicks;

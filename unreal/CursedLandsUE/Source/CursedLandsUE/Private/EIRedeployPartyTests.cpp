@@ -646,6 +646,40 @@ bool FEIReturningPartyBothSeats::RunTest(const FString& Parameters)
         && FMath::IsNearlyEqual(StillFallen->Mana, StillFallen->Stats.MaxMana, 0.5f));
     TestFalse(TEXT("guest: its record says so"), FallenRecord.bDead);
     StillFallen->Destroy();
+
+    // CL-556: a host save's record of this zone stands where the save had it (CampaignState.restore_party_positions),
+    // facing as saved; before, every load put the guest's hero beside the host's. Without the save's spot, or where the
+    // ground does not take the body, it stands beside the host's hero as before.
+    {
+        FEISavedUnit Saved = Parked;
+        AEIPlayGameMode::ReturningPartyRecord(Saved, true);
+        Saved.Location = FVector(1500.0, -1500.0, 90.0);
+        Saved.Yaw = 135.0f;
+        FEISavedUnit SavedRecord;
+        FString SpotError;
+        AEIUnit* AtSave = EICoopSessionCharacter::DeployRecord(*Mode, 1, Saved, SavedRecord, SpotError, nullptr, &Saved);
+        if (TestNotNull(TEXT("the saved guest hero deploys"), AtSave))
+        {
+            const float Off = FVector::Dist2D(AtSave->GetActorLocation(), Saved.Location);
+            TestTrue(FString::Printf(TEXT("it stands where the save had it (%.0f cm off; the host's hero is %.0f cm away)"), Off,
+                FVector::Dist2D(Saved.Location, Back->GetActorLocation())), Off < 60.0f);
+            TestTrue(TEXT("facing as saved"), FMath::Abs(FRotator::NormalizeAxis(AtSave->GetActorRotation().Yaw - 135.0f)) < 1.0f);
+            AtSave->Destroy();
+        }
+        AEIUnit* Beside = EICoopSessionCharacter::DeployRecord(*Mode, 1, Saved, SavedRecord, SpotError);
+        if (TestNotNull(TEXT("without the save's spot it deploys"), Beside))
+        {
+            TestTrue(TEXT("without the save's spot: beside the host's hero"), FVector::Dist2D(Beside->GetActorLocation(), Back->GetActorLocation()) < 300.0f);
+            Beside->Destroy();
+        }
+        Saved.Location = FVector(1.0e6, -1.0e6, 90.0);
+        AEIUnit* Fallback = EICoopSessionCharacter::DeployRecord(*Mode, 1, Saved, SavedRecord, SpotError, nullptr, &Saved);
+        if (TestNotNull(TEXT("a save spot off the ground still deploys"), Fallback))
+        {
+            TestTrue(TEXT("off the ground: beside the host's hero"), FVector::Dist2D(Fallback->GetActorLocation(), Back->GetActorLocation()) < 300.0f);
+            Fallback->Destroy();
+        }
+    }
     return !HasAnyErrors();
 }
 // Accuracy audit ACC-4e79f64: StoreRecord restores the body slots of a member that leaves a zone alive and keeps

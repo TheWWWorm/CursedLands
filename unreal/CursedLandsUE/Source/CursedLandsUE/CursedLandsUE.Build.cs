@@ -51,6 +51,10 @@ public class CursedLandsUE : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[] { "NetCore", "Sockets", "Networking", "HTTP" });
 		// The wiki's reading font, the file Godot's wiki uses (SIL Open Font License; the licence travels with it).
 		RuntimeDependencies.Add("$(ProjectDir)/Resources/WikiFonts/LiberationSans-Regular.ttf");
+		// Headings and emphasis (EIUIFont::WikiBold) and the serif face (WikiSerif): before, only the editor found them,
+		// and a package fell back to the regular face (AUD-e8fd552).
+		RuntimeDependencies.Add("$(ProjectDir)/Resources/WikiFonts/LiberationSans-Bold.ttf");
+		RuntimeDependencies.Add("$(ProjectDir)/Resources/WikiFonts/LiberationSerif-Regular.ttf");
 		RuntimeDependencies.Add("$(ProjectDir)/Resources/WikiFonts/LiberationMono-Regular.ttf");
 		RuntimeDependencies.Add("$(ProjectDir)/Resources/WikiFonts/LICENSE.txt");
 		// Stage Unreal's installed-project marker so packaged desktop saves use the OS user directory.
@@ -109,5 +113,6 @@ public class CursedLandsUE : ModuleRules
 		// Mod downloads: the system's HTTP client with redirects under our control; folder dialog.
 		if (Target.Platform == UnrealTargetPlatform.Win64) PublicSystemLibraries.AddRange(new string[] { "winhttp.lib", "shell32.lib" });
 		if (Target.Platform == UnrealTargetPlatform.Win64) PublicSystemLibraries.Add("iphlpapi.lib");  // GetIpForwardTable (EICoopNetServices)
+		if (Target.Platform == UnrealTargetPlatform.Win64) PublicSystemLibraries.Add("dxgi.lib");  // EIVideoMemory: the video memory budget (CL-545)
 	}
 }

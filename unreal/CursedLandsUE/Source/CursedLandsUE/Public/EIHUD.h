@@ -23,6 +23,7 @@ class CURSEDLANDSUE_API AEIHUD : public AHUD
 
 public:
 	friend class FEIUiDriver;
+	friend class FEISpellTextureCacheTest;  // CursedLands.Campaign.Hud.SpellTextureCached (AUD-adde770)
 	friend class FEILogTabTipKeysTest;  // AUD-1beaee0: the log tabs name their bound keys
 	friend class FEICoopOneUnderMenusTest;  // CL-368: the targeting line drawn under the menus
 	friend class FEICoopOneFaceWikiTest;  // CL-421: the host's drawn face strip
@@ -86,6 +87,10 @@ public:
 	void PageJournal(int32 Pages) { ScrollJournal(Pages * FMath::Max(1, JournalVisible - 1)); }
 	// The last drawn journal: lines shown, lines out of view, the first shown, all lines.
 	int32 JournalLinesDrawn = 0, JournalLinesCut = 0, JournalFirst = 0, JournalTotal = 0;
+	// AUD-c8d451f: the journal's lines are measured and wrapped again only when its entries, the language, the body
+	// font or the width change (journal_panel.gd refreshes on open and on state updates); draws and layouts done.
+	int32 JournalDraws = 0, JournalLayouts = 0;
+	TSharedPtr<struct FEIJournalLayout> JournalLayout;
 	float JournalThumbTop = 0.0f, JournalThumbHeight = 0.0f;  // the scroll bar's thumb (px), 0 when all fits
 	// The scroll bar's press area (the bar and the gap beside it) and its minimum thumb; a held thumb follows the
 	// pointer while the left button stays down (AUD-226d081: the painted bar did not scroll). Both seats.
@@ -120,6 +125,14 @@ public:
 	bool FieldWidgetsVisible() const;
 	void DrawActionStrip(class APlayerController* PC, float Scale);
 	bool ClickActionStrip(float X, float Y, float Scale);
+	// The strip cell under a point (-1 none), Scale the 800 x 600 frame's: what a click arms, what the tip names and
+	// what the field cursor treats as interface (AUD-6343c78: it showed a field cursor over the cells).
+	int32 StripCellAt(float X, float Y, float Scale) const;
+	// The release of a HUD press, every seat's (the host's OnClickEnd, a guest's HUDLeftRelease): the action strip
+	// acts on the cell under the release, as action_strip.gd and the original's release handler (AUD-d8ae6e0).
+	// True when the press it ends was the strip's.
+	bool ReleaseHud(float X, float Y, bool bHasPointer);
+	int32 StripHeld = -1;  // the strip cell the held press went down on, -1 when none
 	void DrawVillageName(class AEICampaignViewController* PC);  // either seat (CL-363)
 	// The field parts under the menus' frozen frames, one rule for every seat (CL-368): the action strip (bField: the
 	// field's widgets shown), the village name, the targeting line and the strip's tip, none while the seat's Esc menu,
@@ -151,6 +164,10 @@ public:
 	// unit), the host's bars and a guest's view alike (CL-516: the guest's incoming half had been the quick casts'
 	// visible-enemy list, which leaves out a fogged or hidden unit).
 	static void EnemyBarHostility(const class AEIUnit& Unit, const class AEIUnit* Lead, bool& bPartyEnemyTo, bool& bEnemyToParty);
+	// Whether a candidate passes every gate of ei::enemybars::entries but the relationship (dead, hidden, shown, range,
+	// owner): the host asks it before the hostility and engagement queries, as Godot gates before its engagement loop
+	// (AUD-db942d1: they ran for every unit on the map).
+	static bool EnemyBarMayShow(const ei::enemybars::View& View, ei::enemybars::Unit Candidate);
 	bool CursorOverHud(float X, float Y, float W, float H) const;
 	FString WikiItemAt(float X, float Y, float W, float H) const;
 	// keyboard.ini weapon1..4 (WeaponBar.key_select): the first selected
@@ -211,8 +228,13 @@ public:
 	// Using a potion or wand and inspecting a quest item wait for the spells.
 	TArray<FString> BeltItems;  // the eight cells drawn last ("" empty)
 	TSharedPtr<class SEIMessageBox> ItemInfoBox;
+	FString ItemInfoItem;  // the quest item ItemInfoBox shows
 	TStrongObjectPtr<UTexture2D> ItemInfoSheet;
 	int32 BeltFilled = 0, BeltTiles = 0, BeltClicks = 0;
+	int32 BeltPicked = INDEX_NONE;  // GitHub #317: the cell drawn picked
+	int32 BeltInspected = INDEX_NONE;  // the quest item cell drawn picked while its information is open
+	// belt_strip.gd inspected_quest_item: the quest item whose information box is up (empty: none).
+	FString InspectedQuestItem() const;
 	FString BeltTip;
 	// The spell column (ui/spell_slots.gd SpellSlots, ei::hud::spellCell): the
 	// first selected hero's first eight spells in 40-point cells against the
@@ -274,7 +296,8 @@ public:
 	const ei::hud::Minimap& MinimapState() const { return MapPanel; }
 	// A load's saved minimap zoom, used when the new level's minimap opens.
 	static void LoadMinimapZoom(float Zoom) { SavedMap.zoom = Zoom; }
-	int32 MapTris = 0, MapMarks = 0, MapUnits = 0, MapClicks = 0, MapGotos = 0, MapExits = 0, MapQuestLights = 0, MapHostile = 0;
+	int32 MapTris = 0, MapMarks = 0, MapUnits = 0, MapClicks = 0, MapGotos = 0, MapExits = 0, MapQuestLights = 0, MapHostile = 0, MapBodies = 0;
+	int32 MapFeeds = 0;  // AUD-fdad8cb: marker feeds gathered (none while the panel is closed)
 	FString MapTip, MapTexture;  // the hovered button's tip; the picture's name ("" none)
 	FLinearColor MapMarkColors[4];
 	float MapHeading = 0.0f;
@@ -291,12 +314,18 @@ public:
 	// hovered or selected one while it lives; null clears it.
 	void ExamineUnit(class AEIUnit* Unit);
 	class AEIUnit* ExaminedUnit() const { return Examined.Get(); }
+	// unit_panel.gd _pick's hover gate on every seat: the pointer's unit counts with no interface under the pointer
+	// (gui_get_hovered_control) and the mouse not ignored for the pad (ignore_hover, AUD-d83bb06).
+	bool PanelReadsHover(const class AEICampaignViewController* Seat) const;
 	// A spell's textures.res picture for the pad wheel (SpellSlots.icon).
 	class UTexture2D* WheelSpellIcon(int32 Texture) { return SpellIcon(Texture, false); }
 	// PadPrompts' marker over the pad's soft target (EIGamepadTarget.cpp).
 	void DrawPadMarker(APlayerController* PC);
 	void CyclePadPanelView(int32 Step);
-	void DrawPadMarkerAt(APlayerController* PC, const FVector& Feet, const FVector& Head, const FString& Name, int32 Cursor);
+	void DrawPadMarkerAt(APlayerController* PC, const FVector& Feet, const FVector& Head, const FString& Name, int32 Cursor, bool bUnit);
+	// The bar's anchor over a body standing at Base: its rendered head's top, else the authored height; the pad's
+	// mark takes it too (AUD-f04611e).
+	static FVector EnemyBarTop(FVector Base, const class UEIFigureComponent& Figure, bool* bOutBounds = nullptr, bool* bOutHead = nullptr);
 	// WorldLabels (L3 held): the labels drawn last (smoke).
 	void DrawPadWorldLabels(APlayerController* PC);
 	TArray<FString> WorldLabelTexts;
@@ -385,8 +414,6 @@ private:
 	void EnemyBarSmoke(float DeltaSeconds);
 	TSharedPtr<struct FEIEnemyBarProbe> EnemyBarProbe;
 	ei::enemybars::Unit EnemyBarActor(AActor& Subject);
-	// The bar's anchor over a body standing at Base: its rendered head's top, else the authored height.
-	static FVector EnemyBarTop(FVector Base, const class UEIFigureComponent& Figure, bool* bOutBounds = nullptr, bool* bOutHead = nullptr);
 	// Whether a bar anchored there would be drawn on this seat's screen (drawable's front and clip rule), for the cap's
 	// count (AUD-5a5df2f). True without a player view to test against.
 	bool EnemyBarInView(const FVector& Top) const;
@@ -408,10 +435,12 @@ private:
 	// Minimap._draw_marks' units on every seat (ONE-minimap): the shown, living bodies the fog lists, with the quest
 	// lights' points. Selected and Red are the seat's (its selection, is_enemy towards its own hero); Unsettled hides
 	// a body whose first fog pass is still due (the host's).
+	// Bodies: the seat's own LMP bodies (Player: the seat's player, SeatLocalPlayer), the original's multiplayer list
+	// (AUD-33ac017).
 	static void MinimapFeed(UWorld& World, const FVector& At, bool bFog, TFunctionRef<bool(const AActor&)> Unsettled,
-		TFunctionRef<bool(const AActor&)> Selected, TFunctionRef<bool(const AActor&)> Red,
-		std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest);
-	void PaintMinimap(class APlayerController* PC, const class AEICameraPawn* Cam, TFunctionRef<void(const FVector&, std::vector<ei::hud::MapUnit>&, std::vector<ei::Vec2>&)> Feed, bool bCursor, float MX, float MY, float Scale);
+		TFunctionRef<bool(const AActor&)> Selected, TFunctionRef<bool(const AActor&)> Red, int64 Player,
+		std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies);
+	void PaintMinimap(class APlayerController* PC, const class AEICameraPawn* Cam, TFunctionRef<void(const FVector&, std::vector<ei::hud::MapUnit>&, std::vector<ei::Vec2>&, std::vector<ei::Vec2>&)> Feed, bool bCursor, float MX, float MY, float Scale);
 	class AEICameraPawn* ViewCamera() const;
 	// minimap.gd _center on every seat: a direct view's subject (the host's unit or a guest's replica), else the
 	// camera's look-at point. The picture, the marks and a map click all read it (AUD-1310cf7).
@@ -490,6 +519,7 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<class UTexture2D> NumbersPicture;
 	bool NumbersTried = false;
+	int32 FlyingUnanchored = 0;  // AUD-e76d8fc: numbers left undrawn for want of a drawn anchor part
 	ei::hud::UnitPanel Panel;
 	TWeakObjectPtr<class AEIUnit> PanelUnit, Examined;
 	float PanelPickLeft = 0.0f;
@@ -522,6 +552,14 @@ private:
 	void DrawSpells(class APlayerController* Controller, float Scale);
 	// "spell%04d" (bGlow: its alpha as the picked cell's added 0x40), loaded once.
 	class UTexture2D* SpellIcon(int32 Texture, bool bGlow);
+	// AUD-adde770: a spell's icon texture (its prototype's texture_type, -1 none), parsed once per spell while the
+	// database, the campaign and the mounted mods stay the same (the spell bar asked every slot every frame).
+	int32 SpellTexture(class UEIGameDataSubsystem& Data, const FString& Spell);
+	TMap<FString, int32> SpellTextures;
+	const void* SpellTexturesDb = nullptr;
+	uint64 SpellTexturesMods = 0;
+	FString SpellTexturesCampaign;
+	int32 SpellTextureParses = 0;
 	// SpellSlots.rune_icons: modifier index 0..27's glyph in the "modifiers2"
 	// atlas (UV0 / UV1 for a flipped tile), another index's own
 	// "modifier%04d"; null when missing. Loaded once.
@@ -568,6 +606,11 @@ private:
 	};
 	TArray<FLogLine> LogWrapped[2];
 	FString LogWrapKey[2];
+	// The messages' lines are kept by appending (EIFieldLogWrap, AUD-d318e9e): each retained message's line count and
+	// MessagesAdded at the last wrap. LogWrapRevision counts each page's changes, so the shown copy follows only those.
+	TArray<int32> LogMessageLines;
+	int32 LogWrappedAdded = 0;
+	int32 LogWrapRevision[2] = {0, 0};
 	TArray<FString> Listing;  // the collected items' lines
 	int32 ListingBuilds = 0, ListingRevision = -1, ListingMoney = -1;
 	double LogClock = -1.0;

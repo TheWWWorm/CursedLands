@@ -55,4 +55,11 @@ inline bool kneelCross(bool kneeling, bool hasClip) {
 	return hasClip && !kneeling;
 }
 
+// unit.gd _do_use for a lever use, a theft or a loot: a use kneels unless the unit kneels already; a loot only from
+// a crawl (a standing looter bends down in its own clip). The crossing plays when the model has the use clip
+// (AUD-59ddebe).
+inline bool useKneels(bool loot, bool kneeling, bool crawling, bool hasClip) {
+	return hasClip && (loot ? crawling : !kneeling);
+}
+
 }  // namespace ei::revive

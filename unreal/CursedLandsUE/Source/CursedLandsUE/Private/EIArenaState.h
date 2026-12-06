@@ -42,8 +42,22 @@ int32 ArenaShieldFx(class AEIParticles& Fx, FEIArenaActor& Actor, const ei::aren
 // heals, Venom, Thorn, Berserker, Hunter mark and Echo bursts on the fighter (one at a time per cue while it emits),
 // the Spirit echo's flash and the Storm's bolt from its source. The effect or bolt made (0 none).
 int32 ArenaItemFx(class AEIParticles& Fx, FEIArenaActor& Actor, const FEIArenaActor* Source, const ei::arena::EffectNotice& Notice);
+// CL-586: ArenaPveMatch._update_corpse_falls for every board's fighters, on the host and on an online guest alike
+// (presentation only). The Horror's (figure unmocu) only death clip is an airborne cycle: its figure tips over about its
+// body and drops to the ground in 0.8 s, then holds its pose; a figure that lives again, or changes, gets its own place
+// back. Delta: game time (the arena speed included).
+void ArenaCorpseFalls(struct FEIArenaState& Arena, float Delta);
 void ArenaStageMeleeRetarget(struct FEIArenaBoard& Board, AEIUnit& Fighter, AEIUnit& First, AEIUnit& Second);
 
+// ArenaPveMatch._update_corpse_falls (CL-586): a fallen Horror's figure, tipping and dropping to the ground.
+struct FEIArenaCorpseFall
+{
+	TWeakObjectPtr<class UEIFigureComponent> Figure;
+	FTransform Base;   // the figure's own transform under the unit before the fall
+	FVector Pivot;     // the body's centre in the unit's frame (cm)
+	float Age=0;
+	bool bLanded=false;
+};
 struct FEIArenaBoard
 {
 	int32 Player=0,NextUid=100000,Wave=0;
@@ -90,6 +104,7 @@ struct FEIArenaState
 	const ei::Database* OriginalDatabase=nullptr;
 	FString CampaignBefore;
 	int32 Mode=0,Watched=0,Selected=0,PickedItem=0,IgnorePlacementUid=0,SelectedPlayer=0;
+	int32 HiddenSettles=0;  // preparation moves put on their slots on a board this seat does not show (AUD-7786569)
 	void ClearPieceSelection();
 	bool bLanding=true,bPaused=false,bMenu=false,bOverview=false,bRetiring=false;
 	float Speed=1,ResultLeft=4,SaveWait=0,UiWait=0;
@@ -99,6 +114,8 @@ struct FEIArenaState
 	float CameraZoom=float(ei::arena::CameraZoomDefault),CameraYaw=-30,CameraPitch=0,FpsShown=0;
 	FVector2D CameraViewport=FVector2D::ZeroVector;
 	FVector2D CameraPan=FVector2D::ZeroVector,CameraLastPan=FVector2D::ZeroVector;
+	ei::arena::CameraKeyMotion CameraKeys;  // CL-578: the held WASD / Q E velocities
+	TMap<TWeakObjectPtr<AEIUnit>,FEIArenaCorpseFall> CorpseFalls;  // CL-586
 	// ArenaField.ghost: the placing model and where a click would put it (board-local metres).
 	TWeakObjectPtr<AActor> GhostActor;
 	TWeakObjectPtr<class UEIFigureComponent> GhostFigure;
@@ -111,6 +128,9 @@ struct FEIArenaState
 	int32 DeployGuideId=0,DeployGuideBoard=-1,DeployGuideBuilt=0;
 	// ArenaPveMatch.friendly_damage by board: player -> run uid -> damage this round.
 	TMap<int32,TMap<int32,double>> DamageByPlayer;
+	// ArenaPveMatch._remember_damage's army by board: the roster that fought this round (RoundFightBegins, every seat),
+	// shown with DamageByPlayer through the next preparation (AUD-e66d1a7).
+	TMap<int32,std::vector<ei::arena::Entry>> DamageArmyByPlayer;
 	ei::arena::CameraRect CameraSafe{};
 	float CameraLastZoom=0,CameraLastYaw=0,CameraLastPitch=0;
 	int32 CameraLastWatched=-1;

@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICameraPawn.h"
+#include "Components/SceneComponent.h"
 #include "EIFormats_arena_terrain.h"
 #include "EIFormats_camera.h"
 #include "EIMapActor.h"
@@ -407,6 +408,144 @@ bool FEICameraCrossStylePoseTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("a modern +20 record opened in the original style is converted from that view, steeper than the 30 degree floor"), Pitch > ei::camera::MinPitch + 0.5f && Pitch <= ei::camera::MaxPitch);
 	AddInfo(FString::Printf(TEXT("converted pitch %.2f"), Pitch));
 	TestEqual(TEXT("an original 45 degree save keeps its pitch"), Load(0, 45.0f), 45.0f, 0.5f);
+	return !HasAnyErrors();
+}
+// AUD-5f9f6be: a jump (the minimap's Follow(nullptr) + Focus, the guest's GuestLookAt) stops the pan it interrupts;
+// the eased pan velocity used to carry the view on past the chosen point after the keys were released.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICameraFocusStopsPanTest, "CursedLands.Campaign.Camera.FocusStopsPan",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext |
+	 EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+
+// AUD-473ff41: the Original style follows a unit's own height, as the original's update (FUN_0040fb30: the tracked
+// object's stored z, a tenth of the way each tick); it had put the focus on the terrain under a unit on a bridge.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICameraFollowHeightTest, "CursedLands.Campaign.Camera.OriginalFollowHeight",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext |
+	 EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEICameraFollowHeightTest::RunTest(const FString& Parameters)
+{
+	if (!TestNotNull(TEXT("engine context registry"), GEngine)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated camera world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	const int32 OldStyle = EIOptions::Get("camera_style");
+	const double RealDelta = FApp::GetDeltaTime();
+	ON_SCOPE_EXIT
+	{
+		FApp::SetDeltaTime(RealDelta);
+		EIOptions::Set("camera_style", OldStyle);
+		World->EndPlay(EEndPlayReason::Quit);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	auto* Map = World->SpawnActor<AEIMapActor>();
+	ei::Bytes Header(38, 0);
+	const auto Put = [&Header](int At, uint32 Value)
+	{
+		for (int Index = 0; Index < 4; ++Index) Header[At + Index] = uint8(Value >> (8 * Index));
+	};
+	Put(0, ei::Terrain::MP_MAGIC);
+	Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(24, 0); Put(28, 64);
+	auto Terrain = ei::arena::courtyardHeader(std::move(Header), false);
+	if (!TestTrue(TEXT("map and terrain"), Map && bool(Terrain))) return false;
+	Map->InitializeQueryFixture(std::move(Terrain), ei::Mob(), {});
+	EIOptions::Set("camera_style", 0);
+	auto* Camera = World->SpawnActor<AEICameraPawn>();
+	if (!TestNotNull(TEXT("Original camera"), Camera)) return false;
+	Camera->SetMap(Map);
+	Camera->SetPose(FVector(3000, -3000, 0), 30.0f, 1500.0f, 45.0f);
+	Camera->MarkPoseRestored(45.0f);
+	FApp::SetDeltaTime(0.05);
+	const auto Step = [&](int32 Frames) { for (int32 I = 0; I < Frames; ++I) Camera->Tick(0.05f); };
+	Step(2);
+	const float Ground = float(Camera->GetActorLocation().Z);
+	// A unit standing 4 m above the terrain (a bridge deck); a plain actor stands in for it.
+	AActor* Unit = World->SpawnActor<AActor>();
+	if (!TestNotNull(TEXT("the followed unit"), Unit)) return false;
+	Unit->SetRootComponent(NewObject<USceneComponent>(Unit));
+	const float Deck = Ground + 400.0f;
+	Unit->SetActorLocation(FVector(3000, -3000, Deck));
+	Camera->Follow(Unit);
+	Step(1);
+	const float First = float(Camera->GetActorLocation().Z);
+	TestTrue(FString::Printf(TEXT("one frame: part of the way up (%.1f between %.1f and %.1f)"), First, Ground, Deck),
+		First > Ground + 1.0f && First < Deck - 1.0f);
+	Step(80);
+	const float Settled = float(Camera->GetActorLocation().Z);
+	TestTrue(FString::Printf(TEXT("followed: the focus at the unit's height (%.1f, unit %.1f; before: the terrain %.1f)"), Settled, Deck, Ground),
+		FMath::Abs(Settled - Deck) < 5.0f);
+	// Control: following ends, the view returns to the terrain under it.
+	Camera->Follow(nullptr);
+	Step(80);
+	TestTrue(FString::Printf(TEXT("not following: the terrain again (%.1f, terrain %.1f)"), Camera->GetActorLocation().Z, Ground),
+		FMath::Abs(float(Camera->GetActorLocation().Z) - Ground) < 5.0f);
+	Camera->Destroy();
+	Unit->Destroy();
+	return !HasAnyErrors();
+}
+
+bool FEICameraFocusStopsPanTest::RunTest(const FString& Parameters)
+{
+	if (!TestNotNull(TEXT("engine context registry"), GEngine)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated camera world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	const int32 OldStyle = EIOptions::Get("camera_style");
+	ON_SCOPE_EXIT
+	{
+		EIOptions::Set("camera_style", OldStyle);
+		World->EndPlay(EEndPlayReason::Quit);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	auto* Map = World->SpawnActor<AEIMapActor>();
+	ei::Bytes Header(38, 0);
+	const auto Put = [&Header](int At, uint32 Value)
+	{
+		for (int Index = 0; Index < 4; ++Index) Header[At + Index] = uint8(Value >> (8 * Index));
+	};
+	Put(0, ei::Terrain::MP_MAGIC);
+	Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(24, 0); Put(28, 64);
+	auto Terrain = ei::arena::courtyardHeader(std::move(Header), false);
+	if (!TestTrue(TEXT("map and terrain"), Map && bool(Terrain))) return false;
+	Map->InitializeQueryFixture(std::move(Terrain), ei::Mob(), {});
+	for (const int32 Style : {0, 1})
+	{
+		const FString Label = Style == 0 ? TEXT("Original") : TEXT("Modern");
+		EIOptions::Set("camera_style", Style);
+		auto* Camera = World->SpawnActor<AEICameraPawn>();
+		if (!TestNotNull(Label + TEXT(" camera"), Camera)) return false;
+		Camera->SetMap(Map);
+		Camera->SetPose(FVector(3000, -3000, 0), 30.0f, 1500.0f, 45.0f);
+		Camera->MarkPoseRestored(45.0f);
+		const double RealDelta = FApp::GetDeltaTime();
+		FApp::SetDeltaTime(0.05);
+		const auto Step = [&](int32 Frames) { for (int32 I = 0; I < Frames; ++I) Camera->Tick(0.05f); };
+		Step(1);
+		// Pan right for half a second, as a held key.
+		FEIOriginalCameraInput Held;
+		Held.Keys = FVector2D(1, 0);
+		if (Style == 0) Camera->SetOriginalInput(Held); else Camera->SetPanInput(FVector2D(1, 0));
+		Step(10);
+		const FVector Before = Camera->GetActorLocation();
+		Camera->SetOriginalInput(FEIOriginalCameraInput());
+		Camera->SetPanInput(FVector2D::ZeroVector);
+		const FVector Goal(1500, -4500, 0);
+		Camera->Follow(nullptr);
+		Camera->Focus(Goal);
+		Step(10);
+		FApp::SetDeltaTime(RealDelta);
+		const FVector After = Camera->GetActorLocation();
+		TestTrue(Label + FString::Printf(TEXT(" panned before the jump (%.0f, %.0f)"), Before.X, Before.Y),
+			FVector::Dist2D(Before, FVector(3000, -3000, 0)) > 50.0);
+		TestTrue(Label + FString::Printf(TEXT(" stays on the chosen point after the jump (off by %.1f cm)"), FVector::Dist2D(After, Goal)),
+			FVector::Dist2D(After, Goal) < 1.0);
+		Camera->Destroy();
+	}
 	return !HasAnyErrors();
 }
 #endif

@@ -3,7 +3,12 @@
 // override it. CL-534: the protocol is ei::discord::Client, one piece of code for every platform; each platform here
 // supplies only its transport (Windows: the named pipe; Linux and other Unix: the socket, as Godot's ipc_paths).
 #include "Containers/Ticker.h"
+#include "EIArenaGameMode.h"
+#include "EIArenaText.h"
+#include "EICoopFrontend.h"
+#include "EIFormats_arena.h"
 #include "EIFormats_discord.h"
+#include "EILmp.h"
 #include "EIOptions.h"
 #include "EIPlayGameMode.h"
 #include "EISideQuests.h"
@@ -87,13 +92,43 @@ const std::vector<std::string>& Endpoints()
 	return Paths;
 }
 
-// The activity's details: the zone's title in play, else the main menu; at most 128 bytes of UTF-8.
-std::string Details(UWorld* World)
+std::string Utf8(const FString& Text) { return std::string(TCHAR_TO_UTF8(*Text)); }
+
+// What this seat is doing (current_activity's facts); ei::discord::activityFor says it (AUD-5aa164d). The host's
+// campaign reads its game mode, a guest's the zone its host sent; Trials reads the run on either seat.
+ei::discord::Activity ActivityOf(UWorld* World)
 {
-	const AEIPlayGameMode* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
-	FString Text = Mode && !Mode->CurrentZone.IsEmpty() ? EISideQuests::ZoneTitle(World, Mode->CurrentZone) : EIText::T(TEXT("Main menu"));
-	while (FTCHARToUTF8(*Text).Length() > 128) Text.LeftChopInline(1);
-	return std::string(TCHAR_TO_UTF8(*Text));
+	ei::discord::Scene S;
+	const UEICoopFrontend* Fe = World ? UEICoopFrontend::Get(World) : nullptr;
+	const bool bNetwork = Fe && Fe->InGame();
+	if (const AEIArenaGameMode* Arena = World ? World->GetAuthGameMode<AEIArenaGameMode>() : nullptr)
+	{
+		if (const ei::arena::Run* Run = Arena->Run())
+		{
+			S.kind = ei::discord::Scene::Kind::Trials;
+			S.round = Run->wave;
+			S.stage = Run->stage;
+			S.online = Arena->OnlineSession();
+		}
+	}
+	else if (const AEIPlayGameMode* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr; Mode && !Mode->CurrentZone.IsEmpty())
+	{
+		S.kind = ei::discord::Scene::Kind::Campaign;
+		S.zone = Utf8(EISideQuests::ZoneTitle(World, Mode->CurrentZone));
+	}
+	else if (Fe && Fe->IsJoining() && !Fe->CurrentGuestZone().IsEmpty())
+	{
+		S.kind = ei::discord::Scene::Kind::Campaign;  // a guest: no campaign game mode of its own
+		S.zone = Utf8(EISideQuests::ZoneTitle(World, Fe->CurrentGuestZone()));
+	}
+	if (S.kind == ei::discord::Scene::Kind::Campaign)
+	{
+		S.coop = bNetwork;
+		S.lmp = EILmp::Active(World);
+		S.paused = World->IsPaused();
+	}
+	return ei::discord::activityFor(S, [](const char* Key) { return Utf8(EIText::T(UTF8_TO_TCHAR(Key))); },
+		[](const char* Key) { return Utf8(EIArenaText::T(UTF8_TO_TCHAR(Key))); });
 }
 
 void TickPresence(UWorld* World)
@@ -101,7 +136,7 @@ void TickPresence(UWorld* World)
 	// DiscordPresence._ready: the packaged ID unless EI_DISCORD_APP_ID overrides it (AUD-b10ecb0); the client checks it.
 	static const std::string AppId = ei::discord::applicationId(TCHAR_TO_UTF8(*FPlatformMisc::GetEnvironmentVariable(TEXT("EI_DISCORD_APP_ID"))));
 	const bool bOn = EIOptions::Get("discord_presence") == 1;
-	GDiscord.Client.tick(GDiscord.Transport, Endpoints(), FPlatformTime::Seconds(), bOn, AppId, bOn ? Details(World) : std::string(),
+	GDiscord.Client.tick(GDiscord.Transport, Endpoints(), FPlatformTime::Seconds(), bOn, AppId, bOn ? ActivityOf(World) : ei::discord::Activity(),
 		GDiscord.Started, int64(FPlatformProcess::GetCurrentProcessId()));
 }
 

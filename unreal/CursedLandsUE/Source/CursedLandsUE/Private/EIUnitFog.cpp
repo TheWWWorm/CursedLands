@@ -1,5 +1,7 @@
 #include "EIUnitFog.h"
 #include "EICoopSessionIdentity.h"
+#include "EICoopSessionSubsystem.h"
+#include "EILmp.h"
 #include "EIOptions.h"
 
 #include "Components/CapsuleComponent.h"
@@ -30,9 +32,19 @@ struct FEye
 	FVector Feet;  // cm
 	float EyeZ = 0.0f, RadiusM = 0.0f, Range = 0.0f;  // EI metres
 	float SightReach = 0.0f, Life = 0.0f;  // sight x factor, life sense (per target: ei::fog::reach)
+	int64 Owner = 0;  // LMP: the player whose eyes these are
 };
 
+uint64 PlayerBit(int64 Player)
+{
+	return Player >= 0 && Player < 64 ? uint64(1) << Player : 0;
+}
+
 }  // namespace
+
+// The fog's sight query setups and its rays, counted for CursedLands.Campaign.Fog.SightQueryBuiltOnce (AUD-520ebd7).
+static int32 GEIFogSightQueries = 0, GEIFogSightRays = 0;
+void EIUnitFogSightCounts(int32& Queries, int32& Rays) { Queries = GEIFogSightQueries; Rays = GEIFogSightRays; }
 
 void UEIUnitFogSubsystem::FogBody(const AEIUnit* U, bool bTarget, FVector& Feet, float& EyeZ, float& RadiusM)
 {
@@ -62,6 +74,25 @@ bool UEIUnitFogSubsystem::PointSeen(const FVector& At) const
 bool UEIUnitFogSubsystem::Unsettled(const AEIUnit* U) const
 {
 	return bAwaitingPass && U && !U->bPlayerUnit && IsActive();
+}
+
+bool UEIUnitFogSubsystem::FoggedFor(const AEIUnit* U, int64 Player) const
+{
+	if (!U) return true;
+	if (!bLmpFog || U->bPlayerUnit || U->bTalkRevealed || Unsettled(U)) return U->FoggedForPeers();
+	const uint64* Seen = LmpSeen.Find(TWeakObjectPtr<const AEIUnit>(U));
+	return Seen ? !(*Seen & PlayerBit(Player)) : U->FoggedForPeers();
+}
+
+bool UEIUnitFogSubsystem::FoggedForPlayer(const AEIUnit* U, int64 Player)
+{
+	const UEIUnitFogSubsystem* Fog = U ? Get(U) : nullptr;
+	return Fog ? Fog->FoggedFor(U, Player) : U && U->FoggedForPeers();
+}
+
+void UEIUnitFogSubsystem::SightCirclesFor(int64 Player, TArray<FVector>& Out) const
+{
+	Out = bLmpFog ? LmpCircles.FindRef(Player) : SightCircles;
 }
 
 UEIUnitFogSubsystem* UEIUnitFogSubsystem::Get(const UObject* WorldContext)
@@ -103,6 +134,7 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 	{
 		bFogging = false;
 		bAwaitingPass = false;
+		bLmpFog = false;
 		if (!bOff)
 		{
 			// _process, `not on and _was_on`: what the fog hid shows again.
@@ -117,6 +149,16 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 	}
 	bOff = false;
 	UWorld* World = GetWorld();
+	// LMP: whose eyes each member's are (Session's controller: a guest's hero, the commander of its follower, else
+	// the host's 0).
+	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
+	const bool bLmp = Session && EILmp::Active(this);
+	const auto EyeOwner = [Session](const AEIUnit* U) -> int64
+	{
+		int64 Owner = Session->GuestOwnerOf(U);
+		if (Owner <= 0) Owner = Session->FollowerCommanderOf(U);
+		return Owner > 0 ? Owner : 0;
+	};
 	// The party's eyes: living, shown members (party_eyes_for).
 	TArray<FEye> Eyes;
 	TArray<AEIUnit*> Others;
@@ -141,6 +183,7 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 		E.Range = ei::fog::range(U->SightCm() / 100.0f, ei::fog::sightFactor(Dark, U->NightSight(), Wet), U->LifeSense());
 		E.SightReach = U->SightCm() / 100.0f * ei::fog::sightFactor(Dark, U->NightSight(), Wet);
 		E.Life = U->LifeSense();
+		E.Owner = bLmp ? EyeOwner(U) : 0;
 		Eyes.Add(E);
 	}
 	if (Eyes.IsEmpty())
@@ -150,6 +193,7 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 		const AEIPlayGameMode* Mode = Cast<AEIPlayGameMode>(World->GetAuthGameMode());
 		if (!Mode || Mode->Party.IsEmpty()) bAwaitingPass = false;
 		bFogging = false;
+		bLmpFog = false;
 		return;
 	}
 	SightCircles.Reset(Eyes.Num());
@@ -163,22 +207,46 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 		Spells->ClairvoyanceAreas([](const AEIUnit* C) { return C->bPlayerUnit; }, Clairvoyance);
 	SightCircles.Append(Clairvoyance);
 	ClairvoyanceAreas = Clairvoyance.Num();
+	// LMP: each player's own circles and Clairvoyances (the casting player's visible group, 0x682610 case 0x14).
+	bLmpFog = bLmp;
+	LmpSeen.Reset();
+	LmpCircles.Reset();
+	TMap<int64, TArray<FVector>> LmpClairvoyance;
+	if (bLmp)
+	{
+		for (const FEye& E : Eyes) LmpCircles.FindOrAdd(E.Owner).Add(FVector(E.Feet.X, E.Feet.Y, E.Range * 100.0));
+		TArray<int64> Owners;
+		LmpCircles.GetKeys(Owners);
+		for (const int64 Owner : Owners)
+		{
+			TArray<FVector>& Areas = LmpClairvoyance.Add(Owner);
+			if (const UEISpellSubsystem* Spells = UEISpellSubsystem::Get(this))
+				Spells->ClairvoyanceAreas([&](const AEIUnit* C) { return C->bPlayerUnit && EyeOwner(C) == Owner; }, Areas);
+			LmpCircles[Owner].Append(Areas);
+		}
+		SightCircles = LmpCircles.FindRef(0);  // the host's own seat
+	}
 	++Refreshes;
-	Hidden = Shown = ByEye = ByBody = ByLife = InRange = Fading = ByClairvoyance = 0;
+	Hidden = Shown = ByEye = ByBody = ByLife = InRange = Fading = ByClairvoyance = NoticedFar = 0;
 	FirstRange = Eyes[0].Range;
 	// World.terrain_ray runs on the nav grid, which carries the map objects'
 	// heights, so the body rays are scene traces too.
 	// Crowns let it through (sight_ray > 0.0001): their meshes are left out of
 	// the trace and the ray through a trunk's column stops it.
 	const AEIMapActor* Map = AEIMapActor::Find(this);
+	// The map's crowns, left out of every ray, go into one query for the whole pass; each pair copies it once and adds
+	// its two units. Before, each ray (an eye ray and up to four body rays a pair) copied the query and walked the
+	// map's list again (AUD-520ebd7).
+	FCollisionQueryParams Sight(SCENE_QUERY_STAT(EIUnitFog), false);
+	if (Map)
+	{
+		Map->IgnoreSightPass(Sight);
+	}
+	++GEIFogSightQueries;
 	auto Clear = [World, Map](const FVector& A, const FVector& B, const FCollisionQueryParams& Params)
 	{
-		FCollisionQueryParams Q = Params;
-		if (Map)
-		{
-			Map->IgnoreSightPass(Q);
-		}
-		return !World->LineTraceTestByObjectType(A, B, FCollisionObjectQueryParams(ECC_WorldStatic), Q) && (!Map || Map->SightRay(A, B) > 0.0001f);
+		++GEIFogSightRays;
+		return !World->LineTraceTestByObjectType(A, B, FCollisionObjectQueryParams(ECC_WorldStatic), Params) && (!Map || Map->SightRay(A, B) > 0.0001f);
 	};
 	auto ToUE = [](const ei::Vec3& P) { return FVector(P.x * 100.0, -P.y * 100.0, P.z * 100.0); };
 	// _process: while a conversation holds the camera the whole cast shows, wherever the actors stand.
@@ -201,6 +269,30 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 		}
 		const float TX = float(Feet.X / 100.0), TY = float(-Feet.Y / 100.0);
 		bool bSeen = false, bNear = false;
+		if (bLmp)
+		{
+			// unit_fog.gd sees under LMP: a player's eye within its reach sees it, with no ray (the original's
+			// radial relevance); a player's Clairvoyance shows what stands in it.
+			uint64 Seen = 0;
+			for (const auto& [Owner, Areas] : LmpClairvoyance)
+				for (const FVector& A : Areas)
+					if (FVector::DistSquared2D(U->GetActorLocation(), FVector(A.X, A.Y, 0.0)) < A.Z * A.Z) Seen |= PlayerBit(Owner);
+			for (const FEye& E : Eyes)
+			{
+				const float EX = float(E.Feet.X / 100.0), EY = float(-E.Feet.Y / 100.0);
+				const float D = FMath::Sqrt((TX - EX) * (TX - EX) + (TY - EY) * (TY - EY));
+				const float Reach = ei::fog::reach(E.SightReach, U->VisFactor(), U->SightDetect(), E.Life);
+				if (D < Reach) Seen |= PlayerBit(E.Owner);
+				bNear |= D < Reach;
+			}
+			LmpSeen.Add(TWeakObjectPtr<const AEIUnit>(U), Seen);
+			bSeen = (Seen & PlayerBit(0)) != 0;
+			U->SetFogged(!bSeen, false);
+			InRange += bNear ? 1 : 0;
+			Fading += U->FogShown > 0.0f && U->FogShown < 1.0f ? 1 : 0;
+			++(bSeen ? Shown : Hidden);
+			continue;
+		}
 		for (const FVector& A : Clairvoyance)
 		{
 			// The group's test (ClairvoyanceSeen, 0x5c0bd0): the 2D distance below the radius.
@@ -211,6 +303,9 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 				break;
 			}
 		}
+		// The eye that saw it, when every eye that did stood beyond its reach (the noticed rule alone).
+		const FEye* FarEye = nullptr;
+		float FarD = 0.0f, FarReach = 0.0f;
 		for (const FEye& E : Eyes)
 		{
 			if (bSeen) break;
@@ -218,11 +313,14 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 			const float D = FMath::Sqrt((TX - EX) * (TX - EX) + (TY - EY) * (TY - EY));
 			// GitHub #128: the target's posture, casting and detectability scale the reach, as the original's sight does.
 			const float Reach = ei::fog::reach(E.SightReach, U->VisFactor(), U->SightDetect(), E.Life);
-			if (!ei::fog::eyeTests(D, Reach, bNoticed))
+			if (!ei::fog::eyeTests(D, Reach, bNoticed, ei::fog::relevance(E.Range)))
 			{
 				continue;
 			}
 			bNear |= D < Reach;
+			FarEye = D < Reach ? nullptr : &E;
+			FarD = D;
+			FarReach = Reach;
 			// _unoccluded: life sense, then the eye ray, then the body rays.
 			if (ei::fog::lifeSees(E.Unit->LifeSense(), U->LifeDetect(), D, !U->IsAlive()))
 			{
@@ -230,7 +328,7 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 				++ByLife;
 				break;
 			}
-			FCollisionQueryParams Params(SCENE_QUERY_STAT(EIUnitFog), false);
+			FCollisionQueryParams Params = Sight;
 			Params.AddIgnoredActor(E.Unit);
 			Params.AddIgnoredActor(U);
 			const FVector From(E.Feet.X, E.Feet.Y, E.EyeZ * 100.0);
@@ -255,6 +353,19 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 				break;
 			}
 		}
+		if (bSeen && FarEye && !bNear)
+		{
+			++NoticedFar;
+			if (FarD > FarthestNoticedM)
+			{
+				FarthestNoticedM = FarD;
+				const AEIUnitAI* Its = Cast<AEIUnitAI>(U->GetController());
+				const AEIUnit* Aim = Its ? Its->ActTarget() : nullptr;
+				FarthestNoticed = FString::Printf(TEXT("%s seen by %s at %.1f m (reach %.1f m), %s %s%s"), *U->Prototype,
+					*FarEye->Unit->Prototype, FarD, FarReach, U->IsAlive() ? TEXT("alive") : TEXT("dead"),
+					Its ? *Its->StateName() : TEXT("no ai"), Aim ? *(TEXT(" at ") + Aim->Prototype) : TEXT(""));
+			}
+		}
 		U->SetFogged(!bSeen && !bTalk, !bSeen && bTalk);  // peers keep the fog's own result
 		InRange += bNear ? 1 : 0;
 		Fading += U->FogShown > 0.0f && U->FogShown < 1.0f ? 1 : 0;
@@ -263,4 +374,5 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 	bAwaitingPass = false;  // every unit now carries the fog's verdict
 	PeakHidden = FMath::Max(PeakHidden, Hidden);
 	PeakFading = FMath::Max(PeakFading, Fading);
+	PeakNoticedFar = FMath::Max(PeakNoticedFar, NoticedFar);
 }

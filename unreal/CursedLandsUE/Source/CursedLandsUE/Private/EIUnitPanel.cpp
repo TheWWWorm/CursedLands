@@ -31,6 +31,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "EIGameplaySettings.h"
+#include "EIGamepadSubsystem.h"
 #include "Widgets/SLeafWidget.h"
 
 namespace
@@ -287,7 +288,7 @@ void AEIHUD::DrawCoopPanel(AEICoopPlayerController* PC)
     {
         // _pick, every seat's (ei::hud::panelPick, CL-514) over this seat's entities.
         const auto Living=[PC](int64 Id){const auto* V=Id?PC->HUDView(Id):nullptr;return V && V->alive;};
-        const int64 Inspected=int64(Selection.inspected()),Under=PC->HUDUnderCursor();
+        const int64 Inspected=int64(Selection.inspected()),Under=PanelReadsHover(PC)?PC->HUDUnderCursor():0;  // AUD-d83bb06
         CoopPanelEntity=int64(ei::hud::panelPick(uint64(Inspected),Living(Inspected),uint64(Under),Living(Under),
             Selection.selected().empty()?0:uint64(Selection.selected()[0])));
     }
@@ -641,6 +642,15 @@ void AEIHUD::DrawPanel(const FPanelSeat& Seat)
 	}
 }
 
+bool AEIHUD::PanelReadsHover(const AEICampaignViewController* Seat) const
+{
+	float X = 0.0f, Y = 0.0f;
+	if (!Seat || UEIGamepadSubsystem::IgnoresHover(Seat) || !Seat->FieldPointerAt(X, Y)) return false;
+	int32 W = 0, H = 0;
+	Seat->GetViewportSize(W, H);
+	return W <= 0 || H <= 0 || !CursorOverHud(X, Y, float(W), float(H));
+}
+
 void AEIHUD::DrawUnitPanel(AEIPlayerController* PC)
 {
 	// UnitPanel on the host (CL-514): its pick over its units, the picked unit's facts and the details it builds for
@@ -649,7 +659,7 @@ void AEIHUD::DrawUnitPanel(AEIPlayerController* PC)
 	{
 		// Every seat's rule (ei::hud::panelPick, CL-514) over this seat's units.
 		AEIUnit* Ex = Examined.Get();
-		AEIUnit* Hovered = PC->HoveredUnit();
+		AEIUnit* Hovered = PanelReadsHover(PC) ? PC->HoveredUnit() : nullptr;  // AUD-d83bb06
 		AEIUnit* First = nullptr;
 		for (const TWeakObjectPtr<AEIUnit>& S : PC->Selection())
 		{

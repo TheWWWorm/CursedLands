@@ -159,9 +159,21 @@ enum Code : int {
 	// Section 2: the NPC reactions (ai.gd _react, chatter).
 	NPC_AGGRESSION = 0x2e, NPC_SUSPICION = 0x2f, NPC_KILL = 0x30, NPC_REST = 0x31, NPC_IN_AGGRESSION = 0x32,
 };
+// AUD-e71294b: game_sound.gd _ack_play: the attack order's and the decision to attack's lines share the unit's
+// attack voice channel with its animation's attack sound (the original's one attack handle, 534b60): skipped while
+// that sound plays, and an attack sound waits while the line does.
+inline bool usesAttackChannel(int code) { return code == ATTACK || code == DECIDE_TO_ATTACK; }
 // ai.gd chatter: once per 55 ms AI tick a calm NPC says its rest line (0x31)
 // and a fighting one its aggression line (0x32) when rand % 1001 == 1.
 inline bool chatterRoll(int random) { return random % 1001 == 1; }
+// ACC-9bf084d: which line a roll may say. In game.exe the roll lives only in the Execute of the Guard, Patrol and
+// Sentry motivations (0x5d0be0, 0x5d1700, 0x5d1b70: the rest line) and of Aggression (0x5d2580: the aggression
+// line). Follow (0x5d1e10), Suspicion, Fear, Player, Tamed and a unit with no motivation never chatter. By the
+// port's calm logic model: 1 and 5 guard, 2 patrol, 3 sentry; 0 and 4 none, 6 follow. 0: no line.
+inline int chatterAck(int logicModel, bool fighting) {
+	if (fighting) return NPC_IN_AGGRESSION;
+	return logicModel == 1 || logicModel == 2 || logicModel == 3 || logicModel == 5 ? NPC_REST : 0;
+}
 // unit.gd set_gait / change_posture: a gait key says "change position" (9)
 // when the posture fits the unit's own cell (hereOk, _posture_open(st, false);
 // also when it is unchanged), unless it asks to run and the run is refused

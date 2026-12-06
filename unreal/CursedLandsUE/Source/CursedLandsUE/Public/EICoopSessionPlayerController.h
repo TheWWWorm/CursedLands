@@ -232,6 +232,9 @@ public:
     virtual void SeatLabelUnits(uint64 Leader, TArray<FEISeatLabelUnit>& Out) const override;
     virtual bool SeatLabelFog() const override { return GuestState.bFog; }
     virtual bool SeatLabelExitOpen(int32 Exit) const override { return GuestState.OpenExits.Contains(Exit); }
+    // A guest leaves by itself only in a multiplayer map (the leave box, CheckLmpExits); in the campaign it follows
+    // the host (CheckAloneExits: 'no_way').
+    virtual bool SeatLeadsExits() const override { return GuestState.bLmp; }
 
     int32 GuestViewSlots = 0, GuestMemberSelects = 0;
     UFUNCTION(Server,Reliable) void ServerSessionHello(const FEICoopManifest& Manifest,const FString& Name,const FGuid& ResumeKey);
@@ -284,6 +287,10 @@ public:
     // A guest's screens (EICoopGuestClient.cpp): orders up, its record and events down.
     UFUNCTION(Server,Reliable) void ServerGuestOrder(const FEICoopGuestOrder& Order);
     UFUNCTION(Server,Reliable) void ServerGuestBring(const TArray<uint8>& Payload);
+    // GH-316: the heroes the host's save holds for guests, and this guest's answer (ei::coopguest::HeroClaim). Refused
+    // tells the guest its last answer was not taken (the hero was taken meanwhile).
+    UFUNCTION(Client,Reliable) void ClientSessionHeroOffers(const TArray<FEICoopHeroOffer>& Offers,bool bRefused);
+    UFUNCTION(Server,Reliable) void ServerSessionClaimHero(uint8 Claim,const FString& Key);
     void ClientGuestView(int64 Epoch,int64 Serial,const TArray<uint8>& Payload);
     void ClientGuestView_Implementation(int64 Epoch,int64 Serial,const TArray<uint8>& Payload);
     UFUNCTION(Server,Reliable) void ServerGuestViewAck(int64 Epoch,int64 Serial);
@@ -470,6 +477,7 @@ private:
     bool GuestFieldInteractionAllowed() { return !GuestState.bVillage && GuestHasLivingActor(); }
     friend struct FEICoopSessionGameplayProbe;
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FEICoopExitShownTest;  // GH-314
     friend class FEICoopGuestTutorialTest;
     friend class FEICoopGuestStateIsolationTest;
     friend class FEICoopWorldRolesTest;

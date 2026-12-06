@@ -125,6 +125,11 @@ void AEIPlayerController::DirectRangedSmoke()
     if(P.Step==1)
     {
         FVector Eye; FRotator Look; GetPlayerViewPoint(Eye,Look);
+        // The fixture's airspace was chosen looking along UE yaw -90, the old zone1 deploy heading. Since
+        // ACC-53f4846 the party faces the map centre, where a body staged 15 m along the view is moved to the
+        // ground, so the view is turned to that heading first rather than depending on the deploy.
+        constexpr double FixtureYaw=-90.0;
+        if(FMath::Abs(FMath::FindDeltaAngleDegrees(Look.Yaw,FixtureYaw))>0.5) { DirectHeading=FixtureYaw; return; }
         const float Distance=bCast?(Case==TEXT("cast_far")?P.Range+500:FMath::Min(P.Range*.5f,600.f)):1500.f;
         FVector At=Eye+Look.Vector()*Distance;
         if (Case == TEXT("convergence"))

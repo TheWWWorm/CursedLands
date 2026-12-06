@@ -401,6 +401,14 @@ void UEICoopSessionSubsystem::ApplyMobScaling(AEIPlayGameMode& Mode)
 		else Unit->SetCoopScale(Factors.health, Factors.damage);
 	}
 }
+// A hero's name tag is drawn over a living, shown body, but not over the body this seat looks out of in first person
+// (CL-572: the own name sat over the camera and blinked as the head moved). The eye view is on only for the local
+// seat's own figure (AEICameraPawn::SetEyeFigure), on the host and on a guest alike.
+bool EICoopHeroTagShown(const EIUnitView::Presentation& Body)
+{
+    return Body.Alive && Body.Visible && Body.Figure && Body.Figure->IsVisible() && !Body.Figure->EyeViewOn();
+}
+
 TArray<FEICoopHeroTag> UEICoopSessionSubsystem::HeroTags(APlayerController* Local) const
 {
 	TArray<FEICoopHeroTag> Out;
@@ -423,7 +431,7 @@ TArray<FEICoopHeroTag> UEICoopSessionSubsystem::HeroTags(APlayerController* Loca
 	{
 		EIUnitView::Presentation Body;
 		if (Player.Name.IsEmpty() || !EIUnitView::ReadPresentation(Bodies.FindRef(Player.Owner), Body)
-			|| !Body.Alive || !Body.Visible || !Body.Figure || !Body.Figure->IsVisible()) continue;
+			|| !EICoopHeroTagShown(Body)) continue;
 		// player_names.gd::_head_top follows the rendered head, then the figure, then a 1.9 m fallback.
 		FBox Bounds(ForceInit);
 		bool HasHead = false;

@@ -217,6 +217,16 @@ EI_TEST_CASE(testCoopGuestDeathRules, "session death: all dead ends it, revive w
 EI_TEST_CASE(testCoopGuestShareLoot, "shared loot copies as CoopProgress._give_copies") {
     CHECK((foundItems({"a", "b", "a"}, {"a", "b", "a", "c", "a"}) == std::vector<std::string>{"c", "a"}));
     CHECK(foundItems({"a"}, {}).empty());
+    // AUD-987927e: the counts form gives the flattened form's answer without a string per copy.
+    CHECK((foundCounts({{"a", 2}, {"b", 1}}, {{"a", 3}, {"b", 1}, {"c", 1}}) == foundItems({"a", "b", "a"}, {"a", "a", "a", "b", "c"})));
+    CHECK((foundCounts({{"a", 2}, {"b", 1}}, {{"a", 3}, {"b", 1}, {"c", 1}}) == std::vector<std::string>{"a", "c"}));
+    CHECK(foundCounts({{"a", 5}}, {{"a", 2}}).empty());
+    CHECK((foundCounts({}, {{"x", 2}}) == std::vector<std::string>{"x", "x"}));
+    {
+        // 10,000 of one material and one new item: one item found (the flattened snapshots held 20,001 strings).
+        const std::vector<std::string> got = foundCounts({{"material", 10000}}, {{"material", 10000}, {"sword", 1}});
+        CHECK((got == std::vector<std::string>{"sword"}));
+    }
     CHECK(sharing(1, 2) && !sharing(0, 2) && !sharing(1, 1));
     CHECK(purseKey(0, true) == "campaign" && purseKey(1, false) == "campaign" && purseKey(1, true) == "p1");
     // A class hero and the host share a bag: nothing to copy, nobody told.
@@ -633,4 +643,28 @@ EI_TEST_CASE(testCoopGuestLeverSounds, "CL-517 coop guest lever: a guest sounds 
     CHECK(!leverSounds(4, 4, false));   // a settle or restore without a switch (before: sounded on any state change)
     CHECK(!leverSounds(0, 4, true));    // the first snapshot takes the count silently
     CHECK(!leverSounds(5, 2, false));   // a count behind the seen one (a new host world) is no switch
+}
+
+EI_TEST_CASE(testCoopGuestHeroClaims, "GH-316: a guest continues, makes or brings its hero by choice, not by its name") {
+    std::vector<SavedHero> rows(2);
+    rows[0].key="naya";rows[0].name="Naya";rows[0].prototype="Human Mercenary Shaivar";rows[0].experience=1200;rows[0].classHero=true;
+    rows[1].key="rint";rows[1].name="Rint";rows[1].prototype="Human Mercenary Hadagan Rogue";
+    std::map<std::string,int64_t> holders{{"rint",7}};
+    // Rint is taken by player 7: shown, marked occupied for anyone else, free for 7 itself.
+    const auto offers=heroOffers(rows,holders,3);
+    CHECK(offers.size()==2&&!offers[0].occupied&&offers[1].occupied&&offers[0].experience==1200.0f);
+    CHECK(!heroOffers(rows,holders,7)[1].occupied);
+    CHECK(claimAllowed(rows,holders,3,HeroClaim::Continue,"naya"));
+    CHECK(!claimAllowed(rows,holders,3,HeroClaim::Continue,"rint"));
+    CHECK(!claimAllowed(rows,holders,3,HeroClaim::Continue,"zak")&&!claimAllowed(rows,holders,3,HeroClaim::None,""));
+    CHECK(claimAllowed(rows,holders,3,HeroClaim::New,"")&&claimAllowed(rows,holders,3,HeroClaim::Import,""));
+    // The row read: the chosen one, whatever the player is called; none for a new or brought hero; the name without an answer.
+    CHECK(claimedRowKey(HeroClaim::Continue,"naya","guest")=="naya");
+    CHECK(claimedRowKey(HeroClaim::New,"naya","naya").empty()&&claimedRowKey(HeroClaim::Import,"","naya").empty());
+    CHECK(claimedRowKey(HeroClaim::None,"","naya")=="naya");
+    // Continuing a class hero never takes the brought save (before: its main hero, Zak, came instead).
+    CHECK(!useBrought(HeroClaim::Continue,true)&&useBrought(HeroClaim::Continue,false));
+    CHECK(!useBrought(HeroClaim::New,false)&&useBrought(HeroClaim::Import,true)&&useBrought(HeroClaim::None,true));
+    CHECK(awaitClaim(true,HeroClaim::None,10,0)&&!awaitClaim(true,HeroClaim::None,HeroClaimWait+1,0));
+    CHECK(!awaitClaim(false,HeroClaim::None,0,0)&&!awaitClaim(true,HeroClaim::Continue,0,0));
 }

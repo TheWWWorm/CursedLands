@@ -29,14 +29,18 @@ void AEIArenaController::SetupInputComponent(){
 }
 void AEIArenaController::ResetCamera(){if(auto M=AEIArenaGameMode::Get(this);M&&M->State()){auto S=M->State();S->CameraYaw=-30;S->CameraPitch=0;S->CameraZoom=float(ei::arena::CameraZoomDefault);S->CameraPan=FVector2D::ZeroVector;}}
 void AEIArenaController::PlayerTick(float Delta){Super::PlayerTick(Delta);
-    // _process: WASD pans, Q/E turn; wall time, so double speed does not double the camera.
+    // _process: WASD pans, Q/E turn (ArenaPveField.advance_camera, eased and scaled by the camera options, CL-578);
+    // wall time, so double speed does not double the camera.
     if(auto M=AEIArenaGameMode::Get(this);M&&M->State()&&M->State()->Screen&&M->State()->Screen->AllowsCameraInput()&&!M->State()->bOverview){
         const float Real=FMath::Min(.1f,float(FApp::GetDeltaTime()));const float Turn=float(IsInputKeyDown(EKeys::E))-float(IsInputKeyDown(EKeys::Q));
-        if(Turn!=0)M->CameraInput(0,-Turn*2.f*Real*57.2958f,0);
         const FVector2D Move(float(IsInputKeyDown(EKeys::D))-float(IsInputKeyDown(EKeys::A)),float(IsInputKeyDown(EKeys::S))-float(IsInputKeyDown(EKeys::W)));
-        if(!Move.IsNearlyZero()){const float Yaw=FMath::DegreesToRadians(M->State()->CameraYaw);const FVector2D Right(FMath::Cos(Yaw),FMath::Sin(Yaw)),Back(FMath::Sin(Yaw),-FMath::Cos(Yaw));
-            auto& Pan=M->State()->CameraPan;Pan+=(Right*Move.X+Back*Move.Y).GetSafeNormal()*14.f*M->State()->CameraZoom/14.5f*Real;Pan.X=FMath::Clamp(Pan.X,-16.,16.);Pan.Y=FMath::Clamp(Pan.Y,-16.,16.);}
+        const float Yaw=FMath::DegreesToRadians(M->State()->CameraYaw);const FVector2D Right(FMath::Cos(Yaw),FMath::Sin(Yaw)),Back(FMath::Sin(Yaw),-FMath::Cos(Yaw));
+        const auto Step=M->State()->CameraKeys.advance(Real,Turn,Move.X,Move.Y,Right.X,Right.Y,Back.X,Back.Y,M->State()->CameraZoom,
+            ei::controls::speedFactor(EIOptions::Get("cam_pan_speed")),ei::controls::speedFactor(EIOptions::Get("cam_rotate_speed")),EIOptions::Get("camera_reverse_x")!=0);
+        if(Step.yaw!=0)M->CameraInput(0,float(Step.yaw)*57.2958f,0);
+        if(Step.panX!=0||Step.panY!=0){auto& Pan=M->State()->CameraPan;Pan+=FVector2D(Step.panX,Step.panY);Pan.X=FMath::Clamp(Pan.X,-16.,16.);Pan.Y=FMath::Clamp(Pan.Y,-16.,16.);}
     }
+    else if(auto Stopped=AEIArenaGameMode::Get(this);Stopped&&Stopped->State())Stopped->State()->CameraKeys.stop();  // _clear_camera_input
     // The right button turns the view only once its gesture is a drag (the middle one at once).
     bool bRightTurns=false;
     if(RightButton.held){float X=0,Y=0;if(GetMousePosition(X,Y)){bRightTurns=RightButton.move(X-RightAt.X,Y-RightAt.Y);RightAt=FVector2D(X,Y);}else bRightTurns=RightButton.dragged;}

@@ -269,6 +269,16 @@ std::vector<SpellPreview> ContentRules::damagingSpells(const TunedPrototype& row
 std::array<BudgetStats,3> ContentRules::rankValues(int family,const std::vector<Entry>& army,const std::string& item) const {
     std::array<BudgetStats,3> out; auto levels=allianceLevels(army); for (int r=0;r<3;++r) { auto base=preview(family,r); out[r]=combatStats(base,levels,family,item); out[r].hp=out[r].maxHp=std::ceil(out[r].maxHp); out[r].regeneration=base.regeneration*out[r].maxHp/std::max(1.,base.maxHp); out[r].minimum=int(out[r].minimum); out[r].maximum=int(out[r].maximum); } return out;
 }
+std::array<std::vector<SpellPreview>,3> ContentRules::rankSpells(int family,const std::vector<Entry>& army,const std::string& item) const {
+    std::array<std::vector<SpellPreview>,3> out; if (family<0 || family>=int(families().size())) return out;
+    auto levels=allianceLevels(army); const auto* gear=itemRule(item); const double bonus=gear ? gear->get("spell") : 0.;
+    const double multiplier=1+memberLevel(levels,family,"mage")*.15;
+    for (int r=0;r<3;++r) out[r]=damagingSpells(recruitPrototype(family,r,ArenaContentRow(content.find("monster_prototypes",prototype(family,r)))),multiplier,bonus);
+    return out;
+}
+std::vector<SpellPreview> ContentRules::previewSpells(const std::string& id) const {
+    TunedPrototype row; row.row=ArenaContentRow(content.find("monster_prototypes",id)); row.spells=ArenaContentStrings(row.row,"spells"); return damagingSpells(row);
+}
 void ContentRules::applyRecruit(int family,int rank,play::UnitStats& s) const {
     if (family<0 || family>=int(families().size())) return; BudgetStats b; b.hp=b.maxHp=recruitHealth(family,rank,s.hp); b.minimum=s.damageMin; b.maximum=s.damageMax; b.attack=s.toHit; b.defense=s.parry; b.actions=s.actions; b.armor=s.armour;
     recruitStats(family,rank,b); s.hp=float(b.maxHp); s.damageMin=float(b.minimum); s.damageMax=float(b.maximum); s.toHit=float(b.attack); s.parry=float(b.defense); s.actions=float(b.actions); s.armour=b.armor; s.healthRegen=float(b.healthRegen);
@@ -360,7 +370,7 @@ void BotPlanner::arrange(Run& bot,const std::string& style) const {
     bot.reserveSlots();
 }
 double BotPlanner::itemValue(const std::string& kind,const Entry& e) const {
-    auto gear=itemRule(kind); if (e.family<0 || !gear) return 0; auto role=rules.role(e.family,e.rank); bool melee=role=="Melee",caster=role=="Magic";
+    ++itemValueCalls; auto gear=itemRule(kind); if (e.family<0 || !gear) return 0; auto role=rules.role(e.family,e.rank); bool melee=role=="Melee",caster=role=="Magic";
     auto proto=rules.recruitPrototype(e.family,e.rank,ArenaContentRow(rules.content.find("monster_prototypes",prototype(e.family,e.rank)))); bool basic=int(Database::number(proto.row,"weapon_type_id"))!=16,hasSpells=!proto.spells.empty(); auto g=[gear](const char* k){return gear->get(k);};
     double weight=g("health")/160*(melee?1.2:.8)+(basic?g("damage")/25*(caster?.35:1.3):0)+g("actions")/15*1.6+g("physical_armor")/12*(melee?.6:.3)+g("elemental_armor")/12*.45+(hasSpells?g("spell")/30*(caster?1.4:.5):0);
     auto effect=gear->effect; if (effect=="fang" && basic) weight+=g("leech")/20*(melee?2:1.3);
@@ -373,8 +383,13 @@ double BotPlanner::itemValue(const std::string& kind,const Entry& e) const {
 void BotPlanner::equip(Run& bot) const {
     if(bot.stage!="prepare"||bot.preparingBattle)return; std::vector<Entry> deployed;for(auto& e:bot.army)if(e.deployed)deployed.push_back(e);
     if(!bot.pendingItems.empty()){int choice=0;double best=-std::numeric_limits<double>::infinity();for(int i=0;i<int(bot.pendingItems.size());++i){double value=0;for(auto&e:deployed)value=std::max(value,itemValue(bot.pendingItems[i],e));if(value>best){best=value;choice=i;}}bot.chooseItem(choice);}
-    auto remaining=bot.items;std::vector<std::pair<int,int>> assignments;
-    while(!remaining.empty()&&!deployed.empty()){double best=-std::numeric_limits<double>::infinity();size_t bi=0,bu=0;for(size_t i=0;i<remaining.size();++i)for(size_t u=0;u<deployed.size();++u){double value=itemValue(remaining[i].kind,deployed[u]);if(value>best){best=value;bi=i;bu=u;}}if(best<=0)break;assignments.push_back({remaining[bi].uid,deployed[bu].uid});remaining.erase(remaining.begin()+bi);deployed.erase(deployed.begin()+bu);}
+    // AUD-9677d1e: each item and unit pair is scored once; the greedy match then takes the best pair left, in the
+    // same item-then-unit order (the first of equal scores wins), as it did when it scored every pair on each pass.
+    std::vector<std::pair<int,int>> assignments;
+    const auto& items=bot.items;std::vector<std::vector<double>> score(items.size(),std::vector<double>(deployed.size()));
+    for(size_t i=0;i<items.size();++i)for(size_t u=0;u<deployed.size();++u)score[i][u]=itemValue(items[i].kind,deployed[u]);
+    std::vector<size_t> remaining(items.size()),open(deployed.size());for(size_t i=0;i<remaining.size();++i)remaining[i]=i;for(size_t u=0;u<open.size();++u)open[u]=u;
+    while(!remaining.empty()&&!open.empty()){double best=-std::numeric_limits<double>::infinity();size_t bi=0,bu=0;for(size_t i=0;i<remaining.size();++i)for(size_t u=0;u<open.size();++u){double value=score[remaining[i]][open[u]];if(value>best){best=value;bi=i;bu=u;}}if(best<=0)break;assignments.push_back({items[remaining[bi]].uid,deployed[open[bu]].uid});remaining.erase(remaining.begin()+std::ptrdiff_t(bi));open.erase(open.begin()+std::ptrdiff_t(bu));}
     for(auto item:bot.items){int target=0;for(auto a:assignments)if(a.first==item.uid)target=a.second;if(item.unitUid!=target)bot.equipItem(item.uid,0);}for(auto a:assignments)bot.equipItem(a.first,a.second);bot.discardUndo();
 }
 } // namespace ei::arena

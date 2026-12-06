@@ -128,6 +128,9 @@ const SpellProfile Profiles[] = {
 	{0x204a, {0.3f, 0.45f, 1.0f}, 1.8f, 0.16f},
 	{0x204b, {1.0f, 0.4f, 0.25f}, 1.8f, 0.16f},
 	{0x204c, {0.6f, 0.65f, 1.0f}, 1.8f, 0.12f},
+	// CL-548 (the EID3D renderer's particle lamps): a script's fire (zone and Arena scripts) lit nothing round it;
+	// spells carry their own lights (UEISpellSubsystem) and map campfires (0x2001) the map's fire lights.
+	{0x2003, {1.0f, 0.55f, 0.22f}, 3.0f, 0.5f},
 };
 }  // namespace
 

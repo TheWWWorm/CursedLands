@@ -39,3 +39,6 @@ private_inputs/
 # Files attached to issue board entries (crash reports, logs, archives) are tracked with board.json.
 !tools/issue_board/files/
 !tools/issue_board/files/**
+
+# Desktop launcher dependencies and generated output.
+launcher/node_modules/

@@ -279,6 +279,7 @@ void AEICoopPlayerController::HUDLeftRelease()
     const bool bAimWheelClick=FieldTakeAimWheelClick();
     RefreshHUD();float X=0,Y=0;
     const bool HasPointer=HUDPointer(X,Y);
+    if(auto HUD=Cast<AEIHUD>(GetHUD()))HUD->ReleaseHud(X,Y,HasPointer);  // the strip's release, the host's too (AUD-d8ae6e0)
     const auto Released=CoopHUD->FieldGesture.release(X,Y,EIFieldFrameThreshold(GuestDirect.Entity != 0),HUDContext().epoch,
         bAimWheelClick || !HasPointer || !ei::coophud::valid(HUDContext()) || FieldClickRefused());  // CL-465
     if(!Released.valid)return;
@@ -463,9 +464,16 @@ bool AEICoopPlayerController::HUDSelectionBox(FVector2D& A,FVector2D& B) const
 void AEICoopPlayerController::HUDBoxSelect(const FVector2D& A,const FVector2D& B,bool Add)
 {
     RefreshHUD();
+    // AUD-51d6be1: Game.my_units' order, as the host's: the units this seat's face strip shows, in its order
+    // (ei::coophud::faces), then the other subjects.
+    std::vector<ei::coophud::Subject> Strip;int32 Order=0;
+    for(const int64 Id:HUDParty())Strip.push_back({HUDView(Id),HUDShownFace(Id),Order++});
+    TArray<int64> Ordered;
+    for(const auto& Face:ei::coophud::faces(Strip,HUDContext()))Ordered.AddUnique(int64(Face.entity));
+    for(const int64 Entity:HUDSubjects())Ordered.AddUnique(Entity);
     const auto Inside = EIFieldBodiesInBox<uint64_t>(*this, A, B, [&](auto Visit)
     {
-        for (int64 Entity : HUDSubjects())
+        for (int64 Entity : Ordered)
             if (const auto* View = HUDView(Entity); View && ei::unitview::canSelectOwned(*View, HUDContext().player, HUDContext().epoch))
                 Visit(uint64_t(Entity), HUDSubject(Entity));
     });

@@ -263,6 +263,20 @@ float AEILever::SetState(int32 NewState, float InTicks)
 	return Ticks;
 }
 
+void AEILever::SetOutline(int32 Stencil)
+{
+	Stencil = FMath::Clamp(Stencil, 0, 255);
+	if (!Visual || (Stencil == 0 && OutlineStencil == 0)) return;
+	OutlineStencil = uint8(Stencil);
+	if (Visual->bRenderCustomDepth != (Stencil > 0)) Visual->SetRenderCustomDepth(Stencil > 0);
+	if (Stencil > 0 && Visual->CustomDepthStencilValue != Stencil) Visual->SetCustomDepthStencilValue(Stencil);
+}
+
+bool AEILever::VisualOutlined(int32 Stencil) const
+{
+	return Visual && Visual->bRenderCustomDepth && Visual->CustomDepthStencilValue == Stencil;
+}
+
 bool AEILever::IsUsable() const
 {
  const auto Script=UEIScriptSubsystem::Get(this);

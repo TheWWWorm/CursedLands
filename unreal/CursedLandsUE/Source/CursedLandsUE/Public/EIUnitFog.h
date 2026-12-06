@@ -44,6 +44,14 @@ public:
 	void SetPeerSight(bool bInFogging, const TArray<FVector>& Circles) { bFogging = bInFogging; SightCircles = Circles; }
 	// The last pass's eyes: feet X, Y and range (cm) in Z.
 	TArray<FVector> SightCircles;
+	// LMP (AUD-142d01a): each player sees by its own units only, radially (unit_fog.gd party_eyes_for(player, shared
+	// false); _unoccluded passes every ray test under LMP), as the original server keeps relevance per player. The
+	// host's own seat shows player 0's verdict (bFogged, SightCircles); each peer is sent its own. Outside LMP every
+	// seat keeps the one shared verdict (FoggedForPeers, SightCircles).
+	bool LmpFog() const { return bLmpFog; }
+	bool FoggedFor(const class AEIUnit* U, int64 Player) const;
+	static bool FoggedForPlayer(const class AEIUnit* U, int64 Player);
+	void SightCirclesFor(int64 Player, TArray<FVector>& Out) const;
 	virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UEIUnitFogSubsystem, STATGROUP_Tickables); }
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override
 	{
@@ -58,6 +66,12 @@ public:
 	int32 ByEye = 0, ByBody = 0, ByLife = 0;
 	// GitHub #288: units shown because they stand in the party's Clairvoyance, and its areas at the last refresh.
 	int32 ByClairvoyance = 0, ClairvoyanceAreas = 0;
+	// CL-559/560/563: units shown only because an eye had noticed them, beyond that eye's reach (sight_list_for keeps
+	// a noticed unit at any range), at the last refresh and the most at once; and the farthest such sighting this
+	// run: the unit, the eye, the distance and reach (m), and the unit's own action and target.
+	int32 NoticedFar = 0, PeakNoticedFar = 0;
+	float FarthestNoticedM = 0.0f;
+	FString FarthestNoticed;
 	// The first eye's range (m) and the units within some eye's range.
 	float FirstRange = 0.0f;
 	int32 InRange = 0;
@@ -70,6 +84,10 @@ private:
 	bool bChecked = false, bOff = false;
 	bool bAwaitingPass = false;
 	bool bFogging = false;
+	bool bLmpFog = false;
+	TMap<TWeakObjectPtr<const class AEIUnit>, uint64> LmpSeen;  // bit N: player N sees it
+	TMap<int64, TArray<FVector>> LmpCircles;
 	friend class FEIFogSpellFxTest;
+	friend class FEILmpPlayerFogTest;
 	friend class FEIFogClairvoyanceTest;
 };

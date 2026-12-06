@@ -117,7 +117,7 @@ public:
   PreLoadHandle=FCoreUObjectDelegates::PreLoadMap.AddRaw(this,&FRun::OnPreLoadMap);
   ExitHandle=FCoreDelegates::OnEnginePreExit.AddRaw(this,&FRun::OnEngineExit);
  }
- ~FRun() override {FCoreUObjectDelegates::PreLoadMap.Remove(PreLoadHandle);FCoreDelegates::OnEnginePreExit.Remove(ExitHandle);RemoveOverlay();}
+ ~FRun() override {FCoreUObjectDelegates::PreLoadMap.Remove(PreLoadHandle);FCoreDelegates::OnEnginePreExit.Remove(ExitHandle);StopCountingDraws();RemoveOverlay();}
  // AUD-1707dde: a normal quit during the test is a cancellation, not a failed driver trial (gfx_detect.gd _exit_tree).
  // Before, only the overlay went: the pending record stayed, so the next start restored the rows as after a crash,
  // marked the device interrupted and skipped the automatic test. A crash never reaches this.
@@ -128,13 +128,16 @@ public:
  void OnPreLoadMap(const FString&) {End(true);}
  void BeginForTest() {Prepare();}
  void FinishForTest(int32 Chosen) {Finish(false,Chosen);}
+ void DrawForTest() {OnViewportDrawn(nullptr);}
+ void TickForTest() {Tick(0.f);}
+ bool AcceptingForTest() const {return State==EState::Accept;}
  FString StatusForTest() const {return Overlay?Overlay->Status:FString();}
  TWeakPtr<SWidget> OverlayForTest() const {return Overlay;}
  TStatId GetStatId() const override {RETURN_QUICK_DECLARE_CYCLE_STAT(FEIGfxDetect,STATGROUP_Tickables);}
  bool IsTickable() const override {return true;}
  bool IsTickableWhenPaused() const override {return true;}
  bool Testing() const {return State!=EState::Done;}
- void Cancel() {if(State==EState::Prepare || State==EState::Warm || State==EState::Settle || State==EState::Measure){bCancelled=true;if(Overlay)Overlay->Status=EIText::T(TEXT("Restoring the settings…"));}else if(State==EState::Message)MessageLeft=0;}
+ void Cancel() {if(State==EState::Prepare || State==EState::Warm || State==EState::Settle || State==EState::Measure || State==EState::Accept){bCancelled=true;if(Overlay)Overlay->Status=EIText::T(TEXT("Restoring the settings…"));}else if(State==EState::Message)MessageLeft=0;}
  void Tick(float Dt) override {
   // gfx_detect.gd frame_cost: a phone's VSync cannot be turned off, so its frames all read the refresh; the GPU's own time
   // of the frame shows the headroom (Godot's RenderingServer render time).
@@ -180,6 +183,13 @@ public:
     Batch.clear();Next();
    }
    break;
+  case EState::Accept:
+   // gfx_detect.gd: the result stays a pending test until the renderer presented two frames of it, after the
+   // preparation it caused (AUD-dde1bd5). A run where no viewport draws accepts after 600 ticks.
+   if(bCancelled){Finish(true);return;}
+   ++AcceptTicks;
+   if(AcceptDraws>=2 || AcceptTicks>600)Accept();
+   break;
   case EState::Message:
    MessageLeft-=FApp::GetDeltaTime();
    if(MessageLeft<=0){State=EState::Done;RemoveOverlay();}
@@ -188,7 +198,13 @@ public:
   }
  }
 private:
- enum class EState{Wait,Prepare,Warm,Settle,Measure,Message,Done};
+ enum class EState{Wait,Prepare,Warm,Settle,Measure,Accept,Message,Done};
+ // The chosen result while it waits for its first presented draws (Accept), and those draws.
+ Record Accepted;
+ int32 AcceptDraws=0,AcceptTicks=0;
+ FDelegateHandle ViewportDrawn;
+ void OnViewportDrawn(FViewport*) {if(State==EState::Accept && !EIShaderWarmup::Active())++AcceptDraws;}
+ void StopCountingDraws() {if(ViewportDrawn.IsValid()){UGameViewportClient::OnViewportRendered().Remove(ViewportDrawn);ViewportDrawn.Reset();}}
  TWeakObjectPtr<UWorld> World;
  bool bManual=false,bCancelled=false,bFpsSaved=false;
  EState State=EState::Wait;
@@ -222,7 +238,10 @@ private:
  }
  void End(bool bRedraw) {
   // A level change or a quit during the test keeps the earlier settings, as Godot's scene replacement and quit.
+  StopCountingDraws();
   if(State!=EState::Done && State!=EState::Wait && State!=EState::Message){
+   // A result not yet accepted is in the options file already: the earlier values go back there too.
+   if(State==EState::Accept)EIOptions::Commit(BeforeRows);
    RestoreFps();EIOptions::Preview(BeforeRows);SaveRecord(bManual?RecordBefore:CancelledRecord());
    // The renderer too, as the cancel's ApplyValues: Preview alone left the tier under test drawn (GitHub #199).
    // Not at exit: nothing draws again.
@@ -285,6 +304,7 @@ private:
  void Finish(bool bCancel,int32 Chosen=-1) {
   RestoreFps();
   if(bCancel){
+   if(State==EState::Accept){StopCountingDraws();EIOptions::Commit(BeforeRows);}
    ApplyValues(BeforeRows);
    SaveRecord(bManual?RecordBefore:CancelledRecord());
    GLastLog=TEXT("cancelled");
@@ -308,8 +328,16 @@ private:
    return;
   }
   EIGraphicsSettings::ApplySaved(World.Get());
+  // The record stays the pending test (Prepare's, with the rollback rows) until the result has been drawn: a failure
+  // on its first draws leaves it for the next start's recovery (AUD-dde1bd5).
   Record Done;Done.empty=false;Done.version=RecordVersion;Done.fingerprint=Fingerprint();Done.tier=Chosen;Done.values=Result;Done.fps=ChosenFps==30?30:0;/* the watchdog's target (AUD-59d918e) */
-  SaveRecord(Done);
+  Accepted=Done;AcceptDraws=0;AcceptTicks=0;State=EState::Accept;
+  if(!ViewportDrawn.IsValid())ViewportDrawn=UGameViewportClient::OnViewportRendered().AddRaw(this,&FRun::OnViewportDrawn);
+ }
+ void Accept() {
+  StopCountingDraws();
+  SaveRecord(Accepted);
+  const int32 Chosen=Accepted.tier;
   GLastTier=Chosen;
   FString CostText;for(const auto& [T,C]:Costs)CostText+=FString::Printf(TEXT(" %d:%.2f"),T,C);
   GLastLog=FString::Printf(TEXT("tier %d (%s) on %s, costs%s"),Chosen,TierName(Chosen),*GRHIAdapterName,*CostText);
@@ -542,6 +570,9 @@ void Recover() {
  UE_LOG(LogTemp,Display,TEXT("EIGfxDetect: the previous test did not finish; earlier settings restored, automatic testing skipped"));
 }
 bool Running() {return GRun && GRun->Testing();}
+Record LoadDetectRecord() {return LoadRecord();}
+bool SaveDetectRecord(const Record& R) {return SaveRecord(R);}
+std::string DetectFingerprint() {return Fingerprint();}
 bool Start(UWorld* World,bool bManual) {
  if(!World || GUsingNullRHI || Running() || !World->GetGameViewport())return false;
  GRun=MakeUnique<FRun>(World,bManual);
@@ -710,10 +741,13 @@ bool FEIGfxDetectUnsavedTest::RunTest(const FString& Parameters)
 		TestTrue(FString::Printf(TEXT("%s is as before"), UTF8_TO_TCHAR(Key.c_str())), EIOptions::Values().at(Key) == Value);
 	GRun.Reset();
 
-	// Control: the same result saved.
+	// Control: the same result saved, announced once it has been drawn (AUD-dde1bd5).
 	GRun = MakeUnique<FRun>(World, true);
 	GRun->BeginForTest();
 	GRun->FinishForTest(Tier);
+	GRun->DrawForTest();
+	GRun->DrawForTest();
+	GRun->TickForTest();
 	TestTrue(TEXT("a saved result is announced"), GLastLog.StartsWith(TEXT("tier ")));
 	TestEqual(TEXT("and recorded"), LoadRecord().tier, Tier);
 	GRun.Reset();
@@ -730,6 +764,65 @@ bool FEIGfxDetectUnsavedTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("and is not counted as lowered"), GWatch.Rec.lowered, Lowered);
 	for (const auto& [Key, Value] : subset(Kept))
 		TestTrue(FString::Printf(TEXT("watchdog: %s kept"), UTF8_TO_TCHAR(Key.c_str())), EIOptions::Values().at(Key) == Value);
+	return !HasAnyErrors();
+}
+#endif
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGfxDetectAcceptTest, "CursedLands.Development.GfxDetect.ResultPendingUntilDrawn",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+bool FEIGfxDetectAcceptTest::RunTest(const FString& Parameters)
+{
+	using namespace EIGfxDetectLocal;
+	// AUD-dde1bd5: the result was previewed, committed and recorded as done in one call, before the renderer drew it,
+	// so a failure on its first draws left a completed record and the next start had no pending test to recover.
+	// gfx_detect.gd keeps the test pending until two presented frames. So does the port now.
+	UWorld* World = GameWorld();
+	if (!TestNotNull(TEXT("a game world with a viewport"), World) || !World->GetGameViewport() || GRun) return false;
+	FString RecordText;
+	const bool bHadRecord = FFileHelper::LoadFileToString(RecordText, *RecordPath());
+	const Values Before = EIOptions::Values();
+	const FString LogWas = GLastLog;
+	ON_SCOPE_EXIT
+	{
+		GRun.Reset();
+		GLastLog = LogWas;
+		EIOptions::Preview(Before);
+		EIOptions::Commit(Before);
+		if (bHadRecord) FFileHelper::SaveStringToFile(RecordText, *RecordPath(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		else IFileManager::Get().Delete(*RecordPath());
+	};
+	const int32 Tier = EIOptions::Get("graphics_preset") == 0 ? 1 : 0;
+	GLastLog.Reset();
+	GRun = MakeUnique<FRun>(World, true);
+	GRun->BeginForTest();
+	GRun->FinishForTest(Tier);
+	TestTrue(TEXT("the result waits for its draws"), GRun->AcceptingForTest());
+	TestTrue(TEXT("its record is still the pending test (before: done at once)"), LoadRecord().testing != 0 && !LoadRecord().before.empty());
+	TestFalse(TEXT("nothing announced yet"), GLastLog.StartsWith(TEXT("tier ")));
+	GRun->DrawForTest();
+	GRun->TickForTest();
+	TestTrue(TEXT("one draw is not enough"), LoadRecord().testing != 0);
+	GRun->DrawForTest();
+	GRun->TickForTest();
+	TestFalse(TEXT("two draws accept it"), GRun->AcceptingForTest());
+	TestEqual(TEXT("the record names the tier"), LoadRecord().tier, Tier);
+	TestEqual(TEXT("and no test is pending"), LoadRecord().testing, 0);
+	TestTrue(TEXT("announced"), GLastLog.StartsWith(TEXT("tier ")));
+	GRun.Reset();
+
+	// A level change before the draws: the earlier values go back to the options file and the record.
+	EIOptions::Preview(Before);
+	EIOptions::Commit(Before);
+	const Record Prior = LoadRecord();
+	GRun = MakeUnique<FRun>(World, true);
+	GRun->BeginForTest();
+	GRun->FinishForTest(Tier);
+	GRun->OnPreLoadMap(FString());
+	TestFalse(TEXT("the test ended"), GRun->Testing());
+	TestTrue(TEXT("the record is the one from before the test"), LoadRecord().testing == Prior.testing && LoadRecord().tier == Prior.tier && LoadRecord().values == Prior.values);
+	for (const auto& [Key, Value] : subset(Before))
+		TestTrue(FString::Printf(TEXT("%s is as before"), UTF8_TO_TCHAR(Key.c_str())), EIOptions::Values().at(Key) == Value);
 	return !HasAnyErrors();
 }
 #endif

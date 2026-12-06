@@ -116,6 +116,11 @@ bool SlateAbove(const FVector2D& Screen)
 }
 }
 
+void UEIGameViewportClient::BeginWorldGesture(int32 Dpi)
+{
+	Gesture.setTarget(ei::touch::targetPixels(float(Dpi)));
+}
+
 bool UEIGameViewportClient::InputTouch(FViewport* const InViewport, const FTouchId TouchId, const ETouchType::Type Type, const FVector2D& TouchLocation, const float Force, const uint64 Timestamp)
 {
 #if PLATFORM_ANDROID
@@ -130,7 +135,7 @@ bool UEIGameViewportClient::InputTouch(FViewport* const InViewport, const FTouch
 			// TouchInput.target_pixels: the screen's own density (the Retroid reports about 400 dpi); 160 if unknown.
 			int32 Dpi = 160;
 			if (FPlatformApplicationMisc::GetPhysicalScreenDensity(Dpi) == EScreenPhysicalAccuracy::Unknown) Dpi = 160;
-			Gesture = ei::touch::Gesture(ei::touch::targetPixels(float(Dpi)));
+			BeginWorldGesture(Dpi);
 		}
 	}
 	if (bGestureWorld)

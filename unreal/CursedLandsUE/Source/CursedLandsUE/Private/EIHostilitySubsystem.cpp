@@ -1,4 +1,5 @@
 #include "EIHostilitySubsystem.h"
+#include "GameFramework/WorldSettings.h"
 #include "Components/CapsuleComponent.h"
 #include "EIMapActor.h"
 #include "EICoopCommandFacade.h"
@@ -482,6 +483,19 @@ void UEIHostilitySubsystem::QueueNoise(AEIUnit* Source, float Loud, TOptional<st
 
 void UEIHostilitySubsystem::CorpseScan()
 {
+	// AUD-ebfbfc0: the living non-player units with an AI, once a scan in registry order (the same discovery order),
+	// instead of the whole registry again for every body: a cleared battlefield keeps its bodies until they are
+	// collected. A scan kills nobody, so the list holds for the whole scan.
+	TArray<TPair<AEIUnit*, AEIUnitAI*>, TInlineAllocator<64>> Watchers;
+	for (const TWeakObjectPtr<AEIUnit>& Row : Registry)
+	{
+		AEIUnit* U = Row.Get();
+		if (AEIUnitAI* AI = U && U->IsAlive() && !U->bPlayerUnit ? Cast<AEIUnitAI>(U->GetController()) : nullptr)
+		{
+			Watchers.Add({U, AI});
+		}
+	}
+	if (Watchers.IsEmpty()) return;
 	for (int32 D = 0; D < Registry.Num(); ++D)
 	{
 		AEIUnit* Corpse = Registry[D].Get();
@@ -489,11 +503,12 @@ void UEIHostilitySubsystem::CorpseScan()
 		{
 			continue;
 		}
-		for (int32 O = 0; O < Registry.Num(); ++O)
+		for (const TPair<AEIUnit*, AEIUnitAI*>& Watcher : Watchers)
 		{
-			AEIUnit* U = Registry[O].Get();
-			AEIUnitAI* AI = U && U->IsAlive() && !U->bPlayerUnit ? Cast<AEIUnitAI>(U->GetController()) : nullptr;
-			if (!AI || !AI->WatchesCorpses() || U->RelationToSide(Corpse->Side) != 0 || AI->SeenCorpses.Contains(Corpse)
+			AEIUnit* U = Watcher.Key;
+			AEIUnitAI* AI = Watcher.Value;
+			++CorpsePairChecks;
+			if (!AI->WatchesCorpses() || U->RelationToSide(Corpse->Side) != 0 || AI->SeenCorpses.Contains(Corpse)
 				|| FVector::Dist(EILogicAt(U), EILogicAt(Corpse)) > AI->SightRadius())
 			{
 				continue;
@@ -527,7 +542,11 @@ void UEIHostilitySubsystem::SimTickStart(UWorld* InWorld, ELevelTick TickType, f
 	{
 		return;
 	}
-	for (SimAccum += DeltaSeconds; SimAccum >= ei::play::LogicTick; SimAccum -= ei::play::LogicTick)
+	// CL-601: the world's seconds. UWorld::Tick broadcasts the tick start before it applies the time dilation, so the
+	// clock ran at real time at 2x (and in an Autochess fast-forward) while the world ran faster.
+	const AWorldSettings* Settings = InWorld->GetWorldSettings();
+	const float Dilation = Settings ? Settings->GetEffectiveTimeDilation() : 1.0f;
+	for (SimAccum += DeltaSeconds * Dilation; SimAccum >= ei::play::LogicTick; SimAccum -= ei::play::LogicTick)
 	{
 		SimClock += 0.055;
 	}

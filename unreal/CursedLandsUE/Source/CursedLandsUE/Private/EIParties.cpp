@@ -324,6 +324,7 @@ FEICopiedStats RecordCopiedStats(UEIGameDataSubsystem& Data, const FEISavedUnit&
 	FEICopiedStats S;
 	S.T = FR.Skills.Num() == ei::play::SkillCount ? PartyTraining(FR.Skills, FR.TrainedPerks, 0, 0, 0)
 		: ei::play::heroTraining(*Data.Game().db, TCHAR_TO_UTF8(*FR.Prototype));
+	S.T.refundCredit = FR.TrainingRefundCredit;  // copy_stats duplicates training_refund (AUD-4ae3f87)
 	if (FR.Grants.Num() == 3)
 	{
 		S.T.str = FR.Grants[0];
@@ -353,6 +354,7 @@ void IntoRecord(const FEICopiedStats& S, FEISavedUnit& TR)
 		TR.TrainedPerks.Add(UTF8_TO_TCHAR(P.c_str()));
 	}
 	TR.Grants = {S.T.str, S.T.dex, S.T.intel};
+	TR.TrainingRefundCredit = S.T.refundCredit;
 	TR.Experience = S.Exp;
 	TR.TotalExperience = S.Total;
 	TR.ExperienceDebt = S.Debt;
@@ -380,6 +382,7 @@ bool AEIPlayGameMode::CopyPartyStats(const FString& From, const FString& To)
 	if (FU)
 	{
 		S.T = PartyTraining(FU->Skills, FU->TrainedPerks, FU->GrantStr, FU->GrantDex, FU->GrantInt);
+		S.T.refundCredit = FU->TrainingRefundCredit;
 		S.Exp = FU->Experience;
 		S.Total = FU->TotalExperience;
 		S.Debt = FU->ExperienceDebt;

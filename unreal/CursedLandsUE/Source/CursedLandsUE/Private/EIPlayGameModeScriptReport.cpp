@@ -1,6 +1,8 @@
 // AEIPlayGameMode: the play log's script, weather, light and presentation fields.
 #include "EIPlayGameMode.h"
 #include "EIPlayGameModeInternal.h"
+#include "EIVideoMemory.h"
+#include "EISandStorm.h"
 #include "Components/PointLightComponent.h"
 
 #if defined(_MSC_VER)
@@ -194,6 +196,21 @@ void AEIPlayGameMode::ScriptReportFields(const TSharedRef<FJsonObject>& J)
 			J->SetNumberField(TEXT("wind_snow"), Wind->Snow);
 			J->SetBoolField(TEXT("wind_collection"), Wind->bCollectionFound);
 		}
+		// CL-547: the desert's sand storm and the haze it lays on the fog.
+		if (const AEISandStorm* Sand = AEISandStorm::Find(this))
+		{
+			J->SetBoolField(TEXT("sand_desert"), Sand->bDesert);
+			J->SetNumberField(TEXT("sand_state"), Sand->State());
+			J->SetNumberField(TEXT("sand_strength"), Sand->Strength());
+			J->SetNumberField(TEXT("sand_shown"), Sand->ShownStrength());
+			J->SetNumberField(TEXT("sand_streaks"), Sand->StreaksDrawn);
+			J->SetNumberField(TEXT("sand_changes"), Sand->Changes);
+			if (const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(this))
+			{
+				J->SetNumberField(TEXT("sand_haze"), Day->AppliedSand);
+				J->SetNumberField(TEXT("sand_fog_start_m"), Day->SandFogStartM);
+			}
+		}
 		if (const AEIRainSnow* Rain = AEIRainSnow::Find(this))
 		{
 			J->SetNumberField(TEXT("weather_type"), Rain->Type);
@@ -262,6 +279,10 @@ void AEIPlayGameMode::ScriptReportFields(const TSharedRef<FJsonObject>& J)
 		{
 			J->SetNumberField(TEXT("gfx_grass_chunks"), It->Chunks());
 			J->SetNumberField(TEXT("gfx_grass_tufts"), It->Tufts);
+			// CL-549: the zone's burns and the tufts they left out; the first burn's centre (EI m).
+			J->SetNumberField(TEXT("gfx_grass_burns"), int32(It->BurnList().size()));
+			J->SetNumberField(TEXT("gfx_grass_burnt_tufts"), It->BurntTufts);
+			if (!It->BurnList().empty()) J->SetStringField(TEXT("gfx_grass_first_burn"), FString::Printf(TEXT("%.1f,%.1f"), It->BurnList()[0].x, It->BurnList()[0].y));
 			J->SetNumberField(TEXT("gfx_grass_built"), It->ChunksBuilt);
 			J->SetNumberField(TEXT("gfx_grass_near_chunks"), It->NearChunks);
 			J->SetNumberField(TEXT("gfx_grass_under_scenery"), It->UnderScenery);
@@ -279,50 +300,6 @@ void AEIPlayGameMode::ScriptReportFields(const TSharedRef<FJsonObject>& J)
 			J->SetNumberField(TEXT("gfx_far_grass_plans"), It->FarPlans);
 			J->SetNumberField(TEXT("gfx_far_grass_build_ms"), It->FarBuildMs);
 			J->SetNumberField(TEXT("gfx_far_grass_max_tile_ms"), It->FarMaxTileMs);
-			J->SetStringField(TEXT("gfx_cover_biome"), It->CoverBiome);
-			J->SetNumberField(TEXT("gfx_cover_chunks"), It->CoverChunks);
-			J->SetNumberField(TEXT("gfx_cover_records"), It->CoverRecords);
-			J->SetNumberField(TEXT("gfx_cover_vertices"), It->CoverVertices);
-			J->SetNumberField(TEXT("gfx_cover_shores"), It->CoverShores);
-			J->SetNumberField(TEXT("gfx_cover_regional"), It->CoverRegional);
-			J->SetNumberField(TEXT("gfx_cover_sites"), It->CoverSites);
-			J->SetNumberField(TEXT("gfx_cover_sea"), It->CoverSea);
-			J->SetNumberField(TEXT("gfx_cover_contacts"), It->CoverContacts);
-			J->SetNumberField(TEXT("gfx_mounds"), It->Mounds);
-			J->SetNumberField(TEXT("gfx_cover_lifted"), It->CoverLifted);
-			J->SetNumberField(TEXT("gfx_cover_far_chunks"), It->CoverFarChunks);
-			J->SetNumberField(TEXT("gfx_mound_vertices"), It->MoundVertices);
-			J->SetStringField(TEXT("gfx_mound_first"), FString::Printf(TEXT("%.1f,%.1f"), It->MoundFirst.X, It->MoundFirst.Y));
-			J->SetStringField(TEXT("gfx_mound_tiles"), FString::Printf(TEXT("snow=%d"), It->MoundSnowTiles));
-			J->SetNumberField(TEXT("gfx_cover_sea_tiles"), It->CoverSeaTiles);
-			J->SetNumberField(TEXT("gfx_cover_sea_chunks"), It->CoverSeaChunks);
-			J->SetNumberField(TEXT("gfx_cover_pools"), It->CoverPools);
-			J->SetStringField(TEXT("gfx_cover_shore_channels"), It->CoverShoreChannels);
-			J->SetNumberField(TEXT("gfx_cover_trees"), It->CoverTrees);
-			J->SetNumberField(TEXT("gfx_cover_families"), It->CoverFamilies);
-			J->SetStringField(TEXT("gfx_cover_banks"), FString::Printf(TEXT("roots=%d,land=%d,shore=%d,sea=%d,family=%d,sand=%d,sea_sand=%d,weighted=%d"),
-				It->CoverBanks.roots, It->CoverBanks.land, It->CoverBanks.shore, It->CoverBanks.sea, It->CoverBanks.family, It->CoverBanks.sand, It->CoverBanks.seaSand, It->CoverBanks.weighted));
-			J->SetNumberField(TEXT("gfx_cover_ms"), It->CoverMs);
-			J->SetNumberField(TEXT("gfx_cover_max_ms"), It->CoverMaxMs);
-			{
-				static const TCHAR* const KindNames[ei::cover::Kinds] = {TEXT("flower"), TEXT("dry"), TEXT("leaf"), TEXT("needles"), TEXT("twig"),
-					TEXT("stone"), TEXT("bush"), TEXT("reed"), TEXT("cattail"), TEXT("wrack"), TEXT("shell"), TEXT("seagrass"), TEXT("kelp"), TEXT("sea_shell")};
-				FString Kinds;
-				for (int32 K = 0; K < ei::cover::Kinds; ++K)
-				{
-					Kinds += FString::Printf(TEXT("%s%s=%d"), K ? TEXT(",") : TEXT(""), KindNames[K], It->CoverKinds[K]);
-				}
-				J->SetStringField(TEXT("gfx_cover_kinds"), Kinds);
-				static const TCHAR* const RegionNames[ei::cover::RegionCount] = {TEXT("ash"), TEXT("scoria"), TEXT("obsidian"), TEXT("crust"),
-					TEXT("moss"), TEXT("lichen"), TEXT("fern"), TEXT("roots"), TEXT("mushroom"), TEXT("wet"), TEXT("slab"), TEXT("rubble"),
-					TEXT("bones"), TEXT("skull"), TEXT("web"), TEXT("crystal")};
-				FString Regional;
-				for (int32 K = 0; K < ei::cover::RegionCount; ++K)
-				{
-					Regional += FString::Printf(TEXT("%s%s=%d"), K ? TEXT(",") : TEXT(""), RegionNames[K], It->CoverKinds[ei::cover::RegionFirst + K]);
-				}
-				J->SetStringField(TEXT("gfx_cover_region_kinds"), Regional);
-			}
 		}
 		for (TActorIterator<AEIWaterMist> It(GetWorld()); It; ++It)
 		{
@@ -360,6 +337,30 @@ void AEIPlayGameMode::ScriptReportFields(const TSharedRef<FJsonObject>& J)
 			J->SetNumberField(TEXT("gfx_wildlife_removed"), Life.removed);
 			J->SetNumberField(TEXT("gfx_wildlife_fled"), Life.fled);
 			J->SetNumberField(TEXT("gfx_wildlife_ms"), It->LifeMs);
+			// CL-546: the fish schools, the fish drawn, the schools admitted so far and the time their steps took.
+			J->SetNumberField(TEXT("gfx_fish_schools"), double(It->Fish().schools.size()));
+			J->SetNumberField(TEXT("gfx_fish_peak_schools"), It->PeakSchools);
+			J->SetNumberField(TEXT("gfx_fish_shown"), It->FishShown);
+			J->SetNumberField(TEXT("gfx_fish_admitted"), It->Fish().admitted);
+			J->SetNumberField(TEXT("gfx_fish_ms"), It->FishMs);
+			{
+				int32 Scattered = 0;
+				FString Kinds;  // CL-546 (Q-122): the kinds of the schools shown, e.g. "roach, rudd, pike"
+				for (const auto& S : It->Fish().schools)
+				{
+					Scattered += S.mood != ei::fish::Mood::Calm;
+					Kinds += (Kinds.IsEmpty() ? TEXT("") : TEXT(", ")) + FString(UTF8_TO_TCHAR(S.species.name));
+				}
+				J->SetNumberField(TEXT("gfx_fish_scattered"), Scattered);
+				J->SetStringField(TEXT("gfx_fish_kinds"), Kinds);
+				if (!It->Fish().schools.empty())
+				{
+					const auto& First = It->Fish().schools[0];
+					J->SetStringField(TEXT("gfx_fish_first"), First.fish.empty() ? FString() : FString::Printf(TEXT("%.1f %.1f %.2f home %.1f %.1f"),
+						First.fish[0].pos.x, First.fish[0].pos.y, First.fish[0].pos.z, First.home.x, First.home.y));
+				}
+				J->SetStringField(TEXT("gfx_fish_bounds"), It->FishBounds());
+			}
 			FString Seen;
 			for (const auto& [Kind, Count] : It->SpeciesSeen)
 			{
@@ -393,6 +394,9 @@ void AEIPlayGameMode::ScriptReportFields(const TSharedRef<FJsonObject>& J)
 			J->SetNumberField(TEXT("unit_fog_by_eye"), Fog->ByEye);
 			J->SetNumberField(TEXT("unit_fog_by_body"), Fog->ByBody);
 			J->SetNumberField(TEXT("unit_fog_by_life"), Fog->ByLife);
+			J->SetNumberField(TEXT("unit_fog_noticed_far"), Fog->NoticedFar);
+			J->SetNumberField(TEXT("unit_fog_noticed_far_peak"), Fog->PeakNoticedFar);
+			J->SetStringField(TEXT("unit_fog_noticed_far_farthest"), Fog->FarthestNoticed);
 			J->SetNumberField(TEXT("unit_fog_in_range"), Fog->InRange);
 			J->SetNumberField(TEXT("unit_fog_range"), Fog->FirstRange);
 			// Fogged living units still drawn: a frozen unit never ran the fade before SnapFogFade, so it stayed
@@ -412,6 +416,12 @@ void AEIPlayGameMode::ScriptReportFields(const TSharedRef<FJsonObject>& J)
 		J->SetNumberField(TEXT("gfx_torch_halo_night"), Map->HaloNight);
 		J->SetNumberField(TEXT("gfx_profiled_materials"), Map->ProfiledMaterials);
 		J->SetNumberField(TEXT("gfx_hd_textures"), Map->UpscaledTextures);
+		// CL-545: the process's video memory against the system's budget for it.
+		if (EIVideoMemory::FReading Vram; EIVideoMemory::Read(Vram))
+		{
+			J->SetNumberField(TEXT("vram_budget_mb"), Vram.BudgetMb);
+			J->SetNumberField(TEXT("vram_usage_mb"), Vram.UsageMb);
+		}
 		J->SetNumberField(TEXT("gfx_leaf_masks"), Map->LeafMasks);
 		J->SetNumberField(TEXT("gfx_leaf_masks_built"), Map->LeafMasksBuilt);
 		J->SetNumberField(TEXT("gfx_leaf_donor_pigments"), Map->DonorPigments);
@@ -577,6 +587,7 @@ void AEIPlayGameMode::ScriptReportFields(const TSharedRef<FJsonObject>& J)
 			if (const AEIQuestBird* Bird = AEIQuestBird::Find(this))
 			{
 				J->SetBoolField(TEXT("gfx_quest_bird_figure"), Bird->bFigure);
+				J->SetBoolField(TEXT("gfx_quest_bird_prepared"), Bird->bPrepared);
 				J->SetBoolField(TEXT("gfx_quest_bird_flying"), Bird->IsFlying());
 				J->SetNumberField(TEXT("gfx_quest_bird_visits"), Bird->Visits);
 				J->SetNumberField(TEXT("gfx_quest_bird_phases"), Bird->PhaseMask);
@@ -593,6 +604,8 @@ void AEIPlayGameMode::ScriptReportFields(const TSharedRef<FJsonObject>& J)
 				J->SetNumberField(TEXT("journal_lines_drawn"), Hud->JournalLinesDrawn);
 				J->SetNumberField(TEXT("journal_lines_cut"), Hud->JournalLinesCut);
 				J->SetNumberField(TEXT("journal_lines_total"), Hud->JournalTotal);
+				J->SetNumberField(TEXT("journal_draws"), Hud->JournalDraws);
+				J->SetNumberField(TEXT("journal_layouts"), Hud->JournalLayouts);
 				J->SetNumberField(TEXT("hud_dial_size"), Hud->DialSize);
 				J->SetNumberField(TEXT("hud_dial_tris"), Hud->DialTris);
 				J->SetNumberField(TEXT("hud_dial_clicks"), Hud->DialClicks);
@@ -627,6 +640,10 @@ void AEIPlayGameMode::ScriptReportFields(const TSharedRef<FJsonObject>& J)
 				J->SetNumberField(TEXT("belt_smoke_quick_given"), BeltQuickGiven);
 				J->SetNumberField(TEXT("belt_smoke_quest_given"), BeltQuestGiven);
 				J->SetNumberField(TEXT("belt_smoke_clicks"), BeltSmokeClicks);
+				J->SetNumberField(TEXT("belt_smoke_pick_cell"), BeltSmokePickCell);
+				J->SetNumberField(TEXT("belt_smoke_picked"), BeltSmokePicked);
+				J->SetNumberField(TEXT("belt_smoke_unpicked"), BeltSmokeUnpicked);
+				J->SetNumberField(TEXT("belt_smoke_inspected"), BeltSmokeInspected);
 				if (TrophySmokeReport) J->SetObjectField(TEXT("trophies"), TrophySmokeReport);
 				if (bTurnEaseSmoke) J->SetArrayField(TEXT("turn_ease"), TurnEaseSamples);
 				if (bLogSmoke)

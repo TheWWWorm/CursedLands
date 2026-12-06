@@ -3,6 +3,7 @@
 #include "EICoopHudState.h"
 #include "EICoopSessionPlayerController.h"
 #include "EIFormats_cursor.h"
+#include "EIGamepadSubsystem.h"
 #include "EIHUD.h"
 #include "EIOptions.h"
 #include "EIPlayerController.h"
@@ -92,6 +93,29 @@ bool FEICoopOneFieldCursorTest::RunTest(const FString& Parameters)
     using EPending = ei::cursor::FieldHover::Pending;
     Facts(TEXT("tactical at the left edge"), -1, false, false, EPending::None);
     Facts(TEXT("no pointer state (the probes' rule)"), 0, false, false, EPending::None, false);
+    // AUD-3fefdea (pad_field.gd rig.pad_no_edge): the pad drives without its pointer, the hidden mouse rests at the
+    // edge: no arrow and no scroll on either seat; with the seat's pad pointer on, the edge counts again.
+    if (UEIGamepadSubsystem* Pad = UEIGamepadSubsystem::Get(World); TestNotNull(TEXT("the world's pad"), Pad))
+    {
+        const bool bWasDriving = Pad->State.driving, bWasEnabled = Pad->State.config.enabled;
+        ON_SCOPE_EXIT {Pad->State.driving = bWasDriving; Pad->State.config.enabled = bWasEnabled; Host->bGamepadPointer = false; Guest->bGuestPadPointer = false;};
+        Pad->State.driving = Pad->State.config.enabled = true;
+        Host->bGamepadPointer = Guest->bGuestPadPointer = false;
+        TestTrue(TEXT("the pad drives without a pointer: no edge scroll on either seat"),
+            UEIGamepadSubsystem::NoEdgeScroll(Host) && UEIGamepadSubsystem::NoEdgeScroll(Guest));
+        // AUD-d83bb06 (unit_panel.gd ignore_hover): nor does the hidden mouse name the unit panel's unit.
+        TestTrue(TEXT("the pad drives without a pointer: the unit panel ignores the hover on either seat"),
+            UEIGamepadSubsystem::IgnoresHover(Host) && UEIGamepadSubsystem::IgnoresHover(Guest));
+        Facts(TEXT("the pad drives without its pointer: no scroll arrow"), 0, false, false, EPending::None);
+        Host->bGamepadPointer = Guest->bGuestPadPointer = true;
+        TestFalse(TEXT("the pad pointer is on: the host's edges count"), UEIGamepadSubsystem::NoEdgeScroll(Host));
+        TestFalse(TEXT("the pad pointer is on: the guest's edges count"), UEIGamepadSubsystem::NoEdgeScroll(Guest));
+        TestFalse(TEXT("the pad pointer is on: the panel reads its hover"), UEIGamepadSubsystem::IgnoresHover(Host) || UEIGamepadSubsystem::IgnoresHover(Guest));
+        Facts(TEXT("the pad's pointer at the edge: the scroll arrow"), -1, false, false, EPending::None);
+        Pad->State.driving = false;
+        Host->bGamepadPointer = Guest->bGuestPadPointer = false;
+        Facts(TEXT("the mouse again: the scroll arrow"), -1, false, false, EPending::None);
+    }
     View(3);
     Facts(TEXT("first person: no scroll arrow (before: the guest's showed in any view)"), 0, false, false, EPending::None);
     View(2);

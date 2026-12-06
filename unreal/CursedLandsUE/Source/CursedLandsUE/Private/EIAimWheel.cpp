@@ -50,7 +50,9 @@ constexpr float FrameSeconds = 0.125f;
 void SEIAimWheel::Open(int32 Width, int32 Height, bool bAnchored, float X, float Y, UEIGameDataSubsystem* Data)
 {
 	using namespace ei::cursor;
-	Wheel = ei::pad::aimWheelGeom(Width, Height, bAnchored, X, Y);
+	bAnchoredOpen = bAnchored;
+	Anchor = FVector2D(X, Y);
+	Refit(Width, Height);
 	Selected = -1;
 	OpenedAt = FPlatformTime::Seconds();
 	bTextFits = true;
@@ -73,6 +75,11 @@ void SEIAimWheel::Open(int32 Width, int32 Height, bool bAnchored, float X, float
 	}
 }
 
+void SEIAimWheel::Refit(int32 Width, int32 Height) const
+{
+	if (Width > 0 && Height > 0) Wheel = ei::pad::aimWheelGeom(Width, Height, bAnchoredOpen, Anchor.X, Anchor.Y);
+}
+
 void SEIAimWheel::Hover(float X, float Y)
 {
 	Selected = ei::pad::aimWheelHover(Wheel, X, Y, Selected);
@@ -89,6 +96,7 @@ int32 SEIAimWheel::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRe
 	using namespace EIAimWheelLocal;
 	const float Dpi = G.Scale;
 	const FVector2D Size = FVector2D(G.GetLocalSize()) * Dpi;
+	Refit(FMath::RoundToInt(Size.X), FMath::RoundToInt(Size.Y));  // _draw's _geom: the size drawn in now
 	const FVector2D C(Wheel.x, Wheel.y);
 	const float R = float(Wheel.radius), CellSize = float(Wheel.cell), K = float(Wheel.k);
 	const auto Geo = [&](FVector2D P, FVector2D S) { return G.ToPaintGeometry(FVector2f(S), FSlateLayoutTransform(1 / Dpi, FVector2f(P / Dpi))); };
@@ -249,7 +257,11 @@ void AEICampaignViewController::FieldHoverAimWheel()
 {
 	// pad_field.gd _input's mouse motion (wheel.hover) on every seat (CL-417): the seat's pointer is its primitive.
 	float X = 0.0f, Y = 0.0f;
-	if (AimWheel.IsValid() && SeatAimWheelPointer(X, Y)) AimWheel->Hover(X, Y);
+	if (!AimWheel.IsValid() || !SeatAimWheelPointer(X, Y)) return;
+	int32 W = 0, H = 0;
+	GetViewportSize(W, H);
+	AimWheel->Refit(W, H);  // hover's _geom: the window's size now (AUD-996feb8)
+	AimWheel->Hover(X, Y);
 }
 
 int32 AEICampaignViewController::FieldAimWheelPart() const

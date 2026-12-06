@@ -54,6 +54,35 @@ EI_TEST_CASE(testMissingFigureArchive, "an unopened game has no model or death c
 	CHECK(&game.figureArchive("hero") == game.figures.get());
 }
 
+EI_TEST_CASE(testSplitFigureArchives, "figure files are looked up one by one in figures.res, then menus.res (AUD-37b8670)") {
+	GameData game;
+	const Bytes menuAnm = MorphArchive({{"walk", MorphTrack(2, 2)}, {"idle", MorphTrack(2, 2)}});
+	const Bytes figAnm = MorphArchive({{"stand", MorphTrack(2, 2)}});
+	game.figures = ResArchive::fromBytes(MorphArchive({{"split.mod", Bytes(4, 1)}, {"both.mod", Bytes(4, 2)}, {"both.anm", figAnm},
+		{"half.bon", Bytes(3, 7)}}));
+	game.menus = ResArchive::fromBytes(MorphArchive({{"split.anm", menuAnm}, {"both.anm", menuAnm}, {"both.mod", Bytes(4, 9)},
+		{"half.fig", Bytes(5, 8)}, {"signpost.mod", Bytes(4, 3)}}));
+	// A MOD in figures with its ANM in menus: the clips come from menus (before: none).
+	const ResArchive& split = game.figureArchive("Split");
+	CHECK(split.has("split.mod") && split.read("split.mod") == Bytes(4, 1));
+	const auto clips = anim::clipNames(split, "split");
+	CHECK(clips.size() == 2);
+	// A menu-only FIG beside a BON in figures: both found (before: the FIG was ignored).
+	const ResArchive& half = game.figureArchive("half");
+	CHECK(half.has("half.fig") && half.read("half.fig") == Bytes(5, 8) && half.read("half.bon") == Bytes(3, 7));
+	// Both archives hold the file: figures.res wins, for every file.
+	CHECK(&game.figureArchive("both") == game.figures.get());
+	CHECK(game.figureArchive("both").read("both.mod") == Bytes(4, 2));
+	CHECK(anim::clipNames(game.figureArchive("both"), "both").size() == 1);
+	// A single archive is returned as it is.
+	CHECK(&game.figureArchive("signpost") == game.menus.get());
+	CHECK(&game.figureArchive("hero") == game.figures.get());
+	// The same view again, and a fresh one when the archives change.
+	CHECK(&game.figureArchive("split") == &split);
+	game.menus = ResArchive::fromBytes(MorphArchive({{"split.anm", figAnm}}));
+	CHECK(anim::clipNames(game.figureArchive("split"), "split").size() == 1);
+}
+
 EI_TEST_CASE(testAnimMorphs, "anim vertex morphs: the tracks' frames per part and clip, the playing clip's blend") {
 	const std::vector<std::vector<Vec3>> f = anim::trackMorphs(MorphTrack(3, 2));
 	CHECK(f.size() == 3 && f[2].size() == 2 && f[2][1].x == 2 && f[2][1].y == 1 && f[2][1].z == 21);

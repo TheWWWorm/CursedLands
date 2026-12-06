@@ -546,4 +546,16 @@ inline void applyCredit(Character& c, const HandInCredit& credit, const Limits& 
     c.exp = std::min(c.exp + credit.exp, limits.maxExp);
     c.expTotal = std::min(c.expTotal + credit.exp, limits.maxExp);
 }
+// GitHub #311: a player's network character is an original character (its prototype is that NPC's row), so the
+// zone's own NPC of that prototype stood beside it with the same face. That NPC keeps its ids, script name, quests,
+// dialogue, stats and gear, and wears the race's plain face (gear::PlainSkin) while a player's hero has its
+// prototype. Kir, Zak and Kel keep theirs (owner, GitHub #311): Zak and Kir are the "Human Hero" prototype, Kel the
+// script's merc2. heroPrototypes: the players' heroes' prototypes, lower case.
+inline bool plainStoryFace(const std::string& prototype, const std::string& mobName, bool playerUnit,
+                           const std::vector<std::string>& heroPrototypes) {
+    const auto lower = [](std::string s) { for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c))); return s; };
+    const std::string proto = lower(prototype), mob = lower(mobName);
+    if (playerUnit || proto.empty() || proto == "human hero" || mob == "merc2") return false;
+    return std::find(heroPrototypes.begin(), heroPrototypes.end(), proto) != heroPrototypes.end();
+}
 } // namespace ei::lmp

@@ -131,6 +131,24 @@ EI_TEST_CASE(testMenuRules, "main menu boards and camera") {
 	CHECK(near(c.x, 400.0f) && near(c.y, 300.0f));
 	const Vec2 l = menu::to800(0.0f, 1080.0f, 1920.0f, 1080.0f);
 	CHECK(near(l.x, 400.0f - 960.0f * 600.0f / 1080.0f, 1e-3f) && near(l.y, 600.0f));
+	// AUD-abe3887: a board's window rectangle (the gamepad's snap target) is to800's inverse in every window shape,
+	// so the cursor a snap places is over that board for the pointer too. Before: 800 x 600 letterboxed; at 900 x 900
+	// two stacked boards' centres landed on the next board and in the gap.
+	{
+		const std::vector<std::array<float, 4>> stacked = {{330, 300, 470, 340}, {330, 345, 470, 385}, {330, 390, 470, 430}, {330, 500, 470, 540}};
+		for (const auto& [w, h] : std::vector<std::pair<float, float>>{{800, 600}, {1280, 720}, {900, 900}, {600, 1000}, {3840, 2160}}) {
+			for (size_t i = 0; i < stacked.size(); ++i) {
+				const auto r = menu::windowRect(stacked[i], w, h);
+				const Vec2 q = menu::to800((r[0] + r[2]) * 0.5f, (r[1] + r[3]) * 0.5f, w, h);
+				CHECK(menu::boardAt(stacked, q.x, q.y) == int(i));
+				CHECK(near(q.x, (stacked[i][0] + stacked[i][2]) * 0.5f, 1e-2f) && near(q.y, (stacked[i][1] + stacked[i][3]) * 0.5f, 1e-2f));
+			}
+		}
+		// The letterboxed placement the pad used: at 900 x 900 the low board's centre is not over it.
+		const float k = std::min(900.0f / 800.0f, 900.0f / 600.0f), y0 = (900.0f - 600.0f * k) * 0.5f;
+		const Vec2 old = menu::to800(50.0f + 400.0f * k, y0 + 520.0f * k, 900.0f, 900.0f);
+		CHECK(menu::boardAt(stacked, old.x, old.y) != 3);
+	}
 	reg::File f;
 	f["MainMenu"]["NewGame"].numbers = {10, 20, 110, 60};
 	f["MainMenu"]["Credits"].numbers = {10, 20, 300, 400};

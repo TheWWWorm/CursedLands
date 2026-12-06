@@ -3,6 +3,7 @@
 #include "Containers/Ticker.h"
 #include "EIDlssFG.h"
 #include "EIFsr.h"
+#include "EIGameEngine.h"
 #include "EIText.h"
 #include "EIOptions.h"
 #include "EIUIFont.h"
@@ -46,7 +47,8 @@ public:
 	virtual int32 OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer,
 		const FWidgetStyle&, bool) const override
 	{
-		const float Dt = FMath::Max(float(FApp::GetDeltaTime()), 1e-4f);
+		// CL-557: the whole frame, not the last world step's slice of a split frame.
+		const float Dt = FMath::Max(UEIGameEngine::ShownFrameSeconds(), 1e-4f);
 		Shown = Shown <= 0.0f ? 1.0f / Dt : FMath::Lerp(Shown, 1.0f / Dt, FMath::Min(1.0f, Dt * 4.0f));
 		if (EIOptions::Get("show_fps") == 0 || !FSlateApplication::IsInitialized())
 		{

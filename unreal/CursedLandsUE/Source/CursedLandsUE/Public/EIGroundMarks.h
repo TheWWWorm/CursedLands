@@ -67,6 +67,13 @@ public:
 	// GitHub #240: clip switches the scan saw, those whose clip started past frame 0 (a gait change keeps the
 	// phase), steps laid on the scan right after a switch, and those at a frame before the clip started (never played).
 	int32 ClipSwitches = 0, PhaseKeptSwitches = 0, SwitchSteps = 0, UnplayedSteps = 0;
+	int32 DecalPlacements = 0;  // decals moved or resized and their render state dirtied (AUD-4453371)
+	// AUD-bd5c8f9: the world's shown units sorted by Arena board once per frame (Frame), for every board's marks; each
+	// board then visits only its own. Before, each of up to nine boards' marks walked every unit of the shared world.
+	static void ForEachOnBoard(UWorld& World, uint64 Frame, const class AEIMapActor* Board,
+		TFunctionRef<const class AEIMapActor*(const EIUnitView::Presentation&)> BoardOf,
+		TFunctionRef<void(const EIUnitView::Presentation&)> Visit);
+	static int32 BoardSortReads;  // units read to sort them by board (tests)
 	int32 Unseen = 0;  // pose frames of units off screen (no prints)
 	// gfx_contact_shadows (contact_shadows.gd): the blobs under the units.
 	int32 ContactShadows = 0;
@@ -104,10 +111,13 @@ private:
 	friend class AEIArenaGameMode;  // its reset probe splashes blood on both boards (AUD-2ff252d)
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEIGroundMarksTerrainCoordinatesTest;
+	friend class FEIDecalPlacementTest;  // CursedLands.Campaign.GroundMarks.StillMarksNotReplaced (AUD-4453371)
 	friend class FEIFloorMarkTest;  // CursedLands.Campaign.GroundMarks.MarksOnRaisedFloors (CL-529)
 	friend class FEIBloodPoolOptionOffTest;  // CursedLands.Campaign.GroundMarks.PoolKeptWhileBloodOff (AUD-a7b5c32)
 	friend class FEIGroundMarksOwnRandomTest;
 	friend class FEIGroundMarksWalkerSweepTest;
+	friend class FEISoftTrackWindowTest;  // AUD-d3073e4
+	friend class FEISnowTrackPanTest;  // AUD-5a24868
 	friend class FEIGroundMarksSharedPresentationTest;
 #endif
 	// Port audit AUD-f699228: the marks' own draws (jitter, atlas picks, turns, a print's next foot). FMath::Rand32
@@ -125,6 +135,20 @@ private:
 	TMap<int32, ei::surface::Walker> Walkers;
 	void RecentreTrack(const FVector& Hero);
 	void UploadTrack(int32 X0, int32 Y0, int32 X1, int32 Y1);
+	// AUD-5a24868: the window's texels are kept in world sectors too (soft_ground_field.gd: 32 m, 512 texels,
+	// at most 8 layers; soft_ground_deform.gd _make_room retires the least recently stepped one), so a pan
+	// away and back finds its tracks again; the window was only shifted, and dropped what left it.
+	static constexpr int32 TrackSectorTexels = 512;
+	static constexpr int32 MaxTrackSectors = 8;
+	struct FTrackSector
+	{
+		TArray<FFloat16Color> Texels;
+		float Last = 0.0f;
+	};
+	TMap<FIntPoint, FTrackSector> TrackSectors;
+	void StoreTrack(int32 X0, int32 Y0, int32 X1, int32 Y1);
+	bool bTrackWindowMarked = false;  // the window holds texels from a sector (a blank one needs no upload)
+	int32 TrackSectorsRetired = 0, TrackFullUploads = 0;
 	TArray<FFloat16Color> Track;
 	FIntPoint TrackOrigin = FIntPoint(MIN_int32, MIN_int32);  // EI metres of texel 0
 	float TrackClock = 0.0f;
@@ -139,6 +163,8 @@ private:
 		bool bPool = false;
 		int64 PoolId = 0;
 		ei::marks::PoolRecord Recipe;  // a death pool's, at age 0
+		// AUD-4453371: where the decal was last put (x, y, ground, angle, a, b); unchanged, it is not placed again.
+		float Placed[6] = {NAN, NAN, NAN, NAN, NAN, NAN};
 	};
 	// A unit's step state (StepState): the clip and frame last seen, its feet's blood.
 	struct FStep

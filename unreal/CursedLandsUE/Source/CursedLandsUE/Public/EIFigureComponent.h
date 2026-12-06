@@ -42,6 +42,12 @@ struct FEIFigureCarry
 	float Time = 0.0f, Rate = 1.0f;
 	int32 Severed = 0;
 	FEIFigureGait Gait;
+	// A cross-fade under way (AUD-c232ba6): the clip it fades from at its time and rate, the fade's length and what is
+	// left of it, and the template they were posed on. A rebuild of the same template goes on fading (Godot's mixer
+	// transfer, unit.gd); before, Resume cut the fade and the figure snapped to the current clip's pose.
+	FString BlendFrom, Template;
+	float BlendFromTime = 0.0f, BlendTotal = 0.0f, BlendLeft = 0.0f;
+	TOptional<float> BlendFromRate;
 };
 
 // An original unit figure: one rigid mesh per drawn part, posed from the
@@ -199,6 +205,7 @@ public:
 	// carrier, a selected unit (either select_type, GH-273), a village unit with a pending topic (GitHub #182). Re-applied while on
 	// (parts can be rebuilt); white goes once no reason is left.
 	enum : uint8 { LitQuest = 1, LitSelected = 2, LitTalk = 4 };
+	uint8 OutlineStencil = 0;
 	void SetLit(bool bOn, uint8 Reason = LitQuest);
 	// Effective renderer mode comes from the existing saved/live/rollback hook.
 	// Sampled PT keeps the request but suppresses its presentation emission.
@@ -207,6 +214,13 @@ public:
 	bool LitBy(uint8 Reason) const { return (LitReasons & Reason) != 0; }
 	// Parts whose material has Lit at 1 (smoke).
 	int32 LitParts() const;
+	// CL-543: the glow outline's mark (ei::camera::outlineStencil: 0 none, 1 under the pointer, 2 selected): every
+	// drawn part renders into custom depth with that stencil, which M_EIOutline rings. Re-applied while marked (parts
+	// can be rebuilt); cleared once.
+	void SetOutline(int32 Stencil);
+	int32 Outline() const { return OutlineStencil; }
+	// Drawn parts that carry the stencil now (automation).
+	int32 OutlinedParts(int32 Stencil) const;
 	// unit_model.gd set_invisible: Amount > 0 (ei::spells::figureStealth) puts
 	// every part on its own M_EIFigureStealth instance (the part's overrides
 	// copied; AlphaTest for an alpha-tested texture) with Stealth = Amount, the
@@ -224,6 +238,9 @@ public:
 	// EnemyBars: visible meshes under the actual head node (helmet/hair too),
 	// or the visible figure only when no head node exists. No pose sampling.
 	bool RenderedHeadBounds(FBox& Out, bool& bHasHead, float& AuthoredHeight) const;
+	// flying_hp.gd _anchor (AUD-e76d8fc): true when the model has one of the parts hd / bd / hp, with the first's own
+	// drawn bounds in Out (invalid when it is not drawn: hidden or severed). bModel: the figure has its model.
+	bool FlyingAnchorPart(FBox& Out, bool& bModel) const;
 	bool RestEye(const FString& Idle, FVector& OutLocal);
 	void AddEyeViewHiddenParts(TSet<FPrimitiveComponentId>& Hidden) const;
 	// Hidden units retain their clip/blend clocks. Geometry consumers and an
@@ -291,6 +308,8 @@ public:
 	void SetupFace(bool bPreserve, const TOptional<FVector>& Authored);
 	// ei::gear::Unit::peaceful: no helm or weapon (a close portrait). Set before SetupGear.
 	bool bPeacefulGear = false;
+	// ei::gear::Unit::skin (FEIUnitSpawn::Skin, a replica's view): -1 the prototype's. Set before SetupGear.
+	int32 SkinOverride = -1;
 	// A unit in the world (and its co-op replica): a clip whose ADB weapon mask is zero hides the held weapon's
 	// meshes, as unit_model.gd does; inventory and portrait figures keep theirs (AUD-8287463).
 	bool bWeaponMask = false;
@@ -427,6 +446,7 @@ private:
 	TArray<FString> Clips;
 	const ei::AnimClip* Current = nullptr;
 	const ei::AnimClip* Previous = nullptr;
+	FString PreviousName;  // Previous's clip name (CaptureCarry)
 	float Time = 0.0f, StartTime = 0.0f, PreviousTime = 0.0f, PlayRate = 1.0f, BlendTotal = 0.0f, BlendLeft = 0.0f;
 	bool bTimeHeld = false;
 	TOptional<float> PreviousCycleRate;
@@ -435,8 +455,14 @@ private:
 	TArray<TObjectPtr<UStaticMeshComponent>> PartComponents;
 	bool bLit = false;
 	int32 HighlightLightingMode = -1;
+	// AUD-e085969: what the white cue was last written for (its emission, traced light, drawn parts and their
+	// materials), so a steady carrier's every-frame SetLit writes nothing; and the writes and skips, for a test.
+	uint32 LitAppliedKey = 0;
+	int32 LitApplies = 0, LitSkips = 0;
+	uint32 LitKey(bool bEmission, float TracedLight) const;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FEIFigurePTSelectionGlowTest;
+    friend class FEIFigureLitSteadyTest;  // CursedLands.Rendering.Figure.SteadyHighlightWritesOnce (AUD-e085969)
     friend class FEIFigureMorphPickTest;  // CursedLands.Figure.MorphedPartVertices (AUD-953f21f)
 #endif
 	uint8 LitReasons = 0;

@@ -368,6 +368,19 @@ void Mapper::trainingInto(Unit& u, const Value& h) {
 	if (const Value* skills = h.find("skills"); skills && skills->isDict())
 		for (int k = 0; k < play::SkillCount; ++k) u.skills[size_t(k)] = i32(skills->find(play::SkillList[k]));
 	u.trainedPerks = strings(h.find("perks"));
+	// training_refund.gd prepare (AUD-4ae3f87): a version-2 record keeps its credit; an older or missing one prices
+	// the ranks' acquisition order.
+	{
+		double stored = 0;
+		bool valid = false;
+		if (const Value* r = h.find("training_refund"); r && r->isDict())
+			if (const Value* v = r->find("version"); v && v->isNum() && v->num() == 2.0)
+				if (const Value* c = r->find("credit"); c && c->isNum()) {
+					stored = c->num();
+					valid = true;
+				}
+		u.refundCredit = ctx_.refundCredit(u.trainedPerks, valid ? &stored : nullptr);
+	}
 	u.spells = strings(h.find("spells"));
 	u.hasSpells = true;
 	const Character c = ctx_.character(str(h.find("prototype")));
@@ -1535,6 +1548,11 @@ public:
 	}
 	float perkBonus(const std::vector<std::string>& perks, const std::string& family) const override {
 		return game_.db ? play::perkBest(*game_.db, perks, family) : 0;
+	}
+	double refundCredit(const std::vector<std::string>& perks, const double* stored) override {
+		if (!game_.db) return Context::refundCredit(perks, stored);
+		training::Perks p(*game_.db);
+		return training::legacyCredit(p, perks, stored);
 	}
 
 private:

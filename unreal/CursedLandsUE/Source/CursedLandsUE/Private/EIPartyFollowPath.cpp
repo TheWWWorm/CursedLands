@@ -3,6 +3,7 @@
 #include "EIGridNav.h"
 #include "EIUnit.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PawnMovementComponent.h"
 #include "Navigation/PathFollowingComponent.h"
 #include "NavigationData.h"
 #include "NavigationSystem.h"
@@ -13,9 +14,10 @@ bool EIPartyFollowPath::Sample(const AAIController& Leader, ei::partyfollow::Pre
     const UPathFollowingComponent* PFC=Leader.GetPathFollowingComponent();
     if (!Pawn || !PFC || PFC->GetStatus()!=EPathFollowingStatus::Moving ||
         !PFC->HasValidPath() || PFC->HasStartedNavLinkMove()) return false;
-    // A grid walk has the remake's own forecast: its spline's future_pos.
+    // A grid walk has the remake's own forecast: its spline's future_pos, also while the leader turns before it or
+    // waits on it at zero speed (AUD-dd3f833).
     if (UEIGridNav* Grid=UEIGridNav::Get(&Leader); Grid && Grid->Applies())
-        return Pawn->GetVelocity().SizeSquared2D()>0 && Grid->PredictMove(Cast<AEIUnit>(Pawn),Out);
+        return Grid->PredictMove(Cast<AEIUnit>(Pawn),Out);
     const FNavPathSharedPtr Path=PFC->GetPath();
     if (Path->IsPartial() || Path->IsWaitingForRepath() || Path->ContainsAnyCustomLink()) return false;
     const auto& Points=Path->GetPathPoints();
@@ -34,7 +36,9 @@ bool EIPartyFollowPath::Sample(const AAIController& Leader, ei::partyfollow::Pre
         Route.Add({float(V.X/100),float(V.Y/100)});
     }
     const FVector At=Pawn->GetActorLocation();
-    const float Speed=float(Pawn->GetVelocity().Size2D()/100);
+    // future_pos walks the path at the unit's speed(): its own when it stands for the moment (AUD-dd3f833).
+    float Speed=float(Pawn->GetVelocity().Size2D()/100);
+    if (Speed<=0 && Pawn->GetMovementComponent()) Speed=float(Pawn->GetMovementComponent()->GetMaxSpeed()/100);
     if (!FMath::IsFinite(Speed) || Speed<=0) return false;
     Out=ei::partyfollow::sampleSegments({float(At.X/100),float(At.Y/100)},
         Route.GetData(),size_t(Route.Num()),Speed,ei::play::LogicTick);

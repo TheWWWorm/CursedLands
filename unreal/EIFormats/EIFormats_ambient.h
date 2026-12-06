@@ -194,6 +194,12 @@ struct Threat {
 	float height = 0, radius = 0;
 };
 float threatRadius(bool action, bool moving, bool sneaking, bool running);
+// AUD-49cc5c0 (threat_radius: action "attack", "hit" or "cast*"): the playing clip's .adb action is an attack (2), a
+// cast (3) or a hit reaction (8). A stance cross (9), a script or briefing animation (1) and the rest are not.
+inline bool fightingAct(int act) { return act == 2 || act == 3 || act == 8; }
+// AUD-49cc5c0 (unit.near_screen, a VisibleOnScreenNotifier3D): a sphere of the given radius around a point in view
+// space (forward, right, up from the eye) meets the view's pyramid of half-angle tangents tanX and tanY.
+bool inView(float forward, float right, float up, float tanX, float tanY, float radius);
 // AmbientLife.threat_at: the unit direction away from the nearest threat
 // within its radius + margin (and 3 m of the height), (0, 0) for none.
 Vec2 threatAt(const std::vector<Threat>& threats, Vec2 p, float margin = 0.0f, float height = INFINITY);

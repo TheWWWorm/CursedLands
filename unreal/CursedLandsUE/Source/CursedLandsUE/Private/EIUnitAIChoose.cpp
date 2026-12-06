@@ -22,6 +22,27 @@ ei::Vec2 ToEIPos(const FVector& P) { return {float(P.X / 100.0), float(-P.Y / 10
 // ai.gd _flying: a flier (move class 0 at an altitude of 0.5 m or more).
 bool Flying(const AEIUnit* U) { return U->MoveClass() == 0 && U->Stats.Altitude >= 0.5f; }
 
+ei::aiopts::UnitInfo InfoOf(const AEIUnit* U);
+
+// Built option lists (ei::aiopts::options) and weapon refreshes, counted for
+// CursedLands.Campaign.AI.ChoiceRefreshesTheWeaponOnly (AUD-c872bfe).
+}
+int32 GEIAiOptionBuilds = 0, GEIAiWeaponRefreshes = 0;
+namespace
+{
+
+// The unit's options now: its controller's built list with the weapon of the moment, or a full build without one.
+ei::aiopts::Options OptionsNow(const ei::Database& Db, const AEIUnit* U, const ei::aiopts::Options* Built)
+{
+	if (Built)
+	{
+		++GEIAiWeaponRefreshes;
+		return ei::aiopts::refreshWeapon(Db, *Built, InfoOf(U));
+	}
+	++GEIAiOptionBuilds;
+	return ei::aiopts::options(Db, InfoOf(U));
+}
+
 ei::aiopts::UnitInfo InfoOf(const AEIUnit* U)
 {
 	ei::aiopts::UnitInfo I;
@@ -53,7 +74,7 @@ bool AEIUnitAI::HasAiSpells()
 	if (!bAiOptsBuilt)
 	{
 		bAiOptsBuilt = true;
-		AiOpts = ei::aiopts::options(*D, InfoOf(U));
+		AiOpts = OptionsNow(*D, U, nullptr);
 	}
 	return !AiOpts.b.empty() || AiOpts.a.end() != std::find_if(AiOpts.a.begin(), AiOpts.a.end(), [](const ei::aiopts::Option& O) { return O.type != 0; });
 }
@@ -120,10 +141,11 @@ ei::aiopts::Candidate AEIUnitAI::AiCandidate(const AEIUnit* T, int32 Id) const
 	{
 		C.effects.push_back(Key);
 	}
-	// Its own power (a heal for a badly hurt friend).
+	// Its own power (a heal for a badly hurt friend): from its controller's built list when it has one (AUD-c872bfe).
 	if (const ei::Database* D = !AiOpts.b.empty() ? UEIGameDataSubsystem::Db(this) : nullptr)
 	{
-		C.power = ei::aiopts::options(*D, InfoOf(T)).power;
+		const AEIUnitAI* TAI = Cast<AEIUnitAI>(T->GetController());
+		C.power = OptionsNow(*D, T, TAI && TAI->bAiOptsBuilt ? &TAI->AiOpts : nullptr).power;
 	}
 	return C;
 }
@@ -218,7 +240,7 @@ AEIUnit* AEIUnitAI::ReachableEnemy()
 		return NextEnemy();
 	}
 	ei::aiopts::Options Os = HasAiOptions() ? AiOpts : ei::aiopts::Options{};
-	const ei::aiopts::Options Now = ei::aiopts::options(*Db, InfoOf(U));
+	const ei::aiopts::Options Now = OptionsNow(*Db, U, bAiOptsBuilt ? &AiOpts : nullptr);
 	if (Os.a.empty())
 	{
 		Os.a = Now.a;
@@ -257,6 +279,16 @@ AEIUnit* AEIUnitAI::PartyTarget()
 	{
 		return NextEnemy();
 	}
+	// ACC-9bf084d: UpdateCombat (0x5d4170) tries the Player motivation's commanded target first: an attack order's
+	// target, while it lives and can be reached (0x5cf3c0), before any other candidate and whatever its Aggression.
+	if (AEIUnit* C = CommandedTarget.Get(); C && C != U && C->IsAlive() && !C->bScriptHidden)
+	{
+		const ei::aiopts::Options Cmd = OptionsNow(*Db, U, bAiOptsBuilt ? &AiOpts : nullptr);
+		if (!Cmd.a.empty() && AiReach(Cmd.a[0], C))
+		{
+			return C;
+		}
+	}
 	// The enemies this unit knows that are themselves in Aggression, no farther
 	// than 1.1 x their own senses.
 	TArray<AActor*> Known;
@@ -281,7 +313,7 @@ AEIUnit* AEIUnitAI::PartyTarget()
 		return nullptr;
 	}
 	// _target_score: the weapon option's score; the best reachable one.
-	const ei::aiopts::Options Now = ei::aiopts::options(*Db, InfoOf(U));
+	const ei::aiopts::Options Now = OptionsNow(*Db, U, bAiOptsBuilt ? &AiOpts : nullptr);
 	if (Now.a.empty())
 	{
 		return nullptr;
@@ -318,13 +350,8 @@ bool AEIUnitAI::AiChoose(EAiFrom From)
 	}
 	const bool bFriendly = From != EAiFrom::Fight;
 	// The weapon option follows the damage factor of the moment.
-	ei::aiopts::Options Os = AiOpts;
-	if (!Os.a.empty() && Os.a[0].type == 0)
-	{
-		const ei::aiopts::Options Now = ei::aiopts::options(*D, InfoOf(U));
-		Os.a[0] = Now.a[0];
-		Os.power = Now.power;
-	}
+	// (AUD-c872bfe: the whole list was built again, its spells parsed, for each choice.)
+	const ei::aiopts::Options Os = OptionsNow(*D, U, &AiOpts);
 	TArray<AEIUnit*> Pool;
 	std::vector<ei::aiopts::Candidate> Foes, Friends;
 	if (!bFriendly)

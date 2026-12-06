@@ -1142,12 +1142,48 @@ std::vector<float> solve(const std::vector<float>& previous, const std::vector<f
 				std::clamp(s.radius / 0.35f, 0.15f, 5.0f) * presence;
 			const float reach = radius / Cell;
 			if (px + reach < 1 || py + reach < 1 || px - reach > Size - 2 || py - reach > Size - 2) continue;
-			for (int y = std::max(1, int(std::floor(py - reach))); y < std::min(Size - 1, int(std::ceil(py + reach)) + 1); ++y)
-				for (int x = std::max(1, int(std::floor(px - reach))); x < std::min(Size - 1, int(std::ceil(px + reach)) + 1); ++x) {
+			const int x0 = std::max(1, int(std::floor(px - reach))), x1 = std::min(Size - 1, int(std::ceil(px + reach)) + 1);
+			const int y0 = std::max(1, int(std::floor(py - reach))), y1 = std::min(Size - 1, int(std::ceil(py + reach)) + 1);
+			const auto inDisc = [&](int x, int y) {
+				return ((float(x) - px) * (float(x) - px) + (float(y) - py) * (float(y) - py)) / (reach * reach) < 1.0f;
+			};
+			// AUD-bc1ed09: the stamp reaches the water its own pool joins inside the disc, through the neighbours the
+			// propagation itself couples (compatible: the same material, a step under 0.75 m); it does not jump a dry
+			// cell or a ledge into another pool. The pool starts at the wet cell of the disc nearest the source.
+			const int boxW = x1 - x0;
+			std::vector<char> reached(size_t(std::max(0, boxW) * std::max(0, y1 - y0)), 0);
+			std::vector<int> open;
+			int seed = -1;
+			float best = INFINITY;
+			for (int y = y0; y < y1; ++y)
+				for (int x = x0; x < x1; ++x)
+					if (domain[(size_t(y) * Size + x) * 4 + 3] > 0.0f && inDisc(x, y)) {
+						const float d = (float(x) - px) * (float(x) - px) + (float(y) - py) * (float(y) - py);
+						if (d < best) best = d, seed = y * Size + x;
+					}
+			if (seed < 0) continue;
+			reached[size_t((seed / Size - y0) * boxW + (seed % Size - x0))] = 1;
+			open.push_back(seed);
+			while (!open.empty()) {
+				const int i = open.back();
+				open.pop_back();
+				const int cx = i % Size, cy = i / Size;
+				const int around[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+				for (const auto& d : around) {
+					const int nx = cx + d[0], ny = cy + d[1];
+					if (nx < x0 || nx >= x1 || ny < y0 || ny >= y1 || !inDisc(nx, ny)) continue;
+					char& seen = reached[size_t((ny - y0) * boxW + (nx - x0))];
+					const int j = ny * Size + nx;
+					if (seen || domain[size_t(j) * 4 + 3] <= 0.0f || !compatible(domain, i, j)) continue;
+					seen = 1;
+					open.push_back(j);
+				}
+			}
+			for (int y = y0; y < y1; ++y)
+				for (int x = x0; x < x1; ++x) {
 					const size_t at = (size_t(y) * Size + x) * 4;
-					if (domain[at + 3] <= 0.0f) continue;
+					if (!reached[size_t((y - y0) * boxW + (x - x0))]) continue;
 					const float d2 = ((float(x) - px) * (float(x) - px) + (float(y) - py) * (float(y) - py)) / (reach * reach);
-					if (d2 >= 1.0f) continue;
 					const float edge = edgeFade(x, y);
 					next[at] = std::clamp(next[at] - push * (1.0f - d2) * (1.0f - d2) * edge, -0.15f, 0.15f);
 					next[at + 2] = std::max(next[at + 2], std::max(0.0f, 1.0f - d2 / 0.5625f) * presence * edge);

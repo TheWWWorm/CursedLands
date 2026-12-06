@@ -1,4 +1,5 @@
 #include "EICoopCommandFacade.h"
+#include "EIPlayerSwap.h"
 #include "EICoopSessionPlayGameMode.h"
 #include "EICoopSessionGameplayTypes.h"
 #include "EIGamepadRing.h"
@@ -14,6 +15,7 @@
 #include "EIDaylightSubsystem.h"
 #include "EICampaignSubsystem.h"
 #include "EICoopFrontend.h"
+#include "Kismet/GameplayStatics.h"
 #include "EICoopGuest.h"
 #include "EICoopDb.h"
 #include "EICoopSessionCharacter.h"
@@ -27,6 +29,7 @@
 #include "EILmp.h"
 #include "EIQuestLights.h"
 #include "EIRainSnow.h"
+#include "EISandStorm.h"
 #include "EIHostilitySubsystem.h"
 #include "EIMapActor.h"
 #include "EILever.h"
@@ -100,6 +103,29 @@ int32 LivingCampaignHeroes(const FEICoopSessionAuthority& A, const AEIPlayGameMo
 	return Living;
 }
 
+// GH-316: the offers' rows as the pure rule reads them.
+void SavedHeroRowsOf(const UEISaveGame& Save, std::vector<ei::coopguest::SavedHero>& Out)
+{
+	Out.clear();
+	for (const FEISavedCoopGuest& Row : Save.CoopGuests)
+	{
+		if (Row.Key.IsEmpty() || !Row.bHero) continue;
+		ei::coopguest::SavedHero& Offer = Out.emplace_back();
+		Offer.key = TCHAR_TO_UTF8(*Row.Key);
+		Offer.name = TCHAR_TO_UTF8(*Row.Name);
+		Offer.prototype = TCHAR_TO_UTF8(*Row.Hero.Prototype);
+		Offer.experience = Row.Hero.TotalExperience;
+		for (const FString& Item : Row.Hero.Armors) Offer.gear.push_back(TCHAR_TO_UTF8(*Item));
+		for (const FString& Item : Row.Hero.Weapons) Offer.gear.push_back(TCHAR_TO_UTF8(*Item));
+		Offer.classHero = Row.bCampaignPurse;
+	}
+}
+std::map<std::string, int64_t> HolderMap(const FEICoopSessionAuthority& A)
+{
+	std::map<std::string, int64_t> Out;
+	for (const auto& H : A.HeroHolders) Out[TCHAR_TO_UTF8(*H.Key)] = H.Value;
+	return Out;
+}
 bool AwaitingCheckpointSurvivor(const FEICoopSessionAuthority& A)
 {
 	for (const auto& Peer : A.Peers)
@@ -110,7 +136,7 @@ bool AwaitingCheckpointSurvivor(const FEICoopSessionAuthority& A)
 			|| A.Gameplay->Peers.Contains(Peer->Handle.value)) continue;
 		const FEISavedUnit* Body = A.CheckpointBodies.Find(Owner);
 		if (!Body && Peer->Brought.IsValid())
-			if (const auto* Row = A.SavedGuests.Find(GuestKey(Controller->SessionDisplayName())); Row && HasCheckpointBody(*Row))
+			if (const auto* Row = A.SavedGuests.Find(UEICoopSessionSubsystem::Get(Controller)->SavedRowKey(*Peer, Controller->SessionDisplayName())); Row && HasCheckpointBody(*Row))
 				Body = &Row->Hero;
 		if (Body && !Body->bDead && Body->HP > 0.0f) return true;
 	}
@@ -261,15 +287,17 @@ TArray<FString> Lower(const TArray<FString>& In, int32 Limit)
 	}
 	return Out;
 }
-std::vector<std::string> Flatten(const TMap<FString, int32>& Bag, const ei::Database* Db)
+// The bag's counts in its order, quest items left out (CoopProgress: they are never copied, the party has one list).
+// AUD-987927e: the counts themselves, not a string per copy.
+std::vector<std::pair<std::string, int>> CopyableCounts(const TMap<FString, int32>& Bag, const ei::Database* Db)
 {
-	std::vector<std::string> Out;
+	std::vector<std::pair<std::string, int>> Out;
+	Out.reserve(size_t(Bag.Num()));
 	for (const TPair<FString, int32>& P : Bag)
 	{
-		const std::string Id = TCHAR_TO_UTF8(*P.Key);
-		// CoopProgress: quest items are never copied, the party has one list.
-		if (UEIGameDataSubsystem::IsQuestItem(Db, Id)) continue;
-		for (int32 I = 0; I < P.Value; ++I) Out.push_back(Id);
+		std::string Id = TCHAR_TO_UTF8(*P.Key);
+		if (P.Value <= 0 || UEIGameDataSubsystem::IsQuestItem(Db, Id)) continue;
+		Out.emplace_back(std::move(Id), int(P.Value));
 	}
 	return Out;
 }
@@ -480,7 +508,9 @@ void FEICoopPurseScope::Enter(int64 Owner, bool bFound)
 		auto* Data = UEIGameDataSubsystem::Get(S);
 		const ei::Database* Db = Data && Data->IsOpen() ? Data->Game().db.get() : nullptr;
 		MoneyBefore = GS ? GS->Money : 0;
-		ItemsBefore = GS ? Flatten(GS->Bag, Db) : std::vector<std::string>();
+		ItemsBefore.clear();
+		if (GS)
+			for (auto& [Id, Count] : CopyableCounts(GS->Bag, Db)) ItemsBefore[Id] += Count;
 	}
 }
 FEICoopPurseScope::~FEICoopPurseScope()
@@ -498,7 +528,7 @@ FEICoopPurseScope::~FEICoopPurseScope()
 		const ei::Database* Db = Data && Data->IsOpen() ? Data->Game().db.get() : nullptr;
 		if (GS)
 		{
-			for (const std::string& It : ei::coopguest::foundItems(ItemsBefore, Flatten(GS->Bag, Db))) Found.Add(UTF8_TO_TCHAR(It.c_str()));
+			for (const std::string& It : ei::coopguest::foundCounts(ItemsBefore, CopyableCounts(GS->Bag, Db))) Found.Add(UTF8_TO_TCHAR(It.c_str()));
 			FoundMoney = FMath::Max(0, GS->Money - MoneyBefore);
 		}
 	}
@@ -690,7 +720,7 @@ void PublishPanelDetails(FEICoopSessionAuthority& Authority, const FEICoopSessio
 	// Same visibility/life admission as the ordinary inspection panel. The
 	// identity comes from this peer's active world ledger, never the guest's hero record.
 	const AEIUnit* Unit = Request.entity > 0 ? Authority.Gameplay->Entities.FindRef(Request.entity).Get() : nullptr;
-	if (!Unit || !Unit->IsAlive() || Unit->bScriptHidden || Unit->FoggedForPeers())
+	if (!Unit || !Unit->IsAlive() || Unit->bScriptHidden || UEIUnitFogSubsystem::FoggedForPlayer(Unit, Peer.Owner.value))
 	{
 		Delivery->PanelDetails = {};
 		Delivery->SampledPanelSequence = 0;
@@ -756,7 +786,7 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 		}
 		const auto* Fog = UEIUnitFogSubsystem::Get(Mode);
 		V.bFog = Fog && Fog->IsActive();
-		if (Fog) {V.bSightFogging = Fog->Fogging();V.SightCircles = Fog->SightCircles;}
+		if (Fog) {V.bSightFogging = Fog->Fogging();Fog->SightCirclesFor(Owner, V.SightCircles);}
 		if (const UEIMusicSubsystem* Music = Mode->GetWorld()->GetSubsystem<UEIMusicSubsystem>()) V.MusicCombat = uint8(FMath::Clamp(Music->CombatFlag, 0, 2));
 		if (const AEIQuestLights* Lights = AEIQuestLights::Find(Mode))
 		{
@@ -773,6 +803,11 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 		{
 			V.Weather = uint8(FMath::Clamp(Rain->State(), 0, 2));
 			V.WeatherFade = Rain->ChangeFade;
+		}
+		if (const AEISandStorm* Sand = AEISandStorm::Find(Mode))
+		{
+			V.Sand = uint8(FMath::Clamp(Sand->State(), 0, 1));
+			V.SandFade = Sand->ChangeFade;
 		}
 		// The village's offers.
 		if (const auto* Campaign = UEICampaignSubsystem::Get(Mode))
@@ -848,7 +883,7 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 	// mine[0]); the peers' fog filter stays (AUD-f99e990). QuickCastEnemies stays the spells' own list.
 	auto AddMinimapEnemy = [&](const AEIUnit* U, int64 Id)
 	{
-		if (!U->bScriptHidden && !U->FoggedForPeers() && U->IsRedOnMinimap(MinimapObserver, Mode->CurrentZone))
+		if (!U->bScriptHidden && !UEIUnitFogSubsystem::FoggedForPlayer(U, Owner) && U->IsRedOnMinimap(MinimapObserver, Mode->CurrentZone))
 			V.MinimapRed.Add(Id);
 	};
 	if (const AEIUnit* Own = Game.Entities.FindRef(Game.OwnerEntity.FindRef(Owner)).Get())
@@ -890,7 +925,7 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 			if (!U || !U->IsAlive()) continue;
 			const int64 Id = EntityOf(U);
 			if (!Id) continue;
-			if (Talk && !U->bPlayerUnit && !U->bScriptHidden && !U->FoggedForPeers())
+			if (Talk && !U->bPlayerUnit && !U->bScriptHidden && !UEIUnitFogSubsystem::FoggedForPlayer(U, Owner))
 			{
 				if (Talk->CanTalkTo(U, Owner)) V.Talkable.Add(Id);
 				// CL-363: the host's own hover rule (VillageName._process); fog above stays the peers' filter.
@@ -908,7 +943,7 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 			if (bOut) V.EnemyBarOutgoing.Add(Id);
 			if (bIn) V.EnemyBarIncoming.Add(Id);
 			if (V.EnemyBarBaseline && Own->IsAlive() && U != Own && !U->bPlayerUnit
-				&& !U->IsHidden() && !U->bScriptHidden && !U->FoggedForPeers()
+				&& !U->IsHidden() && !U->bScriptHidden && !UEIUnitFogSubsystem::FoggedForPlayer(U, Owner)
 				&& AEIHUD::EnemyBarFighting(*const_cast<AEIUnit*>(U), BarParty, nullptr))
 			{
 				V.EnemyBarEngaged.AddUnique(Id);
@@ -1127,7 +1162,7 @@ void UEICoopSessionSubsystem::GuestOrder(AEICoopSessionPlayerController* Control
 		}
 		case Order::Deconstruct:
 		{
-			const bool bApart = Camp->Deconstruct(In.A);
+			const bool bApart = Camp->Deconstruct(In.A, In.bFlag);  // the guest's own pile says whose item (GitHub #324)
 			Deal(bApart, FString(), bApart ? Camp->DealReceived : TArray<FString>());
 			break;
 		}
@@ -1206,7 +1241,12 @@ void UEICoopSessionSubsystem::GuestOrder(AEICoopSessionPlayerController* Control
 		}
 	}
 	// PlayerSwap.command: the host moves the purses itself (EIPlayerSwap.cpp).
-	if (Kind == Order::Swap) SwapCommand(Owner, In.Number, In.Entity, In.List1, FCString::Atoi64(*In.A));
+	if (Kind == Order::Swap)
+	{
+		// AUD-b558b52: the guest sends its pile as stacks (EIPlayerSwap::PackItems); a malformed one is no command.
+		TArray<FString> Items;
+		if (EIPlayerSwap::UnpackItems(In.List1, Items)) SwapCommand(Owner, In.Number, In.Entity, Items, FCString::Atoi64(*In.A));
+	}
 	PublishGuest(*Peer, true);
 }
 void UEICoopSessionSubsystem::GuestAimedBelt(AEIPlayGameMode& Mode, int64 Owner, AEIUnit& Hero, const FEICoopGuestOrder& In)
@@ -1368,7 +1408,7 @@ void UEICoopSessionSubsystem::GuestBring(AEICoopSessionPlayerController* Control
 	if (!Authority || Payload.Num() > 1024 * 1024) return;
 	for (auto& P : Authority->Peers)
 	{
-		if (P->Controller.Get() != Controller || P->Brought.IsValid()) continue;
+		if (P->Controller.Get() != Controller || (Authority->Gameplay && Authority->Gameplay->Peers.Contains(P->Handle.value))) continue;
 		auto Bring = MakeShared<FEICoopGuestBring>();
 		auto* Data = UEIGameDataSubsystem::Get(this);
 		// CoopProgress._rpc_bring: another campaign's hero stays home.
@@ -1391,6 +1431,17 @@ bool UEICoopSessionSubsystem::SanitizeBrought(FEICoopGuestBring& B, const FStrin
 	// CoopProgress.sanitize_hero: the clerk's receipt, sanitized (camp_grants.gd).
 	H.CampChoice = UTF8_TO_TCHAR(ei::campgrants::encode(ei::campgrants::sanitize(TCHAR_TO_UTF8(*H.CampChoice))).c_str());
 	H.ExperienceDebt = ei::coopguest::clampExperience(H.ExperienceDebt);
+	// TrainingRefund.sanitize: a finite credit of at least 0, at most the billion-point ceiling (AUD-4ae3f87).
+	H.TrainingRefundCredit = FMath::IsFinite(H.TrainingRefundCredit) ? FMath::Clamp(H.TrainingRefundCredit, 0.0, 1.0e9) : 0.0;
+	// CL-592: a brought class hero's reset baseline is the class's own preset, recomputed (a lower one would refund
+	// experience the hero never spent); a hero without one resets to its npcs row.
+	if (H.StartingSkills.Num() != 0)
+	{
+		std::array<int, ei::play::SkillCount> Preset{};
+		H.StartingSkills.Reset();
+		if (ei::coopcharacter::presetSkills(Db, TCHAR_TO_UTF8(*H.Prototype), Preset))
+			for (int V : Preset) H.StartingSkills.Add(V);
+	}
 	const auto Filter = [&Db](const TArray<FString>& In, const char* Kind, int32 Limit)
 	{
 		TArray<FString> Out;
@@ -1446,28 +1497,130 @@ bool UEICoopSessionSubsystem::SanitizeBrought(FEICoopGuestBring& B, const FStrin
 	H.Hostility.Reset();
 	return true;
 }
-void UEICoopSessionSubsystem::AdoptSavedClassHero(int64 Owner, const FString& PlayerName, bool bBrought)
+void UEICoopSessionSubsystem::AdoptSavedClassHero(int64 Owner, const FString& Key, const FString& PlayerName, bool bBrought)
 {
 	// CL-234 (session.gd _spawn_late_joiner: state.party_records(idx)): the class hero the host's save kept for this
 	// player deploys again, with its experience, training and gear, instead of a fresh one of the chosen class.
+	// GH-316: the row is the one the player chose (SavedRowKey), not only the one of its name.
 	auto& A = *Authority;
-	const FString Key = GuestKey(PlayerName);
 	const FEISavedCoopGuest* Saved = bBrought || Key.IsEmpty() || A.CarriedHeroes.Contains(Owner) ? nullptr : A.SavedGuests.Find(Key);
 	if (!Saved || !Saved->bCampaignPurse || !Saved->bHero) return;
 	RestoreCheckpointHero(A, Owner, *Saved);
 	A.Guests.FindOrAdd(Owner).Name = PlayerName;
 	A.SavedGuests.Remove(Key);
+	A.HeroHolders.Add(Key, Owner);
+}
+FString UEICoopSessionSubsystem::SavedRowKey(const FEICoopSessionPeerRef& Peer, const FString& PlayerName) const
+{
+	if (!Authority) return FString();
+	const FString Key = UTF8_TO_TCHAR(ei::coopguest::claimedRowKey(ei::coopguest::HeroClaim(Peer.HeroClaim),
+		TCHAR_TO_UTF8(*Peer.ClaimedKey), TCHAR_TO_UTF8(*GuestKey(PlayerName))).c_str());
+	// A row another player holds is not this one's, whatever its name.
+	const int64* Holder = Authority->HeroHolders.Find(Key);
+	return Holder && *Holder != Peer.Owner.value ? FString() : Key;
+}
+void UEICoopSessionSubsystem::SendHeroOffers(FEICoopSessionPeerRef& Peer, bool bRefused)
+{
+	auto* Controller = Peer.Controller.Get();
+	if (!Authority || !Controller) return;
+	TArray<FEICoopHeroOffer> Offers;
+	for (const auto& Row : ei::coopguest::heroOffers(Authority->SavedHeroRows, HolderMap(*Authority), Peer.Owner.value))
+	{
+		FEICoopHeroOffer& O = Offers.AddDefaulted_GetRef();
+		O.Key = UTF8_TO_TCHAR(Row.key.c_str());
+		O.Name = UTF8_TO_TCHAR(Row.name.c_str());
+		O.Prototype = UTF8_TO_TCHAR(Row.prototype.c_str());
+		O.Experience = Row.experience;
+		for (const std::string& G : Row.gear) O.Gear.Add(UTF8_TO_TCHAR(G.c_str()));
+		O.bClassHero = Row.classHero;
+		O.bOccupied = Row.occupied;
+	}
+	Peer.bHeroOffered = true;
+	Controller->ClientSessionHeroOffers(Offers, bRefused);
+}
+void UEICoopSessionSubsystem::OfferLobbyHeroes(FEICoopSessionPeerRef& Peer)
+{
+	// GH-316: in the lobby the start save is not loaded yet (RestoreGuestCheckpoints runs at the game's start), so its
+	// guest heroes are read from the save itself, and the guest answers before the game begins.
+	auto& A = *Authority;
+	auto* Lmp = UEILmpSubsystem::Get(this);
+	if (A.Started || A.StartSlot.IsEmpty() || (Lmp && Lmp->Active()) || !EICoopSessionIdentity::MenuSession()) return;
+	if (!A.bLobbyHeroRowsRead)
+	{
+		A.bLobbyHeroRowsRead = true;
+		if (const auto* Save = Cast<UEISaveGame>(UGameplayStatics::LoadGameFromSlot(A.StartSlot, 0))) SavedHeroRowsOf(*Save, A.SavedHeroRows);
+	}
+	if (!A.SavedHeroRows.empty()) SendHeroOffers(Peer, false);
+}
+bool UEICoopSessionSubsystem::OfferSavedHeroes(FEICoopSessionPeerRef& Peer, double Now)
+{
+	// GH-316: only a game loaded from a save with guest heroes asks; a new game deploys at once as before.
+	auto& A = *Authority;
+	const bool bOffered = !A.SavedHeroRows.empty() && EICoopSessionIdentity::MenuSession();
+	if (!bOffered) return true;
+	// A player that already has its hero (restored to it at the load, or carried from its last world) is not asked.
+	const int64 Owner = Peer.Owner.value;
+	if (A.CarriedHeroes.Contains(Owner) || A.CheckpointBodies.Contains(Owner)) return true;
+	for (const auto& H : A.HeroHolders) if (H.Value == Owner && Peer.HeroClaim == 0) return true;
+	if (Peer.HeroOffersAt < 0)
+	{
+		Peer.HeroOffersAt = Now;
+		SendHeroOffers(Peer, false);
+	}
+	// ClaimHero applied the answer; without one by HeroClaimWait the player goes on as before (its name's row).
+	return !ei::coopguest::awaitClaim(true, ei::coopguest::HeroClaim(Peer.HeroClaim), Now, Peer.HeroOffersAt);
+}
+void UEICoopSessionSubsystem::ClaimHero(AEICoopSessionPlayerController* Controller, uint8 Claim, const FString& Key)
+{
+	if (!Authority || Claim > uint8(ei::coopguest::HeroClaim::Import) || Key.Len() > 256) return;
+	auto& A = *Authority;
+	for (auto& P : A.Peers)
+	{
+		if (P->Controller.Get() != Controller || P->Owner.value <= 0) continue;
+		// Once deployed, the hero is chosen.
+		if (A.Gameplay && A.Gameplay->Peers.Contains(P->Handle.value)) return;
+		const int64 Owner = P->Owner.value;
+		const auto C = ei::coopguest::HeroClaim(Claim);
+		const FString RowKey = C == ei::coopguest::HeroClaim::Continue ? Key : FString();
+		if (!ei::coopguest::claimAllowed(A.SavedHeroRows, HolderMap(A), Owner, C, TCHAR_TO_UTF8(*RowKey))
+			|| (!RowKey.IsEmpty() && !A.SavedGuests.Contains(RowKey) && A.HeroHolders.FindRef(RowKey) != Owner))
+		{
+			++A.HeroClaimsRefused;
+			SendHeroOffers(*P, true);
+			return;
+		}
+		// Its earlier claim, if any, is free again.
+		for (auto It = A.HeroHolders.CreateIterator(); It; ++It)
+			if (It->Value == Owner && A.SavedGuests.Contains(It->Key)) It.RemoveCurrent();
+		P->HeroClaim = Claim;
+		P->ClaimedKey = RowKey;
+		if (!RowKey.IsEmpty()) A.HeroHolders.Add(RowKey, Owner);
+		++A.HeroClaims;
+		// Continuing a class hero, or making a new one, never takes the brought save's hero (it was that save's Zak).
+		const FEISavedCoopGuest* Row = RowKey.IsEmpty() ? nullptr : A.SavedGuests.Find(RowKey);
+		if (!ei::coopguest::useBrought(C, Row && Row->bCampaignPurse)) P->Brought.Reset();
+		// A new hero's class comes with the answer (Key); a continued hero is its row's.
+		if (C == ei::coopguest::HeroClaim::New && !Key.IsEmpty()) ChooseCharacter(Controller, Key);
+		else if (Row && Row->bHero && P->CharacterPrototype.IsEmpty()) P->CharacterPrototype = Row->Hero.Prototype;
+		// The others still choosing see it taken.
+		for (auto& Other : A.Peers)
+			if (Other.Get() != P.Get() && Other->bHeroOffered && !(A.Gameplay && A.Gameplay->Peers.Contains(Other->Handle.value)))
+				SendHeroOffers(*Other, false);
+		return;
+	}
 }
 void UEICoopSessionSubsystem::ApplyBring(FEICoopSessionAuthority::FPeer& Peer, int64 Owner, const FString& PlayerName)
 {
 	// CoopProgress.on_hello: once. A returning player keeps its hero in this game.
 	auto& G = Authority->Guests.FindOrAdd(Owner);
 	if (!Peer.Brought.IsValid() || G.bOwnPurse) return;
-	// The host's save had this player (on_hello: joiners has the key): it goes on with that entry.
+	// The host's save had this player (on_hello: joiners has the key): it goes on with that entry. GH-316: the entry
+	// it chose, else the one of its name.
+	const FString RowKey = SavedRowKey(Peer, PlayerName);
 	FString KeepTally, KeepHost, KeepWorld;
 	int64 KeepSequence = 0;
 	bool bSharedResume = false;
-	if (const FEISavedCoopGuest* Saved = Authority->SavedGuests.Find(GuestKey(PlayerName)); Saved && !Saved->bCampaignPurse)
+	if (const FEISavedCoopGuest* Saved = Authority->SavedGuests.Find(RowKey); Saved && !Saved->bCampaignPurse)
 	{
 		// Its companions and pets are its own again (they were lent to the host while it was away).
 		for (const int32 N : Saved->Mercs) Authority->MercOwners.Add(N, Owner);
@@ -1499,7 +1652,8 @@ void UEICoopSessionSubsystem::ApplyBring(FEICoopSessionAuthority::FPeer& Peer, i
 			// The brought source supplies progress and the purse. The host save
 			// still owns the body in its restored world.
 			if (HasCheckpointBody(*Saved)) Authority->CheckpointBodies.Add(Owner, Saved->Hero);
-			Authority->SavedGuests.Remove(GuestKey(PlayerName));
+			Authority->SavedGuests.Remove(RowKey);
+			Authority->HeroHolders.Add(RowKey, Owner);
 			++Authority->GuestsRebased;
 		}
 		else
@@ -1514,7 +1668,8 @@ void UEICoopSessionSubsystem::ApplyBring(FEICoopSessionAuthority::FPeer& Peer, i
 			G.Joiner.present = false;
 			G.Joiner.clean = false;
 			G.Joiner.inSync = !Here.IsEmpty() && ei::coopguest::reachedZone(G.Visited.Contains(Here), Reached ? *Reached : 0.0f);
-			Authority->SavedGuests.Remove(GuestKey(PlayerName));
+			Authority->SavedGuests.Remove(RowKey);
+			Authority->HeroHolders.Add(RowKey, Owner);
 			++Authority->GuestsResumed;
 			if (bHero && !Proto.IsEmpty()) {Peer.CharacterPrototype = Proto;return;}
 		}
@@ -2468,7 +2623,10 @@ void UEICoopSessionSubsystem::RestoreGuestCheckpoints(const UEISaveGame& Save)
 	if (!Authority || !EICoopSessionIdentity::MenuSession()) return;
 	auto& A = *Authority;
 	A.SavedGuests.Reset();
+	SavedHeroRowsOf(Save, A.SavedHeroRows);
+	A.HeroHolders.Reset();
 	A.CheckpointBodies.Reset();
+	A.CheckpointZone = Save.bRedeploy ? FString() : Save.Zone;
 	A.bGuestLoad = true;
 	A.MercOwners.Reset();  // the save's own followers' players follow
 	A.PetOwners.Reset();
@@ -2494,11 +2652,15 @@ void UEICoopSessionSubsystem::RestoreGuestCheckpoints(const UEISaveGame& Save)
 				for (const FGuid& P : Row.Pets) A.PetOwners.Add(P, Pair.Key);
 			}
 			++A.GuestsRestored;
+			A.HeroHolders.Add(Row.Key, Pair.Key);
 			bHere = true;
 			break;
 		}
 		if (!bHere) A.SavedGuests.Add(Row.Key, Row);
 	}
+	for (const auto& Peer : A.Peers)
+		if (Peer->HeroClaim == uint8(ei::coopguest::HeroClaim::Continue) && A.SavedGuests.Contains(Peer->ClaimedKey))
+			A.HeroHolders.Add(Peer->ClaimedKey, Peer->Owner.value);
 }
 void UEICoopSessionSubsystem::SendAllProgress()
 {

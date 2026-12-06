@@ -28,6 +28,7 @@
 #include "EIWikiLore.h"
 #include "EIWikiReference.h"
 #include "EIGameData.h"
+#include "EIMods.h"
 #include "EIFormats_tutorial.h"
 #include "EIFormats_wikimechanics.h"
 #include "EIGameplaySettings.h"
@@ -240,6 +241,7 @@ void SEIWiki::Construct(const FArguments&)
    .IsEnabled_Lambda([Weak]{const auto Self=Weak.Pin();return !Self.IsValid() || !Self->LibraryUp();})
    .OnSave_Lambda([Weak]{if(const auto Self=Weak.Pin())Self->SaveCurrentCreation();})
    .OnLibrary_Lambda([Weak]{if(const auto Self=Weak.Pin())Self->OpenLibrary();})
+   .OnOtherCampaign_Lambda([Weak](const FString& Campaign,const FString& Text){if(const auto Self=Weak.Pin())Self->ImportOtherCampaign(Campaign,Text);})
    .OnBack_Lambda([Weak]{if(const auto Self=Weak.Pin())Self->ClosePlanner();})
    .OnArticle_Lambda([Weak](const FString& Specification){if(const auto Self=Weak.Pin()){Self->ClosePlanner();if(Specification.StartsWith(TEXT("wiki:")))Self->Navigate(Specification.Mid(5));else Self->OpenContext(Specification);}})
    .OnCraft_Lambda([Weak](const FString& Key,const FString& Variant,const FString& Slot){if(const auto Self=Weak.Pin()){Self->ClosePlanner();Self->Navigate(Key,true,Variant);Self->OpenWorkbench();if(Self->Workbench.IsValid() && Self->Workbench->IsUp()){Self->PlanCraftSlot=Slot;Self->PlanCraftKey=FString(UTF8_TO_TCHAR(ei::wiki::browse::uriDecode(TCHAR_TO_UTF8(*Key)).c_str()));}}})]
@@ -304,6 +306,7 @@ void SEIWiki::Construct(const FArguments&)
 
 void SEIWiki::ReleaseControls()
 {
+ CatalogFor.Reset();  // AUD-d31534e: the kept catalogue lives no longer than the widget's controls
  if(Library.IsValid())Library->ReleaseControls();
  if(Planner.IsValid())Planner->ReleaseControls();
  if(Workbench.IsValid())Workbench->ReleaseControls();
@@ -323,10 +326,34 @@ void SEIWiki::ReleaseControls()
  bUp=false;
 }
 
+FString SEIWiki::CatalogIdentity(UEIGameDataSubsystem& Data) const
+{
+ // WikiPanel.open's _catalog_identity (AUD-d31534e): everything LoadPages reads. The game's data (its generation
+ // changes when the folder reopens; the mod mount revision when packages are mounted or applied over a database in
+ // place, ModStore.data_revision; the mod settings for their option values), the campaign browsed and the one played
+ // (its side quests or the installed ones), the language, the rules and options the pages print, the help key, and
+ // the tutorial topics met (the guide pages and the recent hints).
+ const std::string ModSettings=ei::modstore::encodeSettings(EIMods::Settings().data());
+ FString Id=FString::Printf(TEXT("%p|%llu|%llu|%08x|%s|%s|%s|%s|%d|%d|%s"),World.Get(),(unsigned long long)Data.DataGeneration(),
+  (unsigned long long)EIMods::MountRevision(),FCrc::MemCrc32(ModSettings.data(),int32(ModSettings.size())),
+  UTF8_TO_TCHAR(EIWikiCampaign::Source(Data).root.c_str()),*EIWikiCampaign::Selected(Data),*Data.CampaignId(),*EIText::Language(),
+  UEIGameplaySettings::ArmorFormulaNow(),EIOptions::Get("skill_reset_button"),*AEIPlayerController::OptionKeys(TEXT("tutorial_script")));
+ for(const auto& [Topic,Flags]:EITutorial::Progress())
+ {
+  Id+=TEXT("|");Id+=UTF8_TO_TCHAR(Topic.c_str());
+  for(const std::string& Flag:Flags){Id+=TEXT(",");Id+=UTF8_TO_TCHAR(Flag.c_str());}
+ }
+ return Id;
+}
+
 void SEIWiki::LoadPages()
 {
  UEIGameDataSubsystem* Data=UEIGameDataSubsystem::Get(World.Get());
  if(!Data || !Data->IsOpen())return;
+ // AUD-d31534e: an unchanged catalogue is kept between opens (about 0.3 s of game thread for 1145 pages).
+ if(const FString Identity=CatalogIdentity(*Data);Identity!=CatalogFor || Pages.empty())CatalogFor=Identity;
+ else{Rebuild();return;}
+ ++CatalogBuilds;
  const auto Reference=EIWikiReference::Create(EIWikiCampaign::Source(*Data));
  Reference.View->remakeText=[](const std::string& Key){return std::string(TCHAR_TO_UTF8(*EIWikiBrowseText::T(UTF8_TO_TCHAR(Key.c_str()))));};
  Pages=ei::wiki::build(*Reference.View,EIWikiCampaign::Selected(*Data)==Data->CampaignId()?EISideQuests::All(World.Get()):EISideQuests::ReadAll(EIWikiCampaign::Source(*Data)));
@@ -771,6 +798,7 @@ void SEIWiki::Home(){Navigate(TEXT("home"));}
 void SEIWiki::Reload()
 {
  const FString Key=Current,OldVariant=Variant;const float Scroll=ArticleScroll;
+ CatalogFor.Reset();  // the reload button builds the catalogue again
  LoadPages();
  if(!OldVariant.IsEmpty())OpenContext(OldVariant);
  else if(Pages.count(TCHAR_TO_UTF8(*Key)))Navigate(Key,false);
@@ -824,6 +852,15 @@ void SEIWiki::SubcategoryAt(int32 Index)
  Rebuild();
 }
 bool SEIWiki::CanAddPlan()const{return bUp && (Current.StartsWith(TEXT("item/")) || Current.StartsWith(TEXT("spell/"))) && Pages.count(TCHAR_TO_UTF8(*Current)) && !Variant.StartsWith(TEXT("bp:"));}
+void SEIWiki::ImportOtherCampaign(const FString& Campaign,const FString& Text){
+ // wiki_panel.gd _import_plan: a campaign not installed keeps the page and the plan as they are; else the wiki
+ // switches to it (SelectCampaign, as a saved creation does), opens its planner and imports the link there.
+ ++PlanCampaignSwitches;
+ if(!SelectCampaign(Campaign)){if(Planner.IsValid())Planner->RefuseLocalized(CreationStatus);CreationStatus.Reset();return;}
+ OpenPlanner();
+ // The switched planner holds the link's campaign, so its import does not come back here.
+ if(Planner.IsValid() && Planner->IsUp() && Planner->CurrentPlan() && Planner->CurrentPlan()->campaign==std::string(TCHAR_TO_UTF8(*Campaign)))Planner->ImportText(Text);
+}
 void SEIWiki::OpenPlanner(){
  if(LibraryUp())return;
  auto* Data=UEIGameDataSubsystem::Get(World.Get());if(!bUp || !Planner.IsValid() || !Data || !Data->IsOpen())return;

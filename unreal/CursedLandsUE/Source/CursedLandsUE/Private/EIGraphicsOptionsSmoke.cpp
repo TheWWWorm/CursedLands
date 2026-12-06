@@ -80,7 +80,7 @@ bool PanelReady(const TSharedPtr<FProbe>& Probe,int32 Group,bool Keyboard=false)
   if(!Fields->GetBoolField(TEXT("graphics_paint_current")))return false;
   const auto& Rows=Probe->Panel->GraphicsPaintRows;
   const auto Has=[&Rows](const TCHAR* Name){return Rows.ContainsByPredicate([Name](const auto& Row){return Row.Name==Name;});};
-  if(Group==ei::options::TerrainGroup)return Has(TEXT("gfx_grass")) && Has(TEXT("gfx_biome_cover")) && Has(TEXT("gfx_vegetation_interaction"));
+  if(Group==ei::options::TerrainGroup)return Has(TEXT("gfx_grass")) && Has(TEXT("gfx_vegetation_interaction"));
   if(Group==ei::options::EffectsGroup)return Has(TEXT("gfx_clouds"));
   return Has(TEXT("gfx_ssao")) && Has(TEXT("gfx_contact_shadows"));
  }
@@ -200,7 +200,7 @@ void EIGraphicsOptionsSmoke::Start(UEIDaylightSubsystem* Day)
    auto Data=MakeShared<FJsonObject>();Data->SetStringField(TEXT("phase"),Name);EIGraphicsSettings::Fields(ActiveWorld,*Data);if(Probe->Panel.IsValid())Probe->Panel->GraphicsPaintFields(*Data);
    int32 Width=0,Height=0;Controller->GetViewportSize(Width,Height);Data->SetNumberField(TEXT("width"),Width);Data->SetNumberField(TEXT("height"),Height);
    FString Saved;FFileHelper::LoadFileToString(Saved,*EIOptions::Path());const auto Values=ei::options::parse(TCHAR_TO_UTF8(*Saved));
-   for(const auto& Pair:Values)if(Pair.first=="gfx_clouds" || Pair.first=="gfx_ssao" || Pair.first=="gfx_contact_shadows" || (Probe->Vegetation && (Pair.first=="gfx_grass" || Pair.first=="gfx_biome_cover" || Pair.first=="gfx_vegetation_interaction")))Data->SetNumberField(*(TEXT("file_")+FString(UTF8_TO_TCHAR(Pair.first.c_str()))),Pair.second);
+   for(const auto& Pair:Values)if(Pair.first=="gfx_clouds" || Pair.first=="gfx_ssao" || Pair.first=="gfx_contact_shadows" || (Probe->Vegetation && (Pair.first=="gfx_grass" || Pair.first=="gfx_vegetation_interaction")))Data->SetNumberField(*(TEXT("file_")+FString(UTF8_TO_TCHAR(Pair.first.c_str()))),Pair.second);
    if(Probe->Vegetation)Data->SetStringField(TEXT("vegetation_file_text"),Saved);
    Probe->LastRecord=Data;Probe->Stages.Add(MakeShared<FJsonValueObject>(Data));
   };
@@ -210,35 +210,36 @@ void EIGraphicsOptionsSmoke::Start(UEIDaylightSubsystem* Day)
    const auto Ready=[&](){
     auto Fields=MakeShared<FJsonObject>();EIGraphicsSettings::Fields(ActiveWorld,*Fields);
     const auto& Actors=Fields->GetArrayField(TEXT("vegetation_actors"));if(Actors.Num()!=1)return false;
-    const auto A=Actors[0]->AsObject();const bool Grass=A->GetBoolField(TEXT("grass")),Cover=A->GetBoolField(TEXT("cover")),Interaction=A->GetBoolField(TEXT("interaction"));
-    return (!Grass || A->GetNumberField(TEXT("tufts"))>0) && (!Cover || A->GetNumberField(TEXT("cover_records"))>0)
-     && (!Interaction || (A->GetNumberField(TEXT("pressure_texture_id"))>0 && A->GetNumberField(TEXT("pressure_updates"))>0));
+    const auto A=Actors[0]->AsObject();const bool Grass=A->GetBoolField(TEXT("grass")),Interaction=A->GetBoolField(TEXT("interaction"));
+    return (!Grass || A->GetNumberField(TEXT("tufts"))>0)
+     && (!Interaction || (A->GetNumberField(TEXT("pressure_texture_id"))>0 && A->GetNumberField(TEXT("pressure_ticks"))>0));
    };
    const auto Edit=[&](const std::initializer_list<const char*>& Names){Page(Probe,Play,ei::options::TerrainGroup);for(auto Name:Names){Select(Probe,Name);Key(Probe,EKeys::Right);}};
    if(Probe->Reload){if(Probe->Step==0){if(!Ready())return true;Record(TEXT("reload"));Shot(TEXT("reload"));++Probe->Step;return true;}Finish(TEXT(""));return false;}
    if(Probe->Case==TEXT("flags")){
     switch(Probe->Step){
-    case 0:if(!Ready())return true;Record(TEXT("flags-baseline"));Page(Probe,Play,ei::options::TerrainGroup);for(const char* Name:{"gfx_grass","gfx_biome_cover","gfx_vegetation_interaction"})if(EIGraphicsSettings::LaunchOwns(UTF8_TO_TCHAR(Name))){Select(Probe,Name);Key(Probe,EKeys::Right);}break;
+    case 0:if(!Ready())return true;Record(TEXT("flags-baseline"));Page(Probe,Play,ei::options::TerrainGroup);for(const char* Name:{"gfx_grass","gfx_vegetation_interaction"})if(EIGraphicsSettings::LaunchOwns(UTF8_TO_TCHAR(Name))){Select(Probe,Name);Key(Probe,EKeys::Right);}
+     // The pointer leaves the last row it edited, whose help would cover the rows under it in the shot.
+     Pointer(Probe,ActiveWorld,FVector2D(),false,true);break;
     case 1:Record(TEXT("flags-pending"));Shot(TEXT("flags-pending"));Probe->AfterCapture=[Probe,ActiveWorld](){Footer(Probe,ActiveWorld,true);};break;
     case 2:Record(TEXT("flags-accepted"));Shot(TEXT("flags-accepted"));break;
     default:Finish(TEXT(""));return false;}
    }else switch(Probe->Step){
     case 0:if(!Ready())return true;
-     FFileHelper::LoadFileToArray(Probe->BeforeFile,*EIOptions::Path());Record(TEXT("baseline"));Edit({"gfx_grass","gfx_biome_cover","gfx_vegetation_interaction"});break;
+     FFileHelper::LoadFileToArray(Probe->BeforeFile,*EIOptions::Path());Record(TEXT("baseline"));Edit({"gfx_grass","gfx_vegetation_interaction"});Pointer(Probe,ActiveWorld,FVector2D(),false,true);break;
     case 1:Record(TEXT("pending"));Shot(TEXT("pending"));Probe->AfterCapture=[Probe,ActiveWorld](){Pointer(Probe,ActiveWorld,HelpPoint("gfx_grass"));};break;
-    case 2:Record(TEXT("grass-help"));Shot(TEXT("grass-help"));Probe->AfterCapture=[Probe,ActiveWorld](){Pointer(Probe,ActiveWorld,HelpPoint("gfx_biome_cover"));};break;
-    case 3:Record(TEXT("cover-help"));Shot(TEXT("cover-help"));Probe->AfterCapture=[Probe,ActiveWorld](){Pointer(Probe,ActiveWorld,HelpPoint("gfx_vegetation_interaction"));};break;
-    case 4:Record(TEXT("interaction-help"));Shot(TEXT("interaction-help"));Probe->AfterCapture=[Probe,ActiveWorld](){Footer(Probe,ActiveWorld,false);};break;
-    case 5:Probe->Json->SetBoolField(TEXT("cancel_prompt"),Play->MenuBox.IsValid() && Play->MenuBox->IsUp());Key(Probe,EKeys::Escape);break;
-    case 6:{Probe->Json->SetBoolField(TEXT("esc_keeps"),!Play->MenuBox->IsUp()&&Probe->Panel->IsUp()&&Probe->Panel->Changed());Probe->Panel->Cancel();Play->MenuBox->Answer(false);TArray<uint8> Saved;FFileHelper::LoadFileToArray(Saved,*EIOptions::Path());Probe->Json->SetBoolField(TEXT("cancel_bytes"),Saved==Probe->BeforeFile);Probe->Json->SetBoolField(TEXT("cancel_closed"),!Probe->Panel->IsUp());Record(TEXT("cancelled"));Edit({"gfx_grass","gfx_biome_cover","gfx_vegetation_interaction"});Footer(Probe,ActiveWorld,true);break;}
-    case 7:if(!Ready())return true;Record(TEXT("cover-only"));Shot(TEXT("cover-only"));Probe->AfterCapture=[Probe,Play,ActiveWorld](){Page(Probe,Play,ei::options::TerrainGroup);Select(Probe,"gfx_grass");Key(Probe,EKeys::Right);Footer(Probe,ActiveWorld,true);};break;
-    case 8:if(!Ready())return true;Record(TEXT("both-on"));Shot(TEXT("both-on"));Probe->AfterCapture=[Probe,Play,ActiveWorld](){Page(Probe,Play,ei::options::TerrainGroup);Select(Probe,"gfx_vegetation_interaction");Key(Probe,EKeys::Right);Footer(Probe,ActiveWorld,true);};break;
-    case 9:if(!Ready())return true;Record(TEXT("pressure-off"));Shot(TEXT("pressure-off"));Probe->AfterCapture=[Probe,Play,ActiveWorld](){Page(Probe,Play,ei::options::TerrainGroup);for(const char* Name:{"gfx_grass","gfx_biome_cover"}){Select(Probe,Name);Key(Probe,EKeys::Right);}Footer(Probe,ActiveWorld,true);};break;
-    case 10:Record(TEXT("all-off"));Shot(TEXT("all-off"));Probe->AfterCapture=[Probe,Play,ActiveWorld](){Page(Probe,Play,ei::options::TerrainGroup);Footer(Probe,ActiveWorld,true);};break;
-    case 11:Record(TEXT("off-repeat"));Edit({"gfx_grass","gfx_biome_cover","gfx_vegetation_interaction"});Footer(Probe,ActiveWorld,true);break;
-    case 12:if(!Ready())return true;Record(TEXT("on-again"));Shot(TEXT("on-again"));Probe->AfterCapture=[Probe,Play,ActiveWorld](){Page(Probe,Play,ei::options::TerrainGroup);Footer(Probe,ActiveWorld,true);};break;
-    case 13:if(!Ready())return true;Record(TEXT("on-repeat"));CollectGarbage(RF_NoFlags);Probe->Json->SetBoolField(TEXT("actual_gc"),true);break;
-    case 14:if(!Ready())return true;Record(TEXT("after-gc"));Shot(TEXT("after-gc"));break;
+    case 2:Record(TEXT("grass-help"));Shot(TEXT("grass-help"));Probe->AfterCapture=[Probe,ActiveWorld](){Pointer(Probe,ActiveWorld,HelpPoint("gfx_vegetation_interaction"));};break;
+    case 3:Record(TEXT("interaction-help"));Shot(TEXT("interaction-help"));Probe->AfterCapture=[Probe,ActiveWorld](){Footer(Probe,ActiveWorld,false);};break;
+    case 4:Probe->Json->SetBoolField(TEXT("cancel_prompt"),Play->MenuBox.IsValid() && Play->MenuBox->IsUp());Key(Probe,EKeys::Escape);break;
+    case 5:{Probe->Json->SetBoolField(TEXT("esc_keeps"),!Play->MenuBox->IsUp()&&Probe->Panel->IsUp()&&Probe->Panel->Changed());Probe->Panel->Cancel();Play->MenuBox->Answer(false);TArray<uint8> Saved;FFileHelper::LoadFileToArray(Saved,*EIOptions::Path());Probe->Json->SetBoolField(TEXT("cancel_bytes"),Saved==Probe->BeforeFile);Probe->Json->SetBoolField(TEXT("cancel_closed"),!Probe->Panel->IsUp());Record(TEXT("cancelled"));Edit({"gfx_grass","gfx_vegetation_interaction"});Footer(Probe,ActiveWorld,true);break;}
+    case 6:if(!Ready())return true;Record(TEXT("grass-off"));Shot(TEXT("grass-off"));Probe->AfterCapture=[Probe,Play,ActiveWorld](){Page(Probe,Play,ei::options::TerrainGroup);Select(Probe,"gfx_grass");Key(Probe,EKeys::Right);Footer(Probe,ActiveWorld,true);};break;
+    case 7:if(!Ready())return true;Record(TEXT("both-on"));Shot(TEXT("both-on"));Probe->AfterCapture=[Probe,Play,ActiveWorld](){Page(Probe,Play,ei::options::TerrainGroup);Select(Probe,"gfx_vegetation_interaction");Key(Probe,EKeys::Right);Footer(Probe,ActiveWorld,true);};break;
+    case 8:if(!Ready())return true;Record(TEXT("pressure-off"));Shot(TEXT("pressure-off"));Probe->AfterCapture=[Probe,Play,ActiveWorld](){Page(Probe,Play,ei::options::TerrainGroup);Select(Probe,"gfx_grass");Key(Probe,EKeys::Right);Footer(Probe,ActiveWorld,true);};break;
+    case 9:Record(TEXT("all-off"));Shot(TEXT("all-off"));Probe->AfterCapture=[Probe,Play,ActiveWorld](){Page(Probe,Play,ei::options::TerrainGroup);Footer(Probe,ActiveWorld,true);};break;
+    case 10:Record(TEXT("off-repeat"));Edit({"gfx_grass","gfx_vegetation_interaction"});Footer(Probe,ActiveWorld,true);break;
+    case 11:if(!Ready())return true;Record(TEXT("on-again"));Shot(TEXT("on-again"));Probe->AfterCapture=[Probe,Play,ActiveWorld](){Page(Probe,Play,ei::options::TerrainGroup);Footer(Probe,ActiveWorld,true);};break;
+    case 12:if(!Ready())return true;Record(TEXT("on-repeat"));CollectGarbage(RF_NoFlags);Probe->Json->SetBoolField(TEXT("actual_gc"),true);break;
+    case 13:if(!Ready())return true;Record(TEXT("after-gc"));Shot(TEXT("after-gc"));break;
     default:Finish(TEXT(""));return false;
    }
    ++Probe->Step;Probe->At=Now+1;return true;

@@ -133,16 +133,22 @@ bool FEIGameplayEscapedBlowMissTest::RunTest(const FString& Parameters)
     if (!TestTrue(TEXT("a character's miss sounds"), Attacker->Stats.bCharacter)) return false;
     const float Reach2 = FMath::Square(200.0f);  // the target stands 10 m away: it has left the planned reach
     const int32 Escaped = AI->BlowsEscaped, Misses = Audio->UnitMisses;
+    // AUD-d59c337: a miss rolled at the swing's start sounds at the attack clip's sound frame (unit_sounds.gd
+    // ACT_ATTACK strike_miss), target gone or not; the escape neither sounds it again nor drops it.
     AI->bRollCarried = true;
     AI->bCarriedLands = false;
+    Attacker->bStrikeMiss = true;
     AI->LandBlow(Target, Reach2, false, nullptr);
     TestEqual(TEXT("the blow escaped"), AI->BlowsEscaped, Escaped + 1);
-    TestEqual(TEXT("a rolled miss still sounds when the target got away"), Audio->UnitMisses, Misses + 1);
+    TestEqual(TEXT("the escape makes no second miss sound"), Audio->UnitMisses, Misses);
+    TestTrue(TEXT("the rolled miss is still the clip's to sound"), Attacker->bStrikeMiss);
     TestEqual(TEXT("no damage"), Target->HP, 100.0f);
     AI->bCarriedLands = true;
+    Attacker->bStrikeMiss = false;
     AI->LandBlow(Target, Reach2, false, nullptr);
     TestEqual(TEXT("an escaped rolled hit escapes too"), AI->BlowsEscaped, Escaped + 2);
-    TestEqual(TEXT("an escaped rolled hit makes no miss sound"), Audio->UnitMisses, Misses + 1);
+    TestEqual(TEXT("an escaped rolled hit makes no miss sound"), Audio->UnitMisses, Misses);
+    TestFalse(TEXT("and leaves none for its clip"), Attacker->bStrikeMiss);
     AI->bRollCarried = false;
     return true;
 }

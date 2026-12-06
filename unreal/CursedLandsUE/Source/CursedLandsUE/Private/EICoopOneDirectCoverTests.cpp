@@ -317,6 +317,28 @@ bool FEICoopOneFaceClickTest::RunTest(const FString& Parameters)
     Host->Selected.Reset();
     TestTrue(TEXT("host: a foreign face is a click"), Host->FieldFaceClick(LeaderKey, S.Leader, false) == EIFaceClick::Click);
     TestEqual(TEXT("host: it selects nothing"), Host->Selected.Num(), 0);
+    // AUD-7d3728f (party_faces.gd, TouchInput.enabled): on touch one tap selects an own unit and follows it, and
+    // follows another player's unit leaving the selection; the desktop click above only selects.
+    {
+        ei::enemybars::InputUse* Use = Host->SeatInputUse();
+        if (!TestNotNull(TEXT("host: its input record"), Use)) return false;
+        const ei::enemybars::InputUse Was = *Use;
+        ON_SCOPE_EXIT {*Use = Was;};
+        Use->touching(FPlatformTime::Seconds());
+        Use->pinnedTouch = true;
+        Host->FieldLastFace = 0; Host->FieldLastFaceTime = -1.0;
+        Host->Selected.Reset();
+        TestTrue(TEXT("host, touch: one tap on an own face follows (before: a click)"), Host->FieldFaceClick(LeaderKey, S.Leader, true) == EIFaceClick::Follow);
+        TestTrue(TEXT("host, touch: and selects the unit"), Host->Selected.Num() == 1 && Host->Selected[0].Get() == S.Leader);
+        Host->FieldLastFace = 0; Host->FieldLastFaceTime = -1.0;
+        Host->Selected.Reset();
+        TestTrue(TEXT("host, touch: one tap on a foreign face follows"), Host->FieldFaceClick(LeaderKey, S.Leader, false) == EIFaceClick::Follow);
+        TestEqual(TEXT("host, touch: and leaves the selection"), Host->Selected.Num(), 0);
+        Host->FieldTargetMode = EIFieldTargetMode::Follow;
+        TestTrue(TEXT("host, touch: an armed choice still takes the tap"), Host->FieldFaceClick(LeaderKey, S.Leader, true) == EIFaceClick::Cast);
+        Host->FieldTargetMode = EIFieldTargetMode::None;
+        Host->FieldLastFace = 0; Host->FieldLastFaceTime = -1.0;
+    }
     for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
     {
         const FString N = Seat == Host ? TEXT("host") : TEXT("guest");

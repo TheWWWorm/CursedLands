@@ -125,6 +125,7 @@ public:
 	UPROPERTY(Transient) TObjectPtr<class ACameraActor> ArenaCamera;
 private:
 	friend class FEIArenaAIPolicyTest;
+	friend class FEIArenaFinishIdleTest;  // CL-580
 	friend void EIArenaShotsTick(AEIArenaGameMode*);  // CL-482: its real-mouse move picks a place the rules take
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEICoopCombatTargetScopeTest;
@@ -145,6 +146,7 @@ private:
 	void ReconcileBoard(FEIArenaBoard& Board,bool bOpponents);
 	void PrepareMove(FEIArenaBoard& Board,AEIUnit* Unit,const FVector& Destination,bool bEntering);
 	void AdvancePreparation(float RealSeconds);
+	bool PreparationShown(int32 Player) const;  // the watched board, or every board in the overview
 	FString PlacementError(int32 Player,int32 Uid,ei::arena::Point Point,float Radius=.8f) const;
 	void UpdateGhost();
 	void UpdateDeployGuide();

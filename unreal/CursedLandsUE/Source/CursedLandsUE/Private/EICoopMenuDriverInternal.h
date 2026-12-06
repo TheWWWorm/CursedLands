@@ -155,6 +155,8 @@ struct FCoopMenuDriverState
 	TArray<TSharedPtr<FJsonValue>> Steps, Chats;
 	int32 ChatsSeen = 0;  // Chats before this were matched by an earlier `until chat`
 	TMap<FString, FVector> Marks;
+	TSet<int64> KnownSubjects;  // CL-602: the guest's subjects before the host's mid-game spawn ("lmpfog mark")
+	TMap<int64, bool> NewSubjects;  // CL-602: each newcomer's visibility in its first row on this seat
 	TWeakObjectPtr<AEIUnitAI> AimTraceAI;
 	FString AimTraceRole;
 	FVector LastAimDirection = FVector::ZeroVector;
@@ -195,6 +197,8 @@ struct FCoopMenuDriverState
 	FEnemyBarPairSample EnemyBars;
 	FString CoverAckMode;
 	bool bReleaseInputCover = false;
+	// GH-316: "autohero": a guest asked for its hero takes the default pick (its name's hero) while waiting in game.
+	bool bAutoHero = false;
 	FVector2D InputCoverFace = FVector2D::ZeroVector;
 	TFunction<void()> CoverAck;
 	int64 CoverEpoch = 0, CoverBaseline = 0;

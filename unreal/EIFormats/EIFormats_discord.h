@@ -90,6 +90,49 @@ struct Transport {
 	virtual void close() = 0;
 };
 
+// DiscordPresence.activity_text: at most 128 bytes of UTF-8, cut on a character boundary.
+inline std::string activityText(std::string s) {
+	if (s.size() <= 128) return s;
+	size_t n = 128;
+	while (n > 0 && (uint8_t(s[n]) & 0xC0) == 0x80) --n;
+	s.resize(n);
+	return s;
+}
+// What the game is doing, as each seat reads it (DiscordPresence.current_activity).
+struct Scene {
+	enum class Kind { Menu, Campaign, Trials } kind = Kind::Menu;
+	bool coop = false, lmp = false, paused = false, online = false;
+	std::string zone;   // the zone's title (campaign)
+	int round = 0;      // Trials: the run's wave
+	std::string stage;  // Trials: fight, won, lost or another (preparation)
+};
+struct Activity { std::string details, state; };
+// current_activity: Main menu; Campaign, Co-op campaign or Multiplayer with the zone (and Paused); Trials of the Allods
+// with the round and its phase. AUD-5aa164d: the port said the zone only for a host's campaign and Main menu for
+// everything else (Trials, a guest's campaign). `t` translates a remake text, `arena` a Trials one (English keys).
+inline Activity activityFor(const Scene& s, const std::function<std::string(const char*)>& t,
+	const std::function<std::string(const char*)>& arena) {
+	Activity a;
+	if (s.kind == Scene::Kind::Campaign) {
+		a.details = t(s.lmp ? "Multiplayer" : s.coop ? "Co-op campaign" : "Campaign");
+		a.state = s.zone;
+		if (s.paused) a.state = (a.state.empty() ? std::string() : a.state + " \xC2\xB7 ") + t("Paused");
+	} else if (s.kind == Scene::Kind::Trials) {
+		a.details = arena("Trials of the Allods");
+		if (s.online) a.details += " \xC2\xB7 " + t("Multiplayer");
+		std::string round = arena("Round %d");
+		const size_t at = round.find("%d");
+		if (at != std::string::npos) round.replace(at, 2, std::to_string(s.round));
+		const char* phase = s.stage == "fight" ? "Battle" : s.stage == "won" ? "Victory" : s.stage == "lost" ? "Defeat" : "Preparation";
+		a.state = round + " \xC2\xB7 " + arena(phase);
+	} else {
+		a.details = t("Main menu");
+	}
+	a.details = activityText(a.details);
+	a.state = activityText(a.state);
+	return a;
+}
+
 // DiscordPresence._process: the handshake, READY, PING/PONG and SET_ACTIVITY, the same on every platform.
 struct Client {
 	static constexpr uint32_t MaxPayload = 65528;
@@ -97,7 +140,7 @@ struct Client {
 	double nextConnect = 0.0, connectedAt = 0.0, lastSend = -1000.0;
 	bool ready = false;
 	int nonce = 0;
-	std::string sent;  // the details last sent
+	std::string sent;  // the activity last sent (details, then state)
 	std::vector<uint8_t> incoming, outgoing;
 	int connects = 0, activities = 0;  // counters for checks
 
@@ -126,10 +169,11 @@ struct Client {
 		if (n > 0) outgoing.erase(outgoing.begin(), outgoing.begin() + n);
 		else if (n < 0) disconnect(t);
 	}
-	// _activity: SET_ACTIVITY with the details (empty: none, which clears it).
-	void activity(Transport& t, const std::string& details, int64_t start, int64_t pid) {
+	// _activity: SET_ACTIVITY with the details and state (no details: none, which clears it).
+	void activity(Transport& t, const std::string& details, int64_t start, int64_t pid, const std::string& state = std::string()) {
 		const std::string shown = details.empty() ? std::string("null")
-			: "{\"details\":" + jsonString(details) + ",\"timestamps\":{\"start\":" + std::to_string(start) + "}}";
+			: "{\"details\":" + jsonString(details) + (state.empty() ? std::string() : ",\"state\":" + jsonString(state))
+				+ ",\"timestamps\":{\"start\":" + std::to_string(start) + "}}";
 		frame(t, 1, "{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":" + std::to_string(pid) + ",\"activity\":" + shown +
 			"},\"nonce\":" + jsonString(std::to_string(++nonce)) + "}");
 		++activities;
@@ -144,6 +188,12 @@ struct Client {
 	// One tick (about once a second): `details` is what the activity should say.
 	void tick(Transport& t, const std::vector<std::string>& paths, double now, bool enabled, const std::string& appId,
 		const std::string& details, int64_t start, int64_t pid) {
+		tick(t, paths, now, enabled, appId, Activity{details, std::string()}, start, pid);
+	}
+	void tick(Transport& t, const std::vector<std::string>& paths, double now, bool enabled, const std::string& appId,
+		const Activity& shown, int64_t start, int64_t pid) {
+		const std::string& details = shown.details;
+		const std::string wanted = shown.details + '\x1f' + shown.state;
 		if (!enabled || !validId(appId)) { stop(t, pid); return; }
 		if (!t.isOpen()) {
 			if (now < nextConnect) return;
@@ -181,9 +231,9 @@ struct Client {
 			else { disconnect(t); return; }  // CLOSE (2) or unknown
 		}
 		if (!ready && now - connectedAt > ReadySeconds) { disconnect(t); return; }
-		if (ready && details != sent && now - lastSend >= UpdateSeconds) {
-			activity(t, details, start, pid);
-			sent = details;
+		if (ready && wanted != sent && now - lastSend >= UpdateSeconds) {
+			activity(t, details, start, pid, shown.state);
+			sent = wanted;
 			lastSend = now;
 		}
 		flush(t);

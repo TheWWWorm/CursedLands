@@ -32,6 +32,11 @@ public:
 	// presentation (a host unit or a guest's replica alike, CL-523: a replica had also to be shown, a unit only alive).
 	static bool HeroTakesBird(const AActor* Hero);
 	static AEIQuestBird* Find(const UObject* WorldContext);
+	// QuestBird.prepare (quest_bird.gd, from the shader warmup): the world's bird built ahead of its first visit and
+	// kept hidden, so a completed quest does not construct the actor, its figure and its model in the quest's
+	// callback (AUD-2919832). Every seat's field world prepares its own. Returns the bird (none: it could not be built).
+	static AEIQuestBird* Prepare(UWorld* World);
+	bool bPrepared = false;  // built by Prepare, not by a visit
 	virtual void Tick(float DeltaSeconds) override;
 
 	bool IsFlying() const { return Flight.flying(); }

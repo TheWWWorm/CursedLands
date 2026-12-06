@@ -34,6 +34,9 @@ struct Option {
 struct Options {
 	std::vector<Option> a, b;
 	float power = 0.0f;  // the highest of list A: a weapon's top damage, 1.3 x a damage spell's, 1 a debuff
+	// What the list was built for besides the spells and the weapon's damage (refreshWeapon's key).
+	bool hero = false, scripted = false;
+	int weaponTypeId = -1;
 };
 
 // The unit's options: the weapon (unless weapon type 16, the spell-only
@@ -48,6 +51,10 @@ struct UnitInfo {
 	std::vector<std::string> spells;
 };
 Options options(const Database& db, const UnitInfo& u);
+// options(db, u) from a list options() built for the same unit's spells: only the weapon option (its damage follows
+// the damage factor of the moment) and the power are made again, without parsing the spells (AUD-c872bfe). A list
+// built for another weapon type, hero or scripted flag is built again in full.
+Options refreshWeapon(const Database& db, const Options& built, const UnitInfo& u);
 
 // A unit an option is scored against.
 struct Candidate {

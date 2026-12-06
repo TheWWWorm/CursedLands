@@ -3,7 +3,9 @@
 #include "EIFormats_audio.h"
 #include "EIGraphicsSettings.h"
 
+#include "Camera/PlayerCameraManager.h"
 #include "Components/CapsuleComponent.h"
+#include "EIViewTangents.h"
 #include "EICoopReplica.h"
 #include "Components/StaticMeshComponent.h"
 #include "EIDaylightSubsystem.h"
@@ -81,9 +83,30 @@ void AEIAmbientLife::Clear()
 	}
 	Shown.Empty();
 	Life.clear();
+	Shoal.clear();
+	if (FishComponent)
+	{
+		RemoveInstanceComponent(FishComponent);
+		FishComponent->DestroyComponent();
+	}
+	FishComponent = nullptr;
+	FishVertices = -1;
+	FishShown = 0;
 	LifeThreats.clear();
 	Admission = ei::ambient::Admission();
 	Probed.Empty();
+	for (auto& [Kind, Spare] : Spares)
+	{
+		if (!IsValid(Spare)) continue;
+		TArray<USceneComponent*> Parts;
+		Spare->GetChildrenComponents(true, Parts);
+		for (USceneComponent* P : Parts)
+		{
+			P->DestroyComponent();
+		}
+		Spare->DestroyComponent();
+	}
+	Spares.Empty();
 	if (Component)
 	{
 		RemoveInstanceComponent(Component);
@@ -92,12 +115,28 @@ void AEIAmbientLife::Clear()
 	Component = nullptr;
 	Material = nullptr;
 	ThreatTexture = nullptr;
+	ShownThreats.Reset();
 	ParticleBuffer.Reset();
 	Land.reset();
 	Surface.reset();
 	bParticles = bWildlife = false;
 	Particles = CellsBuilt = Threats = 0;
 	std::fill(std::begin(Kinds), std::end(Kinds), 0);
+}
+
+void AEIAmbientLife::RefreshWater()
+{
+	const AEIMapActor* M = Map.Get();
+	const ei::Terrain* T = M ? M->TerrainData() : nullptr;
+	if (!T || !Land || T->water.empty())
+	{
+		return;
+	}
+	std::vector<float> Levels(64, 0.0f);
+	for (int32 I = 0; I < 64; ++I) Levels[size_t(I)] = M->WaterOffset(I);
+	Surface = std::make_unique<ei::falls::Surface>(*T, Lava, Levels);
+	Admission.invalidate({0.0f, 0.0f}, {float(T->sectorsX * 32), float(T->sectorsY * 32)});
+	++WaterRefreshes;
 }
 
 void AEIAmbientLife::Setup(AEIMapActor* InMap, const FString& MapName)
@@ -125,7 +164,10 @@ void AEIAmbientLife::Setup(AEIMapActor* InMap, const FString& MapName)
 	Land = std::make_unique<ei::grass::Field>(*T);
 	if (!T->water.empty())
 	{
-		Surface = std::make_unique<ei::falls::Surface>(*T, Lava, std::vector<float>(64, 0.0f));
+		// The levels now: a save restored at a scripted level is set up at that level (AUD-c55f68f).
+		std::vector<float> Levels(64, 0.0f);
+		for (int32 I = 0; I < 64; ++I) Levels[size_t(I)] = InMap->WaterOffset(I);
+		Surface = std::make_unique<ei::falls::Surface>(*T, Lava, Levels);
 	}
 	if (!bParticles)
 	{
@@ -138,6 +180,7 @@ void AEIAmbientLife::InitializeParticles(UMaterialInterface* Base)
 {
 	Material = UMaterialInstanceDynamic::Create(Base, this);
 	ThreatTexture = UTexture2D::CreateTransient(ei::ambient::MaxThreats, 1, PF_A32B32G32R32F);
+	ShownThreats.Reset();
 	if (ThreatTexture)
 	{
 		ThreatTexture->SRGB = false;
@@ -180,31 +223,44 @@ ei::ambient::Ground AEIAmbientLife::GroundAt(ei::Vec2 Q) const
 	return G;
 }
 
+ei::ambient::Liquid AEIAmbientLife::LiquidAt(ei::Vec2 Q) const
+{
+	ei::ambient::Liquid L;
+	const ei::Terrain& T = Land->terrain();
+	const int W = T.sectorsX * 32, H = T.sectorsY * 32;
+	if (!Surface || Q.x < 0.0f || Q.y < 0.0f || Q.x >= float(W) || Q.y >= float(H))
+	{
+		return L;
+	}
+	const ei::falls::SurfaceHit Hit = Surface->sample(Q);
+	if (!Hit.valid)
+	{
+		return L;
+	}
+	const size_t At = size_t(int(Q.y)) * size_t(W) + size_t(int(Q.x));
+	const ei::TerrainMaterial* Mat = Hit.material < int(T.materials.size()) ? &T.materials[size_t(Hit.material)] : nullptr;
+	L.valid = true;
+	L.height = Hit.height;
+	L.type = Hit.lava || (Mat && Mat->selfIllum > 0.0f) ? 13 : At < T.liquidGround.size() ? int(T.liquidGround[At]) : 255;
+	return L;
+}
+
+float AEIAmbientLife::WaterDepthAt(ei::Vec2 P) const
+{
+	// CL-546: water only (lava, type 13, holds no fish), and not the border sea under the map's edge fog.
+	const ei::Terrain& T = Land->terrain();
+	constexpr float Border = 24.0f;
+	if (P.x < Border || P.y < Border || P.x > float(T.sectorsX * 32) - Border || P.y > float(T.sectorsY * 32) - Border) return 0.0f;
+	const ei::ambient::Liquid L = LiquidAt(P);
+	const ei::ambient::Ground G = GroundAt(P);
+	return L.valid && G.valid && L.type != 13 ? L.height - G.height : 0.0f;
+}
+
 ei::ambient::Habitat AEIAmbientLife::HabitatAt(ei::Vec2 P, bool bScenery) const
 {
 	AEIMapActor* M = Map.Get();
-	const ei::Terrain& T = Land->terrain();
-	const int W = T.sectorsX * 32, H = T.sectorsY * 32;
 	const ei::ambient::GroundAt Ground = [this](ei::Vec2 Q) { return GroundAt(Q); };
-	const ei::ambient::LiquidAt Liquid = [&](ei::Vec2 Q)
-	{
-		ei::ambient::Liquid L;
-		if (!Surface || Q.x < 0.0f || Q.y < 0.0f || Q.x >= float(W) || Q.y >= float(H))
-		{
-			return L;
-		}
-		const ei::falls::SurfaceHit Hit = Surface->sample(Q);
-		if (!Hit.valid)
-		{
-			return L;
-		}
-		const size_t At = size_t(int(Q.y)) * size_t(W) + size_t(int(Q.x));
-		const ei::TerrainMaterial* Mat = Hit.material < int(T.materials.size()) ? &T.materials[size_t(Hit.material)] : nullptr;
-		L.valid = true;
-		L.height = Hit.height;
-		L.type = Hit.lava || (Mat && Mat->selfIllum > 0.0f) ? 13 : At < T.liquidGround.size() ? int(T.liquidGround[At]) : 255;
-		return L;
-	};
+	const ei::ambient::LiquidAt Liquid = [this](ei::Vec2 Q) { return LiquidAt(Q); };
 	// The floors overhead: the rain cover's highest solid scenery triangle
 	// (the remake's add_surface floors are not kept by this port).
 	const ei::ambient::FloorAt Floor = [M](ei::Vec2 Q) { return M ? M->CoverAt(Q.x, Q.y) : -INFINITY; };
@@ -262,9 +318,26 @@ void AEIAmbientLife::ApplyParticleRecords(const std::vector<ei::ambient::Record>
 
 void AEIAmbientLife::UpdateThreats(const ei::Vec2& Centre)
 {
-	// AmbientLife._threats: the nearest 16 shown units within 55 m, with
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const APlayerCameraManager* Cam = PC ? PC->PlayerCameraManager.Get() : nullptr;
+	if (!Cam)
+	{
+		UpdateThreatsIn(Centre, nullptr, 1.0, 1.0);
+		return;
+	}
+	const FMinimalViewInfo View = Cam->GetCameraCacheView();
+	double TanX = 1.0, TanY = 1.0;
+	EIViewTangents::ForPlayer(PC, View, TanX, TanY);
+	UpdateThreatsIn(Centre, &View, TanX, TanY);
+}
+
+void AEIAmbientLife::UpdateThreatsIn(const ei::Vec2& Centre, const FMinimalViewInfo* View, double TanX, double TanY)
+{
+	// AmbientLife._threats: the nearest 16 shown units near the screen within 55 m, with
 	// threat_radius by what they do. The particles keep 5 m from a fighting
 	// unit and 1.1 m from others, 0.8 m up.
+	// AUD-49cc5c0: a unit off this seat's view does not count (unit.near_screen: its box, a metre over its height,
+	// meets the view), and only an attack, cast or hit clip is fighting (a stance cross or a script animation is not).
 	struct FNear
 	{
 		FVector Point;
@@ -289,9 +362,14 @@ void AEIAmbientLife::UpdateThreats(const ei::Vec2& Centre)
 		{
 			return;
 		}
+		if (View && !EIViewTangents::NearView(*View, TanX, TanY, P.Centre(), P.Radius, P.HalfHeight))
+		{
+			return;
+		}
 		const ei::anim::AdbClip* Clip = Data && Data->IsOpen() && P.Figure ? Data->AdbRecord(P.Figure->Template(), P.Figure->CurrentClip()) : nullptr;
 		const bool bRunning = Clip && int32(Clip->action()) == ei::unitsound::RUN;
-		const float Radius = ei::ambient::threatRadius(P.InActionClip(), P.Moving, P.Stance != 0, bRunning);
+		const bool bFighting = Clip && ei::ambient::fightingAct(int(Clip->action()));
+		const float Radius = ei::ambient::threatRadius(bFighting, P.Moving, P.Stance != 0, bRunning);
 		Rows.Add({FVector(X, Y, float(Feet.Z / 100.0)), Radius, D2, P.Actor->GetUniqueID()});
 	});
 	Rows.Sort([](const FNear& A, const FNear& B) { return A.D2 != B.D2 ? A.D2 < B.D2 : A.Id < B.Id; });
@@ -305,15 +383,24 @@ void AEIAmbientLife::UpdateThreats(const ei::Vec2& Centre)
 	{
 		return;
 	}
-	float* Texels = static_cast<float*>(FMemory::Malloc(sizeof(float) * 4 * ei::ambient::MaxThreats));
-	FMemory::Memzero(Texels, sizeof(float) * 4 * ei::ambient::MaxThreats);
+	TArray<float> Next;
+	Next.SetNumZeroed(4 * ei::ambient::MaxThreats);
 	for (int32 I = 0; I < Threats; ++I)
 	{
-		Texels[I * 4 + 0] = float(Rows[I].Point.X);
-		Texels[I * 4 + 1] = float(Rows[I].Point.Y);
-		Texels[I * 4 + 2] = float(Rows[I].Point.Z) + 0.8f;
-		Texels[I * 4 + 3] = Rows[I].Radius >= 9.0f ? 5.0f : 1.1f;
+		Next[I * 4 + 0] = float(Rows[I].Point.X);
+		Next[I * 4 + 1] = float(Rows[I].Point.Y);
+		Next[I * 4 + 2] = float(Rows[I].Point.Z) + 0.8f;
+		Next[I * 4 + 3] = Rows[I].Radius >= 9.0f ? 5.0f : 1.1f;
 	}
+	// AUD-989c4fa: a stationary scene keeps its rows; only a change is uploaded (the count with them).
+	if (Next == ShownThreats)
+	{
+		return;
+	}
+	ShownThreats = Next;
+	++ThreatUploads;
+	float* Texels = static_cast<float*>(FMemory::Malloc(sizeof(float) * 4 * ei::ambient::MaxThreats));
+	FMemory::Memcpy(Texels, Next.GetData(), sizeof(float) * 4 * ei::ambient::MaxThreats);
 	FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, ei::ambient::MaxThreats, 1);
 	ThreatTexture->UpdateTextureRegions(0, 1, Region, ei::ambient::MaxThreats * 16, 16, reinterpret_cast<uint8*>(Texels),
 		[](uint8* Data, const FUpdateTextureRegion2D* Regions) { FMemory::Free(Data); delete Regions; });
@@ -335,17 +422,36 @@ bool AEIAmbientLife::Available(const std::string& Kind)
 		UEIFigureComponent* Probe = NewObject<UEIFigureComponent>(this);
 		Probe->SetupAttachment(RootComponent);
 		Probe->RegisterComponent();
+		++FigureBuilds;
 		bOk = Probe->Setup(UTF8_TO_TCHAR(S->templ), UTF8_TO_TCHAR(S->texture), FVector::ZeroVector, {}) && Probe->Decorate(S->length, FLinearColor::White) > 0.0f;
-		TArray<USceneComponent*> Parts;
-		Probe->GetChildrenComponents(true, Parts);
-		for (USceneComponent* C : Parts)
+		if (bOk)
 		{
-			C->DestroyComponent();
+			// AUD-99a7031: kept, hidden, for the species' first resident, which built the same figure again. Hidden in
+			// game, not by visibility: Setup and Decorate hide their own parts (the bounding boxes) by visibility.
+			Probe->SetHiddenInGame(true, true);
+			Spares.Add(Key, Probe);
 		}
-		Probe->DestroyComponent();
+		else
+		{
+			TArray<USceneComponent*> Parts;
+			Probe->GetChildrenComponents(true, Parts);
+			for (USceneComponent* C : Parts)
+			{
+				C->DestroyComponent();
+			}
+			Probe->DestroyComponent();
+		}
 	}
 	Probed.Add(Key, bOk);
 	return bOk;
+}
+
+FVector AEIAmbientLife::CritterPoint(const ei::ambient::Resident& R) const
+{
+	// A bird in flight or a resident on a floor is off the land: DrawnGroundAtEI keeps its height.
+	const AEIMapActor* M = Map.Get();
+	const float Z = M ? M->DrawnGroundAtEI(R.point.x, R.point.y, R.point.z) : R.point.z;
+	return FVector(R.point.x * 100.0, -R.point.y * 100.0, Z * 100.0);
 }
 
 void AEIAmbientLife::SyncCritters()
@@ -367,11 +473,26 @@ void AEIAmbientLife::SyncCritters()
 			New.Holder->SetupAttachment(RootComponent);
 			New.Holder->RegisterComponent();
 			AddInstanceComponent(New.Holder);
-			New.Figure = NewObject<UEIFigureComponent>(this);
-			New.Figure->SetupAttachment(New.Holder);
-			New.Figure->RegisterComponent();
-			AddInstanceComponent(New.Figure);
-			New.Figure->Setup(UTF8_TO_TCHAR(S->templ), UTF8_TO_TCHAR(S->texture), FVector::ZeroVector, {});
+			TObjectPtr<UEIFigureComponent> Spare;
+			if (Spares.RemoveAndCopyValue(UTF8_TO_TCHAR(R->kind.c_str()), Spare) && IsValid(Spare))
+			{
+				// The species' probe: the same template and skin, built once (Decorate below sizes and tints it).
+				New.Figure = Spare;
+				New.Figure->AttachToComponent(New.Holder, FAttachmentTransformRules::KeepRelativeTransform);
+				New.Figure->SetRelativeTransform(FTransform::Identity);
+				New.Figure->SetHiddenInGame(false, true);
+				AddInstanceComponent(New.Figure);
+				++ProbesAdopted;
+			}
+			else
+			{
+				New.Figure = NewObject<UEIFigureComponent>(this);
+				New.Figure->SetupAttachment(New.Holder);
+				New.Figure->RegisterComponent();
+				AddInstanceComponent(New.Figure);
+				++FigureBuilds;
+				New.Figure->Setup(UTF8_TO_TCHAR(S->templ), UTF8_TO_TCHAR(S->texture), FVector::ZeroVector, {});
+			}
 			// The remake's tinted object shader: frogs greener; snow mice paler
 			// (mix(t, (0.76, 0.76, 0.71), 0.8) there, a brightening multiply here).
 			const FLinearColor Tint = R->kind == "frog" ? FLinearColor(0.70f, 0.93f, 0.48f) : R->kind == "snowmouse" ? FLinearColor(1.6f, 1.6f, 1.5f) : FLinearColor::White;
@@ -393,7 +514,7 @@ void AEIAmbientLife::SyncCritters()
 			C = &Shown.Add(R->id, New);
 			SpeciesSeen.FindOrAdd(UTF8_TO_TCHAR(R->kind.c_str()))++;
 		}
-		C->Holder->SetWorldLocationAndRotation(FVector(R->point.x * 100.0, -R->point.y * 100.0, R->point.z * 100.0),
+		C->Holder->SetWorldLocationAndRotation(CritterPoint(*R),
 			FRotator(0.0, FMath::RadiansToDegrees(std::atan2(-R->heading.y, R->heading.x)), 0.0));
 		// AmbientModel.pose: birds fly, the others run while fleeing, walk while moving.
 		const FString Clip = R->kind == "bird" ? C->Figure->FindClip({TEXT("cflight"), TEXT("cwalk")})
@@ -457,6 +578,7 @@ void AEIAmbientLife::Tick(float DeltaSeconds)
 		Life.step(W, Centre, Seconds, Night, Seed, ContextName, LifeThreats);
 		SyncCritters();
 		LifeMs += (FPlatformTime::Seconds() - Start) * 1000.0;
+		StepFish(Centre, DeltaSeconds, Seconds);
 	}
 	if (!bParticles || !Material)
 	{
@@ -472,6 +594,103 @@ void AEIAmbientLife::Tick(float DeltaSeconds)
 	Material->SetVectorParameterValue(TEXT("Focus"), FLinearColor(float(L.X / 100.0), float(L.Y / 100.0), 0.0f, 0.0f));
 	Material->SetVectorParameterValue(TEXT("Environment"), FLinearColor(Night, Rain, Snow, 0.0f));
 	++Updates;
+}
+
+void AEIAmbientLife::StepFish(const ei::Vec2& Centre, float DeltaSeconds, double Seconds)
+{
+	// CL-546: schools in the water near the camera that scatter from the party (ei::fish), drawn as one mesh with the
+	// prototype's swim wave. Only where water exists, under Ambient wildlife.
+	// -EINoAmbientFish (development): the same world without the fish, for comparisons.
+	static const bool bNoFish = FParse::Param(FCommandLine::Get(), TEXT("EINoAmbientFish"));
+	if (!Surface || bNoFish) return;
+	const double Start = FPlatformTime::Seconds();
+	ei::fish::Waters W;
+	W.depth = [this](float X, float Y) { return WaterDepthAt({X, Y}); };
+	W.surface = [this](float X, float Y) { return LiquidAt({X, Y}).height; };
+	std::vector<ei::fish::P3> Party;
+	for (const ei::ambient::Threat& T : LifeThreats) Party.push_back({T.p.x, T.p.y, T.height});
+	// flee.py FLEE_R: a party unit 4 m from the school scares it.
+	// -EIFishKind=<name> (development): every school of that kind (roach, rudd, bream, pike), to judge one at a time.
+	static const ei::fish::Species* OnlyKind = []() -> const ei::fish::Species* {
+		FString Name;
+		if (!FParse::Value(FCommandLine::Get(), TEXT("EIFishKind="), Name)) return nullptr;
+		for (const ei::fish::Species& K : ei::fish::kinds())
+			if (Name.Equals(UTF8_TO_TCHAR(K.name), ESearchCase::IgnoreCase)) return &K;
+		return nullptr;
+	}();
+	Shoal.step(W, {Centre.x, Centre.y, 0}, FMath::Min(DeltaSeconds, 0.1f), Party, 4.0f, Seed, OnlyKind);
+	PeakSchools = FMath::Max(PeakSchools, int32(Shoal.schools.size()));
+	UMaterialInterface* Base = UEIGameDataSubsystem::LoadBase(TEXT("/Game/EI/M_EIFish.M_EIFish"));
+	if (!Base) {FishMs += (FPlatformTime::Seconds() - Start) * 1000.0;return;}
+	// One body per kind (its size, shape and colours), all of the same vertex count.
+	if (FishBodies.empty()) for (const ei::fish::Species& K : ei::fish::kinds()) FishBodies.push_back(ei::fish::mesh(K, 0));
+	const auto BodyOf = [this](const ei::fish::School& S) -> const ei::fish::Mesh& { return FishBodies[FMath::Clamp(S.kind, 0, int32(FishBodies.size()) - 1)]; };
+	TArray<FVector> Positions;
+	TArray<FVector> Normals;
+	TArray<FColor> Colors;
+	TArray<int32> Indices;
+	int32 Count = 0;
+	for (const ei::fish::School& S : Shoal.schools) Count += S.fish.size();
+	Positions.Reserve(Count * FishBodies[0].vertices.size());
+	Normals.Reserve(Count * FishBodies[0].vertices.size());
+	Colors.Reserve(Count * FishBodies[0].vertices.size());
+	Indices.Reserve(Count * FishBodies[0].indices.size());
+	// -EIFishLift=<m> (development): the fish drawn that much higher, to look at them out of the water.
+	static const float Lift = [] { float V = 0.0f; FParse::Value(FCommandLine::Get(), TEXT("EIFishLift="), V); return V; }();
+	int32 Index = 0;
+	for (const ei::fish::School& S : Shoal.schools)
+	{
+		const ei::fish::Mesh& FishBody = BodyOf(S);
+		const float L = S.species.length;
+		for (const ei::fish::Fish& F : S.fish)
+		{
+			const ei::fish::Gait Gait = F.burst > 0 ? ei::fish::Gait::Dart : F.speed < 0.5f * L ? ei::fish::Gait::Idle : ei::fish::Gait::Swim;
+			const float Phase = float(Index) * 0.37f;
+			const float C = FMath::Cos(F.heading), Sn = FMath::Sin(F.heading);
+			const int32 Base0 = Positions.Num();
+			for (const ei::fish::Vertex& V : FishBody.vertices)
+			{
+				const float Lateral = ei::fish::wave(FMath::Min(V.u, 1.0f), float(Seconds) + Phase, Gait, L, F.speed / (1.8f * L));
+				const float Bx = V.p.x, By = V.p.y + Lateral;
+				const float X = F.pos.x + Bx * C - By * Sn, Y = F.pos.y + Bx * Sn + By * C;
+				Positions.Add(FVector(X * 100.0, -Y * 100.0, (F.pos.z + V.p.z + Lift) * 100.0));
+				// Outward from the body's axis (the fins face sideways).
+				const float Ny = V.kind ? 1.0f : V.p.y, Nz = V.kind ? 0.0f : V.p.z;
+				Normals.Add(FVector(-Ny * Sn, -(Ny * C), Nz).GetSafeNormal(1e-6, FVector::UpVector));
+				Colors.Add(FColor(V.color[0], V.color[1], V.color[2]));
+			}
+			for (const uint32_t I : FishBody.indices) Indices.Add(Base0 + int32(I));
+			++Index;
+		}
+	}
+	FishShown = Index;
+	if (!FishComponent)
+	{
+		FishComponent = NewObject<UProceduralMeshComponent>(this);
+		FishComponent->SetupAttachment(GetRootComponent());
+		FishComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		FishComponent->SetCastShadow(false);
+		FishComponent->RegisterComponent();
+		AddInstanceComponent(FishComponent);
+		FishComponent->SetMaterial(0, Base);
+	}
+	if (Positions.Num() != FishVertices)
+	{
+		// Schools came or went: a new section; otherwise the vertices move in place.
+		FishComponent->CreateMeshSection(0, Positions, Indices, Normals, {}, Colors, {}, false);
+		FishVertices = Positions.Num();
+		++FishMeshCreates;
+	}
+	else FishComponent->UpdateMeshSection(0, Positions, Normals, {}, Colors, {});
+	FishMs += (FPlatformTime::Seconds() - Start) * 1000.0;
+}
+
+FString AEIAmbientLife::FishBounds() const
+{
+	if (!FishComponent) return FString();
+	const FBox Box = FishComponent->Bounds.GetBox();
+	return FString::Printf(TEXT("%s visible %d registered %d material %s"), *Box.ToString(), FishComponent->IsVisible(),
+		FishComponent->IsRegistered(), FishComponent->GetMaterial(0) ? *FishComponent->GetMaterial(0)->GetName() : TEXT("none"));
 }
 
 bool AEIAmbientLife::FirstCritter(FVector& Out) const

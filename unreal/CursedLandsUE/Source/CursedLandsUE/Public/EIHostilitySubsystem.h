@@ -101,6 +101,7 @@ public:
 private:
 	friend class FEIHearingFeetTest;
 	friend class FEIAlarmSightEnemyListTest;  // CursedLands.Campaign.AI.AlarmSightEnemyList (AUD-cc06b6e)
+	friend class FEICorpseScanWatchersTest;  // CursedLands.Campaign.AI.CorpseScanWatchers (AUD-ebfbfc0)
 	void SimTickStart(UWorld* InWorld, ELevelTick TickType, float DeltaSeconds);
 	FDelegateHandle SimTickHandle;
 	double SimClock = 0.0;
@@ -112,6 +113,7 @@ private:
 	void QueueNoise(AEIUnit* Source, float Loud, TOptional<std::vector<ei::play::Listener>>& ListenersForPass);
 	// CorpseWatcher: living units that see a dead friend suspect its body (800, -3).
 	void CorpseScan();
+	int32 CorpsePairChecks = 0;  // body and watcher pairs CorpseScan looked at (AUD-ebfbfc0)
 	std::vector<ei::play::DelayedSound> Sounds;
 	std::vector<ei::play::AlarmUnit> AlarmUnits;
 	ei::play::AlarmWorld Alarms;

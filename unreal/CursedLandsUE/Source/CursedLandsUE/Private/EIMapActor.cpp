@@ -4,6 +4,9 @@
 #include "EIDisplayTransform.h"
 #include "EIMenuGameMode.h"
 #include "EIWaterMirror.h"
+#include "EIViewTangents.h"
+#include "EIUnitView.h"
+#include "EIFigureComponent.h"
 #include "EIGrass.h"
 #include "EIFormats_maplightpass.h"
 #include "EIHeroLights.h"
@@ -27,12 +30,14 @@
 #include "EIFormats_lights.h"
 #include "EIFormats_water.h"
 #include "EIFormats_water_mirror.h"
+#include "EIFormats_waterfall.h"
 #include "EIFormats_transitions.h"
 #include "EIFormats_cliffs.h"
 #include "EIFormats_leaves.h"
 #include "EIDaylightSubsystem.h"
 
 #include "EILever.h"
+#include "EIParticles.h"
 #include "EILoadingScreen.h"
 #include "EILmpWorlds.h"
 #include "EITraps.h"
@@ -54,6 +59,7 @@
 #include "EngineUtils.h"
 #include "EIWaterfalls.h"
 #include "EIWaterMist.h"
+#include "EIAmbientLife.h"
 #include "EISideQuests.h"
 #include "EILmp.h"
 #include "GameFramework/Character.h"
@@ -160,6 +166,10 @@ double Ms(double Start) { return (FPlatformTime::Seconds() - Start) * 1000.0; }
 // The main menu's island loads again on every return to the menu and every campaign switch. Its prepared atlas and
 // textures stay in the process (both campaigns' islands, the latest two), so the menu opens without preparing them
 // again; nothing else of the map is kept. -EINoMenuMapKeep is the control.
+// LDP-1deeccc (owner, Q-132): the last campaign zone is kept the same way, beside the islands, so a quick load, a
+// death reload or a return to the zone just left skips its atlas and scenery texture preparation (0.6-0.8 s with HD
+// textures; about 40-45 MiB for an HD atlas plus the zone's figure textures). -EINoZoneMapKeep is its control.
+constexpr int32 KeptMenuMaps = 2, KeptZoneMaps = 1;
 struct FEIKeptMap
 {
 	TSharedPtr<FEIPreparedTerrainAtlas> Atlas;
@@ -170,16 +180,21 @@ struct FEIKeptMap
 TMap<FString, FEIKeptMap>& KeptMaps() { static TMap<FString, FEIKeptMap> Maps; return Maps; }
 int32 KeptMapUses = 0;
 
+bool KeptMenuKey(const FString& Key) { return Key.StartsWith(TEXT("menu|")); }
+
 FString KeptMapKey(const FString& MapName, const std::string& Root)
 {
-	if (!MapName.StartsWith(TEXT("zonemainmenu"), ESearchCase::IgnoreCase) || FParse::Param(FCommandLine::Get(), TEXT("EINoMenuMapKeep")))
+	const bool bMenu = MapName.StartsWith(TEXT("zonemainmenu"), ESearchCase::IgnoreCase);
+	if (FParse::Param(FCommandLine::Get(), bMenu ? TEXT("EINoMenuMapKeep") : TEXT("EINoZoneMapKeep")))
 		return FString();
-	// Art the upscaler is still writing would change what the island draws.
+	// Art the upscaler is still writing would change what the map draws.
 	const EIArtUpscale::FProgress Art = EIArtUpscale::Progress();
 	if (Art.bRunning) return FString();
-	return FString::Printf(TEXT("%s|%s|%d|%d|%d|%d|%d"), UTF8_TO_TCHAR(Root.c_str()), *MapName.ToLower(), EIArtUpscale::Enabled() ? 1 : 0,
-		EIArtUpscale::TextureLimit(), Art.Processed, EIGraphicsSettings::On("gfx_hd_textures") ? 1 : 0,
-		FParse::Param(FCommandLine::Get(), TEXT("EINoHDTextures")) ? 1 : 0);
+	// A mounted mod may replace the map's land or figure textures.
+	return FString::Printf(TEXT("%s|%s|%s|%d|%d|%d|%d|%d|%llu"), bMenu ? TEXT("menu") : TEXT("zone"), UTF8_TO_TCHAR(Root.c_str()),
+		*MapName.ToLower(), EIArtUpscale::Enabled() ? 1 : 0, EIArtUpscale::TextureLimit(), Art.Processed,
+		EIGraphicsSettings::On("gfx_hd_textures") ? 1 : 0, FParse::Param(FCommandLine::Get(), TEXT("EINoHDTextures")) ? 1 : 0,
+		static_cast<unsigned long long>(EIMods::MountRevision()));
 }
 
 enum class ETerrainPattern { Normal, Cellular, Foam };
@@ -334,6 +349,15 @@ void AEIMapActor::EndPlay(const EEndPlayReason::Type Reason)
 	// terrain.gd frees the reflection with its terrain (AUD-28b5fa1).
 	if (AEIWaterMirror* Mirror = WaterMirror.Get(); IsValid(Mirror) && Mirror->GetOwner() == this) Mirror->Destroy();
 	WaterMirror = nullptr;
+	// Levers and gates are actors of their own that the engine does not destroy with their owner: a map discarded in a
+	// living world (the co-op baseline rollback) left them colliding and pickable (AUD-d6dbc1f).
+	// The table is emptied first: a lever's EndPlay would otherwise record its removal as a scene change of this map.
+	TMap<int64, TObjectPtr<AEILever>> Owned = MoveTemp(Levers);
+	Levers.Reset();
+	for (const TPair<int64, TObjectPtr<AEILever>>& Entry : Owned)
+	{
+		if (AEILever* Lever = Entry.Value.Get(); IsValid(Lever) && Lever->GetOwner() == this) Lever->Destroy();
+	}
 	Super::EndPlay(Reason);
 }
 
@@ -1475,17 +1499,6 @@ void AEIMapActor::InstallSoftTiles(float X0, float Y0, float X1, float Y1)
 	const int32 TX0 = FMath::Max(0, FMath::FloorToInt(X0 * 0.5f)), TY0 = FMath::Max(0, FMath::FloorToInt(Y0 * 0.5f));
 	const int32 TX1 = FMath::Min(SoftTileW - 1, FMath::FloorToInt(X1 * 0.5f)), TY1 = FMath::Min(SoftTileH - 1, FMath::FloorToInt(Y1 * 0.5f));
 	const int32 SectorsX = SoftTileW / 16;
-	auto Dirty = [this, SectorsX](int32 TX, int32 TY)
-	{
-		if (TX < 0 || TY < 0 || TX >= SoftTileW || TY >= SoftTileH)
-		{
-			return;
-		}
-		if (const int32* I = SoftSectorAt.Find((TY / 16) * SectorsX + TX / 16))
-		{
-			SoftSectorList[size_t(*I)].bDirty = true;
-		}
-	};
 	for (int32 TY = TY0; TY <= TY1; ++TY)
 	{
 		for (int32 TX = TX0; TX <= TX1; ++TX)
@@ -1501,14 +1514,7 @@ void AEIMapActor::InstallSoftTiles(float X0, float Y0, float X1, float Y1)
 				continue;
 			}
 			SoftInstalled.Add(Tile, Now);
-			// The neighbours' masks change with this tile (their shared edges).
-			for (int32 DY = -1; DY <= 1; ++DY)
-			{
-				for (int32 DX = -1; DX <= 1; ++DX)
-				{
-					Dirty(TX + DX, TY + DY);
-				}
-			}
+			DirtySoftAround(Tile);
 		}
 	}
 	// MAX_TILES: the least recently marked tiles go back to the coarse land.
@@ -1526,16 +1532,50 @@ void AEIMapActor::InstallSoftTiles(float X0, float Y0, float X1, float Y1)
 		}
 		SoftInstalled.Remove(Oldest);
 		++SoftEvicted;
-		for (int32 DY = -1; DY <= 1; ++DY)
-		{
-			for (int32 DX = -1; DX <= 1; ++DX)
-			{
-				Dirty(Oldest % SoftTileW + DX, Oldest / SoftTileW + DY);
-			}
-		}
+		DirtySoftAround(Oldest);
 	}
 	SoftInstalledNow = SoftInstalled.Num();
 	SoftInstalledPeak = FMath::Max(SoftInstalledPeak, SoftInstalledNow);
+}
+
+void AEIMapActor::DirtySoftAround(int32 Tile)
+{
+	const int32 SectorsX = SoftTileW / 16;
+	for (int32 DY = -1; DY <= 1; ++DY)
+	{
+		for (int32 DX = -1; DX <= 1; ++DX)
+		{
+			const int32 TX = Tile % SoftTileW + DX, TY = Tile / SoftTileW + DY;
+			if (TX < 0 || TY < 0 || TX >= SoftTileW || TY >= SoftTileH)
+			{
+				continue;
+			}
+			if (const int32* I = SoftSectorAt.Find((TY / 16) * SectorsX + TX / 16))
+			{
+				SoftSectorList[size_t(*I)].bDirty = true;
+				++SoftSectorList[size_t(*I)].Revision;
+			}
+		}
+	}
+}
+
+int32 AEIMapActor::RetireSoftTiles(double Now)
+{
+	int32 Retired = 0;
+	for (auto It = SoftInstalled.CreateIterator(); It; ++It)
+	{
+		if (Now - It.Value() < double(ei::surface::TrackLife))
+		{
+			continue;
+		}
+		const int32 Tile = It.Key();
+		It.RemoveCurrent();
+		DirtySoftAround(Tile);
+		++Retired;
+	}
+	SoftRetired += Retired;
+	SoftInstalledNow = SoftInstalled.Num();
+	return Retired;
 }
 
 void AEIMapActor::ShowSoftPatch(FSoftSector& S, UStaticMesh* Mesh, std::vector<int32_t> Tiles)
@@ -1615,6 +1655,12 @@ void AEIMapActor::UpdateSoftGround()
 	{
 		return;
 	}
+	// AUD-d3073e4: faded tracks give their dense tiles back, as Godot retires an untouched tile after LIFE.
+	if (const double WorldNow = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0; WorldNow >= SoftNextRetire)
+	{
+		SoftNextRetire = WorldNow + 1.0;
+		RetireSoftTiles(WorldNow);
+	}
 	if (SoftPending.IsValid())
 	{
 		if (!SoftPending.IsReady())
@@ -1625,6 +1671,15 @@ void AEIMapActor::UpdateSoftGround()
 		SoftPending.Reset();
 		FSoftSector& S = SoftSectorList[size_t(SoftPendingIndex)];
 		SoftPendingIndex = -1;
+		// AUD-77f86ba: tiles came or went in or around the sector while the worker ran. Its patch would bring a
+		// removed tile back (and sink the coarse land under it again) until the next build: drop it; the sector is
+		// dirty and builds again from the current set.
+		if (S.Revision != SoftPendingRevision)
+		{
+			SoftPendingTiles.clear();
+			++SoftStale;
+			return;
+		}
 		const double T = FPlatformTime::Seconds();
 		UStaticMesh* Mesh = Ready && Ready->bFilled && S.Coarse.IsValid()
 			? EIUnreal::BuildMeshFromDescription(this, Ready->Desc, S.Coarse->GetMaterial(0), false, true) : nullptr;
@@ -1671,6 +1726,7 @@ void AEIMapActor::UpdateSoftGround()
 		std::sort(All.begin(), All.end());
 		const TSharedPtr<FEIMapData> Keep = Data;
 		SoftPendingIndex = int32(Index);
+		SoftPendingRevision = S.Revision;
 		SoftPendingTiles = Mine;
 		SoftPending = Async(EAsyncExecution::ThreadPool,
 			[Keep, Lifted = S.Lifted, Tiles = S.Tiles, Soft = *SoftLayerData, TileW = SoftTileW, AtlasCount = SoftAtlasCount,
@@ -1711,6 +1767,8 @@ void AEIMapActor::UpdateSoftGround()
 	}
 }
 
+static std::vector<float> MaterialLevels(const TMap<int32, float>& Offsets);
+
 void AEIMapActor::UpdateContacts(float DeltaSeconds)
 {
 	if (!ContactTexture || !WaterMaterial || !Data || !Data->Terrain || Data->Terrain->water.empty())
@@ -1725,6 +1783,11 @@ void AEIMapActor::UpdateContacts(float DeltaSeconds)
 		return;
 	}
 	const FVector Eye = Cam->GetCameraLocation();
+	// AUD-54bf0fd (water_interaction.gd: u.near_screen()): a body off this seat's view takes no slot, so the 16
+	// contacts go to the waders in view or just past its edge, not to a crowd behind the camera.
+	const FMinimalViewInfo ViewInfo = Cam->GetCameraCacheView();
+	double TanX = 1.0, TanY = 1.0;
+	EIViewTangents::ForPlayer(PC, ViewInfo, TanX, TanY);
 	const int32 W = T.sectorsX * ei::Terrain::SECTOR, H = T.sectorsY * ei::Terrain::SECTOR;
 	// A long frame drops the stale history; the units are sampled anew at zero elapsed time (AUD-1e4212b).
 	if (ei::water::resumeAfterPause(DeltaSeconds))
@@ -1732,35 +1795,51 @@ void AEIMapActor::UpdateContacts(float DeltaSeconds)
 		Contacts.Reset();
 		WaveField.clear();
 	}
-	// Candidates: characters within 55 m whose capsule crosses an admitted surface.
+	// AUD-6bb614f, AUD-598c66d (water_interaction.gd _admit): a wader is admitted against the drawn liquid, the
+	// highest triangle under its root as the map shows it (the material's level offset and, with vertex waves, the
+	// shader's sway and rise), and lava by that triangle's materials. The integer cell's level had admitted wakes
+	// where the figure was clear of a sloped or swaying surface and missed the drawn shore.
+	if (!ContactSurface || ContactSurfaceTerrain != &T)
+	{
+		ContactSurface = MakeShared<ei::falls::Surface>(T, LavaFlags, MaterialLevels(WaterOffsets));
+		ContactSurfaceTerrain = &T;
+		ContactPhaseGrid = ei::waves::phaseGrid();
+	}
+	ContactSurface->setLevels(MaterialLevels(WaterOffsets));
+	ContactSurface->setWaves(bVertexWaves ? &Waves : nullptr, &ContactPhaseGrid);
+	// Candidates: characters within 55 m whose posed figure crosses the drawn surface.
 	struct FCandidate
 	{
 		AActor* Unit;
 		FVector At;  // the body's centre
 		float Half, Radius, Score, Level;
+		UEIFigureComponent* Figure;
 	};
-	// Characters, and a co-op guest's replicas (feet origin, no capsule; AUD-896b6f3).
+	// CL-542, AUD-b8271d9 (water_interaction.gd shown(), figure_radius): every seat's waders through one adapter,
+	// EIUnitView, as the ambient threats read them: a unit and a co-op guest's replica alike, alive, shown and not
+	// fogged, at the body's centre and with the figure's own radius. The host had walked its characters with the
+	// capsule's radius and a guest its replicas with the record's body radius, and neither left out a dead or
+	// fogged body.
 	TArray<FCandidate> Bodies;
-	for (TActorIterator<ACharacter> It(GetWorld()); It; ++It)
+	TSet<const AActor*> Shown;
+	EIUnitView::ForEachPresentation(*GetWorld(), [&](const EIUnitView::Presentation& P)
 	{
-		const UCapsuleComponent* Cap = It->GetCapsuleComponent();
-		Bodies.Add({*It, It->GetActorLocation(), Cap ? Cap->GetScaledCapsuleHalfHeight() / 100.0f : 0.9f,
-			Cap ? Cap->GetScaledCapsuleRadius() / 100.0f : 0.3f, 0.0f, 0.0f});
-	}
-	for (TActorIterator<AEICoopReplica> It(GetWorld()); It; ++It)
-	{
-		const float Half = It->VisualHalfHeight() / 100.0f;
-		const auto* View = It->ReadView();
-		Bodies.Add({*It, It->GetActorLocation() + FVector(0, 0, Half * 100.0f), Half,
-			View && View->radius > 0.0f ? View->radius / 100.0f : 0.3f, 0.0f, 0.0f});  // the record's radius is in cm
-	}
+		if (!P.Visible || !P.Alive || P.Actor->IsHidden())
+		{
+			return;
+		}
+		Shown.Add(P.Actor);
+		const float Radius = P.Figure && P.Figure->FigureRadius > 0.0f ? P.Figure->FigureRadius : P.Radius / 100.0f;
+		Bodies.Add({P.Actor, P.Centre(), P.HalfHeight / 100.0f, Radius, 0.0f, 0.0f, P.Figure});
+	});
 	TArray<FCandidate> Candidates;
 	for (FCandidate& B : Bodies)
 	{
 		AActor* U = B.Unit;
 		const FVector At = B.At;
 		const float D2 = float(FVector::DistSquared(At, Eye)) / 10000.0f;
-		if (D2 > ei::water::ContactDistance * ei::water::ContactDistance || U->IsHidden())
+		if (D2 > ei::water::ContactDistance * ei::water::ContactDistance || U->IsHidden()
+			|| !EIViewTangents::NearView(ViewInfo, TanX, TanY, At, B.Radius * 100.0, B.Half * 100.0))
 		{
 			continue;
 		}
@@ -1769,18 +1848,26 @@ void AEIMapActor::UpdateContacts(float DeltaSeconds)
 		{
 			continue;
 		}
-		const float Level = T.waterAt(X, Y);
+		const ei::falls::SurfaceHit Hit = ContactSurface->sample({X, Y});
 		const int32 CX = FMath::FloorToInt(X), CY = FMath::FloorToInt(Y);
-		if (!std::isfinite(Level) || CX < 0 || CY < 0 || CX >= W || CY >= H)
+		if (!Hit.valid || CX < 0 || CY < 0 || CX >= W || CY >= H)
 		{
 			continue;
 		}
 		const size_t Cell = size_t(CY) * W + CX;
-		const uint8 Mat = Cell < T.waterMat.size() ? T.waterMat[Cell] : 255;
 		const int Ground = Cell < T.liquidGround.size() ? T.liquidGround[Cell] : 255;
-		const float Half = B.Half;
+		const float Level = Hit.height;
+		// water_interaction.gd vertical_bounds: the shown parts as posed (a prone or crawling body is low); the
+		// capsule only for a body without a figure.
 		const float Z = float(At.Z / 100.0);
-		if (!ei::water::admitContact(Mat < LavaFlags.size() && LavaFlags[Mat], Ground, Z - Half, Z + Half, Level))
+		float Low = Z - B.Half, High = Z + B.Half;
+		FBox Posed(ForceInit);
+		if (B.Figure && B.Figure->PartBounds(FString(), Posed) && Posed.IsValid)
+		{
+			Low = float(Posed.Min.Z / 100.0);
+			High = float(Posed.Max.Z / 100.0);
+		}
+		if (!ei::water::admitContact(Hit.lava, Ground, Low, High, Level))
 		{
 			continue;
 		}
@@ -1789,7 +1876,20 @@ void AEIMapActor::UpdateContacts(float DeltaSeconds)
 		Candidates.Add(B);
 	}
 	Candidates.Sort([](const FCandidate& A, const FCandidate& B) { return A.Score < B.Score; });
+	// A contact whose owner is no longer shown (dead, hidden, fogged, gone) leaves at once: a fading row would
+	// reveal it (water_interaction.gd: "never reveal a hidden or retired actor").
+	for (auto It = Contacts.CreateIterator(); It; ++It)
+	{
+		if (!It.Key().IsValid() || !Shown.Contains(It.Key().Get()))
+		{
+			It.RemoveCurrent();
+		}
+	}
 	TSet<AActor*> Kept;
+	for (int32 I = 0; I < Candidates.Num() && I < ei::water::MaxUnits; ++I)
+	{
+		Kept.Add(Candidates[I].Unit);
+	}
 	for (int32 I = 0; I < Candidates.Num() && I < ei::water::MaxUnits; ++I)
 	{
 		AActor* U = Candidates[I].Unit;
@@ -1799,11 +1899,23 @@ void AEIMapActor::UpdateContacts(float DeltaSeconds)
 		ei::water::Contact* C = Contacts.Find(U);
 		if (!C)
 		{
+			// All rows used: a fading one makes room for the admitted wader (Godot evicts an old row).
+			for (auto It = Contacts.CreateIterator(); It && Contacts.Num() >= ei::water::MaxUnits; ++It)
+			{
+				if (!Kept.Contains(It.Key().Get()))
+				{
+					It.RemoveCurrent();
+				}
+			}
 			const float Radius = Candidates[I].Radius;
 			C = &Contacts.Add(U, ei::water::newContact(Root, -FMath::DegreesToRadians(float(U->GetActorRotation().Yaw)), Radius, int(U->GetUniqueID())));
 		}
 		ei::water::advance(*C, Root, Candidates[I].Level, DeltaSeconds);
-		Kept.Add(U);
+	}
+	ContactInputs.Reset();
+	for (AActor* U : Kept)
+	{
+		ContactInputs.Add(U);
 	}
 	for (auto It = Contacts.CreateIterator(); It; ++It)
 	{
@@ -1866,7 +1978,8 @@ void AEIMapActor::UpdateWaveField(const FVector& Eye)
 	float CentreX = 0.0f, CentreZ = 0.0f, Nearest = TNumericLimits<float>::Max();
 	for (const TPair<TWeakObjectPtr<AActor>, ei::water::Contact>& P : Contacts)
 	{
-		if (!P.Key.IsValid() || Sources.size() >= size_t(ei::water::MaxUnits))
+		// The admitted waders alone stamp the field (water_interaction.gd sends its inputs; AUD-b8271d9).
+		if (!P.Key.IsValid() || !ContactInputs.Contains(P.Key) || Sources.size() >= size_t(ei::water::MaxUnits))
 		{
 			continue;
 		}
@@ -2098,6 +2211,29 @@ void AEIMapActor::UpdateLandLights(const UEIDaylightSubsystem* Day, float DeltaS
 	// The menu has no pawn: from the map's origin its four were the far lamps, none of them the foreground's pool.
 	const FVector Focus = PC && PC->GetPawn() ? PC->GetPawn()->GetActorLocation() : PC && PC->PlayerCameraManager ? PC->PlayerCameraManager->GetCameraLocation() : GetActorLocation();
 	const std::vector<int> Chosen = ei::gfx::passLights(Pass, {float(Focus.X) / 100.0f, float(Focus.Y) / 100.0f, float(Focus.Z) / 100.0f});
+	// -EILightProbe (CL-568): the land pass's lights and its choice of four whenever the choice changes.
+	static const bool bLightProbe = FParse::Param(FCommandLine::Get(), TEXT("EILightProbe"));
+	if (bLightProbe)
+	{
+		static FString LastChoice;
+		FString Choice;
+		for (const int C : Chosen) Choice += FString::Printf(TEXT("%lld,"), C >= 0 && C < int32(PassKeys.size()) ? (long long)PassKeys[size_t(C)] : -1ll);
+		if (Choice != LastChoice)
+		{
+			LastChoice = Choice;
+			UE_LOG(LogTemp, Display, TEXT("EILightProbe pass candidates=%d maplights=%d chosen=%s focus=%.0f,%.0f"), int32(Pass.size()),
+				MapLights.Num(), *Choice, Focus.X, Focus.Y);
+		}
+		if (const AEIRayShadows* Shadows = AEIRayShadows::Find(this))
+		{
+			static int32 LastShadowChanges = -1;
+			if (Shadows->Changes != LastShadowChanges)
+			{
+				LastShadowChanges = Shadows->Changes;
+				UE_LOG(LogTemp, Display, TEXT("EILightProbe shadows changes=%d selections=%d candidates=%d"), Shadows->Changes, Shadows->Selections, Shadows->Candidates);
+			}
+		}
+	}
 	static const FName Names[4] = {TEXT("LandLight0"), TEXT("LandLight1"), TEXT("LandLight2"), TEXT("LandLight3")};
 	static const FName ColourNames[4] = {TEXT("LandLightC0"), TEXT("LandLightC1"), TEXT("LandLightC2"), TEXT("LandLightC3")};
 	ei::gfx::stepPassPlaces(PassPlaces, PassKeys, Chosen, bPassPlacesReady ? DeltaSeconds : ei::gfx::PassFade);
@@ -2450,14 +2586,103 @@ FEIUnitSpawn AEIMapActor::UnitSpawnFor(const ei::MobObject& O) const
 	return S;
 }
 
+bool AEIMapActor::TorchFlameAt(const ei::MobObject& O, ei::Vec3& Out) const
+{
+	if (!Data || !Data->Terrain) return false;
+	ei::Vec3 Place = O.position;
+	if (const auto Found = Data->Scenery.Objects.find(O.nid); Found != Data->Scenery.Objects.end())
+	{
+		if (Found->second.bRemoved) return false;
+		Place = Found->second.Current;
+	}
+	Out = {Place.x + O.torchOffset.x, Place.y + O.torchOffset.y, Data->Terrain->heightAt(Place.x, Place.y) + Place.z + O.torchOffset.z};
+	return true;
+}
+
+void AEIMapActor::BindTorchFire(const ei::MobObject& O, AEIParticles* Particles, int32 Fire, UStaticMeshComponent* Haze)
+{
+	if (O.nid == 0 || (!Fire && !Haze)) return;
+	ei::Vec3 At;
+	if (!TorchFlameAt(O, At)) return;
+	TorchFires.Add(O.nid, {Particles, Fire, Haze, O.torchStrength, O.torchOffset, At});
+}
+
+void AEIMapActor::PlaceTorch(int64 Nid)
+{
+	if (!Data || !Data->Terrain) return;
+	const auto Found = Data->Scenery.Objects.find(Nid);
+	if (Found == Data->Scenery.Objects.end()) return;
+	const bool bOut = Found->second.bRemoved;
+	const ei::Vec3 Place = Found->second.Current;
+	const auto Flame = [&](const ei::Vec3& Offset)
+	{
+		return ei::Vec3{Place.x + Offset.x, Place.y + Offset.y, Data->Terrain->heightAt(Place.x, Place.y) + Place.z + Offset.z};
+	};
+	for (FTorch& T : Torches)
+	{
+		UPointLightComponent* L = T.Nid == Nid ? T.Light.Get() : nullptr;
+		if (!L) continue;
+		// The halo is the light's child and goes with it.
+		L->SetVisibility(!bOut, true);
+		if (bOut) continue;
+		const ei::Vec3 At = Flame(T.Offset);
+		T.OriginalPosition = EIUnreal::PosD(At);
+		const float Range = T.bEnhanced ? FMath::Max(2.0f, T.Range) : T.Range;
+		L->SetWorldLocation(T.OriginalPosition + FVector(0.0, 0.0, T.bEnhanced ? ei::lights::fireLift(Range) * EIUnreal::Scale : 0.0f));
+	}
+	if (FTorchFire* F = TorchFires.Find(Nid))
+	{
+		AEIParticles* Particles = F->Particles.Get();
+		if (!Particles) return;
+		if (bOut)
+		{
+			// ParticleFx.delete: the emission stops and the last flames die out.
+			if (F->Fire) Particles->StopEffect(F->Fire);
+			Particles->PlaceHaze(F->Haze.Get(), nullptr);
+			TorchFires.Remove(Nid);
+			return;
+		}
+		const ei::Vec3 At = Flame(F->Offset);
+		F->At = At;
+		if (F->Fire) Particles->MoveEffect(F->Fire, At, 1);
+		Particles->PlaceHaze(F->Haze.Get(), &At);
+	}
+}
+
+bool AEIMapActor::TorchStateForTest(int64 Nid, FVector& Light, bool& bLit, ei::Vec3& Fire, bool& bBurning) const
+{
+	bool bFound = false;
+	bLit = bBurning = false;
+	for (const FTorch& T : Torches)
+		if (const UPointLightComponent* L = T.Nid == Nid ? T.Light.Get() : nullptr)
+		{
+			bFound = true;
+			Light = T.OriginalPosition;
+			bLit = L->IsVisible();
+		}
+	if (const FTorchFire* F = TorchFires.Find(Nid))
+	{
+		const AEIParticles* Particles = F->Particles.Get();
+		bBurning = Particles && F->Fire && Particles->HasEffect(F->Fire);
+		Fire = F->At;
+	}
+	return bFound;
+}
+
 void AEIMapActor::AddTorchLight(const ei::MobObject& O)
 {
 	if (O.torchStrength <= 0.0f)
 	{
 		return;
 	}
-	const ei::Vec3 At{O.position.x + O.torchOffset.x, O.position.y + O.torchOffset.y,
-		Data->Terrain->heightAt(O.position.x, O.position.y) + O.position.z + O.torchOffset.z};
+	// AUD-99f648e: where the object stands now (an added torch, or a map built after its scene was restored).
+	ei::Vec3 At;
+	const bool bShown = TorchFlameAt(O, At);
+	if (!bShown)
+	{
+		At = {O.position.x + O.torchOffset.x, O.position.y + O.torchOffset.y,
+			Data->Terrain->heightAt(O.position.x, O.position.y) + O.position.z + O.torchOffset.z};
+	}
 	// The TORCH record's light (particle_system.gd setup_zone): colour
 	// (0.8, 0.8, 0.8) at the fire, radius = size x 10.
 	// gfx_firelight (local_lighting.gd apply_particle): the warm fire colour at
@@ -2471,7 +2696,8 @@ void AEIMapActor::AddTorchLight(const ei::MobObject& O)
 	TorchesUnderLava += UnderLavaEI(At.x, At.y, At.z) ? 1 : 0;
 	// CL-123: the unitless centre illuminance (ei::lights::fireIlluminance) of the energy 1 TORCH light x FIRE_ENERGY.
 	Torches.Add({Fire, Fire->GetComponentLocation(), Range, EIFullLight() * ei::lights::FireEnergy * ei::lights::FireCentreGain / EnhancedRange,
-		ei::lights::firePhase({At.x, At.y, At.z}), UnderLavaEI(At.x, At.y, At.z) ? nullptr : AddHalo(Fire, EnhancedRange)});
+		ei::lights::firePhase({At.x, At.y, At.z}), UnderLavaEI(At.x, At.y, At.z) ? nullptr : AddHalo(Fire, EnhancedRange), false, O.nid, O.torchOffset});
+	if (!bShown) Fire->SetVisibility(false, true);
 }
 
 void AEIMapActor::PlaceQuestUnits()
@@ -2493,8 +2719,14 @@ int32 AEIMapActor::AddMob(const FString& File, ei::Mob& Out)
 		Added.push_back(TCHAR_TO_UTF8(*F));
 	}
 	const std::string Name = TCHAR_TO_UTF8(*File);
-	const ei::Bytes Bytes = Data ? Data->Game.readFile("maps/" + Name) : ei::Bytes();
-	if (Bytes.empty() || ei::script::mobAdded(Added, Name))
+	// AUD-c23426e: a file added before is refused before it is read (the original adds each name once).
+	if (!Data || ei::script::mobAdded(Added, Name))
+	{
+		return INDEX_NONE;
+	}
+	const ei::Bytes Bytes = Data->Game.readFile("maps/" + Name);
+	++AddedMobReads;
+	if (Bytes.empty())
 	{
 		return INDEX_NONE;
 	}
@@ -2789,7 +3021,7 @@ void AEIMapActor::PlaceAddedScenery(const ei::Mob& Extra)
 		RegisterSceneryPart(P,Record,Material,bSways,Stiff,Bounds,int64(Record.nid));
 		auto& Binding=Data->Scenery.Objects[int64(Record.nid)];Binding.bPromoted=true;
 		Binding.Dynamic.push_back({C});AddedNids.insert(int64(Record.nid));
-		if(Bounds.valid){FBox2D Region(ForceInit);for(int Corner=0;Corner<8;++Corner){const auto At=ei::rotate(P.rotation,{Corner&1?Bounds.high.x:Bounds.low.x,Corner&2?Bounds.high.y:Bounds.low.y,Corner&4?Bounds.high.z:Bounds.low.z});Region+=FVector2D(P.position.x+At.x,P.position.y+At.y);}Dirty.Add(Region.ExpandBy(ei::cover::treeKind(P.templ,bSways)>0?ei::cover::TreeRange:ei::cover::SceneryRadius));}
+		if(Bounds.valid){FBox2D Region(ForceInit);for(int Corner=0;Corner<8;++Corner){const auto At=ei::rotate(P.rotation,{Corner&1?Bounds.high.x:Bounds.low.x,Corner&2?Bounds.high.y:Bounds.low.y,Corner&4?Bounds.high.z:Bounds.low.z});Region+=FVector2D(P.position.x+At.x,P.position.y+At.y);}Dirty.Add(Region.ExpandBy(ei::grass::SceneryRadius+ei::grass::Pressure::Push));}
 		++AddedSceneryParts;
 	}
 	for(int64 Nid:AddedNids)RefreshSceneryCaches(Nid);
@@ -3108,6 +3340,13 @@ const AEIMapActor* AEIMapActor::Find(const UObject* Context)
 
 #if WITH_DEV_AUTOMATION_TESTS
 uint64 AEIMapActor::LookupTraversalCount() { return EIMapLookupTraversals; }
+bool AEIMapActor::SceneryPositionForTest(int64 Nid, ei::Vec3& Out) const
+{
+	const auto Found = Data ? Data->Scenery.Objects.find(Nid) : decltype(Data->Scenery.Objects)::const_iterator();
+	if (!Data || Found == Data->Scenery.Objects.end()) return false;
+	Out = Found->second.Current;
+	return true;
+}
 #endif
 
 float AEIMapActor::SightRay(const FVector& A, const FVector& B) const
@@ -3303,6 +3542,14 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 		return false;
 	}
 	const ei::Terrain& Terrain = *Data->Terrain;
+	// AUD-87ffd75: like Godot (terrain.gd "Missing sector"), a map with missing or short sectors still loads, flat
+	// there, and says so.
+	Stats.Add(TEXT("terrain_missing_sectors"), double(Terrain.missingSectors));
+	if (Terrain.missingSectors > 0)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("maps/%s.mpr: %d of %d terrain sectors are missing or short; they load flat"),
+			*MapName, Terrain.missingSectors, Terrain.sectorsX * Terrain.sectorsY);
+	}
 	// A held LMP zone builds while the player plays; the player's cover is not its (AUD-039769e).
 	UEILoadingScreen* Loading = EILmpWorlds::IsSubWorld(GetWorld()) ? nullptr : UEILoadingScreen::Get(this);
 	if (Loading) Loading->MapRead();
@@ -3316,7 +3563,8 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	const bool bSameCourtyard = bArenaCoordinates && ArenaAtlasSource && ArenaAtlasSource->bArenaCoordinates && ArenaAtlasSource->Data
 		&& ArenaAtlasSource->Data->Game.root == Data->Game.root && ArenaAtlasSource->Data->Terrain
 		&& ArenaAtlasSource->Data->Terrain->prefix == Terrain.prefix;
-	const FString KeepKey = bArenaCoordinates ? FString() : KeptMapKey(MapName, Data->Game.root);
+	// A map built from its own terrain (TerrainFactory) is not the archive's: nothing to share.
+	const FString KeepKey = bArenaCoordinates || TerrainFactory ? FString() : KeptMapKey(MapName, Data->Game.root);
 	const FEIKeptMap* Kept = KeepKey.IsEmpty() ? nullptr : KeptMaps().Find(KeepKey);
 	if (bSameCourtyard)
 		Atlas = ArenaAtlasSource->Data->PreparedAtlas;
@@ -3858,6 +4106,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	SoftSectorList.clear();
 	SoftSectorAt.Reset();
 	SoftInstalled.Reset();
+	SoftNextRetire = 0.0;
 	SoftLayerData = std::make_unique<ei::surface::SoftLayer>(Soft);
 	bSoftDrawn = bSoft;
 	SoftAtlasCount = AtlasCount;
@@ -4521,7 +4770,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	const double PlaceStart = FPlatformTime::Seconds();
 	SightPass.Reset();
 	int32 SwayingParts = 0;
-	std::set<int> LeafyObjects, TreeObjects;
+	std::set<int> LeafyObjects;
 	// CL-174 (object_water.gd): with gfx_water the stst101 fountain's pool00 basin is water (M_EIBasinWater with the
 	// water's ripple layers); its stone keeps the figure. Merged scenery only; both halves are scenery parts, so chunk
 	// rebuilds split the same way (SceneryPartMesh).
@@ -4542,7 +4791,6 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 		OtherMaterials.Add(BasinMaterial);
 	}
 	AmbientScenery = ei::ambient::Scenery();
-	CoverTrees = ei::cover::Trees();
 	for (const ei::PlacedPart& P : Parts)
 	{
 		const int64 SceneryKey=P.object>=0 && size_t(P.object)<Data->Scenery.RecordKeys.size()?Data->Scenery.RecordKeys[size_t(P.object)]:MIN_int64;
@@ -4626,10 +4874,6 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 			if (bSways && ei::ambient::broadleaf(P.templ) && P.object >= 0 && LeafyObjects.insert(P.object).second)
 			{
 				AmbientScenery.addTree(SceneryKey,{P.objectPosition.x, P.objectPosition.y});
-			}
-			if (P.object >= 0 && TreeObjects.insert(P.object).second)
-			{
-				CoverTrees.add(SceneryKey,{P.objectPosition.x, P.objectPosition.y}, ei::cover::treeKind(P.templ, bSways));
 			}
 			MeshMs += Ms(B0);
 			++PlacedParts;
@@ -5024,7 +5268,6 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	Stats.Add(TEXT("swaying_parts"), SwayingParts);
 	Stats.Add(TEXT("ambient_boxes"), double(AmbientScenery.boxes()));
 	Stats.Add(TEXT("ambient_trees"), double(AmbientScenery.trees()));
-	Stats.Add(TEXT("cover_trees"), double(CoverTrees.count()));
 	Stats.Add(TEXT("aligned_normals"), AlignedNormals);
 	Stats.Add(TEXT("leaf_models"), LeafModels);
 	Stats.Add(TEXT("leaves_placed"), LeavesPlaced);
@@ -5117,11 +5360,15 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 		Entry.Keep.Reset();
 		for (UTexture2D* KeptTexture : Textures) if (KeptTexture) Entry.Keep.Emplace(KeptTexture);  // with the repeating patterns TerrainPattern finds
 		Entry.Used = ++Clock;
-		while (KeptMaps().Num() > 2)
+		// The latest islands and the latest zone, each kind on its own.
+		const bool bMenu = KeptMenuKey(KeepKey);
+		const auto Count = [bMenu] { int32 N = 0; for (const auto& Pair : KeptMaps()) N += KeptMenuKey(Pair.Key) == bMenu ? 1 : 0; return N; };
+		while (Count() > (bMenu ? KeptMenuMaps : KeptZoneMaps))
 		{
 			FString Oldest;
 			uint64 Least = TNumericLimits<uint64>::Max();
-			for (const auto& Pair : KeptMaps()) if (Pair.Value.Used < Least) {Least = Pair.Value.Used;Oldest = Pair.Key;}
+			for (const auto& Pair : KeptMaps())
+				if (KeptMenuKey(Pair.Key) == bMenu && Pair.Value.Used < Least) {Least = Pair.Value.Used;Oldest = Pair.Key;}
 			KeptMaps().Remove(Oldest);
 		}
 	}
@@ -5304,6 +5551,16 @@ void AEIMapActor::FlushWaterRebuild()
 	for (TActorIterator<AEIWaterMist> Mist(GetWorld()); Mist; ++Mist)
 	{
 		Mist->Refresh();
+	}
+	// And the ambient residents and particles (ambient_habitats.gd's, AUD-c55f68f).
+	for (TActorIterator<AEIAmbientLife> Life(GetWorld()); Life; ++Life)
+	{
+		Life->RefreshWater();
+	}
+	// And the mirror's plane (water_reflection.gd's level invalidation, AUD-4315231).
+	if (AEIWaterMirror* Mirror = WaterMirror.Get())
+	{
+		Mirror->LevelsChanged();
 	}
 }
 

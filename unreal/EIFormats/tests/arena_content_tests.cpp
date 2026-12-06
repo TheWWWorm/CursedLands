@@ -19,11 +19,11 @@ void ArenaBudgetAdd(Bytes& out,const Bytes& more){out.insert(out.end(),more.begi
 void ArenaBudgetColumn(Bytes& row,int col,const Bytes& body){ArenaBudgetAdd(row,ArenaBudgetField(col,body));}
 void ArenaBudgetTable(Database& db,const char* table,const char* spec,const char* columns,const std::vector<Bytes>& rows){Bytes body;for(auto& row:rows)ArenaBudgetAdd(body,ArenaBudgetField(0,row));db.parseFile(ArenaBudgetField(0,ArenaBudgetField(0,body)),{{table,spec,columns}});}
 // Authored synthetic input only. Original archive rows never enter Git.
-Database ArenaBudgetDatabase(){Database db;std::vector<Bytes> rows;std::set<std::string> names;
+Database ArenaBudgetDatabase(int caster=-1){Database db;std::vector<Bytes> rows;std::set<std::string> names;
     for(int f=0;f<int(families().size());++f)for(int r=0;r<3;++r){auto id=prototype(f,r);if(!names.insert(id).second)continue;Bytes row;
         ArenaBudgetColumn(row,0,ArenaBudgetText(id));ArenaBudgetColumn(row,1,ArenaBudgetText("fixture"));
         for(auto pair:std::vector<std::pair<int,float>>{{2,100},{3,40},{4,30},{5,10},{6,8},{7,20},{8,float(55+r*10)},{9,f==3?12.f:0.f}})ArenaBudgetColumn(row,pair.first,ArenaBudgetFloat(pair.second));
-        ArenaBudgetColumn(row,10,ArenaBudgetInt(f==3?5:0));Bytes list;if(f==10)list=ArenaBudgetField(0,ArenaBudgetText("fireball{a1;e1}"));if(f==26)list=ArenaBudgetField(0,ArenaBudgetText("speed"));ArenaBudgetColumn(row,11,list);rows.push_back(row);}
+        ArenaBudgetColumn(row,10,ArenaBudgetInt(f==3?5:0));Bytes list;if(f==10||f==caster)list=ArenaBudgetField(0,ArenaBudgetText("fireball{a1;e1}"));if(f==26)list=ArenaBudgetField(0,ArenaBudgetText("speed"));ArenaBudgetColumn(row,11,list);rows.push_back(row);}
     ArenaBudgetTable(db,"monster_prototypes","SSFFFFFFFFIs","name,base_race,hp,to_hit,parry,damage_min,damage_max,absorption,tuning_actions,attack_range,weapon_type_id,spells",rows);
     Bytes race;ArenaBudgetColumn(race,0,ArenaBudgetText("fixture"));Bytes factors,types;for(float f:{.5f,1.f,2.f,1.f,1.f,1.f,1.f})ArenaBudgetAdd(factors,ArenaBudgetFloat(f));for(float f:{0.f,0.f,1.f,0.f,0.f,0.f,0.f})ArenaBudgetAdd(types,ArenaBudgetFloat(f));ArenaBudgetColumn(race,1,factors);ArenaBudgetColumn(race,2,types);ArenaBudgetColumn(race,3,ArenaBudgetFloat(.04f));ArenaBudgetTable(db,"race_models","SffF","name,defence,attack,health_regen",{race});
     rows.clear();for(auto code:{"fireball","healing","speed","scouting"}){Bytes row;ArenaBudgetColumn(row,0,ArenaBudgetText(code));ArenaBudgetColumn(row,1,ArenaBudgetText(code));ArenaBudgetColumn(row,2,ArenaBudgetText(code==std::string("fireball")?"fire":"healing"));ArenaBudgetColumn(row,3,ArenaBudgetFloat(20));ArenaBudgetColumn(row,4,ArenaBudgetFloat(code==std::string("fireball")?4.f:0.f));ArenaBudgetColumn(row,5,ArenaBudgetFloat(12));ArenaBudgetColumn(row,6,ArenaBudgetInt(1));ArenaBudgetColumn(row,7,ArenaBudgetInt(1));ArenaBudgetColumn(row,8,ArenaBudgetInt(45));rows.push_back(row);}
@@ -96,6 +96,21 @@ EI_TEST_CASE(testArenaPlannerPolicy,"arena planner personalities, final evolutio
     BotPlan limit;limit.actions=39;planner.step(bot,1,1,100,limit);CHECK(limit.done&&limit.actions==40);
 }
 
+EI_TEST_CASE(testArenaEquipScoresOnce,"arena bot equipment scores each item and unit pair once and matches as before (AUD-9677d1e)") {
+    auto db=ArenaBudgetDatabase();ContentView view(db);ContentRules rules(view);BotPlanner planner(rules);Run bot(view.stateContent());bot.begin(31);bot.training=MaxTraining;bot.army.clear();for(int i=0;i<9;++i)bot.recruit(0,0,1);planner.arrange(bot,"");CHECK(bot.deployedCount()==9);
+    int uid=1;for(auto& rule:itemRules()){if(uid>8)break;bot.items.push_back({uid++,0,rule.kind});}
+    CHECK(bot.items.size()==8);
+    // The match as it was: every pair scored again on each pass.
+    std::vector<Entry> deployed;for(auto& e:bot.army)if(e.deployed)deployed.push_back(e);
+    auto remaining=bot.items;std::map<int,int> expected;int oldCalls=0;
+    while(!remaining.empty()&&!deployed.empty()){double best=-1e300;size_t bi=0,bu=0;for(size_t i=0;i<remaining.size();++i)for(size_t u=0;u<deployed.size();++u){++oldCalls;double value=planner.itemValue(remaining[i].kind,deployed[u]);if(value>best){best=value;bi=i;bu=u;}}if(best<=0)break;expected[remaining[bi].uid]=deployed[bu].uid;remaining.erase(remaining.begin()+std::ptrdiff_t(bi));deployed.erase(deployed.begin()+std::ptrdiff_t(bu));}
+    CHECK(!expected.empty());
+    planner.itemValueCalls=0;planner.equip(bot);
+    for(auto& item:bot.items){auto found=expected.find(item.uid);CHECK(item.unitUid==(found==expected.end()?0:found->second));}
+    // Before: as many as the old match (240 for 8 items and 9 units).
+    CHECK(planner.itemValueCalls==8*9);CHECK(oldCalls>planner.itemValueCalls);
+}
+
 EI_TEST_CASE(testArenaPlannerBodies,"arena planner guardian equipment and fitted body formation clearance") {
     auto db=ArenaBudgetDatabase();ContentView view(db);ContentRules rules(view);BotPlanner planner(rules);Run bot(view.stateContent());bot.begin(31);bot.training=MaxTraining;bot.army.clear();for(int i=0;i<9;++i)bot.recruit(0,0,1);planner.arrange(bot,"");CHECK(bot.deployedCount()==9);
     for(auto& a:bot.army)for(auto& b:bot.army)if(a.uid!=b.uid&&a.deployed&&b.deployed)CHECK(a.point.distance(b.point)>=4.25);
@@ -120,7 +135,7 @@ EI_TEST_CASE(testArenaEffectsItems,"arena fang storm venom thorn and echo preser
 EI_TEST_CASE(testArenaEffectsHunterSpirit,"arena hunter reach gates, spirit one-shot healing and echo expiry") {
     ArenaEffectsFixture f;std::vector<Entry> army;for(int family:allianceRules()[3].families)army.push_back(ArenaBudgetEntry(family+1,family)); // select by key below, independent of rule order
     army.clear();for(auto& r:allianceRules())if(r.key=="hunter")for(int family:r.families)army.push_back(ArenaBudgetEntry(family+1,family));
-    auto& hunter=f.add(1,0,army[0].family);auto& caster=f.add(2,1);caster.point={23,32};CombatEffects fx(f.world,f.rules,army,{});fx.onCast(caster,"scouting",nullptr,caster.point);CHECK(fx.targetBonus(hunter,caster,0,0)==1000);caster.point={40,32};CHECK(fx.targetBonus(hunter,caster,0,0)==0&&fx.targetBonus(hunter,caster,1,20)==1000);f.world.time=3;CHECK(fx.targetBonus(hunter,caster,1,20)==0);
+    auto& hunter=f.add(1,0,army[0].family);auto& caster=f.add(2,1);caster.point={23,32};CombatEffects fx(f.world,f.rules,army,{});CHECK(!fx.anyLiveMark(f.world.time)&&fx.targetBonus(hunter,caster,0,0)==0);fx.onCast(caster,"scouting",nullptr,caster.point);CHECK(fx.anyLiveMark(f.world.time));CHECK(fx.targetBonus(hunter,caster,0,0)==1000);caster.point={40,32};CHECK(fx.targetBonus(hunter,caster,0,0)==0&&fx.targetBonus(hunter,caster,1,20)==1000);f.world.time=3;CHECK(fx.targetBonus(hunter,caster,1,20)==0);CHECK(!fx.anyLiveMark(f.world.time));  // AUD-735abed: no live mark, no bonus anywhere
     ArenaEffectsFixture s;army.clear();for(auto&r:allianceRules())if(r.key=="spirit")for(int family:r.families)army.push_back(ArenaBudgetEntry(family+1,family));auto& fallen=s.add(1,0,army[0].family);auto& ally=s.add(2,0);auto& ally2=s.add(3,0);CombatEffects sf(s.world,s.rules,army,{});s.fx=&sf;ally.stats.hp=ally2.stats.hp=10;s.world.die(fallen);CHECK(ally.stats.hp==22&&ally2.stats.hp==22&&sf.totals["spirit_echo"]==1);size_t actors=s.world.actors.size();sf.onDeath(fallen);CHECK(s.world.actors.size()==actors);auto echo=s.world.actors.back();CHECK(echo->family==-1&&echo->stats.maxHp==20);s.world.time=6;sf.tick();CHECK(echo->dead);sf.stop();CHECK(sf.spellDamageMultiplier(&ally)==1);
 }
 
@@ -181,4 +196,20 @@ EI_TEST_CASE(testArenaSpiritOneEcho,"arena spirit alliance: two spirit deaths be
     s.world.time=2;s.world.die(second);
     CHECK(sf.totals["spirit_echo"]==1);CHECK(s.world.actors.size()==actors);
     int echoes=0;for(auto& a:s.world.actors)if(a->uid>=100&&a->family==-1&&!a->dead)++echoes;CHECK(echoes==1);  // the fixture spawns at uid 100+
+}
+
+EI_TEST_CASE(testArenaRankSpells,"arena tooltip spells per rank with the Mages alliance and the item's spell bonus (CL-584)") {
+    auto db=ArenaBudgetDatabase();ContentView view(db);ContentRules rules(view);
+    const auto plain=rules.rankSpells(10,{},"");
+    for(int r=0;r<3;++r){auto row=rules.recruitPrototype(10,r,*db.find("monster_prototypes",prototype(10,r)));auto own=rules.damagingSpells(row);
+        CHECK(plain[r].size()==1&&own.size()==1&&plain[r][0].code==own[0].code&&near(float(plain[r][0].damage),float(own[0].damage)));}
+    CHECK(rules.rankSpells(0,{},"")[0].empty()&&rules.rankSpells(-1,{},"")[2].empty());
+    std::vector<Entry> army;for(int f=0;f<39;++f)army.push_back(ArenaBudgetEntry(f+1,f));
+    CHECK(memberLevel(allianceLevels(army),10,"mage")==0);const auto outside=rules.rankSpells(10,army,"");for(int r=0;r<3;++r)CHECK(near(float(outside[r][0].damage),float(plain[r][0].damage)));
+    // A Mages member (family 3, given the fixture's fireball): x0.15 a level of the deployed alliance.
+    auto mdb=ArenaBudgetDatabase(3);ContentView mview(mdb);ContentRules mrules(mview);const int mage=memberLevel(allianceLevels(army),3,"mage");CHECK(mage>0);
+    const auto alone=mrules.rankSpells(3,{},""),allied=mrules.rankSpells(3,army,"");for(int r=0;r<3;++r)CHECK(alone[r].size()==1&&near(float(allied[r][0].damage),float(alone[r][0].damage*(1+mage*.15))));
+    const ItemRule* focus=nullptr;for(auto& item:itemRules())if(item.get("spell")>0){focus=&item;break;}
+    CHECK(focus!=nullptr);if(focus){const auto bonus=rules.rankSpells(10,{},focus->kind);for(int r=0;r<3;++r)CHECK(near(float(bonus[r][0].damage),float(plain[r][0].damage+focus->get("spell"))));}
+    CHECK(rules.previewSpells(prototype(10,2)).size()==1&&rules.previewSpells(prototype(0,0)).empty());
 }

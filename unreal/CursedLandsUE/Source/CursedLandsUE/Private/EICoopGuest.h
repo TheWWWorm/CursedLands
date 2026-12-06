@@ -103,6 +103,6 @@ private:
 	TWeakObjectPtr<UEICoopSessionSubsystem> Session;
 	int64 Previous = -1, OwnerNow = 0, PreviousMessages = -1;
 	int32 MoneyBefore = 0;
-	std::vector<std::string> ItemsBefore;
+	std::map<std::string, int> ItemsBefore;  // the purse's counts, quest items left out (AUD-987927e)
 	bool bSwapped = false, bFinds = false, bMessages = false;
 };

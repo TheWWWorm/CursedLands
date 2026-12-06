@@ -62,9 +62,14 @@ bool FEIRobbedBeltTest::RunTest(const FString& Parameters)
     Npc->QuickItems = {Potion};
     State->TakeTheft(Thief, Npc);
     TestEqual(TEXT("the theft succeeded"), State->TheftsFailed, 0);
-    TestTrue(TEXT("the full take loots the NPC"), Npc->bLooted);
+    // ACC-3503977: game.exe 0x531400 takes the one belt item; only a later theft takes the rest (WorldServer::Loot).
+    TestEqual(TEXT("one theft takes one item, the belt potion"), State->ItemsStolen, 1);
+    TestFalse(TEXT("which does not loot the NPC yet"), Npc->bLooted);
     TestEqual(TEXT("its belt no longer holds the stolen potion"), Npc->QuickItems.Num(), 0);
     TestFalse(TEXT("nor do its pockets"), Npc->Pockets().Contains(Potion));
+    State->TakeTheft(Thief, Npc);
+    TestTrue(TEXT("the next theft takes the rest and loots it"), Npc->bLooted);
+    TestFalse(TEXT("its pockets still lack the potion"), Npc->Pockets().Contains(Potion));
     // AUD-574251d: the robbed unit's later body is still a body its friends investigate (before: bLooted hid it).
     AEIUnit* Guard = Make(false);
     if (!TestNotNull(TEXT("guard"), Guard)) return false;

@@ -502,7 +502,7 @@ void AEIPlayGameMode::StartPlay()
 			// An arrival stands at the trip's entrance (Session._deploy_parties).
 			const ei::Vec2 C = ei::daylight::deployCentre(Zone, bArrival ? ArrivalEntrance : 1, float(Size.X), float(Size.Y));
 			StartEI = FVector2D(C.x, C.y);
-			DeployYaw = -ei::daylight::deployFacingDegrees(Zone, bArrival ? ArrivalEntrance : 1);
+			DeployYaw = -ei::daylight::deployFacingDegrees(Zone, bArrival ? ArrivalEntrance : 1, C, float(Size.X), float(Size.Y));
 			DeployLineRad = ei::daylight::deployLineRadians(Zone, bArrival ? ArrivalEntrance : 1, C, float(Size.X), float(Size.Y));
 			bDeployLine = true;
 		}
@@ -875,6 +875,8 @@ void AEIPlayGameMode::StartPlay()
 		// (a trip's arrival: -EIPlayArrivalSeconds=<s> when a smoke acts there).
 		bOrdered = true;
 		PlaySeconds = 5.0f;
+		// -EIPlayLoadedSeconds=<s>: a smoke that measures the loaded world for longer (CL-557's clock pace).
+		FParse::Value(FCommandLine::Get(), TEXT("EIPlayLoadedSeconds="), PlaySeconds);
 		if (bArrival)
 		{
 			FParse::Value(FCommandLine::Get(), TEXT("EIPlayArrivalSeconds="), PlaySeconds);

@@ -81,6 +81,9 @@ public:
 	int32 State() const { return Host.state; }
 
 private:
+	friend class FEIWeatherOneClockTest;  // AUD-6871134
+	friend class FEIWeatherPausedViewTest;  // AUD-a12b089
+	friend class FEIRainSharedGridTest;  // AUD-1cb919c
 	void Build();
 	void Draw();
 	void Strike();

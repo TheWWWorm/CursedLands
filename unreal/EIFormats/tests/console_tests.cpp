@@ -136,3 +136,14 @@ EI_TEST_CASE(testConsoleScriptAllowlist, "console script allowlist") {
 	CHECK(!validFileName("a/b"));
 	CHECK(!validFileName("c:x"));
 }
+
+EI_TEST_CASE(testConsoleCursorMapPoint, "console cursor: map metres truncated inside the map, as game_console.gd") {
+	double x = -1, y = -1;
+	CHECK(cursorMapPoint(12.34567, 0.0009, 256, 256, x, y) && x == std::floor(12345.67) / 1000.0 && y == 0.0);
+	// Truncated, not rounded: a point just inside the far edge prints inside it (before: %.3f printed 256.000).
+	CHECK(cursorMapPoint(255.9996, 255.9999, 256, 256, x, y) && x == 255.999 && y == 255.999);
+	CHECK(!cursorMapPoint(256.0, 10, 256, 256, x, y));
+	CHECK(!cursorMapPoint(10, 256.0, 256, 256, x, y));
+	CHECK(!cursorMapPoint(-0.0001, 10, 256, 256, x, y));
+	CHECK(!cursorMapPoint(10, std::nan(""), 256, 256, x, y));
+}

@@ -105,6 +105,7 @@ private:
     int64 PendingSerial = 0;
     UEIFigureComponent* PrepareFigure(const FEICoopLook& Look);
     friend class FEIPeacefulVillageGearTest;  // CursedLands.Campaign.Village.PeacefulGear
+    friend class FEIStoryFacePlainTest;  // CursedLands.Coop.Lmp.StoryNpcPlainFace (GitHub #311)
     friend class FEICoopOneWorldFigureTest;  // CursedLands.Coop.Architecture.OneWorldFigure
     friend class FEICoopOneFigureRebuildTest;  // CursedLands.Coop.Architecture.OneFigureRebuild
     friend class FEICoopOneHeadFitTest;  // CursedLands.Coop.Architecture.OneHeadFit

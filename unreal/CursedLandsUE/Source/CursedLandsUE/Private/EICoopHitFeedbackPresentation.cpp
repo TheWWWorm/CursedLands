@@ -17,6 +17,7 @@
 #include "EIWaterfalls.h"
 #include "EIWindSubsystem.h"
 #include "EIRainSnow.h"
+#include "EISandStorm.h"
 #include "EITornadoes.h"
 #include "EIQuestLights.h"
 #include "EIUnitFog.h"
@@ -122,6 +123,8 @@ void AEICoopSessionPlayerController::ApplyGuestPresentation()
 	}
 	// Weather.on_event: the host's precipitation with the fade its change took (CL-384), not one guessed here.
 	if (AEIRainSnow* Rain = GuestRain.Get()) Rain->ShowWeather(GuestState.Weather, GuestState.WeatherFade);
+	// CL-547: the host's sand storm through the same ShowStorm its own change takes.
+	if (AEISandStorm* Sand = AEISandStorm::Find(this)) Sand->ShowStorm(GuestState.Sand, GuestState.SandFade);
 	if (AEIQuestLights* Lights = GuestQuestLights.Get())
 	{
 		// Seat primitive: the host's carrier ids to this guest's replicas; the light follows them as the host's do.
@@ -211,7 +214,7 @@ void AEICoopSessionPlayerController::ApplyGuestVisionFog(const FEICoopGuestEvent
 		GuestVisionActor.Reset();
 		return;
 	}
-	if (Event.Number != 1 || Event.Hours.Num() != 17) return;
+	if (Event.Number != 1 || Event.Hours.Num() != 14) return;
 	for (const float V : Event.Hours) if (!FMath::IsFinite(V) || FMath::Abs(V) > 1.0e8f) return;
 	const FVector2D Size = ReplicaMap->SizeEI();
 	ei::progression::VisionParams V;
@@ -236,8 +239,6 @@ void AEICoopSessionPlayerController::ApplyGuestVisionFog(const FEICoopGuestEvent
 		if (!Mesh) return;
 		GuestVisionActor = Actor;
 	}
-	if (Event.bFlag)
-		if (UEISpellSubsystem* Spells = UEISpellSubsystem::Get(this)) Spells->PresentVisionStart(FVector(Event.Hours[14], Event.Hours[15], Event.Hours[16]));
 	UEISpellSubsystem::DrawVisionCells(*Mesh, V, Eye, *ReplicaMap);
 	GuestVisionUntil = GetWorld()->GetTimeSeconds() + 1.5;
 	++GuestVisionDraws;

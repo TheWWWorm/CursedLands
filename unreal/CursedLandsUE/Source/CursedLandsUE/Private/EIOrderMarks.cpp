@@ -17,6 +17,10 @@
 #include "EICoopReplica.h"
 #include "EIFormats_camera.h"
 #include "EngineUtils.h"
+#include "EICampaignViewController.h"
+#include "EILever.h"
+#include "Engine/PostProcessVolume.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "NavigationPath.h"
 #include "NavigationSystem.h"
 #include "ProceduralMeshComponent.h"
@@ -26,6 +30,10 @@ AEIOrderMarks::AEIOrderMarks()
 	PrimaryActorTick.bCanEverTick = true;
 	// The selection's triangle follows the selection while the game is paused.
 	PrimaryActorTick.bTickEvenWhenPaused = true;
+	// CL-566: after the units are drawn for this frame. The grid places them in the tickable pass after the physics
+	// groups and a guest's replicas in their own actor ticks; in the default group the triangle stood where the hero
+	// was a frame before and trailed it while it ran (Godot's OrderMarks._process reads the frame's positions).
+	PrimaryActorTick.TickGroup = TG_PostUpdateWork;
 	Triangles = CreateDefaultSubobject<UProceduralMeshComponent>(TEXT("Triangles"));
 	RootComponent = Triangles;
 	Triangles->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -98,10 +106,33 @@ void AEIOrderMarks::ViewerSelection(UWorld& World, TSet<const AActor*>& Out, boo
 	}
 }
 
-void AEIOrderMarks::PresentSelection(const TSet<const AActor*>& Selected, bool bDirect)
+const AActor* AEIOrderMarks::ViewerHover(UWorld& World)
+{
+	if (const AEICoopSessionPlayerController* Guest = EICoopGuest::Guest(&World))
+	{
+		const int64 Entity = Guest->HUDUnderCursor();
+		for (TActorIterator<AEICoopReplica> It(&World); It && Entity != 0; ++It)
+		{
+			if (It->Entity == Entity) return *It;
+		}
+		return nullptr;
+	}
+	const AEIPlayerController* ViewPC = Cast<AEIPlayerController>(World.GetFirstPlayerController());
+	return ViewPC ? ViewPC->HoveredUnit() : nullptr;
+}
+
+AEILever* AEIOrderMarks::ViewerHoverLever(UWorld& World)
+{
+	AEICampaignViewController* Seat = Cast<AEICampaignViewController>(World.GetFirstPlayerController());
+	return Seat ? Seat->FieldPointerObject() : nullptr;
+}
+
+void AEIOrderMarks::PresentSelection(const TSet<const AActor*>& Selected, bool bDirect, const AActor* Hovered, AEILever* HoveredLever)
 {
 	UWorld* World = GetWorld();
 	const bool bGlow = ei::camera::selectionGlow(EIOptions::Get("selection_glow"), bDirect, EIOptions::Get("control_mode"));
+	const int32 OutlineMode = EIOptions::Get("hover_outline");
+	const int32 TalkMode = EIOptions::Get("talk_outline");
 	const bool bTriangle = EIOptions::Get("select_type") == 1;
 	// OrderMarks._process: SelectionType 1's band of six triangles under every
 	// selected unit, at its drawn place, the apex along its facing.
@@ -109,11 +140,16 @@ void AEIOrderMarks::PresentSelection(const TSet<const AActor*>& Selected, bool b
 	TArray<int32> Indices;
 	TriangleUnits = 0;
 	WhiteUnits = 0;
+	OutlinedUnits = 0;
 	EIUnitView::ForEachPresentation(*World, [&](const EIUnitView::Presentation& P)
 	{
 		const bool bSelected = P.Alive && Selected.Contains(P.Actor);
 		if (UEIFigureComponent* Figure = P.Figure)
 		{
+			const int32 Stencil = P.Actor->IsHidden() ? 0 : ei::camera::outlineStencil(OutlineMode, Hovered && P.Actor == Hovered, bSelected, P.Alive,
+				Figure->LitBy(UEIFigureComponent::LitTalk), TalkMode);
+			Figure->SetOutline(Stencil);
+			OutlinedUnits += Stencil > 0 ? 1 : 0;
 			const bool bWhite = bSelected && bGlow;
 			if (bWhite || Figure->LitBy(UEIFigureComponent::LitSelected))
 			{
@@ -134,12 +170,26 @@ void AEIOrderMarks::PresentSelection(const TSet<const AActor*>& Selected, bool b
 		}
 		++TriangleUnits;
 	});
+	// The object under the pointer: marked 1 like a hovered unit, the one it left cleared.
+	AEILever* Lever = HoveredLever && !HoveredLever->IsHidden() && ei::camera::outlineStencil(OutlineMode, true, false, true) > 0 ? HoveredLever : nullptr;
+	if (AEILever* Was = OutlinedLever.Get(); Was && Was != Lever) Was->SetOutline(0);
+	OutlinedLever = Lever;
+	if (Lever) Lever->SetOutline(1);
+	ShowOutline(OutlinedUnits > 0 || Lever);
 	if (Vertices.IsEmpty())
 	{
 		if (Triangles->GetNumSections() > 0)
 		{
 			Triangles->ClearAllMeshSections();
+			++TriangleClears;
 		}
+		ShownTriangles.Reset();
+		return;
+	}
+	// AUD-d9eb09d: still units under an unchanged selection (a paused field) keep the section as it is; any move,
+	// the interpolated ones included, writes it again.
+	if (Triangles->GetNumSections() > 0 && Vertices == ShownTriangles)
+	{
 		return;
 	}
 	const uint32 C = ei::marks::SelColor;
@@ -151,21 +201,76 @@ void AEIOrderMarks::PresentSelection(const TSet<const AActor*>& Selected, bool b
 	TArray<FLinearColor> Colours;
 	Colours.Init(Colour, Vertices.Num());
 	Triangles->CreateMeshSection_LinearColor(0, Vertices, Indices, Normals, UV, Colours, TArray<FProcMeshTangent>(), false);
-	// The marker's material: unshaded, two-sided, half-transparent vertex colour.
+	ShownTriangles = MoveTemp(Vertices);
+	++TriangleWrites;
+	// The marker's material: unshaded, two-sided, half-transparent vertex colour, set once (the component keeps it
+	// for the section's later writes, as Godot keeps its material).
 	static const TCHAR* Path = TEXT("/Game/EI/M_EISelection.M_EISelection");
-	if (UMaterialInterface* M = UEIGameDataSubsystem::LoadBase(Path))
+	if (!bTriangleMaterial)
 	{
-		Triangles->SetMaterial(0, M);
+		if (UMaterialInterface* M = UEIGameDataSubsystem::LoadBase(Path))
+		{
+			Triangles->SetMaterial(0, M);
+			bTriangleMaterial = true;
+		}
 	}
+}
+
+void AEIOrderMarks::ShowOutline(bool bAny)
+{
+	if (!bAny && !OutlineVolume)
+	{
+		return;
+	}
+	if (!OutlineVolume)
+	{
+		// LoadBase stands in the default surface material for a missing asset: an older Content without the outline
+		// material draws none, and is asked once.
+		UMaterialInterface* Base = bOutlineMissing ? nullptr : UEIGameDataSubsystem::LoadBase(TEXT("/Game/EI/M_EIOutline.M_EIOutline"));
+		if (!Base || Base->GetName() != TEXT("M_EIOutline"))
+		{
+			bOutlineMissing = true;
+			return;
+		}
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		OutlineVolume = GetWorld()->SpawnActor<APostProcessVolume>(Params);
+		if (!OutlineVolume)
+		{
+			return;
+		}
+		OutlineVolume->bUnbound = true;
+		OutlineVolume->Priority = 900.0f;
+		OutlineVolume->Tags.Add(TEXT("EIOutline"));
+		OutlineVolume->Settings.WeightedBlendables.Array.Add(FWeightedBlendable(1.0f, UMaterialInstanceDynamic::Create(Base, OutlineVolume)));
+	}
+	if (OutlineVolume->bEnabled != bAny)
+	{
+		OutlineVolume->bEnabled = bAny;
+	}
+}
+
+bool AEIOrderMarks::OutlineShown() const
+{
+	return OutlineVolume && OutlineVolume->bEnabled;
 }
 
 void AEIOrderMarks::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (const UEIGridNav* Grid = UEIGridNav::Get(GetWorld())) GridPassesAtTick = Grid->DrawPasses;
 	TSet<const AActor*> Selected;
 	bool bDirect = false;
 	ViewerSelection(*GetWorld(), Selected, bDirect);
-	PresentSelection(Selected, bDirect);
+	// The pointer's picks only while the glow outline wants them; a unit under the pointer comes before an object.
+	const AActor* Hovered = nullptr;
+	AEILever* Lever = nullptr;
+	if (EIOptions::Get("hover_outline") > 0)
+	{
+		Hovered = ViewerHover(*GetWorld());
+		Lever = Hovered ? nullptr : ViewerHoverLever(*GetWorld());
+	}
+	PresentSelection(Selected, bDirect, Hovered, Lever);
 }
 
 void AEIOrderMarks::ShowOrder(AEIUnit* Unit, const FVector& At, int32 Mode, float ReachCm, const FString& Spell, bool bSpellOnUnit)

@@ -16,6 +16,8 @@ void SuspendForViewportChange();
 // CL-163: generation has run in this session. The window then stays borderless until the next launch: a switch
 // into or out of exclusive fullscreen under Streamline's swap-chain proxy crashed the RHI thread.
 bool GeneratedThisSession();
+// UPS-db36c3c: DLSS-G can run here now (this build, GPU, driver, Reflex and a DLSS mode: no support block).
+bool CanGenerate();
 float PresentedFps(int32* FrameCount = nullptr);
 void Fields(FJsonObject& Out);
 }

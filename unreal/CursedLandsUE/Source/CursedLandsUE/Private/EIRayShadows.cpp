@@ -196,7 +196,16 @@ void AEIRayShadows::ShowTwin(UPointLightComponent* L, FSaved& Saved, float Energ
 		T->SetLightFalloffExponent(L->LightFalloffExponent);
 		T->SetLightColor(L->GetLightColor());
 		T->SetIntensity(Energy);
+		// CL-568: the twin is the light as it was before the selection. A script light (the villa's fires) stood in
+		// its flames, out of the sampled pass (KeepScriptLightUnshadowed); the twin was sampled and lifted with it, so
+		// at each swap the fire's light jumped between the regular and the sampled pass in one frame (a blink under
+		// path tracing while the camera moved). It now stays unlifted and in the light's own pass while it fades.
+		SetSampledLighting(*T, Saved.bScript ? Saved.bSampled : SampledLighting(*L));
 		T->RegisterComponent();
+		if (Saved.bScript && L->GetComponentLocation().Equals(Saved.LiftedAt, 0.01))
+		{
+			T->SetRelativeLocation(FVector(0, 0, -Saved.Lift));
+		}
 		T->SetLightingChannels(L->LightingChannels.bChannel0, L->LightingChannels.bChannel1, L->LightingChannels.bChannel2);
 		Saved.Twin = T;
 		return;

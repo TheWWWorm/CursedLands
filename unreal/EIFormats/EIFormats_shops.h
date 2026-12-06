@@ -149,8 +149,11 @@ int fixItems(Goods& bag);
 // batch, an unworn or other item, one not found, too little money).
 bool repair(const Database& db, int id, const std::vector<std::string>& items, const std::vector<std::vector<std::string>*>& lists, int& money,
 	Edition e = Edition::Campaign);
-// The same with the party's bag as stacks (the repair screen's pile).
-bool repair(const Database& db, int id, const std::vector<std::string>& items, Goods& bag, int& money, Edition e = Edition::Campaign);
+// The same with the party's bag as stacks (the repair screen's pile). AUD-85a25ee: it works on the stacks, splitting
+// off each repaired copy where the copy list would have it, so the result is the copy list's restacked; `rows`, when
+// given, is set to the most stack rows it held (before: every copy of the bag was expanded).
+bool repair(const Database& db, int id, const std::vector<std::string>& items, Goods& bag, int& money, Edition e = Edition::Campaign,
+	size_t* rows = nullptr);
 // --- The item constructor (Items' blueprint helpers, Session._construct /
 // _deconstruct). An item is its blueprint ("bp:<prototype>") plus
 // `components` units of one material of the prototype's material type.
@@ -246,8 +249,9 @@ int buyPrice(const Database& db, const std::string& id, const Coef& rates);
 // Fill from the chosen row first, then cover any remainder from the other.
 int constructMaterialPurchase(int needed, int inBag, int inShop, bool preferShop);
 // Taking `ready` apart, else building bp + mat (+ spell) with purchased pieces.
+// readyFromShop: the ready item is a trader's (GitHub #324 item 5): its buy price is paid with the take-apart.
 int constrCost(const Database& db, const std::string& ready, const std::string& bp, const std::string& mat, const std::string& spell,
-	const Goods& bag, const Coef& rates, int materialInShop = 0, bool preferShopMaterials = false);
+	const Goods& bag, const Coef& rates, int materialInShop = 0, bool preferShopMaterials = false, bool readyFromShop = false);
 // What construct needs on hand: the blueprint and components(bp) units of the material, between the bag and the
 // trader's goods (GitHub #131, case 2: the deal offered a build the press then refused).
 bool constructStocked(const Database& db, const std::string& bp, const std::string& mat, const Goods& bag, const Goods& goods);
@@ -261,6 +265,9 @@ bool construct(const Database& db, int id, const std::string& bp, const std::str
 // Session._deconstruct: a bag item taken apart into its blueprint, its
 // material units and (enchanted) a spell container.
 bool deconstruct(const Database& db, int id, const std::string& item, Goods& bag, int& money, Edition e = Edition::Campaign);
+// GitHub #324 item 5: a trader's item bought and taken apart in one deal: its buy price and the take-apart's, all or
+// nothing; the item leaves the goods and its pieces reach the bag.
+bool deconstructGoods(const Database& db, int id, const std::string& item, Shop& shop, Goods& bag, int& money, Edition e = Edition::Campaign);
 // Session._spell_constr_apply: the spell constructor's pile as one
 // transaction with record `id`. The first piece is a ready spell
 // ("spell:<code>", from the bag, the goods or a spell `known` by the hero)

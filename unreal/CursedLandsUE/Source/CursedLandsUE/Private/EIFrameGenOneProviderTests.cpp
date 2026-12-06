@@ -59,4 +59,36 @@ bool FEIFrameGenViewBlockTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("the gate holds the generator (before: requested)"), EIFsr::ViewGate().hudPanel);
 	return !HasAnyErrors();
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIFrameGenPanelTest, "CursedLands.Development.Rendering.FrameGenerationThroughPanels",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEIFrameGenPanelTest::RunTest(const FString& Parameters)
+{
+	// CL-565: an open panel (Tab objectives, the journal, the aim wheel) turned frame generation off and on again,
+	// and each switch made the UI blink. The view gate still sees the panel, but it no longer blocks generation.
+	UWorld* World = GEngine && GEngine->GameViewport ? GEngine->GameViewport->GetWorld() : nullptr;
+	auto* Seat = World ? Cast<AEICampaignViewController>(World->GetFirstPlayerController()) : nullptr;
+	if (!Seat || !EIFsr::ViewGate().campaignView)
+	{
+		AddWarning(TEXT("no campaign view in this run: the gate's view checks are not reached"));
+		return true;
+	}
+	const bool bWas = Seat->bAimWheelOpen;
+	ON_SCOPE_EXIT {Seat->bAimWheelOpen = bWas;};
+	const auto Blocks = [](const char* Name)
+	{
+		for (const std::string& B : ei::fsr::blockers(EIFsr::ViewGate())) if (B == Name) return true;
+		return false;
+	};
+	Seat->bAimWheelOpen = true;
+	const ei::fsr::Gate Open = EIFsr::ViewGate();
+	TestTrue(TEXT("the gate sees the panel"), Open.hudPanel);
+	TestFalse(TEXT("an open panel does not stop generation (before: hud_panel)"), Blocks("hud_panel"));
+	ei::fsr::Gate Live = Open;
+	Live.option = Live.supported = Live.swapchain = Live.focused = true;
+	Live.loading = Live.movie = Live.conversation = false;
+	TestTrue(TEXT("with the option on, a panel keeps generating"), ei::fsr::generates(Live));
+	return !HasAnyErrors();
+}
 #endif

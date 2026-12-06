@@ -188,6 +188,7 @@ void SEIZoneObjectives::Fill(const FString& Id)
 	Areas.clear();
 	Desc.clear();
 	ZoneLines.Reset();
+	++TextRevision;
 	Sel = -1;
 	Top = 0;
 	if (!Data || !Data->IsOpen() || !Data->Game().texts)
@@ -255,6 +256,7 @@ void SEIZoneObjectives::Fill(const FString& Id)
 		}
 	}
 	ZoneLines.Add(Paragraph);
+	++TextRevision;
 	AllAreas = C.questAreas;
 	ZoneBar.setPos(0.0f);
 	// The first row: the village's last given quest, else the last row shown.
@@ -294,6 +296,7 @@ void SEIZoneObjectives::SelectRow(int32 Index)
 	UEIScriptSubsystem* Script = W ? UEIScriptSubsystem::Get(W) : nullptr;
 	Desc.clear();
 	DescStates.clear();
+	++TextRevision;
 	Areas.clear();
 	if (Quests.IsEmpty() || !Data || !Data->IsOpen() || !Script)
 	{
@@ -331,6 +334,7 @@ void SEIZoneObjectives::SelectRow(int32 Index)
 	auto Str = [&Game](const char* Key) { std::string T = Game.text(std::string("string ") + Key); return std::string(TCHAR_TO_UTF8(*FString(UTF8_TO_TCHAR(T.c_str())).TrimStartAndEnd())); };
 	Desc = ei::objectives::description(Doc, Exp, Money, {Str("obj_cost_exp"), Str("obj_cost_money"), Str("obj_completed"), Str("obj_failed")}, States);
 	DescStates = States;
+	++TextRevision;
 	DescBar.setPos(0.0f);
 	const std::vector<ei::Vec2> Empty;
 	const auto It = AllAreas.find(Qs);
@@ -649,35 +653,24 @@ int32 SEIZoneObjectives::OnPaint(const FPaintArgs&, const FGeometry& G, const FS
 		Poly(SaveloadBrush, {{T[0].x, T[0].y}, {T[1].x, T[1].y}, {T[2].x, T[2].y}}, {{240.0f + U, 226.0f}, {227.0f + U, 254.0f}, {253.0f + U, 254.0f}}, {0, 1, 2}, Layer + 5, Col);
 	}
 	Label(Title, 410.0f, 385.0f, 340.0f, 20.0f, ObjTitle, true, Layer + 6);
-	// The description, clipped to its box and scrolled.
+	// The wrapped description and zone text, kept while the texts and the font size stay (AUD-cfce864).
+	if (RowsRevision != TextRevision || RowsPx != FontPx || RowsK != K)
 	{
-		Out.PushClip(FSlateClippingZone(At(60.0f, 190.0f, 314.0f, 320.0f)));
-		float Y = 190.0f - DescBar.pos;
+		DescRows.Reset();
 		for (const ei::objectives::Line& L : Desc)
 		{
 			if (L.empty())
 			{
-				Y += LineH;
+				DescRows.AddDefaulted();
 				continue;
 			}
 			for (const FObjRow& R : ObjWrap(L, 310.0f * K, Font))
 			{
-				for (const FObjPiece& P : R)
-				{
-					const float X = F.x(60.0f) + P.X;
-					FSlateDrawElement::MakeText(Out, Layer + 6, Px(X + Shadow, F.y(Y) + Shadow, ObjWidth(P.Text, Font) + 8.0f, LineH * 2.0f * K), P.Text, Font, ESlateDrawEffect::None, EIUIFont::ShadowColor);
-					FSlateDrawElement::MakeText(Out, Layer + 7, Px(X, F.y(Y), ObjWidth(P.Text, Font) + 8.0f, LineH * 2.0f * K), P.Text, Font, ESlateDrawEffect::None, P.Color);
-				}
-				Y += LineH;
+				TArray<FTextPiece>& Row = DescRows.AddDefaulted_GetRef();
+				for (const FObjPiece& P : R) Row.Add({P.Text, P.Color, P.X, ObjWidth(P.Text, Font)});
 			}
 		}
-		DescHeight = Y + DescBar.pos - 190.0f;
-		Out.PopClip();
-	}
-	// The zone's text, centred, wrapped, scrolled.
-	{
-		Out.PushClip(FSlateClippingZone(At(420.0f, 405.0f, 310.0f, 110.0f)));
-		float Y = 405.0f - ZoneBar.pos;
+		ZoneRows.Reset();
 		for (const FString& S : ZoneLines)
 		{
 			for (const FObjRow& R : ObjWrap({{std::string(TCHAR_TO_UTF8(*S)), 0xe4d7a7u}}, 310.0f * K, Font))
@@ -687,9 +680,46 @@ int32 SEIZoneObjectives::OnPaint(const FPaintArgs&, const FGeometry& G, const FS
 				{
 					Row += (Row.IsEmpty() ? TEXT("") : TEXT(" ")) + P.Text;
 				}
-				Label(Row, 420.0f, Y, 310.0f, LineH, ObjText, true, Layer + 6);
-				Y += LineH;
+				ZoneRows.Add(Row);
 			}
+		}
+		RowsRevision = TextRevision;
+		RowsPx = FontPx;
+		RowsK = K;
+		++TextLayouts;
+	}
+	// The description, clipped to its box and scrolled; a row outside the box draws nothing.
+	{
+		Out.PushClip(FSlateClippingZone(At(60.0f, 190.0f, 314.0f, 320.0f)));
+		float Y = 190.0f - DescBar.pos;
+		for (const TArray<FTextPiece>& R : DescRows)
+		{
+			if (Y + LineH >= 190.0f && Y <= 190.0f + 320.0f)
+			{
+				for (const FTextPiece& P : R)
+				{
+					const float X = F.x(60.0f) + P.X;
+					FSlateDrawElement::MakeText(Out, Layer + 6, Px(X + Shadow, F.y(Y) + Shadow, P.W + 8.0f, LineH * 2.0f * K), P.Text, Font, ESlateDrawEffect::None, EIUIFont::ShadowColor);
+					FSlateDrawElement::MakeText(Out, Layer + 7, Px(X, F.y(Y), P.W + 8.0f, LineH * 2.0f * K), P.Text, Font, ESlateDrawEffect::None, P.Color);
+					DescTextDraws += 2;
+				}
+			}
+			Y += LineH;
+		}
+		DescHeight = Y + DescBar.pos - 190.0f;
+		Out.PopClip();
+	}
+	// The zone's text, centred, wrapped, scrolled.
+	{
+		Out.PushClip(FSlateClippingZone(At(420.0f, 405.0f, 310.0f, 110.0f)));
+		float Y = 405.0f - ZoneBar.pos;
+		for (const FString& Row : ZoneRows)
+		{
+			if (Y + LineH >= 405.0f && Y <= 405.0f + 110.0f)
+			{
+				Label(Row, 420.0f, Y, 310.0f, LineH, ObjText, true, Layer + 6);
+			}
+			Y += LineH;
 		}
 		ZoneHeight = Y + ZoneBar.pos - 405.0f;
 		Out.PopClip();

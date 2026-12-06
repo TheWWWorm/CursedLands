@@ -162,7 +162,7 @@ FEICoopViewMetadata Capture(const AEIUnit& Unit,int64 Entity,int32 Player)
     const auto View=EIUnitView::ReadNative(Unit,{uint64(Entity),1,1,Player},Unit.ReadNameSource(),true);
     FEICoopViewMetadata Out;Out.Entity=Entity;Out.Version=1;Out.Owner=Player;
     Out.NameKind=uint8(View.name.kind);Out.NameValue=UTF8_TO_TCHAR(View.name.value.c_str());
-    Out.Party=View.party;Out.HasBody=View.hasBody;Out.EnabledActions=View.enabledActions;Out.TargetTraits=View.targetTraits;
+    Out.Party=View.party;Out.HasBody=View.hasBody;Out.EnabledActions=View.enabledActions;Out.TargetTraits=View.targetTraits;Out.BodyOwner=View.bodyOwner;
     Out.WeaponRange=View.combat.range;Out.WeaponReach=View.combat.reach;Out.Ranged=View.combat.ranged;
     Out.MaxHealth=View.maxHealth;Out.MaxStamina=View.maxStamina;Out.Radius=View.radius;
     Out.LegSegment=View.ground.legSegment;Out.FootprintType=View.ground.footprintType;
@@ -175,7 +175,7 @@ FEICoopViewMetadata Capture(const AEIUnit& Unit,int64 Entity,int32 Player)
     const auto& Look=View.appearance;Out.Look.Prototype=UTF8_TO_TCHAR(Look.prototype.c_str());
     Out.Look.Template=UTF8_TO_TCHAR(Look.model.c_str());Out.Look.Texture=UTF8_TO_TCHAR(Look.texture.c_str());
     Out.Look.Complexion=FVector(Look.complexion[0],Look.complexion[1],Look.complexion[2]);
-    Out.Look.Parts=CoopWireStrings(Look.parts);Out.Look.OwnArmors=Look.ownArmors;Out.Look.OwnWeapons=Look.ownWeapons;Out.Look.Peaceful=Look.peaceful;Out.Look.PreserveFace=Look.preserveFace;
+    Out.Look.Parts=CoopWireStrings(Look.parts);Out.Look.OwnArmors=Look.ownArmors;Out.Look.OwnWeapons=Look.ownWeapons;Out.Look.Peaceful=Look.peaceful;Out.Look.PreserveFace=Look.preserveFace;Out.Look.Skin=Look.skin;
     Out.Look.Voice=UTF8_TO_TCHAR(Look.voice.c_str());
     Out.Look.Armors=CoopWireStrings(Look.armors);Out.Look.Weapons=CoopWireStrings(Look.weapons);
     Out.Look.PortraitTemplate=UTF8_TO_TCHAR(Look.portraitModel.c_str());Out.Look.PortraitTexture=UTF8_TO_TCHAR(Look.portraitTexture.c_str());
@@ -213,7 +213,7 @@ ei::coopview::Metadata Decode(const FEICoopViewMetadata& In,int64 Epoch)
     // remains -1/0..5. Shared read models also serve durable64 V4 owners.
     Out.owner=In.Owner>=-1 && In.Owner<=5?In.Owner:-2;
     Out.name={ei::unitview::NameKind(In.NameKind),TCHAR_TO_UTF8(*In.NameValue)};
-    Out.party=In.Party;Out.hasBody=In.HasBody;Out.enabledActions=In.EnabledActions;Out.targetTraits=In.TargetTraits;
+    Out.party=In.Party;Out.hasBody=In.HasBody;Out.enabledActions=In.EnabledActions;Out.targetTraits=In.TargetTraits;Out.bodyOwner=In.BodyOwner>=-1?In.BodyOwner:-2;
     Out.weaponRange=In.WeaponRange;Out.weaponReach=In.WeaponReach;Out.ranged=In.Ranged;
     Out.maxHealth=In.MaxHealth;Out.maxStamina=In.MaxStamina;Out.radius=In.Radius;
     Out.ground={In.LegSegment,In.FootprintType,In.FirstStepRight,In.Detonation};
@@ -222,7 +222,7 @@ ei::coopview::Metadata Decode(const FEICoopViewMetadata& In,int64 Epoch)
     for(const auto& Spell:In.Spells){Out.spells.push_back({TCHAR_TO_UTF8(*Spell.Code),Spell.Usable});
         for(const auto& Need:Spell.Needs)Out.spells.back().needs.push_back({TCHAR_TO_UTF8(*Need.Skill),Need.Have,Need.Need});}Out.belt=CoopViewStrings(In.Belt);
     auto& Look=Out.appearance;Look.prototype=TCHAR_TO_UTF8(*In.Look.Prototype);Look.model=TCHAR_TO_UTF8(*In.Look.Template);Look.texture=TCHAR_TO_UTF8(*In.Look.Texture);
-    Look.complexion=CoopViewVector(In.Look.Complexion);Look.parts=CoopViewStrings(In.Look.Parts);Look.ownArmors=In.Look.OwnArmors;Look.ownWeapons=In.Look.OwnWeapons;Look.peaceful=In.Look.Peaceful;Look.preserveFace=In.Look.PreserveFace;
+    Look.complexion=CoopViewVector(In.Look.Complexion);Look.parts=CoopViewStrings(In.Look.Parts);Look.ownArmors=In.Look.OwnArmors;Look.ownWeapons=In.Look.OwnWeapons;Look.peaceful=In.Look.Peaceful;Look.preserveFace=In.Look.PreserveFace;Look.skin=In.Look.Skin;
     Look.voice=TCHAR_TO_UTF8(*In.Look.Voice);
     Look.armors=CoopViewStrings(In.Look.Armors);Look.weapons=CoopViewStrings(In.Look.Weapons);Look.portraitModel=TCHAR_TO_UTF8(*In.Look.PortraitTemplate);
     Look.portraitTexture=TCHAR_TO_UTF8(*In.Look.PortraitTexture);Look.portraitComplexion=CoopViewVector(In.Look.PortraitComplexion);return Out;

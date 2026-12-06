@@ -107,3 +107,15 @@ EI_TEST_CASE(testTouchCancelled, "AUD-de2ec40: a touch the system cancels never 
 	f.press(0, {50, 50}, false);
 	CHECK(has(f.release(0, {50, 50}, 2000), Kind::Click));
 }
+
+EI_TEST_CASE(testTouchTargetKeepsTap, "a new touch target keeps the last tap, so a double tap is still seen (AUD-79a70be)") {
+	Gesture g(48.f);
+	g.press(0, {100, 100}, false);
+	auto first = g.release(0, {100, 100}, 1000);
+	CHECK(first.size() >= 1);
+	g.setTarget(120.f);  // the next touch-down sets the screen's target
+	g.press(0, {124, 100}, false);
+	bool twice = false;
+	for (const auto& e : g.release(0, {124, 100}, 1180)) if (e.kind == Kind::Click) twice = e.twice;
+	CHECK(twice);  // 24 px is inside 0.4 of the new 120 px target
+}

@@ -34,19 +34,18 @@ inline CloudSamples cloudSamples(int mode) {
 inline bool supplementalOcclusion(bool enabled,bool rayTracedGI) { return enabled && !rayTracedGI; }
 }
 
-// TerrainDetails.apply_options: cover is independent of blade geometry;
-// interaction requires at least one visible vegetation population.
+// TerrainDetails.apply_options: interaction requires the grass blades. The remake's ground cover, which Godot also
+// let interact, was removed (CL-571, owner 2026-12-03).
 namespace ei::graphics_options {
-struct VegetationRequest { bool grass=true,cover=false,interaction=false; };
-struct VegetationLaunch { bool noGrass=false,noCover=false,noInteraction=false,noFar=false; };
+struct VegetationRequest { bool grass=true,interaction=false; };
+struct VegetationLaunch { bool noGrass=false,noInteraction=false,noFar=false; };
 struct VegetationState {
- bool grass=true,cover=false,interaction=false,farField=true;
- bool operator==(const VegetationState& b)const {return grass==b.grass && cover==b.cover && interaction==b.interaction && farField==b.farField;}
+ bool grass=true,interaction=false,farField=true;
+ bool operator==(const VegetationState& b)const {return grass==b.grass && interaction==b.interaction && farField==b.farField;}
 };
-inline VegetationState vegetationState(VegetationRequest request,VegetationLaunch launch,bool grassAsset=true,bool coverAsset=true) {
+inline VegetationState vegetationState(VegetationRequest request,VegetationLaunch launch,bool grassAsset=true) {
  const bool grass=request.grass && !launch.noGrass && grassAsset;
- const bool cover=request.cover && !launch.noGrass && !launch.noCover && coverAsset;
- return {grass,cover,(grass||cover) && request.interaction && !launch.noInteraction,grass && !launch.noFar};
+ return {grass,grass && request.interaction && !launch.noInteraction,grass && !launch.noFar};
 }
 }
 
@@ -120,6 +119,32 @@ inline int globalIlluminationQuality(int stored) {return 2+std::clamp(stored,0,2
 // A cave under Lumen takes one tier less, High at the least: its torches and lava light it directly, and on zone10's route
 // the picture's mean colour is the same to 1 level for 1.3 ms of GPU (records/pt-performance-2026-11-05.md).
 inline int caveGlobalIlluminationQuality(int stored) {return std::max(2,globalIlluminationQuality(stored)-1);}
+
+// CL-545 (the EID3D renderer's video memory fallback): the process's video memory against the budget the system gives
+// it (DXGI). Over VramHighPercent the port lowers what it can for the session, one step a check: the shadow quality a
+// level at a time down to Off, then the HD textures (from the next zone). The saved settings stay; saving the graphics
+// rows again starts from them. The per-setting cost is not estimated: in zone1 at 2560x1440 the whole game took about
+// 1.8 GB of a 23 GB budget whatever the shadow level or texture row (2026-12-02), so the reading itself decides.
+constexpr int VramHighPercent=90,VramWarnPercent=80;
+inline bool vramHigh(int usageMb,int budgetMb,int percent=VramHighPercent) {return budgetMb>0 && (long long)usageMb*100>(long long)budgetMb*percent;}
+struct VramCap {int shadows=3;bool hdTextures=true;};
+enum class VramStep {None,Shadows,HdTextures};
+inline VramStep vramStep(VramCap& cap,int storedShadows,bool hdOn,int usageMb,int budgetMb) {
+ if(!vramHigh(usageMb,budgetMb))return VramStep::None;
+ const int now=std::min(cap.shadows,shadowQuality(storedShadows));
+ if(now>0){cap.shadows=now-1;return VramStep::Shadows;}
+ if(hdOn && cap.hdTextures){cap.hdTextures=false;return VramStep::HdTextures;}
+ return VramStep::None;
+}
+// The question before saving (Options' check mark): memory is already past VramWarnPercent and the new rows ask more
+// of it than the ones in force (a higher shadow level, HD textures, render scale, ray-traced lighting and the like).
+inline bool vramWarn(const std::map<std::string,int>& now,const std::map<std::string,int>& next,int usageMb,int budgetMb) {
+ if(!vramHigh(usageMb,budgetMb,VramWarnPercent))return false;
+ const auto at=[](const std::map<std::string,int>& m,const char* k){const auto i=m.find(k);return i==m.end()?0:i->second;};
+ for(const char* k:{"q_shadows","gfx_hd_textures","render_scale","q_rt_lighting","rt_gi","rt_shadows","gfx_volumetric","gfx_grass","gfx_far_view","gfx_clouds","gfx_materials","gfx_detailed_heads"})
+  if(at(next,k)>at(now,k))return true;
+ return false;
+}
 }
 
 // gfx_presets.gd, gfx_detect.gd: the ladder, the presets and the first-run test.
@@ -138,11 +163,11 @@ inline bool controls(const std::string& key) {
 }
 inline const std::vector<std::string>& keys() {
  static const std::vector<std::string> K={"gfx_hd_textures","gfx_materials","gfx_sharp_units","gfx_detailed_heads","gfx_sky","gfx_far_view",
-  "gfx_ambient_wildlife","gfx_ambient_particles","gfx_terrain","gfx_wind","gfx_grass","gfx_biome_cover","gfx_vegetation_interaction","gfx_soft_ground",
+  "gfx_ambient_wildlife","gfx_ambient_particles","gfx_terrain","gfx_wind","gfx_grass","gfx_vegetation_interaction","gfx_soft_ground",
   "gfx_ground_contact","gfx_terrain_cliffs","gfx_terrain_surface","gfx_firelight","gfx_torch_glow","gfx_lava_light","gfx_foliage_light","gfx_volumetric",
   "gfx_ssao","gfx_contact_shadows","gfx_bloom","gfx_depth_of_field","gfx_water","gfx_water_reflections","gfx_water_interaction","gfx_water_caustics",
   "gfx_water_current","gfx_water_waves","gfx_waterfalls","gfx_clouds","gfx_cloud_shadows","gfx_weather_mist","gfx_weather_surfaces","gfx_heat_haze",
-  "gfx_soft_particles","gfx_lit_particles","gfx_severed_limbs","gfx_rain_puddles","q_aa","q_shadows","q_aniso","q_rt_lighting","rt_gi","render_scale"};
+  "gfx_weather_sand","gfx_fire_burns","gfx_soft_particles","gfx_lit_particles","gfx_severed_limbs","gfx_rain_puddles","q_aa","q_shadows","q_aniso","q_rt_lighting","rt_gi","render_scale"};
  return K;
 }
 // GfxDetect.tier_values, cumulative, in the same cost / visual value order. The
@@ -154,8 +179,8 @@ inline Values tierValues(int tier,const Values& base) {
  const auto off=[&v](std::initializer_list<const char*> names){for(const char* n:names)if(v.count(n))v[n]=0;};
  const auto cap=[&v](const char* n,int m){if(v.count(n))v[n]=std::min(v[n],m);};
  if(tier>=1){off({"gfx_volumetric","gfx_depth_of_field","gfx_weather_mist","gfx_torch_glow"});cap("q_shadows",2);}
- if(tier>=2){off({"gfx_ssao","gfx_water_reflections","gfx_heat_haze","gfx_soft_particles","gfx_far_view","gfx_grass","gfx_ground_contact","gfx_water_interaction",
-   "gfx_water_caustics","gfx_water_current","gfx_water_waves","gfx_waterfalls","gfx_vegetation_interaction","gfx_biome_cover","gfx_ambient_wildlife","gfx_ambient_particles",
+ if(tier>=2){off({"gfx_ssao","gfx_water_reflections","gfx_heat_haze","gfx_weather_sand","gfx_fire_burns","gfx_soft_particles","gfx_far_view","gfx_grass","gfx_ground_contact","gfx_water_interaction",
+   "gfx_water_caustics","gfx_water_current","gfx_water_waves","gfx_waterfalls","gfx_vegetation_interaction","gfx_ambient_wildlife","gfx_ambient_particles",
    "gfx_clouds","gfx_cloud_shadows","gfx_terrain_cliffs"});cap("q_rt_lighting",0);cap("q_aa",4);}
  if(tier>=3){off({"gfx_firelight","gfx_lava_light","gfx_bloom","gfx_hd_textures","gfx_materials","gfx_terrain_surface","gfx_weather_surfaces","gfx_rain_puddles","gfx_contact_shadows","gfx_soft_ground"});
   cap("q_shadows",1);cap("q_aniso",2);}
@@ -282,6 +307,7 @@ inline float quantile(std::vector<float> a,float p) {
 // [gfx_detect]: the result, the device and the rollback values of a running test.
 struct Record {
  int version=0,tier=-1,manual=0,cancelled=0,interrupted=0,testing=0,fps=0,lowered=0;unsigned pid=0;
+ int originalLookFrom=-1;  // original_look_from: the detected tier Original look was switched on over
  std::string fingerprint;Values values,before;
  bool empty=true;
 };
@@ -292,7 +318,7 @@ inline Record parseRecord(const std::string& text) {
   const size_t eq=line.find('=');if(eq==std::string::npos)continue;
   const std::string k=line.substr(0,eq),x=line.substr(eq+1);r.empty=false;
   const int n=std::atoi(x.c_str());
-  if(k=="version")r.version=n;else if(k=="tier")r.tier=n;else if(k=="manual")r.manual=n;else if(k=="cancelled")r.cancelled=n;else if(k=="fps")r.fps=n;else if(k=="lowered")r.lowered=n;
+  if(k=="version")r.version=n;else if(k=="tier")r.tier=n;else if(k=="manual")r.manual=n;else if(k=="cancelled")r.cancelled=n;else if(k=="fps")r.fps=n;else if(k=="lowered")r.lowered=n;else if(k=="original_look_from")r.originalLookFrom=n;
   else if(k=="interrupted")r.interrupted=n;else if(k=="testing")r.testing=n;else if(k=="pid")r.pid=unsigned(std::strtoul(x.c_str(),nullptr,10));
   else if(k=="fingerprint")r.fingerprint=x;else if(k.rfind("value.",0)==0)r.values[k.substr(6)]=n;else if(k.rfind("before.",0)==0)r.before[k.substr(7)]=n;
  }
@@ -302,6 +328,7 @@ inline std::string serializeRecord(const Record& r) {
  std::string o="version="+std::to_string(r.version)+"\ntier="+std::to_string(r.tier)+"\nfingerprint="+r.fingerprint+"\n";
  if(r.fps)o+="fps="+std::to_string(r.fps)+"\n";
  if(r.lowered)o+="lowered="+std::to_string(r.lowered)+"\n";
+ if(r.originalLookFrom>=0)o+="original_look_from="+std::to_string(r.originalLookFrom)+"\n";
  if(r.manual)o+="manual=1\n";
  if(r.cancelled)o+="cancelled=1\n";
  if(r.interrupted)o+="interrupted=1\n";
@@ -326,6 +353,30 @@ inline std::string autoReason(const Record& r,const Values& current,const Values
 }
 // GfxDetect.untouched: the test chose the settings and they are still in force.
 inline bool untouched(const Record& r,const Values& current) {return r.tier>=0 && !r.values.empty() && matches(current,r.values);}
+// Original look's round trip (GfxDetect.original_look_*, AUD-c6d0338). Before, switching it off always gave the
+// fresh-install values, though its help says the graphics test's choice comes back when it was in force.
+// original_look_from: the tier to come back to when Original look goes on over `current`: the detection's tier while
+// its settings are still in force and it has effects on, else -1.
+inline int originalLookFrom(const Record& r,const Values& current) {return untouched(r,current) && r.tier<OriginalTier ? r.tier : -1;}
+// original_look_values: the gfx_* values the toggle sets. On: all off. Off: the detected tier `from`'s (the record's
+// values) when it went on over them, else `base`'s (a new installation's).
+inline Values originalLookValues(bool on,const Record& r,int from,const Values& base) {
+ const bool detected=!on && from>=0 && from<OriginalTier && r.tier==from && !r.values.empty();
+ Values out;
+ for(const auto& [k,x]:base){
+  if(k.rfind("gfx_",0)!=0)continue;
+  const auto i=detected ? r.values.find(k) : r.values.end();
+  out[k]=on ? 0 : i!=r.values.end() ? i->second : x;
+ }
+ return out;
+}
+// original_look_record: the record after the player switched Original look (Options' check mark), a choice of the
+// player's; on over the detection's settings it keeps the tier to restore.
+inline Record originalLookRecord(Record r,bool on,int from,const std::string& fingerprint) {
+ if(r.empty){r=Record();r.empty=false;r.version=RecordVersion;r.fingerprint=fingerprint;r.tier=-1;r.manual=1;}
+ r.originalLookFrom=on && from>=0 ? from : -1;
+ return r;
+}
 // The low-FPS watchdog (GfxDetect.Watchdog): this many seconds of play below this share of
 // the target offer one tier down, once a session. It never changes anything by itself.
 constexpr float WatchSeconds=20.f,WatchLow=.75f,WatchShown=25.f;

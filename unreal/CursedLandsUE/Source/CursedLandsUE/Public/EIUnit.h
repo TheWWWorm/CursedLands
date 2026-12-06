@@ -249,7 +249,8 @@ public:
 	// The footstep noise factor of the ground under the unit (ei::play::stepSound).
 	float StepSound() const;
 	// The sight notice distance factor (vis_factor) and the move noise.
-	float VisFactor() const { return ei::play::visFactor(Stance, ShownCasting()); }
+	// The cast's x1.5 only for a spell that draws notice (ei::spells::castNoticed; GitHub #319).
+	float VisFactor() const { return ei::play::visFactor(Stance, ShownCasting() && bCastNoticed); }
 	bool ShownCasting() const;
 	double CastNameUntil = -1.0;
 	float Noise() const;
@@ -269,6 +270,14 @@ public:
 	bool NeedsCastPosture() const { return bHasNeutral && Stance == ei::play::StanceCrawl; }
 	int32 LimpModifier() const { return Limp; }
 	const FString& StandingWalkClip() const { return WalkClip; }
+	// AUD-36eb748: a humanoid's (race 0x32) walk or run from rest plays the ADB's start stage first, then the cycle
+	// (unit_model.gd act_with_start). The last start shown and the cycle that followed it (smoke).
+	int32 MoveStartsShown = 0;
+	FString LastMoveStart, LastMoveStartCycle;
+	// AUD-d59c337 (unit.gd strike_miss): this swing's blow was rolled a miss at its start; the attack clip's sound frame
+	// sounds it (UEIAudioSubsystem::UnitFrame), not the blow's resolution.
+	bool bStrikeMiss = false;
+	int32 MissesAtSoundFrame = 0;
 	const FString& StandingIdleClip() const { return IdleClip; }
 	const FString& EyeIdleClip() const { return Stance != ei::play::StanceStand && !StanceIdle.IsEmpty() ? StanceIdle : IdleClip; }
 	// Sight checks within the observer's full radius that the stance kept out of it.
@@ -385,6 +394,8 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "EI")
 	float ExperienceDebt = 0.0f;
+	// training_refund.gd "credit" (AUD-4ae3f87): a Godot hero's one-time reset credit (ei::play::Training::refundCredit).
+	double TrainingRefundCredit = 0.0;
 
 	// XpRules.gain: adds a share (x 1.04^(Int - 25), debt first), refreshes
 	// the HP and MP pools at the same fractions and floats the gain. Returns
@@ -398,6 +409,8 @@ public:
 	// row by InitTraining.
 	TArray<int32> Skills;
 	TArray<FString> TrainedPerks;
+	// CL-592: a new co-op class hero's starting preset skills (FEISavedUnit::StartingSkills); empty: the npcs row's.
+	TArray<int32> StartingSkills;
 	// The hero's spells (CampaignState hero "spells": its monster prototype's,
 	// at most eight), shown on the camp's skills screen.
 	TArray<FString> Spells;
@@ -482,6 +495,8 @@ public:
 	// Combat.equipment_weight: the load is the weight of the weapons, armour
 	// and belt stacks (a belt change moves only the load).
 	void RefreshLoad();
+	// The spells the unit holds as spell items (its slots, 0x5307b0): a party unit's own, else its prototype's.
+	int32 HeldSpellCount() const { return bPlayerUnit || !Spells.IsEmpty() ? Spells.Num() : Stats.ProtoSpells.Num(); }
 	// Combat.wear_item: below 0.3 of the maximum the owner is warned; a broken
 	// piece leaves the equipment for the bag ("string combat_crippled") and the
 	// stats and figure are rebuilt without it (Session._on_item_worn).
@@ -537,6 +552,7 @@ public:
 	int32 IdleRepicks = 0, IdleChanges = 0;
 	TSet<FString> IdleClipsShown;  // the standing idles played (smoke)
 	float IdleCycleFrame = -1.0f;
+	int32 StandClipsResumed = 0;  // GitHub #320: loads that resumed the saved idle at its frame
 	bool bStoryClipSeen = false;
 	// BlockUnit (GameUnit.blocked), read back by IsUnitBlocked.
 	bool bScriptBlocked = false;
@@ -563,7 +579,9 @@ public:
 	// The legs' and arms' wound factors (ei::play::woundFactor): legs scale
 	// the speeds, arms the actions behind the strike delay; a leg below half
 	// stops running.
-	float LegFactor() const { return Body.empty ? 1.0f : ei::play::woundFactor(Body, 3); }
+	// Wounded legs slow only a walker: game.exe's stat refresh (0x524560) takes 0x524060 for movement kind 1 and 1.0
+	// for any other, so the legged fliers (Ancient Curse, Shadow, Succub) keep their speed (ACC-a21dc30).
+	float LegFactor() const { return Body.empty || Stats.Locomotion != 1 ? 1.0f : ei::play::woundFactor(Body, 3); }
 	float ArmFactor() const { return Body.empty ? 1.0f : ei::play::woundFactor(Body, 2); }
 	// ei::play::runRefusal: 2 overloaded, 1 a leg too wounded, else 0.
 	int32 RunRefusal() const
@@ -676,12 +694,14 @@ public:
 	bool InActionClip() const { return ActionLeft > 0.0f && bActionClip; }
 	bool bActionClip = false;
 	bool bCastClip = false;  // the action playing is a cast (vis_factor)
+	bool bCastNoticed = true;  // and its spell draws notice (not school 1): the x1.5 visibility (GitHub #319)
 	bool bCrossClip = false;  // the action playing is a stance cross (the lock of _update_pose, no action of its own)
 	// _do_attack's _update_pose: a strike about to start crosses first, in this frame's unit tick.
 	bool StandingCrossDue(float Speed) const;
 	friend class FEIRegenClockSaveTest;  // CursedLands.Campaign.Save.RegenClockSurvivesLoad (AUD-b4bcf38)
 	friend class FEISwingFacesTargetTest;  // CL-410
 	friend class FEIReviveKneelTest;  // AUD-343a34e
+	friend class FEIEnemyBarAimTest;  // AUD-faa86bb: a corpse in front of the aimed bar
 	friend class FEIDeadHeroRechargeTest;  // CursedLands.Campaign.Combat.DeadHeroRecharge (AUD-39f892e)
 	friend class FEIShortHitReactionTest;  // CursedLands.Campaign.Combat.ShortHitReactionFits (AUD-874d99e)
 	void RestartRegenClock() { RegenClock = 0.0f; }  // the exact state checks: their t = 0
@@ -722,7 +742,8 @@ public:
 	float LogicHit(const std::array<float, 7>& Types, float ToHit, float Damage, int32 Part);
 	// _cast_clip: plays the cast clip, else the attack clip; its length, and the
 	// ADB record's frames and hit frame (-1 both without a hit frame).
-	float PlayCast(int32& OutFrames, int32& OutHitFrame);
+	// bNoticed: the spell draws notice (ei::spells::castNoticed), so the caster is seen x1.5 while it casts.
+	float PlayCast(int32& OutFrames, int32& OutHitFrame, bool bNoticed = true);
 	// _cast_anim: the clip stands on its hit frame (at half the clip without
 	// one) for HoldTicks, and the unit's actions wait max(the clip (at least
 	// 0.6 s) + the hold, FireSeconds).
@@ -827,6 +848,12 @@ private:
 	// by name when the template has none).
 	FString IdleClip, WalkClip, RunClip;
 	FString BaseIdleClip, BaseWalkClip, BaseRunClip;
+	// The start clip playing before the gait cycle (empty: none), for the run or the walk; the gait has begun
+	// since the unit last stood still for a moment.
+	FString MoveStartClip;
+	bool bMoveStartRun = false, bGaitBegun = false;
+	float StillSeconds = 0.0f;
+	FString MoveStartFor(bool bRun);
 	// _update_pose standing: ST_NEUTRAL (relaxed) or ST_ATTACK (alert or no
 	// relaxed clips); a change while idle plays the neutral <-> attack cross.
 	uint32 StandState = ei::anim::ST_ATTACK;
@@ -911,6 +938,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEICampaignDeferredMoveTest;
 	friend class FEIRecoveryOrderTest;
+	friend class FEIStandStateReloadTest;  // CursedLands.Campaign.Save.StandingPoseSurvivesLoad (GitHub #320)
 	friend class FEICoopOneStripCellsTest;  // CursedLands.Coop.Architecture.OneStripCells: a fallen unit's strip (CL-463)
 	friend class FEICoopOnePadPageStateTest;  // CursedLands.Coop.Architecture.OnePadPageState: a fallen companion (CL-470)
 #endif

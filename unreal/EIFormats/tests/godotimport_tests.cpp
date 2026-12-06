@@ -140,6 +140,14 @@ public:
 		return modifier != modifiers.end() && std::find(perks.begin(), perks.end(), family + "1") != perks.end()
 			? modifier->second : 0.0f;
 	}
+	// AUD-4ae3f87: what the mapper asked for; a priced credit is 70 + the rank count here.
+	bool creditStored = false;
+	double creditValue = -1;
+	double refundCredit(const std::vector<std::string>& perks, const double* stored) override {
+		creditStored = creditStored || stored != nullptr;
+		if (stored) creditValue = *stored;
+		return stored ? *stored : 70.0 + double(perks.size());
+	}
 };
 
 Value heroRow() {
@@ -484,6 +492,35 @@ EI_TEST_CASE(testGodotImportCampReceipt, "godot import: the LiA clerk receipt an
 	// No receipt: nothing.
 	const Result none = mapCampaign(saveRow(), ctx);
 	CHECK(none.ok() && none.archive.party[0].campChoice.empty() && none.archive.party[0].totalExperience == 457);
+}
+
+// Port audit AUD-4ae3f87: training_refund.gd's one-time credit comes over; a record that is not version 2 is
+// priced from the ranks (TrainingRefund.prepare).
+EI_TEST_CASE(testGodotImportRefundCredit, "godot import: the training refund credit") {
+	Fixture ctx;
+	const auto mapped = [&ctx](const Value* record) {
+		ctx.creditStored = false;
+		ctx.creditValue = -1;
+		Value source = saveRow();
+		Value hero = heroRow();
+		if (record) put(hero, "training_refund", *record);
+		Value heroes = dict();
+		heroes.entries.emplace_back(whole(0), list({hero}));
+		put(source, "heroes", heroes);
+		return mapCampaign(source, ctx);
+	};
+	const Value current = dict({{"version", whole(2)}, {"credit", num(80)}});
+	Result r = mapped(&current);
+	CHECK(r.ok() && !r.archive.party.empty() && ctx.creditStored && ctx.creditValue == 80);
+	if (!r.archive.party.empty()) CHECK(r.archive.party[0].refundCredit == 80);
+	const Value older = dict({{"version", whole(1)}, {"credit", num(80)}});
+	r = mapped(&older);
+	CHECK(r.ok() && !ctx.creditStored && !r.archive.party.empty() && r.archive.party[0].refundCredit == 71);  // one rank, bs1
+	r = mapped(nullptr);
+	CHECK(r.ok() && !ctx.creditStored && !r.archive.party.empty() && r.archive.party[0].refundCredit == 71);
+	const Value wrong = dict({{"version", whole(2)}, {"credit", text("80")}});
+	r = mapped(&wrong);
+	CHECK(r.ok() && !ctx.creditStored && !r.archive.party.empty() && r.archive.party[0].refundCredit == 71);
 }
 
 EI_TEST_CASE(testGodotImportIslandFacingAndLimbs, "godot import: island-return yaw and a disabled limb's signed health") {

@@ -75,4 +75,13 @@ std::vector<talk::Topic> buyerTopics(const std::vector<talk::Topic>& visible, co
 // The chosen topic's key for `requested` against buyerTopics' result `topics` (briefings.gd topic).
 std::string buyerSelection(const std::vector<talk::Topic>& topics, const Buyer& buyer, const std::string& requested);
 
+// GitHub #315: a co-op campaign's story belongs to its main hero, whom the host plays; a guest's hero speaking the
+// story (Zak's voiced lines in Naya's mouth) and holding every seat for it was the report. A guest seat takes the
+// trader (constr*), a companion's hire and farewell rows (b.merc<i>.n<k>_<i>), the smith's buy_* rows and the paid
+// offers `buyer` recognises; every other topic is the host's. The owner chose this (the issue's option 1).
+bool guestMayTake(const talk::Topic& topic, const Buyer& buyer);
+// The rows a seat may take: all of them for the host and outside the co-op campaign (`guestOfCampaign` false),
+// guestMayTake's for a guest in it. Both the guest's list and the host's check of its pick read this.
+std::vector<talk::Topic> seatTopics(const std::vector<talk::Topic>& topics, const Buyer& buyer, bool guestOfCampaign);
+
 }  // namespace ei::talkoffers

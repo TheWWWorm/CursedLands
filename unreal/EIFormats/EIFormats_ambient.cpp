@@ -355,6 +355,13 @@ std::string species(const std::string& region, const Habitat& hit, float roll, c
 	return "";
 }
 
+bool inView(float forward, float right, float up, float tanX, float tanY, float radius) {
+	if (forward < -radius) return false;
+	// A side plane's distance to the point: (|lateral| - forward * tan) * cos = (...) / sqrt(1 + tan^2).
+	return std::fabs(right) - forward * tanX <= radius * std::sqrt(1.0f + tanX * tanX)
+		&& std::fabs(up) - forward * tanY <= radius * std::sqrt(1.0f + tanY * tanY);
+}
+
 float threatRadius(bool action, bool moving, bool sneaking, bool running) {
 	if (action) return 9.0f;
 	if (moving) return sneaking ? 1.8f : (running ? 5.5f : 3.5f);

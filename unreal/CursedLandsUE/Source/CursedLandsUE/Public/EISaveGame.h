@@ -511,11 +511,18 @@ struct FEISavedUnit
 	UPROPERTY() float PhaseCooldown = 0.0f;
 	UPROPERTY() FString PhaseClip;
 	UPROPERTY() int32 PhaseCrossFrom = -1;  // displayed stance before a queued cross
-	UPROPERTY() uint8 PhaseKind = 0;  // bit 0 combat, 1 cast, 2 action clip, 3 cross
+	UPROPERTY() uint8 PhaseKind = 0;  // bit 0 combat, 1 cast, 2 action clip, 3 cross, 4 an unnoticed (sense) cast
 	// GH-251: where the locked clip was and its rate, so a load resumes the swing or cast instead of restarting it
 	// from its first frame and cutting it off when the shorter remaining lock ends. -1: an older record (restart).
 	UPROPERTY() float PhaseClipTime = -1.0f;
 	UPROPERTY() float PhaseClipRate = 1.0f;
+	// GitHub #320: the standing state (relaxed or combat stance) and the standing idle clip where it was, so a load
+	// neither crosses into the combat stance a second time (a longer gap before the next blow) nor rolls a new idle
+	// in place of the one shown. -1 / empty: an older record (the relaxed state, a new idle).
+	UPROPERTY() int32 StandState = -1;
+	UPROPERTY() FString StandClip;
+	UPROPERTY() float StandClipTime = -1.0f;
+	UPROPERTY() float StandClipRate = 1.0f;
 	// A cast's hold on its hit frame (_cast_anim's hold): where it stands in the clip and the seconds still held;
 	// -1: none, or an older save (AUD-b8886c6).
 	UPROPERTY() float PhaseCastHoldAt = -1.0f;
@@ -618,7 +625,12 @@ struct FEISavedUnit
 	UPROPERTY() FEISavedPetXp PetXp;
 	// The hero's training (empty in older saves: the npcs row's).
 	UPROPERTY() TArray<int32> Skills;
+	// The skills a new co-op class hero started with (GH-310's starting preset), the baseline "Reset skills" returns to;
+	// empty: the npcs row's (CL-592).
+	UPROPERTY() TArray<int32> StartingSkills;
 	UPROPERTY() TArray<FString> TrainedPerks;
+	// training_refund.gd "credit": the one-time reset credit a Godot hero brought (AUD-4ae3f87); 0 for the port's own.
+	UPROPERTY() double TrainingRefundCredit = 0.0;
 	// Script attribute grants (str, dex, int; empty in older saves) and the build they changed.
 	UPROPERTY() TArray<int32> Grants;
 	// camp_grants.gd "lia_camp_choice": the clerk's receipt (ei::campgrants::encode; empty none).

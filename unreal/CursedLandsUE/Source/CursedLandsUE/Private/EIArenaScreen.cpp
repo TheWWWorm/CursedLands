@@ -214,6 +214,37 @@ FString SEIArenaScreen::WorldInputBlocker() const
 	return FString();
 }
 
+FString SEIArenaScreen::WikiPage() const
+{
+	const auto Page = [](const FString& Prototype) { return Prototype.IsEmpty() ? FString() : TEXT("creature/") + Prototype.ToLower(); };
+	if (const AEIUnit* Unit = HoverUnit()) return Page(Unit->Prototype);
+	FVector2D Cursor;
+	if (!CursorAbsolute(Cursor)) return FString();
+	// A board fighter's row ("world:<id>") or a card's ("preview:<prototype>:...").
+	const auto Creature = [this](const FString& Key) -> FString
+	{
+		if (Key.StartsWith(TEXT("world:")))
+		{
+			const auto* M = Mode.Get();
+			const FEIArenaState* S = M ? M->State() : nullptr;
+			const uint32 Id = uint32(FCString::Atoi(*Key.Mid(6)));
+			if (!S) return FString();
+			const auto It = S->Boards.find(S->Watched);
+			if (It != S->Boards.end() && It->second)
+				for (const auto& A : It->second->Actors)
+					if (const AEIUnit* U = A->Unit.Get(); U && U->GetUniqueID() == Id) return U->Prototype;
+			return FString();
+		}
+		return FString(UTF8_TO_TCHAR(aui::previewCreature(TCHAR_TO_UTF8(*Key)).c_str()));
+	};
+	for (const FHoverRow& Row : HoverRows)
+		if (const auto W = Row.Widget.Pin(); W && W->GetVisibility().IsVisible() && W->GetCachedGeometry().IsUnderLocation(Cursor))
+			if (const FString Found = Creature(Row.Key); !Found.IsEmpty()) return Page(Found);
+	if (RailKind == TEXT("creature") && RailHost.IsValid() && RailHost->GetVisibility().IsVisible()
+		&& RailHost->GetCachedGeometry().IsUnderLocation(Cursor)) return Page(Creature(RailKey));
+	return FString();
+}
+
 bool SEIArenaScreen::IsHovering(const FVector2D& Cursor) const
 {
 	for (const auto& Pair : Buttons)
@@ -385,13 +416,7 @@ const std::vector<ei::arena::Entry>& SEIArenaScreen::FieldArmy() const
 int32 SEIArenaScreen::StandingResult(int32 Player) const
 {
 	auto L = League();
-	if (!L) return -2;
-	const auto& Result = L->company(Player).lastResult;
-	if (!Result.has("winner")) return -2;
-	const int32 Wave = int32(Result.get("wave").number(-1));
-	if (Wave < L->wave - 1) return -2;
-	if (L->stage == "fight" && Wave != L->wave && !L->preparingBattle) return -2;
-	return int32(Result.get("winner").number(-1));
+	return L ? L->standingResult(Player, L->preparingBattle) : -2;  // the tournament's round (AUD-759a24b)
 }
 FLinearColor SEIArenaScreen::StandingColor(int32 Player) const
 {
@@ -410,7 +435,8 @@ FString SEIArenaScreen::StateKey() const
 	if (!S) return FString();
 	TStringBuilder<1024> K;
 	K << S->bLanding << S->bOverview << S->bMenu << S->bPaused << S->Mode << S->Watched << S->Selected << S->SelectedPlayer << S->PickedItem << S->Challenge;
-	K << *S->Message << '|' << *S->Commander << '|' << Modal << bShopOpen << bStandingsExpanded << *Picker << bSeedOpen << bNotice << EquipmentChoice.IsSet();
+	// The evolution notice is not in the key: it opens and closes in its own host (CL-582).
+	K << *S->Message << '|' << *S->Commander << '|' << Modal << bShopOpen << bStandingsExpanded << *Picker << bSeedOpen << EquipmentChoice.IsSet();
 	if (!Run) return FString(K.ToString());
 	K << Run->stage.c_str() << Run->wave << Run->gold << Run->lives << Run->preparingBattle << Run->canUndo() << Run->training << int32(Run->rewards.size()) << int32(Run->pendingItems.size());
 	for (const auto& O : Run->shop) K << O.family << O.rank << O.locked;
@@ -548,7 +574,9 @@ void SEIArenaScreen::Refresh()
 			Root->AddSlot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(TAttribute<FMargin>::CreateLambda([this] { return FMargin(0, aui::bannerTop(bShopOpen) + 82, 0, 0); }))
 				[SNew(SBox).WidthOverride(460).Visibility_Lambda([this] { return EliminationLeft > 0 && Modal == ModalNone ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
 					[SNew(STextBlock).Font(Sans(18)).AutoWrapText(true).Justification(ETextJustify::Center).ColorAndOpacity_Lambda([this]() -> FSlateColor { return Paper().CopyWithNewOpacity(FMath::Clamp(EliminationLeft / .3f, 0.f, 1.f)); }).Text_Lambda([this] { return FText::FromString(EliminationText); })]];
-			if (bNotice) Root->AddSlot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(FMargin(aui::SidebarLeft + aui::SidebarWidth + 12, aui::SidebarTop, 0, 0))[BuildEvolution()];
+			Root->AddSlot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(FMargin(aui::SidebarLeft + aui::SidebarWidth + 12, aui::SidebarTop, 0, 0))
+				[SAssignNew(NoticeHost, SBox).Visibility_Lambda([this] { return bNotice ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+					[bNotice ? BuildEvolution() : SNullWidget::NullWidget]];
 			if (Run->stage == "reward" || Concluded())
 			{
 				if (Run->stage == "reward") Root->AddSlot()[SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(.0015f, .0019f, .0015f, .32f))];
@@ -811,7 +839,9 @@ void SEIArenaScreen::UpdateBust(float Real)
 	// Preparation keeps the previous result; a new battle returns the face to neutral until its board resolves.
 	const bool bFighting = L ? (L->stage == "fight" && L->health(Player) > 0 && !L->boardResults.count(Player)) : Run->stage == "fight";
 	int32 Winner = bFighting ? -2 : int32(Company.lastResult.get("winner").number(-2));
-	std::string Event = "battle:" + std::to_string(int32(Company.lastResult.get("wave").number(Run->wave)));
+	// The tournament round of the result: a rival's own wave stays at 30 past the Expedition limit (AUD-759a24b).
+	const int32 ResultRound = L && Company.lastResult.has("wave") ? ei::arena::Tournament::resultRound(Company.lastResult) : int32(Company.lastResult.get("wave").number(Run->wave));
+	std::string Event = "battle:" + std::to_string(ResultRound);
 	const int32 Place = L && Player < int32(L->placements.size()) ? L->placements[Player] : 0;
 	const bool bEliminated = L ? L->health(Player) <= 0 : Run->stage == "lost";
 	const bool bChampion = L ? Place == 1 : Run->stage == "won";
@@ -942,7 +972,7 @@ void SEIArenaScreen::Tick(const FGeometry& Geometry, const double CurrentTime, c
 			Hover.clear();
 		}
 		if (Modal == ModalEquipment && (!R() || R()->pendingItems.empty() || !Preparing())) Modal = ModalNone;
-		if (StateKey() != BuiltStateKey) Refresh();
+		if (StateKey() != BuiltStateKey) RefreshFromTick();
 	}
 	// ArenaPveScreen._damage_wait: the sidebar follows the fight every 0.2 s without a rebuild (AUD-8c6c399).
 	DamageCheck += Real;
@@ -959,6 +989,13 @@ void SEIArenaScreen::Tick(const FGeometry& Geometry, const double CurrentTime, c
 		if (EliminationLeft <= 0 && !EliminationQueue.IsEmpty()) { EliminationText = EliminationQueue[0]; EliminationQueue.RemoveAt(0); EliminationLeft = 3.5f; }
 	}
 	for (auto It = NameFlash.CreateIterator(); It; ++It) { It.Value() -= Real; if (It.Value() <= 0) It.RemoveCurrent(); }
+	// ArenaResultVolley.clear: the landing page or another run discards the queued losses and the effects in flight.
+	if (const void* RunNow = M ? static_cast<const void*>(M->Run()) : nullptr; aui::volleyOutlived(S->bLanding, RunNow, VolleyRun))
+	{
+		Losses.Reset();
+		if (Volley) Volley->Clear();
+		VolleyRun = S->bLanding ? nullptr : RunNow;
+	}
 	// _show_health_loss: two frames on, the rebuilt row is the target; it is followed as it moves.
 	for (int32 I = Losses.Num() - 1; I >= 0; --I)
 	{
@@ -984,7 +1021,7 @@ void SEIArenaScreen::Tick(const FGeometry& Geometry, const double CurrentTime, c
 	if (bNotice)
 	{
 		NoticeAge += Real;
-		if (NoticeAge >= 3.4f || !R() || !R()->canShop()) { NoticeAge = 0; if (Notices.IsEmpty() || !R() || !R()->canShop()) { bNotice = false; Notices.Reset(); } else { NoticeNow = Notices[0]; Notices.RemoveAt(0); } Refresh(); }
+		if (NoticeAge >= 3.4f || !R() || !R()->canShop()) { NoticeAge = 0; if (Notices.IsEmpty() || !R() || !R()->canShop()) { bNotice = false; Notices.Reset(); } else { NoticeNow = Notices[0]; Notices.RemoveAt(0); } ShowNotice(); }
 	}
 	UpdateHover(Real);
 	FVector2D Cursor;
@@ -1135,7 +1172,24 @@ void SEIArenaScreen::PresentEvolutions()
 		}
 	RanksBefore.Reset();
 	if (!Notices.IsEmpty()) UEIAudioSubsystem::Ui(Mode.Get(), TEXT("buttons\\camp\\perk.wav"));
-	if (!bNotice && !Notices.IsEmpty()) { NoticeNow = Notices[0]; Notices.RemoveAt(0); bNotice = true; NoticeAge = 0; }
+	if (!bNotice && !Notices.IsEmpty()) { NoticeNow = Notices[0]; Notices.RemoveAt(0); bNotice = true; NoticeAge = 0; ShowNotice(); }
+}
+void SEIArenaScreen::ShowNotice()
+{
+	// CL-582: before, opening and closing the notice rebuilt the whole HUD from Tick, which blinked.
+	if (!NoticeHost.IsValid()) return;
+	NoticeHost->SetContent(bNotice ? BuildEvolution() : SNullWidget::NullWidget);
+	ChildSlot.GetWidget()->SlatePrepass(GetPrepassLayoutScaleMultiplier());
+	NoticesShown += bNotice ? 1 : 0;
+}
+void SEIArenaScreen::RefreshFromTick()
+{
+	++TickRebuilds;
+	Refresh();
+	// SWidget::Paint ticks this widget and then paints it: the new tree has had no prepass, so its panels would be
+	// arranged at zero size for this frame (the whole HUD blinked, CL-582). Lay it out now.
+	ChildSlot.GetWidget()->SlatePrepass(GetPrepassLayoutScaleMultiplier());
+	if (ChildSlot.GetWidget()->GetDesiredSize().IsNearlyZero()) ++UnlaidRebuilds;
 }
 
 // ---- Fields for the smokes ----
@@ -1193,6 +1247,13 @@ void SEIArenaScreen::Fields(FJsonObject& J) const
 	J.SetStringField(TEXT("arena_overview_hint"), Overview ? EIArenaText::T(TEXT("Click a board to watch it.")) : FString());
 	J.SetStringField(TEXT("arena_rail"), RailKey);
 	J.SetStringField(TEXT("arena_rail_kind"), RailKind);
+	J.SetStringField(TEXT("arena_rail_text"), RailKey.IsEmpty() ? FString() : RailText);
+	J.SetNumberField(TEXT("arena_tick_rebuilds"), TickRebuilds);
+	J.SetNumberField(TEXT("arena_unlaid_rebuilds"), UnlaidRebuilds);
+	J.SetNumberField(TEXT("arena_notices_shown"), NoticesShown);
+	J.SetBoolField(TEXT("arena_notice"), bNotice);
+	J.SetStringField(TEXT("arena_rail_kind"), RailShown() ? RailKind : FString());
+	J.SetBoolField(TEXT("arena_standings_shown"), StandingsWidget.IsValid() && StandingsWidget->GetVisibility().IsVisible());
 	J.SetStringField(TEXT("arena_tooltip"), bTipShown ? TipText : FString());
 	J.SetNumberField(TEXT("arena_modal"), Modal);
 	J.SetBoolField(TEXT("arena_banner_visible"), Banner.visible);

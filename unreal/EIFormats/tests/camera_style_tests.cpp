@@ -61,6 +61,20 @@ EI_TEST_CASE(testCameraOriginalMouse, "original camera mouse targets") {
 	CHECK(std::fabs(mouseTargets(160, 0, 3200, 600, false, 1, 1, false, false, false).yaw - mouseTargets(40, 0, 800, 600, false, 1, 1, false, false, false).yaw) < 1e-3f);
 }
 
+EI_TEST_CASE(testHoverOutline, "glow outline: the unit under the pointer, then the selected ones") {
+	// CL-543: Off marks nothing; under the pointer marks only the hovered unit; the third choice also the selection.
+	CHECK(outlineStencil(0, true, true, true) == 0);
+	CHECK(outlineStencil(1, true, false, true) == 1 && outlineStencil(1, false, true, true) == 0);
+	CHECK(outlineStencil(2, false, true, true) == 2 && outlineStencil(2, true, true, true) == 1 && outlineStencil(2, false, false, true) == 0);
+	// A dead unit has no outline, hovered or selected.
+	CHECK(outlineStencil(1, true, false, false) == 0 && outlineStencil(2, false, true, false) == 0);
+	// talk_outline: a character with something to say is ringed 3 with it on, whatever hover_outline is, and the
+	// pointer and the selection come first; off, or a dead talker, none.
+	CHECK(outlineStencil(0, false, false, true, true, 1) == 3 && outlineStencil(0, false, false, true, true, 0) == 0);
+	CHECK(outlineStencil(1, true, false, true, true, 1) == 1 && outlineStencil(2, false, true, true, true, 1) == 2);
+	CHECK(outlineStencil(1, false, false, false, true, 1) == 0 && outlineStencil(0, true, true, true, false, 1) == 0);
+}
+
 EI_TEST_CASE(testCameraViewOptions, "view-dependent options") {
 	// selection_glow: auto and on in the classic view, off hides it.
 	CHECK(selectionGlow(0, false, 1));
@@ -189,7 +203,8 @@ EI_TEST_CASE(testViewSlotsPerStyle, "camera_rig.gd view_slot: modern and origina
 	// CL-167: a modern slot never stored recalls nothing (the view stays); the original's has its defaults.
 	View untouched{-1.0f, -1.0f};
 	CHECK(!recall(true, 1, stored, untouched) && untouched.distanceCm == -1.0f);
-	CHECK(at(false, 1).distanceCm == 3000.0f && at(false, 1).angle == 45.0f);
+	// AUD-d9e950d: the default pitch is 45 read as radians and wrapped (-fposmod(45, TAU)): 58.31 degrees, not 45.
+	CHECK(at(false, 1).distanceCm == 3000.0f && std::fabs(at(false, 1).angle - 58.3099f) < 0.01f);
 	file["orig1"] = {1200.0f, 70.0f};
 	file["modern1"] = {5000.0f, -8.0f};
 	CHECK(at(false, 1).distanceCm == 1200.0f && at(false, 1).angle == 70.0f);
@@ -198,5 +213,5 @@ EI_TEST_CASE(testViewSlotsPerStyle, "camera_rig.gd view_slot: modern and origina
 	file["view2"] = {2000.0f, 60.0f};
 	CHECK(at(false, 2).distanceCm == 2000.0f && at(true, 2).distanceCm == -1.0f);
 	file["view3"] = {2500.0f, 5.0f};
-	CHECK(at(true, 3).distanceCm == 2500.0f && at(false, 3).angle == 45.0f);
+	CHECK(at(true, 3).distanceCm == 2500.0f && at(false, 3).angle == shortcutPitchDegrees());
 }

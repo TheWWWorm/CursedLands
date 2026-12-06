@@ -42,11 +42,11 @@
 
 namespace
 {
-// The middle of a unit (its feet + carrier_height / 2): its bounds' centre.
+// The middle of a unit (its feet + carrier_height / 2): its body box's centre, a unit's or a guest's replica's (CL-554).
 ei::Vec3 UnitMiddle(const AActor* U)
 {
 	FVector Origin, Extent;
-	U->GetActorBounds(true, Origin, Extent);
+	EIUnitView::BodyBox(U, Origin, Extent);
 	return EIUnreal::ToEI(Origin);
 }
 }  // namespace
@@ -61,7 +61,7 @@ void UEISpellSubsystem::CastStartFx(AEIUnit* Caster, const FString& Spell, float
 	ShowCastStart(Caster, P, Life);
 }
 
-void UEISpellSubsystem::ShowCastStart(AActor* Caster, const ei::spells::Spell& P, int32 Life)
+void UEISpellSubsystem::ShowCastStart(AActor* Caster, const ei::spells::Spell& P, int32 Life, int32 Age)
 {
 	AEIParticles* Fx = AEIParticles::Find(this);
 	if (!Caster || !Fx) return;
@@ -77,9 +77,16 @@ void UEISpellSubsystem::ShowCastStart(AActor* Caster, const ei::spells::Spell& P
 		{TEXT("healing"), 0x202e}, {TEXT("domination"), 0x202c}};
 	const int32* Found = Types.Find(School);
 	const int32 Type = Found ? *Found : 0x200b;
-	if (Fx->SpawnOnOwn(Type, Caster, 1.0f, Life))
+	// A replayed one (a load mid-cast) runs the ticks it had shown and counts that age.
+	if (Fx->SpawnOnOwn(Type, Caster, 1.0f, Life, FMath::Max(0, Age)))
 	{
 		++FxCastStarts;
+		const int32 Id = Fx->LastEffectId();
+		if (Age > 0) Fx->SetEffectAge(Id, Age);
+		int32 Seen = 0, Left = 0;
+		ShownCastFx.RemoveAll([Fx, &Seen, &Left](const FShownCastFx& C)
+			{ return !C.Caster.IsValid() || !Fx->EffectAge(C.FxId, Seen, Left) || Left <= 0; });
+		if (AEIUnit* Unit = Cast<AEIUnit>(Caster)) ShownCastFx.Add({Id, Unit, UTF8_TO_TCHAR(P.id.c_str())});
 	}
 }
 
@@ -621,7 +628,21 @@ void UEISpellSubsystem::FlightTick()
 			{
 				F.To = UnitMiddle(T);
 			}
-			F.Pos = ei::spells::missileFlight(F.Pos, F.To, F.Ticks, F.Clearance, Ground, bLanded);
+			bool bExpired = false;
+			F.Pos = ei::spells::missileFlight(F.Pos, F.To, F.Ticks, F.Clearance, Ground, bLanded, bExpired);
+			if (bExpired)
+			{
+				// Gone where it is: no hit star or hit light (ACC-8375b38).
+				if (Fx)
+				{
+					Fx->StopEffect(F.Id);
+				}
+				RemoveSpellLight(F.LightKey);
+				FxLastFlightTicks = F.Ticks;
+				++FxFlightsExpired;
+				Flights.RemoveAt(I);
+				continue;
+			}
 			if (FSpellLight* S = FindSpellLight(F.LightKey))
 			{
 				S->Pos = F.Pos;

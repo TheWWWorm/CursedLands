@@ -4,6 +4,7 @@
 #include "EIHostilitySubsystem.h"
 #include "EIMapActor.h"
 #include "EIPlayGameMode.h"
+#include "EISaveGame.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
 #include "Engine/Engine.h"
@@ -315,6 +316,200 @@ bool FEIScriptedLeaderFollowTest::RunTest(const FString& Parameters)
     CheckOrderKeepsLeader(TEXT("party member ordered to attack"), -1000, true, false);
     CheckOrderKeepsLeader(TEXT("party member ordered to steal"), -2200, true, true);
     CheckOrderKeepsLeader(TEXT("non-party follower ordered to attack"), -3400, false, false);
+
+    // ACC-2457ef6: game.exe's party danger. The Player motivation starts the Follow action only out of danger
+    // (0x5d4c32), one already running keeps on, and a walk order drops the leader only out of danger
+    // (CommandWalk 0x5d3a76, GoTo 0x5d3b75). Danger here: a party unit attacking a living enemy.
+    {
+        const double Y = -3000;
+        const auto Leader = Spawn(FVector(1800, Y, 150), 0, true, true);
+        const auto Running = Spawn(FVector(1000, Y, 150), 0, true, true);
+        const auto Named = Spawn(FVector(1000, Y - 300, 150), 0, true, true);
+        const auto Walker = Spawn(FVector(1000, Y + 300, 150), 0, true, true);
+        const auto Fighter = Spawn(FVector(2200, Y + 1500, 150), 0, true, true);
+        const auto Enemy = Spawn(FVector(2400, Y + 1500, 150), 1, false, false);
+        ON_SCOPE_EXIT
+        {
+            for (const FSubject& S : {Leader, Running, Named, Walker, Fighter, Enemy})
+            {
+                if (IsValid(S.AI)) S.AI->Destroy();
+                if (IsValid(S.Unit)) S.Unit->Destroy();
+            }
+        };
+        if (TestTrue(TEXT("danger: party, leader and enemy"), Leader.AI && Running.AI && Named.AI && Walker.AI && Fighter.AI && Enemy.Unit))
+        {
+            for (const FSubject& S : {Running, Named, Walker}) S.Unit->bAggressive = false;  // no follow engage
+            const auto TickAll = [&](int32 Ticks)
+            {
+                for (int32 Tick = 0; Tick < Ticks; ++Tick)
+                    for (const FSubject& S : {Running, Named, Walker}) static_cast<AActor*>(S.AI)->Tick(Step);
+            };
+            Leader.Unit->MoveTo(FVector(2700, Y, 150), false);
+            Running.AI->OrderFollow(Leader.Unit);
+            Walker.AI->OrderFollow(Leader.Unit);
+            TickAll(1);
+            TestTrue(TEXT("danger: out of danger the follow starts"),
+                Running.AI->FollowDecisions > 0 && Walker.AI->FollowDecisions > 0);
+            TestFalse(TEXT("danger: calm party"), AEIUnitAI::PartyInDanger(Running.Unit));
+
+            Fighter.AI->OrderAttack(Enemy.Unit);
+            TestTrue(TEXT("danger: a party unit attacking a living enemy"), AEIUnitAI::PartyInDanger(Running.Unit));
+            // A follower named in danger waits; the one already following keeps on.
+            Named.AI->OrderFollow(Leader.Unit);
+            const int32 RunningDecisions = Running.AI->FollowDecisions;
+            TickAll(20);
+            TestEqual(TEXT("danger: the named follower keeps its leader"), Named.AI->PartyLeaderUnit(), Leader.Unit);
+            TestEqual(TEXT("danger: but does not start following in danger (before: it took follow decisions)"),
+                Named.AI->FollowDecisions, 0);
+            TestTrue(TEXT("danger: the running follow keeps on"),
+                Running.AI->FollowDecisions > RunningDecisions && Running.AI->PartyLeaderUnit() == Leader.Unit);
+            // A walk order in danger keeps the leader.
+            Walker.AI->OrderMove(FVector(1000, Y + 900, 150), false);
+            TestEqual(TEXT("danger: a walk order is a move"), FString(Walker.AI->OrderKind()), FString(TEXT("move")));
+            TestEqual(TEXT("danger: a walk order in danger keeps the leader (before: dropped)"),
+                Walker.AI->PartyLeaderUnit(), Leader.Unit);
+            const int32 WalkerDecisions = Walker.AI->FollowDecisions;
+            TickAll(2);
+            TestTrue(TEXT("danger: the walk goes on in danger"), FString(Walker.AI->OrderKind()) == TEXT("move")
+                && Walker.AI->FollowDecisions == WalkerDecisions);
+            FEISavedUnit Saved;
+            Walker.Unit->SaveState(Saved);
+            TestTrue(TEXT("danger: the save keeps the walk"), Saved.bPhaseMove && Saved.PhaseZone == Mode->CurrentZone);
+
+            // Out of danger the named follower starts, and a walk order drops the leader.
+            Enemy.Unit->Kill();
+            TestFalse(TEXT("danger: over once the enemy is dead"), AEIUnitAI::PartyInDanger(Running.Unit));
+            TickAll(1);
+            TestTrue(TEXT("danger: the named follower starts once the danger is over"), Named.AI->FollowDecisions > 0);
+            Walker.AI->OrderMove(FVector(1000, Y + 1200, 150), false);
+            TestNull(TEXT("danger: out of danger a walk order drops the leader"), Walker.AI->PartyLeaderUnit());
+
+            // A load out of danger: the F orders restore the leader first, then the saved walk resumes and keeps it.
+            const auto Loaded = Spawn(FVector(1000, Y + 600, 150), 0, true, true);
+            ON_SCOPE_EXIT
+            {
+                if (IsValid(Loaded.AI)) Loaded.AI->Destroy();
+                if (IsValid(Loaded.Unit)) Loaded.Unit->Destroy();
+            };
+            if (TestTrue(TEXT("danger: a loaded walker"), Loaded.AI != nullptr))
+            {
+                Loaded.AI->OrderFollow(Leader.Unit);
+                Loaded.AI->ResumeSavedAction(Saved, nullptr, nullptr);
+                TestEqual(TEXT("danger: the loaded walk goes on"), FString(Loaded.AI->OrderKind()), FString(TEXT("move")));
+                TestEqual(TEXT("danger: and keeps its leader (before: dropped)"), Loaded.AI->PartyLeaderUnit(), Leader.Unit);
+            }
+        }
+    }
+
+    // ACC-9bf084d: game.exe's UpdateCombat (0x5d4170, 0x5d4437). A party unit that engages by itself while the party
+    // is out of danger stops the walks and follows of its follow group (0x5d4600: its leaders up the chain and whoever
+    // follows one of them); they keep their leader and, with the party now in danger, do not follow again until it is
+    // over. A unit walking on an order of its own that nobody follows walks on. An engage in danger stops nobody, and
+    // an attack is never stopped. The idle, follow and swarm engages all call StopPartyOnEngage before they fight
+    // (test_unreal_follow_sidestep).
+    {
+        const double Y = -3000;
+        const auto Leader = Spawn(FVector(1800, Y, 150), 0, true, true);
+        const auto Engager = Spawn(FVector(1700, Y + 200, 150), 0, true, true);
+        const auto Follower = Spawn(FVector(800, Y, 150), 0, true, true);
+        const auto Loner = Spawn(FVector(1000, Y + 400, 150), 0, true, true);
+        const auto Attacker = Spawn(FVector(1200, Y - 400, 150), 0, true, true);
+        const auto Enemy = Spawn(FVector(1900, Y + 500, 150), 1, false, false);
+        const auto Target = Spawn(FVector(1400, Y - 600, 150), 1, false, false);
+        ON_SCOPE_EXIT
+        {
+            for (const FSubject& S : {Leader, Engager, Follower, Loner, Attacker, Enemy, Target})
+            {
+                if (IsValid(S.AI)) S.AI->Destroy();
+                if (IsValid(S.Unit)) S.Unit->Destroy();
+            }
+        };
+        if (TestTrue(TEXT("engage: party and enemies"), Leader.AI && Engager.AI && Follower.AI && Loner.AI && Attacker.AI
+            && Enemy.Unit && Target.Unit))
+        {
+            for (const FSubject& S : {Leader, Engager, Follower, Loner, Attacker}) S.Unit->bAggressive = false;
+            Leader.AI->OrderMove(FVector(1800, Y - 1400, 150), false);
+            for (const FSubject& S : {Engager, Follower})
+            {
+                S.AI->OrderFollow(Leader.Unit);
+                for (int32 Tick = 0; Tick < 16 && FString(S.AI->OrderKind()) != TEXT("follow"); ++Tick)
+                    static_cast<AActor*>(S.AI)->Tick(Step);
+            }
+            Loner.AI->OrderMove(FVector(1000, Y + 1400, 150), false);
+            if (TestTrue(TEXT("engage: a led walk, two follow walks and a walk of its own under way, the party calm"),
+                FString(Leader.AI->OrderKind()) == TEXT("move") && FString(Follower.AI->OrderKind()) == TEXT("follow")
+                && Engager.AI->PartyLeaderUnit() == Leader.Unit && FString(Loner.AI->OrderKind()) == TEXT("move")
+                && !Loner.AI->PartyLeaderUnit() && !AEIUnitAI::PartyInDanger(Engager.Unit)))
+            {
+                // The engage as the Player motivation takes it: the group stop, then the attack.
+                Engager.AI->StopPartyOnEngage(Enemy.Unit);
+                Engager.AI->OrderAttack(Enemy.Unit);
+                TestEqual(TEXT("engage: the leader's walk stops"), FString(Leader.AI->OrderKind()), FString());
+                TestEqual(TEXT("engage: the other follower's follow walk stops"), FString(Follower.AI->OrderKind()), FString());
+                TestEqual(TEXT("engage: the follower keeps its leader"), Follower.AI->PartyLeaderUnit(), Leader.Unit);
+                TestEqual(TEXT("engage: a walk of its own outside the group goes on (before: every party walk stopped)"),
+                    FString(Loner.AI->OrderKind()), FString(TEXT("move")));
+                TestEqual(TEXT("engage: two units stopped"), Leader.AI->PartyEngageStops + Follower.AI->PartyEngageStops
+                    + Loner.AI->PartyEngageStops, 2);
+                TestEqual(TEXT("engage: the engaging unit is not stopped"), Engager.AI->PartyEngageStops, 0);
+                const int32 Decisions = Follower.AI->FollowDecisions;
+                for (int32 Tick = 0; Tick < 12; ++Tick) static_cast<AActor*>(Follower.AI)->Tick(Step);
+                TestEqual(TEXT("engage: in danger it does not follow again"), Follower.AI->FollowDecisions, Decisions);
+                TestEqual(TEXT("engage: and stands"), FString(Follower.AI->OrderKind()), FString());
+
+                // In danger (the engaging unit fights a living enemy) another engage stops nobody; an attack keeps on.
+                Leader.AI->OrderMove(FVector(1800, Y - 1400, 150), false);
+                Attacker.AI->OrderAttack(Target.Unit);
+                Follower.AI->StopPartyOnEngage(Target.Unit);
+                TestEqual(TEXT("engage: an engage in danger stops no walk"), FString(Leader.AI->OrderKind()), FString(TEXT("move")));
+                TestEqual(TEXT("engage: nor an attack"), Attacker.AI->CurrentTarget(), Target.Unit);
+                TestEqual(TEXT("engage: nor the engaging unit"), Engager.AI->CurrentTarget(), Enemy.Unit);
+
+                // Once the danger is over the stopped follower follows again.
+                Enemy.Unit->Kill();
+                Target.Unit->Kill();
+                for (int32 Tick = 0; Tick < 16 && Follower.AI->FollowDecisions == Decisions; ++Tick)
+                    static_cast<AActor*>(Follower.AI)->Tick(Step);
+                TestTrue(TEXT("engage: out of danger it follows again"), Follower.AI->FollowDecisions > Decisions);
+            }
+        }
+    }
+
+    // ACC-9bf084d: the Player motivation's commanded target (game.exe motivation+8). An attack order sets it, a follow
+    // order keeps it, and UpdateCombat (0x5d4170) engages it first, even an enemy not in Aggression, without
+    // stopping the party; a walk order drops it.
+    {
+        const double Y = -3000;
+        const auto Leader = Spawn(FVector(1800, Y, 150), 0, true, true);
+        const auto Attacker = Spawn(FVector(1600, Y + 200, 150), 0, true, true);
+        const auto Walker = Spawn(FVector(1000, Y + 400, 150), 0, true, true);
+        const auto Enemy = Spawn(FVector(2000, Y + 300, 150), 1, false, false);
+        ON_SCOPE_EXIT
+        {
+            for (const FSubject& S : {Leader, Attacker, Walker, Enemy})
+            {
+                if (IsValid(S.AI)) S.AI->Destroy();
+                if (IsValid(S.Unit)) S.Unit->Destroy();
+            }
+        };
+        if (TestTrue(TEXT("commanded: party and enemy"), Leader.AI && Attacker.AI && Walker.AI && Enemy.Unit))
+        {
+            Attacker.Unit->bAggressive = true;
+            Walker.Unit->bAggressive = false;
+            Attacker.AI->OrderAttack(Enemy.Unit);
+            TestEqual(TEXT("commanded: an attack order names the commanded target"), Attacker.AI->CommandedTargetUnit(), Enemy.Unit);
+            Attacker.AI->OrderFollow(Leader.Unit);
+            TestEqual(TEXT("commanded: a follow order keeps it"), Attacker.AI->CommandedTargetUnit(), Enemy.Unit);
+            Walker.AI->OrderMove(FVector(1000, Y + 1400, 150), false);
+            static_cast<AActor*>(Attacker.AI)->Tick(Step);
+            TestEqual(TEXT("commanded: the follower engages its commanded target again (before: an enemy not in Aggression was no candidate)"),
+                Attacker.AI->CurrentTarget(), Enemy.Unit);
+            TestEqual(TEXT("commanded: that engage stops no walk"), FString(Walker.AI->OrderKind()), FString(TEXT("move")));
+            TestEqual(TEXT("commanded: nobody stopped"), Walker.AI->PartyEngageStops, 0);
+            Attacker.AI->OrderMove(FVector(1600, Y + 900, 150), false);
+            TestNull(TEXT("commanded: a walk order drops it"), Attacker.AI->CommandedTargetUnit());
+        }
+    }
 
     return !HasAnyErrors();
 }

@@ -6,6 +6,25 @@
 
 using namespace ei;
 
+EI_TEST_CASE(testBackgroundMode, "in background: a frame rate cap or a pause, never a pause online") {
+	// CL-544: a display row with its five choices, off (keep running) by default.
+	const options::Option* o = options::find("background_mode");
+	CHECK(o && o->group == options::RemakeGroup && o->row == 3 && o->def == 0 && options::applied("background_mode"));
+	CHECK(options::choices("background_mode").size() == 5 && o && o->max == 5);
+	// In front: nothing.
+	for (int m = 0; m < 5; ++m) CHECK(options::background(m, true, false).fps == 0 && !options::background(m, true, false).pause);
+	// Behind another window: the cap, or the pause.
+	CHECK(options::background(0, false, false).fps == 0 && !options::background(0, false, false).pause);
+	CHECK(options::background(1, false, false).fps == 60 && options::background(2, false, false).fps == 30 && options::background(3, false, false).fps == 15);
+	CHECK(options::background(4, false, false).pause && options::background(4, false, false).fps == 15);
+	// A co-op host or guest keeps running for the others: Pause caps the frame rate only.
+	CHECK(!options::background(4, false, true).pause && options::background(4, false, true).fps == 15 && options::background(2, false, true).fps == 30);
+	// Never a higher rate than the one in front.
+	CHECK(options::background(1, false, false, 30).fps == 30 && options::background(3, false, false, 30).fps == 15 && options::background(0, false, false, 30).fps == 0);
+	// A stored value out of range reads as the nearest choice.
+	CHECK(options::background(9, false, false).pause && options::background(-1, false, false).fps == 0);
+}
+
 EI_TEST_CASE(testSharperArtworkOption, "opt-in sharper artwork setting") {
 	const options::Option* Art = options::find("sharper_art");
 	CHECK(Art && Art->group == options::ScreenGroup && Art->row == 12 && Art->def == 0);
@@ -127,12 +146,12 @@ EI_TEST_CASE(testOptionsTable, "options table and file") {
         {"gfx_clouds",1,4,15, 0,0}, {"gfx_ssao",1,2,14, 4,1}, {"gfx_contact_shadows",1,2,14, 5,1}
     };
     // The graphics rows with a real Unreal counterpart (records/gfx-settings-compare.txt), Godot's pages and rows.
-    const options::Option GfxRows[] = {{"auto_graphics", 1, 2, 30, 4, 1}, {"graphics_preset", 1, 9, 0, 0, 0}, {"q_aa", 1, 6, 30, 44, 5}, {"gfx_hd_textures", 1, 2, 0, 5, 1}, {"gfx_materials", 1, 2, 13, 0, 1}, {"gfx_sharp_units", 1, 2, 13, 1, 1}, {"gfx_detailed_heads", 1, 2, 13, 2, 1}, {"gfx_sky", 1, 2, 13, 3, 1}, {"gfx_far_view", 1, 2, 0, 10, 1}, {"q_aniso", 1, 5, 13, 4, 4}, {"gfx_ambient_wildlife", 1, 2, 13, 5, 1}, {"gfx_ambient_particles", 1, 2, 13, 6, 1}, {"gfx_terrain", 1, 3, 0, 6, 1}, {"gfx_wind", 1, 2, 22, 3, 1}, {"gfx_soft_ground", 1, 2, 22, 4, 1}, {"gfx_ground_contact", 1, 2, 22, 5, 1}, {"gfx_terrain_cliffs", 1, 2, 22, 6, 1}, {"gfx_terrain_surface", 1, 2, 22, 7, 0}, {"gfx_firelight", 1, 2, 14, 0, 1}, {"gfx_torch_glow", 1, 2, 14, 1, 1}, {"gfx_lava_light", 1, 2, 14, 2, 1}, {"gfx_foliage_light", 1, 2, 14, 3, 1}, {"gfx_volumetric", 1, 2, 0, 8, 1}, {"gfx_bloom", 1, 2, 14, 6, 1}, {"gfx_depth_of_field", 1, 2, 0, 9, 1}, {"q_shadows", 1, 4, 0, 4, 3}, {"rt_shadows", 1, 2, 28, 0, 0}, {"rt_gi", 1, 2, 30, 51, 1}, {"q_rt_lighting", 1, 3, 0, 3, 0}, {"pt_accumulation", 1, 2, 28, 4, 0}, {"pt_restir", 1, 2, 28, 5, 0}, {"pt_target_fps", 1, 4, 28, 6, 0}, {"pt_sharc", 1, 2, 28, 7, 0}, {"pt_refraction", 1, 2, 28, 8, 0}, {"gfx_water", 1, 2, 23, 0, 1}, {"gfx_water_reflections", 1, 4, 0, 7, 3}, {"gfx_water_interaction", 1, 2, 23, 1, 1}, {"gfx_water_caustics", 1, 2, 23, 2, 1}, {"gfx_water_current", 1, 2, 23, 3, 1}, {"gfx_water_waves", 1, 2, 23, 4, 1}, {"gfx_waterfalls", 1, 2, 23, 5, 1}, {"gfx_weather_surfaces", 1, 2, 15, 2, 1}, {"gfx_heat_haze", 1, 2, 15, 5, 1}, {"gfx_soft_particles", 1, 2, 15, 6, 1}, {"gfx_lit_particles", 1, 2, 15, 7, 1}, {"gfx_severed_limbs", 1, 2, 18, 11, 1}, {"gfx_rain_puddles", 1, 2, 15, 3, 1}, {"gfx_cloud_shadows", 1, 2, 15, 1, 1}, {"gfx_weather_mist", 1, 2, 15, 4, 1}};
+    const options::Option GfxRows[] = {{"auto_graphics", 1, 2, 30, 4, 1}, {"graphics_preset", 1, 9, 0, 0, 0}, {"q_aa", 1, 6, 30, 44, 5}, {"gfx_hd_textures", 1, 2, 0, 5, 1}, {"gfx_materials", 1, 2, 13, 0, 1}, {"gfx_sharp_units", 1, 2, 13, 1, 1}, {"gfx_detailed_heads", 1, 2, 13, 2, 1}, {"gfx_sky", 1, 2, 13, 3, 1}, {"gfx_far_view", 1, 2, 0, 10, 1}, {"q_aniso", 1, 5, 13, 4, 4}, {"gfx_ambient_wildlife", 1, 2, 13, 5, 1}, {"gfx_ambient_particles", 1, 2, 13, 6, 1}, {"gfx_terrain", 1, 3, 0, 6, 1}, {"gfx_wind", 1, 2, 22, 2, 1}, {"gfx_soft_ground", 1, 2, 22, 3, 1}, {"gfx_ground_contact", 1, 2, 22, 4, 1}, {"gfx_terrain_cliffs", 1, 2, 22, 5, 1}, {"gfx_terrain_surface", 1, 2, 22, 6, 0}, {"gfx_firelight", 1, 2, 14, 0, 1}, {"gfx_torch_glow", 1, 2, 14, 1, 1}, {"gfx_lava_light", 1, 2, 14, 2, 1}, {"gfx_foliage_light", 1, 2, 14, 3, 1}, {"gfx_volumetric", 1, 2, 0, 8, 1}, {"gfx_bloom", 1, 2, 14, 6, 1}, {"gfx_depth_of_field", 1, 2, 0, 9, 1}, {"q_shadows", 1, 4, 0, 4, 3}, {"rt_shadows", 1, 2, 28, 0, 0}, {"rt_gi", 1, 2, 30, 51, 1}, {"q_rt_lighting", 1, 3, 0, 3, 0}, {"pt_accumulation", 1, 2, 28, 4, 0}, {"pt_restir", 1, 2, 28, 5, 0}, {"pt_target_fps", 1, 4, 28, 6, 0}, {"pt_sharc", 1, 2, 28, 7, 0}, {"pt_refraction", 1, 2, 28, 8, 0}, {"gfx_water", 1, 2, 23, 0, 1}, {"gfx_water_reflections", 1, 4, 0, 7, 3}, {"gfx_water_interaction", 1, 2, 23, 1, 1}, {"gfx_water_caustics", 1, 2, 23, 2, 1}, {"gfx_water_current", 1, 2, 23, 3, 1}, {"gfx_water_waves", 1, 2, 23, 4, 1}, {"gfx_waterfalls", 1, 2, 23, 5, 1}, {"gfx_weather_surfaces", 1, 2, 15, 2, 1}, {"gfx_heat_haze", 1, 2, 15, 5, 1}, {"gfx_soft_particles", 1, 2, 15, 6, 1}, {"gfx_lit_particles", 1, 2, 15, 7, 1}, {"gfx_severed_limbs", 1, 2, 18, 11, 1}, {"gfx_rain_puddles", 1, 2, 15, 3, 1}, {"gfx_cloud_shadows", 1, 2, 15, 1, 1}, {"gfx_weather_mist", 1, 2, 15, 4, 1}, {"gfx_weather_sand", 1, 2, 15, 8, 1}, {"gfx_fire_burns", 1, 2, 15, 9, 1}};
 	CHECK(std::size(Legacy) == 55 && std::size(Gamepad) == 17);
 	const options::Option Path[]={{"pt_mode",1,4,30, 50,0}};
 	const options::Option Fsr[] = {{"fsr_upscaling", 1, 3, 30, 46, 0}, {"fsr_quality", 1, 4, 30, 47, 1}, {"fsr_frame_generation", 1, 3, 30, 48, 0}, {"rtx_frame_generation", 1, 2, 30, 49, 0}};
     CHECK(std::size(Path)==1);
-    const options::Option Vegetation[]={{"gfx_grass",1,2,22, 0,1},{"gfx_biome_cover",1,2,22, 1,0},{"gfx_vegetation_interaction",1,2,22, 2,0}};
+    const options::Option Vegetation[]={{"gfx_grass",1,2,22, 0,1},{"gfx_vegetation_interaction",1,2,22, 1,0}};
 	// GameData.OPTIONS rows of the player's controls, exactly as the remake's.
 	const options::Option Controls[] = {{"auto_exit", 1, 2, 18, 7, 0}, {"spell_double_tap_self", 1, 2, 30, 23, 1}, {"cam_follow", 1, 2, 16, 3, 1},
 		{"cam_pan_speed", 0, 100, 16, 5, 50}, {"cam_rotate_speed", 0, 100, 30, 13, 50}, {"cam_zoom_speed", 0, 100, 30, 14, 50}};
@@ -149,13 +168,16 @@ EI_TEST_CASE(testOptionsTable, "options table and file") {
 	// The Sound page's master volume (owner, 2026-11-16), live, under the sliders; it replaced the sound_on switch.
 	const options::Option Sound[] = {{"volume_master", 0, 100, 1, 3, 100}};
 	const options::Option Artwork[] = {{"sharper_art", 1, 2, options::ScreenGroup, 12, 0}};
+	const options::Option Background[] = {{"background_mode", 1, 5, options::RemakeGroup, 3, 0}};  // CL-544
+	const options::Option Outline[] = {{"hover_outline", 1, 3, options::InterfaceGroup, 7, 1}, {"talk_outline", 1, 2, options::InterfaceGroup, 8, 0}};  // CL-543
+	const options::Option Previews[] = {{"travel_previews", 1, 2, options::InterfaceGroup, 9, 1}};  // CL-550
 	CHECK(options::live("volume_master") && options::applied("volume_master") && !options::find("sound_on"));
 	// An older file's "All sound" off is the master volume at 0; on, or a volume_master line, keeps the slider's value.
 	CHECK(options::parse("sound_on=0\n").at("volume_master") == 0 && options::parse("sound_on=1\n").at("volume_master") == 100);
 	CHECK(options::parse("sound_on=0\nvolume_master=40\n").at("volume_master") == 40 && options::parse("volume_master=40\nsound_on=0\n").at("volume_master") == 40);
 	CHECK(options::parse("").at("volume_master") == 100 && options::parse("volume_master=250\n").at("volume_master") == 100);
 	CHECK(options::serialize(options::parse("sound_on=0\n")).find("sound_on") == std::string::npos);
-	CHECK(options::table().size() == std::size(Artwork) + std::size(Sound) + std::size(Fsr) + std::size(GfxRows) + std::size(Legacy) + std::size(Gamepad) + std::size(Graphics)+std::size(Path)+std::size(Vegetation)+std::size(Controls)+std::size(Mechanism)+std::size(ViewRows)+std::size(Coop));
+	CHECK(options::table().size() == std::size(Artwork) + std::size(Sound) + std::size(Fsr) + std::size(GfxRows) + std::size(Legacy) + std::size(Gamepad) + std::size(Graphics)+std::size(Path)+std::size(Vegetation)+std::size(Controls)+std::size(Mechanism)+std::size(ViewRows)+std::size(Coop)+std::size(Background)+std::size(Outline)+std::size(Previews));
 	std::set<std::string> ExpectedNames, ActualNames;
     size_t TableIndex=0;
 	const auto Verify = [&](const auto& Expected, bool IsGamepad) {
@@ -186,6 +208,12 @@ EI_TEST_CASE(testOptionsTable, "options table and file") {
 	Verify(Fsr, false);
 	Verify(Sound, false);
 	Verify(Artwork, false);
+	Verify(Background, false);
+	Verify(Outline, false);
+	Verify(Previews, false);
+	CHECK(options::applied("travel_previews") && options::choices("travel_previews").size() == 2);
+	CHECK(options::applied("hover_outline") && options::choices("hover_outline").size() == 3);
+	CHECK(options::applied("talk_outline") && options::choices("talk_outline").size() == 2);
 	CHECK(options::parent(options::CoopGroup) == -1);  // a tab of its own (Multiplayer) since 2026-11-13
 	CHECK(options::choices("coop_scale").size() == 4 && options::choices("coop_guest_clock").size() == 4 && options::choices("coop_guest_saves").size() == 4 && options::choices("coop_full_xp").size() == 3);
     CHECK(options::applied("mechanism_motion") && !options::live("mechanism_motion"));
@@ -365,6 +393,20 @@ EI_TEST_CASE(testOptionsKeys, "options key map") {
 	// Its own key: nothing changes.
 	CHECK(options::assign(m, "run", "X").empty() && m["run"].size() == 1);
 	CHECK(options::owner(m, "Tab") == "obj" && options::owner(m, "Z").empty());
+	// AUD-902dfe4: a modifier's right-hand key takes the action's left one away (the direct bindings answer to both).
+	for (const auto& [left, right] : std::vector<std::pair<std::string, std::string>>{{"LeftShift", "RightShift"}, {"LeftControl", "RightControl"}, {"LeftAlt", "RightAlt"}}) {
+		options::KeyMap mods = {{"direct_sprint", {left}}, {"direct_attack", {"LeftMouseButton"}}};
+		CHECK(options::assign(mods, "direct_attack", right) == "direct_sprint" && mods["direct_sprint"].empty()
+			&& (mods["direct_attack"] == std::vector<std::string>{right}));
+		mods = {{"direct_sprint", {right}}, {"direct_attack", {"LeftMouseButton"}}};
+		CHECK(options::assign(mods, "direct_attack", left) == "direct_sprint" && mods["direct_sprint"].empty());
+		CHECK(options::owner(mods, right) == "direct_attack");
+	}
+	{
+		// Other keys still compare exactly, and a key in another layout stays.
+		options::KeyMap other = {{"direct_sprint", {"LeftShift"}}, {"run", {"RightShift"}}};
+		CHECK(options::assign(other, "direct_attack", "RightShift") == "direct_sprint" && (other["run"] == std::vector<std::string>{"RightShift"}));
+	}
 	const options::KeyMap changed = options::changedKeys(m, defaults);
 	CHECK(changed.size() == 3 && !changed.count("obj") && changed.count("walk"));
 	const std::string text = options::serializeKeys(changed);
@@ -608,4 +650,55 @@ EI_TEST_CASE(testOptionsLightingLadder, "options: one Lighting row for the prese
 	for (const Option& o : table())
 		if (o.group == 0) CHECK(graphics.insert(o.row).second);
 	CHECK(graphics.size() == 9 && !graphics.count(LightingRow) && !graphics.count(1) && *graphics.rbegin() == 10);
+}
+
+EI_TEST_CASE(testOptionsAutoUpscalerNotPersisted, "AUD-9849813: saving another option leaves the automatic upscaler pick unwritten") {
+	using namespace ei::options;
+	// A fresh profile: the start picked DLSS Quality in memory (rtx_upscaling 2); the player saves a sound change.
+	Values store = defaults();
+	store["rtx_upscaling"] = 2;
+	std::set<std::string> written;
+	Values draft = store;
+	draft["volume_sfx"] = store["volume_sfx"] == 10 ? 20 : 10;
+	for (const auto& [name, value] : draft)
+		if (commitWritesRow(name, value, store[name], written)) written.insert(name);
+	CHECK(written.count("volume_sfx") && !written.count("rtx_upscaling") && !written.count("fsr_upscaling"));
+	const Values saved = persisted(draft, written);
+	CHECK(saved.count("volume_sfx") && !saved.count("rtx_upscaling") && !saved.count("fsr_upscaling") && !saved.count("fsr_quality"));
+	// Before: the save held rtx_upscaling=2 and fsr_upscaling=0, and the next start's presence check kept them.
+	const std::string text = serialize(saved);
+	CHECK(text.find("rtx_upscaling=") == std::string::npos && text.find("fsr_upscaling=") == std::string::npos);
+	// The player turns the upscaler Off: that is a choice, written and kept.
+	draft["rtx_upscaling"] = 0;
+	for (const auto& [name, value] : draft)
+		if (commitWritesRow(name, value, store[name], written)) written.insert(name);
+	CHECK(written.count("rtx_upscaling") && persisted(draft, written).at("rtx_upscaling") == 0);
+	// A chosen FSR keeps its quality with it.
+	std::set<std::string> fsr{"fsr_upscaling"};
+	const Values fsrSaved = persisted(store, fsr);
+	CHECK(fsrSaved.count("fsr_upscaling") && fsrSaved.count("fsr_quality") && !fsrSaved.count("rtx_upscaling"));
+	// Ordinary rows are written as before, and pt_mode only once written.
+	CHECK(commitWritesRow("volume_sfx", 5, 5, {}) && !persisted(store, {}).count("pt_mode"));
+}
+
+EI_TEST_CASE(testOptionsFrameGenerationBorderless, "UPS-db36c3c: a stored DLSS-G choice holds Fullscreen borderless only where it can run") {
+	using namespace ei::options;
+	// RTX 40 with DLSS on: Fullscreen is borderless (CL-163).
+	CHECK(windowMode(1, holdsBorderless(1, true, false)) == 2);
+	// The profile on another GPU, a build without DLSS-G, or DLSS off: exclusive fullscreen as chosen (before: borderless).
+	CHECK(windowMode(1, holdsBorderless(1, false, false)) == 1);
+	// No stored choice: as chosen.
+	CHECK(windowMode(1, holdsBorderless(0, true, false)) == 1);
+	// Generation already ran this session: borderless until the next launch, whatever the row says now.
+	CHECK(windowMode(1, holdsBorderless(0, false, true)) == 2);
+	// Windowed and borderless are never changed.
+	CHECK(windowMode(0, holdsBorderless(1, true, true)) == 0 && windowMode(2, holdsBorderless(0, false, false)) == 2);
+}
+
+EI_TEST_CASE(testOptionsReconstructionOffNeedsNoSupport, "UPS-4609869: Ray Reconstruction Off is allowed where Ray Reconstruction is unsupported") {
+	using namespace ei::options;
+	CHECK(!reconstructionNeedsSupport(ReconstructionOff));
+	CHECK(reconstructionNeedsSupport(ReconstructionOn) && reconstructionNeedsSupport(ReconstructionAutomatic));
+	// Off never turns it on, so the support it does not need cannot be the reason it is refused.
+	CHECK(!reconstruct(ReconstructionOff, 2, false, true) && !reconstruct(ReconstructionOff, 2, true, true));
 }

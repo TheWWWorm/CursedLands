@@ -123,6 +123,8 @@ struct Unit {
 	PetXp petXp;
 	std::vector<int> skills;
 	std::vector<std::string> trainedPerks;
+	// training_refund.gd {"version": 2, "credit"}: the hero's one-time refund credit (AUD-4ae3f87).
+	double refundCredit = 0;
 	// camp_grants.gd lia_camp_choice as campgrants::encode keeps it (FEISavedUnit::CampChoice); "" none.
 	std::string campChoice;
 	std::vector<int> grants;
@@ -352,6 +354,11 @@ public:
 	virtual bool mobUnits(const std::string& file, std::vector<MobUnit>& out) = 0;
 	virtual Character character(const std::string& prototype) = 0;
 	virtual float perkBonus(const std::vector<std::string>& perks, const std::string& family) const = 0;
+	// TrainingRefund.prepare: the stored credit when valid (stored: the record's credit, null when it has none or
+	// is not version 2), else the ranks' legacy price over their current one.
+	virtual double refundCredit(const std::vector<std::string>& perks, const double* stored) {
+		return stored && *stored >= 0.0 && *stored <= 1.0e9 ? *stored : 0.0;
+	}
 };
 std::unique_ptr<Context> gameDataContext(const GameData& game, const std::string& campaignId);
 

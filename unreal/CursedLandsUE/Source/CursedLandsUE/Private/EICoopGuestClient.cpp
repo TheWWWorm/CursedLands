@@ -1209,6 +1209,16 @@ void AEICoopSessionPlayerController::ServerGuestBring_Implementation(const TArra
 {
 	if (auto* Session = UEICoopSessionSubsystem::Get(this)) Session->GuestBring(this, Payload);
 }
+void AEICoopSessionPlayerController::ServerSessionClaimHero_Implementation(uint8 Claim, const FString& Key)
+{
+	if (auto* Session = UEICoopSessionSubsystem::Get(this)) Session->ClaimHero(this, Claim, Key);
+}
+void AEICoopSessionPlayerController::ClientSessionHeroOffers_Implementation(const TArray<FEICoopHeroOffer>& Offers, bool bRefused)
+{
+	// Kept by the frontend: the answer outlives this controller's world (the lobby's offers, the game's world).
+	if (GetNetMode() != NM_Client || !IsLocalController()) return;
+	if (auto* Frontend = UEICoopFrontend::Get(this)) Frontend->ReceiveHeroOffers(Offers, bRefused);
+}
 void AEICoopSessionPlayerController::ClientGuestVars_Implementation(const TArray<FString>& Keys, const TArray<float>& Values)
 {
 	if (GetNetMode() != NM_Client || Keys.Num() != Values.Num()) return;

@@ -190,6 +190,13 @@ void UEITrapSubsystem::TickAuthority(float DeltaTime)
 		Clock -= ei::play::LogicTick;
 		++Ticks;
 		WakePass();
+		// AUD-ee34f88: only an awake trap looks for targets (MagicTraps.tick: trap_awake), so a pass with every trap
+		// asleep gathers no units.
+		if (AwakeCount() == 0)
+		{
+			continue;
+		}
+		++UnitListsBuilt;
 		const int64 Step = LastStep - (Due - 1 - Pass);
 		// World.units_near's rows: every unit still in the world, by its actor id.
 		std::vector<ei::traps::UnitAt> Units;

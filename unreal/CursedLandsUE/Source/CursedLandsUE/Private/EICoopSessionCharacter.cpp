@@ -44,6 +44,14 @@ bool EICoopSessionCharacter::BuildNew(UEIGameDataSubsystem& Data,const FString& 
         Db.find("monster_prototypes",P),Db.find("npcs",P),D,Why,bAnyClass&&!bCampaignHero,bRole,bCampaignKit)) {
         Error=UTF8_TO_TCHAR(Why.c_str());return false;
     }
+    // GH-310: a new class hero (not a campaign hero, a story role or the campaign kit) starts balanced, at the campaign
+    // hero's starting experience (ei::coopcharacter::applyStartingPreset).
+    const bool bPreset=!bCampaignHero&&!bRole&&!bCampaignKit&&ei::coopcharacter::culture(P)>=0;
+    if(bPreset) {
+        const auto* Hero=Db.find("npcs","Human Hero");
+        if(!Hero||!ei::coopcharacter::applyStartingPreset(D,ei::coopcharacter::number(*Hero,"experience",0)))
+            return Refuse(Error,TEXT("character_preset_missing"));
+    }
     const auto Armors=Strings(D.armors),Weapons=Strings(D.weapons);
     const FEIUnitStats Stats=Data.UnitStats(Prototype,true,nullptr,&Armors,&Weapons,&D.training);
     if(!Stats.bFound||!Stats.bCharacter||Stats.Parts.Num()!=6||!FMath::IsFinite(Stats.MaxHP)||
@@ -60,8 +68,10 @@ bool EICoopSessionCharacter::BuildNew(UEIGameDataSubsystem& Data,const FString& 
     R.Armors=Armors;R.Weapons=Weapons;R.ArmorWear.Init(0,R.Armors.Num());R.WeaponWear.Init(0,R.Weapons.Num());
     R.QuickItems=Strings(D.quick);R.bItems=true;R.Spells=Strings(D.spells);R.bSpells=true;
     for(int Skill:D.training.skills) R.Skills.Add(Skill);
+    // CL-592: the preset's skills are this hero's baseline for "Reset skills" (AEIUnit::StartingTraining).
+    if(bPreset) R.StartingSkills=R.Skills;
     R.TrainedPerks=Strings(D.training.perks);R.Grants={0,0,0};
-    R.Experience=0;R.TotalExperience=D.totalExperience;R.ExperienceDebt=0;
+    R.Experience=D.experience;R.TotalExperience=D.totalExperience;R.ExperienceDebt=0;
     R.MaxHP=R.HP=Stats.MaxHP;R.MaxMana=R.Mana=Stats.MaxMana;
     for(int I=0;I<6;++I) {R.PartFractions.Add(1);R.PartStates.Add(0);}
     OutRecord=MoveTemp(R);return true;
@@ -143,7 +153,7 @@ void EICoopSessionCharacter::RestoreBody(AEIUnit& Unit,const FEISavedUnit& From,
     Snapshot(Unit, OutRecord);
 }
 AEIUnit* EICoopSessionCharacter::DeployRecord(AEIPlayGameMode& Mode,int64 HumanOwner,
-    const FEISavedUnit& Given,FEISavedUnit& OutRecord,FString& Error,const FVector* Near) {
+    const FEISavedUnit& Given,FEISavedUnit& OutRecord,FString& Error,const FVector* Near,const FEISavedUnit* SavedSpot) {
     Error.Reset();FEISavedUnit Record=Given;const FString Prototype=Record.Prototype;
     // Positive int64 is a ledger key, never a source player/seat/colour.
     // The caller has authenticated it and commits publication after success.
@@ -171,18 +181,27 @@ AEIUnit* EICoopSessionCharacter::DeployRecord(AEIPlayGameMode& Mode,int64 HumanO
     // blocking geometry; there is no navigation-free placement fallback.
     static const FVector Offsets[]={FVector(150,-150,0),FVector(150,0,0),FVector(0,-150,0),
         FVector(-150,-150,0),FVector(-150,0,0),FVector(-150,150,0),FVector(0,150,0),FVector(150,150,0)};
-    for(const auto& Offset:Offsets) {
-        const FVector Goal=(Leader?Leader->FeetLocation():*Near)+Offset;
+    // CL-556: a host save's spot first (Godot restore_party_positions: the saved pos, no route to the leader asked);
+    // the ground under it and the body's room are checked as for any spot. Then beside the leader, as before.
+    struct FCandidate{FVector Goal;float Yaw;bool bSaved;};
+    TArray<FCandidate> Candidates;
+    if(SavedSpot)Candidates.Add({SavedSpot->Location,SavedSpot->Yaw,true});
+    for(const auto& Offset:Offsets)Candidates.Add({(Leader?Leader->FeetLocation():*Near)+Offset,Leader?float(Leader->GetActorRotation().Yaw):0.f,false});
+    for(const FCandidate& Candidate:Candidates) {
+        const FVector Goal=Candidate.Goal;
         // On the grid: nearest_walkable itself, the leader's route checked below.
         const bool bGrid=EINavQuery::UsesGrid(&Mode);FVector Spot=Goal;
+        if(Candidate.bSaved){if(!EINavQuery::Project(&Mode,nullptr,Goal,10.f,Spot,FVector(50,50,3000)))continue;}
+        else{
         const FNavPathSharedPtr Path=bGrid||!LeaderAI?FNavPathSharedPtr():EIPartyFollowPath::Plan(*LeaderAI,Goal,10);
         if(bGrid?!EINavQuery::Project(&Mode,nullptr,Goal,10.f,Spot,FVector(150,150,3000)):(LeaderAI&&!Path.IsValid()))continue;
         if(!bGrid&&Path.IsValid())Spot=Path->GetPathPoints().Last().Location;
+        }
         FEIUnitSpawn Spawn;Spawn.Prototype=Prototype;Spawn.Voice=Record.Voice;Spawn.Name=Record.MobName;Spawn.Template=Record.LookTemplate;
         Spawn.Complexion=Record.LookComplexion;Spawn.bHasArmors=Spawn.bHasWeapons=true;
         Spawn.bUsePrototypeFace = true;  // Campaign co-op keeps the hero's face through training and travel.
         Spawn.Armors=Record.Armors;Spawn.Weapons=Record.Weapons;Spawn.QuickItems=Record.QuickItems;
-        Spawn.Side=0;Spawn.Location=Spot;Spawn.Yaw=Leader?Leader->GetActorRotation().Yaw:0.f;
+        Spawn.Side=0;Spawn.Location=Spot;Spawn.Yaw=Candidate.Yaw;
         bool Failed=false;AEIUnit* Unit=AEIPlayGameMode::SpawnUnitIn(World,Spawn,true,&Failed);
         if(!Unit||Failed) {if(Unit)Unit->Destroy();Refuse(Error,TEXT("character_spawn_failed"));return nullptr;}
         Mode.ApplyRecord(Unit,Record);
@@ -194,7 +213,7 @@ AEIUnit* EICoopSessionCharacter::DeployRecord(AEIPlayGameMode& Mode,int64 HumanO
             ECC_Pawn,FCollisionShape::MakeCapsule(Capsule->GetScaledCapsuleRadius(),Capsule->GetScaledCapsuleHalfHeight()),Query);
         auto* AI=Cast<AEIUnitAI>(Unit->GetController());
         EINavQuery::FPathOptions ToLeader;ToLeader.Target=Leader;ToLeader.LimitM=30;EINavQuery::FPath LeaderRoute;
-        const bool Reachable=AI&&(!Leader||(bGrid?EINavQuery::FindPath(&Mode,Unit,Unit->GetActorLocation(),Leader->GetActorLocation(),ToLeader,LeaderRoute)&&LeaderRoute.bFits:EIPartyFollowPath::Plan(*AI,Leader->FeetLocation(),10).IsValid()));
+        const bool Reachable=AI&&(Candidate.bSaved||!Leader||(bGrid?EINavQuery::FindPath(&Mode,Unit,Unit->GetActorLocation(),Leader->GetActorLocation(),ToLeader,LeaderRoute)&&LeaderRoute.bFits:EIPartyFollowPath::Plan(*AI,Leader->FeetLocation(),10).IsValid()));
         if(!Reachable)UE_LOG(LogTemp,Display,TEXT("Session hero placement: no route from %s to the leader"),*Unit->GetActorLocation().ToCompactString());
         if(Blocked||!Reachable) {Unit->Destroy();continue;}
         if(!Unit->IsAlive()||Unit->Body.empty||!Unit->HasTraining()||Unit->Spells!=Record.Spells||

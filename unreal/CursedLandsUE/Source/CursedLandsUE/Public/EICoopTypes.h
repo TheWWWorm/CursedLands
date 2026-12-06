@@ -25,6 +25,7 @@ struct FEICoopLook
     UPROPERTY() bool OwnWeapons = false;
     UPROPERTY() bool Peaceful = false;  // ei::unitview::Appearance::peaceful
     UPROPERTY() bool PreserveFace = false;  // ei::unitview::Appearance::preserveFace (CL-394)
+    UPROPERTY() int32 Skin = -1;  // ei::unitview::Appearance::skin (GitHub #311)
     UPROPERTY() FString Voice;  // ei::unitview::Appearance::voice (AUD-5a0db2b)
     UPROPERTY() TArray<FString> Armors;
     UPROPERTY() TArray<FString> Weapons;
@@ -77,6 +78,7 @@ struct FEICoopViewMetadata
     UPROPERTY() bool HasBody = false;
     UPROPERTY() uint8 EnabledActions = 0;
     UPROPERTY() uint8 TargetTraits = 0;
+    UPROPERTY() int64 BodyOwner = -1;  // an LMP body's player (AUD-2f31b03)
     UPROPERTY() float WeaponRange = 0;
     UPROPERTY() float WeaponReach = 0;
     UPROPERTY() bool Ranged = false;

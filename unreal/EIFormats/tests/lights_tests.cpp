@@ -136,6 +136,11 @@ EI_TEST_CASE(testLightsSpells, "lights spells") {
 	const SpellProfile* healing = spellProfile(0x2006);
 	CHECK(healing && near(healing->radius, 3.2f) && near(healing->energy, 0.85f) && near(healing->color.r, 0.48f));
 	CHECK(spellProfile(0x2000) == nullptr && spellProfile(0x204c) != nullptr);
+	// CL-548: a script's fire (0x2003) has a warm light; a fireball (its spell's own light) and a map campfire (the
+	// map's fire light) still have none here, so nothing is lit twice.
+	const SpellProfile* fire = spellProfile(0x2003);
+	CHECK(fire && near(fire->color.r, 1.0f) && fire->color.b < 0.3f && fire->radius >= 2.0f && fire->energy > 0.0f);
+	CHECK(spellProfile(0x2001) == nullptr && spellProfile(0x2002) == nullptr && spellProfile(0x2010) == nullptr);
 	// Godot: SpellLighting.sample on 20 particles (one zero-sized), fraction 0.25.
 	std::vector<SpellParticle> parts;
 	for (int i = 0; i < 20; ++i)

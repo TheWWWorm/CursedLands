@@ -94,6 +94,15 @@ struct Content {
 Content databaseContent(const Database& db, bool expansionMounted = false);
 int migratedFamily(const std::string& id, const Content& content, int fallback = 0);
 std::string validCommander(const std::string& id, bool expansion = true);
+// The mode the Trials screen opens with (game_data.gd arena_mode, AUD-728cf56): the one a caller asks for (an online
+// session's; -1: none), else the player's last one. A remembered LiA Autochess (2) needs Lost in Astral installed,
+// else Autochess (arena_online_panel.gd). Before, the main menu always opened Expedition and the commander was then
+// checked against it, so a Lost in Astral commander was lost on every return.
+inline int entryMode(int requested, int saved, bool expansionInstalled) {
+    if (requested >= 0) return requested > 2 ? 2 : requested;
+    const int mode = saved < 0 ? 0 : saved > 2 ? 2 : saved;
+    return mode == 2 && !expansionInstalled ? 1 : mode;
+}
 std::vector<std::string> opponentCommanders(const std::string& chosen, bool expansion = false);
 bool itemRewardRound(int completedRound);
 int itemOfferTier(int completedRound);
@@ -304,8 +313,17 @@ public:
     int64_t boardSeed(int player) const;
     int humanPair() const;
     int opponentFor(int player) const;
+    // ArenaPveScreen._standing_result: the winner of the player's result this round or the last (-2: none to show).
+    // The result's "round" is the tournament's round: a rival's own wave stops at the Expedition limit (30), and its
+    // results carried that wave, so past round 30 the standings lost a rival's colour (AUD-759a24b).
+    int standingResult(int player, bool staging) const;
+    static int resultRound(const Value& result);
     std::vector<const Run*> poolHolders() const;
     void sharePool();
+    // CL-583: a seat's view of an online room (Game::project) masks the other companies' shops, so the pool it would
+    // count from them is wrong; the host's own count travels in the view ("pool_left") and Run::poolLeft reads it.
+    // Empty for the host's own tournament and a save.
+    std::map<int, int> shownPool;
     void prepareRound();
     void choosePairings();
     std::vector<int> advanceBots(double dt);
@@ -331,4 +349,14 @@ private:
     std::vector<int> roundPlayers() const;
     void applyRoundLoss(int player, int loss);
 };
+// arena_pve_screen.gd: the 5 s autosave runs only while the run prepares; the fight's start, its settlement and every
+// shop action save at once, so a fight or a finished run is not saved again on a timer (AUD-5888554). `wait` is the
+// time since the last timed save; true when one is due now.
+inline bool autosaveDue(const std::string& stage, float& wait, float dt) {
+    if (stage != "prepare") return false;
+    wait += dt;
+    if (wait < 5.0f) return false;
+    wait = 0;
+    return true;
+}
 } // namespace ei::arena

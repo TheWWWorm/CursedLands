@@ -413,6 +413,24 @@ double Perks::minimum(const std::vector<int>& state) {
 	return best;
 }
 
+double Perks::legacyTotal(const std::vector<std::string>& known) const {
+	std::vector<std::string> seen;
+	double total = 0;
+	const double m = play::tuning().perkPowerBase;
+	for (const std::string& value : known) {
+		const std::string code = lower(value);
+		if (!index_.count(code) || std::find(seen.begin(), seen.end(), code) != seen.end()) continue;
+		total += roundedPrice(rankPrice_.at(code) * std::pow(m, double(seen.size())));
+		seen.push_back(code);
+	}
+	return total;
+}
+
+double legacyCredit(Perks& p, const std::vector<std::string>& known, const double* stored) {
+	if (stored && std::isfinite(*stored) && *stored >= 0.0) return std::min(*stored, 1.0e9);
+	return std::min(1.0e9, std::max(0.0, p.legacyTotal(known) - p.total(known)));
+}
+
 double Perks::total(const std::vector<std::string>& known) {
 	std::vector<std::string> have;
 	for (const std::string& value : known) {
@@ -512,7 +530,7 @@ double skillValue(const play::Training& t) {
 }
 
 double refundAmount(Perks& p, const play::Training& t, const play::Training& baseline, bool full) {
-	double value = skillValue(t) + p.total(t.perks);
+	double value = skillValue(t) + p.total(t.perks) + t.refundCredit;
 	if (!full) value -= skillValue(baseline) + p.total(baseline.perks);
 	return value;
 }
@@ -532,6 +550,7 @@ bool refund(Perks& p, play::Training& t, float& exp, const play::Training* basel
 	// training_refund.gd: skills and perks only; the script's attribute grants stay.
 	const int str = t.str, dex = t.dex, intel = t.intel;
 	t = full ? play::Training() : *baseline;
+	t.refundCredit = 0;  // the old pricing credit is consumed exactly once
 	t.str = str;
 	t.dex = dex;
 	t.intel = intel;

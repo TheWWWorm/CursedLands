@@ -37,7 +37,9 @@ bool AEIPlayerController::GamepadPointer() const
 void AEIPlayerController::StopPadWalk(AEIUnit* Unit, uint32 OrderSerial)
 {
     auto* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr;
-    if (AI && AI->OnPlainMove() && AI->MoveOrderSerial() == OrderSerial) AI->ScriptStop();
+    // The order the stick issued, or the one its walk was re-aimed to since (AEIUnitAI::PadWalkTick).
+    if (AI && AI->OnPlainMove() && (AI->MoveOrderSerial() == OrderSerial || AI->StickWalking())) AI->ScriptStop();
+    if (AI) AI->PadWalkSerial = 0;
 }
 
 void AEIPlayerController::GamepadStopSteering()
@@ -114,24 +116,29 @@ bool AEIPlayerController::IssuePadWalk(AEIUnit* Leader, const FVector& Direction
     const auto Issue = [&](const FVector& Wanted) {
         Goal = VillageSteerGoal(Wanted);
         const uint32 Serial = AI->MoveOrderSerial() + 1;
-        AI->OrderMove(Goal, Leader->bGaitRun);
+        AI->OrderMove(Goal, Leader->bGaitRun, {}, true);  // PadField._submit_move(u, goal, true): a line order
         if (AI->MoveOrderSerial() != Serial) return false;
         // Session "move" with walk_exit: the circle stays on the order, its steps may take an open exit's corridor
         // (unit.gd _outside_village_move; AUD-d088680).
         AI->LimitOrderToCircle(VillageLimit(), [this](const FVector& At) { return OnVillageExitPath(At); });
         OrderSerial = Serial;
+        AI->PadWalkDirection = Direction;  // AUD-1627236: PadWalkTick re-aims it near its goal
+        AI->PadWalkGoal = Goal;
+        AI->PadWalkSerial = Serial;
         return true;
     };
     // Use the ordinary order with the source's progressively shorter candidates.
     // Never translate the actor through collision or bypass AI rules. PadField._walk_goal:
-    // first the points the leader can walk to straight, then the first walkable one.
+    // first the points the leader can walk to straight, then the first walkable one. The turned points are tried
+    // on the side last taken first (PadField._side, AUD-1627236).
     const bool bGrid = EINavQuery::UsesGrid(this);
+    const float Side = AI->PadTurnSide < 0.f ? -1.f : 1.f;
     for (const bool bStraight : {true, false})
     {
         if (!bStraight && !bGrid)
             break;
         for (float Distance : {300.f, 200.f, 120.f})
-            for (float Angle : {0.f, 25.f, -25.f, 50.f, -50.f})
+            for (float Angle : {0.f, 25.f * Side, -25.f * Side, 50.f * Side, -50.f * Side})
             {
                 const FVector At =
                     Leader->GetActorLocation() + Direction.RotateAngleAxis(Angle, FVector::UpVector) * Distance;
@@ -141,7 +148,9 @@ bool AEIPlayerController::IssuePadWalk(AEIUnit* Leader, const FVector& Direction
                 if (bStraight && !EINavQuery::LineClear(this, Leader, Leader->GetActorLocation(), Candidate, true,
                                                         AI->GetDefaultNavigationFilterClass(), AI))
                     continue;
-                return Issue(Candidate);
+                if (!Issue(Candidate)) return false;
+                if (Angle != 0.f) AI->PadTurnSide = FMath::Sign(Angle);
+                return true;
             }
     }
     return bGrid && Issue(Leader->GetActorLocation() + Direction * 300.f);

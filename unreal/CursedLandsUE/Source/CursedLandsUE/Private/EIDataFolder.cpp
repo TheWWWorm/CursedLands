@@ -230,7 +230,7 @@ void SEIDataFolder::Tick(const FGeometry& Geometry, const double Time, const flo
 		}
 		else if (!Import.Busy())
 		{
-			PickedCopies = Picked;
+			PickedCopies.Paths = Picked;
 			if (Purpose == TEXT("discs"))
 			{
 				StartDiscs(Picked, Answer.Campaign);
@@ -250,8 +250,8 @@ void SEIDataFolder::Tick(const FGeometry& Geometry, const double Time, const flo
 	Import.Tick();
 	if (!Import.JustFinished()) return;
 	// The picker's copies are not needed once the importer has unpacked them.
-	EIDocumentPicker::Discard(PickedCopies);
-	PickedCopies.Reset();
+	EIDocumentPicker::Discard(PickedCopies.Paths);
+	PickedCopies.Paths.Reset();
 	if (!Import.Error.IsEmpty())
 	{
 		SetError(Import.Error);
@@ -308,6 +308,11 @@ void SEIDataFolder::StartDiscs(const TArray<FString>& Paths, const FString& Camp
 	if (Import.Busy()) return;
 	SetError(FString());
 	Import.Start(Paths, true, Campaign.IsEmpty() ? Chosen : Campaign);
+}
+
+SEIDataFolder::FPickedCopies::~FPickedCopies()
+{
+	EIDocumentPicker::Discard(Paths);
 }
 
 SEIDataFolder::~SEIDataFolder()

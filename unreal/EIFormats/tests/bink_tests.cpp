@@ -220,6 +220,21 @@ EI_TEST_CASE(binkLoopFoldsEveryPeriod, "AUD-d593d99: a looping film folds every 
 	CHECK(bink::foldLoop(5.0, 0.0, 0, 25.0).periods == 0);  // no frames: nothing folded
 }
 
+EI_TEST_CASE(binkAudioStreamsAhead, "AUD-be158a4: a film's sound track is decoded two seconds ahead of the picture") {
+	using ei::bink::audioFramesDue;
+	// Before the first frame: the first two seconds (15 fps: 30 packets), not the whole track.
+	CHECK(audioFramesDue(-1, 15.0, 3000) == 30);
+	CHECK(audioFramesDue(0, 15.0, 3000) == 31);
+	CHECK(audioFramesDue(100, 15.0, 3000) == 131);
+	// A fractional rate rounds the lead up; the end of the film caps it.
+	CHECK(audioFramesDue(0, 29.97, 3000) == 61);
+	CHECK(audioFramesDue(2990, 15.0, 3000) == 3000);
+	CHECK(audioFramesDue(10, 15.0, 20) == 20);
+	// No rate known: everything at once (as before); no frames: nothing.
+	CHECK(audioFramesDue(-1, 0.0, 50) == 50);
+	CHECK(audioFramesDue(-1, 15.0, 0) == 0);
+}
+
 EI_TEST_CASE(binkIdctAndBundles, "bink idct and bundle lengths") {
 	int32_t block[64] = {};
 	block[0] = 800;  // DC only: (800 + 127) >> 8 everywhere

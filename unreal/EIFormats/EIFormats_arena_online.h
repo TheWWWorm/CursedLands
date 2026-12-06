@@ -17,12 +17,26 @@
 namespace ei::arena::online {
 
 constexpr int Port = 27016, Seats = 9, ViewBudget = 8, CommandBudget = 30;
-constexpr int Protocol = 1011;  // this engine's wire; Godot's is 5. 1011: the stable 2.0.0 keeps the previews apart. 1009: the fx event carries its whole recipe (CL-327). 1010: every round start auto-arranges (CL-491)
+constexpr int Protocol = 1012;  // this engine's wire; Godot's is 5. 1012: a guest says it has entered the match (CL-579). 1011: the stable 2.0.0 keeps the previews apart. 1009: the fx event carries its whole recipe (CL-327). 1010: every round start auto-arranges (CL-491)
 // ArenaOnlineSession.join: Session.parse_address(address, PORT). A typed port is kept, 27015 included; only a bare
 // host takes the autochess port (AUD-c20e20c: every 27015 became 27016).
 inline netmenu::Address joinAddress(const std::string& raw) { return netmenu::parseAddress(raw, Port); }
 constexpr size_t MaxToClient = 1048576, MaxToHost = 4096;
 constexpr double HelloTimeout = 15, SilenceTimeout = 15;
+// CL-579: online autochess timed out while a seat loaded the match. A seat's silence clocks skip the time it could not
+// run itself (a frame over StallGap, as a load holds the game thread), and until the other seat has spoken since this
+// one entered the match (it may still be loading), the limit is LoadTimeout instead of SilenceTimeout.
+constexpr double StallGap = 1.0, LoadTimeout = 120;
+inline double silenceLimit(bool heardSinceEntering) { return heardSinceEntering ? SilenceTimeout : LoadTimeout; }
+// The time this seat could not run since its last tick (0 for an ordinary frame); the clocks move on by it.
+struct StallClock {
+    double last = -1;
+    double held(double now) {
+        const double gap = last >= 0 && now - last > StallGap ? now - last : 0;
+        last = now;
+        return gap;
+    }
+};
 
 struct Member { int seat = 0; std::string name, commander; bool ready = false; };
 
@@ -237,7 +251,9 @@ struct Outbox {
         if (wire.empty()) since = -1;
         else if (n > 0 || since < 0) since = now;
     }
-    bool stalled(double now) const { return overflow || (!wire.empty() && since >= 0 && now - since > SilenceTimeout); }
+    bool stalled(double now, double limit = SilenceTimeout) const { return overflow || (!wire.empty() && since >= 0 && now - since > limit); }
+    // CL-579: the time this seat could not run does not count against the peer.
+    void hold(double gap) { if (since >= 0) since += gap; }
     size_t pending() const { return wire.size() + snapshots.size(); }
 };
 // A fighter spawned during the fight: its placement rides on its own pose row, so a guest that switched to the
@@ -483,6 +499,10 @@ inline Value Game::project(int player) const {
         for (size_t i = 1; i < order.size() && donor < 0; ++i) if (healthOf(order[i]) > 0) donor = int(i);
         pairs.push_back(Value::Object{{"a", 0}, {"b", creep ? -1 : donor}, {"ghost", !creep}});
     }
+    // CL-583: the shared pool as the host counts it; the masked shops above would count it wrong on the seat.
+    Value::Array pool;
+    for (const auto& [family, left] : run.poolLeft()) pool.push_back(Value::Object{{"family", family}, {"left", left}});
+    out["pool_left"] = pool;
     out["rivals"] = rivals;
     out["rival_health"] = health;
     out["placements"] = placements;

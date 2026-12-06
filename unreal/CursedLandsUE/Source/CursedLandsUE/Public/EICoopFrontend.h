@@ -94,6 +94,8 @@ public:
 	// its field message log (GameHUD.log_msg), apart from the short-lived chat rows that Backspace and newer chat
 	// clear (AUD-551d325). Without a field (the lobby) the chat overlay shows it. Both seats run this.
 	void Notice(const FString& Text);
+	// The chat overlay's notice line only (FieldSeatMessage's fallback: the line is in the field log already; CL-553).
+	void OverlayNotice(const FString& Text);
 	// The field half: the line on World's message log; false when World has no field.
 	static bool FieldNotice(UWorld* World, const FString& Text);
 	void ClearChat();
@@ -135,6 +137,21 @@ public:
 	FString BringTitleOf(const FString& Slot) const;
 	FString BringHint() const;
 	bool TakeBring(const UObject* Context, FEICoopGuestBring& Out);
+	// GH-316: the heroes the host's save holds for its players, offered once this guest is admitted. The guest answers
+	// on the join page: continue one ("offer:<key>"), make a new hero of its class ("new") or bring the hero of one of
+	// its saves ("import:<slot>"). Kept across the guest's worlds; cleared with the session.
+	TArray<FEICoopHeroOffer> HeroOffers;
+	FString HeroPick;
+	bool bHeroAnswered = false, bHeroRefused = false;
+	void ReceiveHeroOffers(const TArray<FEICoopHeroOffer>& Offers, bool bRefused);
+	bool ChoosingHero() const {return bJoining && !HeroOffers.IsEmpty() && !bHeroAnswered;}
+	TArray<FString> HeroChoices() const;
+	FString HeroTitleOf(const FString& Choice) const;
+	FString HeroHint() const;
+	bool HeroPickTaken() const;
+	void StepHeroPick(int32 Step);
+	// Sends the answer (and, for a save's hero, that save) to the host.
+	bool AnswerHero(const UObject* Context);
 	// CoopProgress._rpc_package: the guest's own save, its progress merged.
 	// Saved runs on the game thread once the merged save is written (or could not be).
 	void MergeProgress(const UObject* Context, const FEICoopGuestProgress& Package, TFunction<void(bool)> Saved);

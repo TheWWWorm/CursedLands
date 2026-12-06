@@ -24,6 +24,7 @@ struct Presentation
     bool Alive = false, Visible = false, PlayerUnit = false;
     bool Moving = false;  // walking now: a unit's own velocity, a replica's between its last two poses
     bool Silenced = false;  // under Silence: its steps are not heard (AUD-a9542e1)
+    int64 BodyOwner = -1;  // an LMP body's player (AEIUnit::LmpBodyOwner, the replica's record), else -1
     FVector Centre() const { return Feet + FVector::UpVector * HalfHeight; }
     // Over the head, where the flying numbers start (CL-521: one anchor for a unit and a replica; the host had
     // computed it from the capsule centre, a guest from the replica's feet).
@@ -54,6 +55,13 @@ CURSEDLANDSUE_API bool BonePoint(const AActor* Actor, int32 Bone, FVector& OutLo
 CURSEDLANDSUE_API bool CastPoint(const AActor* Actor, FVector& OutLocation);
 // The shown body's feet (a unit's FeetLocation, a replica's root); the actor's location for anything else.
 CURSEDLANDSUE_API FVector FeetOf(const AActor* Actor);
+// The shown body's box, centre and half extent (cm): a unit's capsule, and for a guest's replica the same capsule
+// rule from its shown figure (radius min(45, half height), centred a half height above the feet), which the unit's
+// FinishFigure sets. The spell effects a body carries are sized from it and the missiles aimed at its middle (CL-554:
+// they read the actor's colliding bounds, and a replica has no collision, so on a guest every carried effect shrank
+// to a 10 cm speck at the map's zero height and missiles homed on the map's origin). Other actors: their colliding
+// bounds.
+CURSEDLANDSUE_API void BodyBox(const AActor* Actor, FVector& OutCentre, FVector& OutExtent);
 // GitHub #172's fog fade, one step for a unit and a guest's replica (ONE-fog-fade): Shown moves towards 0 while
 // fogged and 1 otherwise, the body hides when it has faded out, and the figure dithers by the larger of the spell
 // stealth and the fade.

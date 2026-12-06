@@ -1,6 +1,7 @@
 // AEIPlayGameMode: the opt-in play checks (-EIPlay* flags) that SmokeTick steps through the run.
 #include "EIPlayGameMode.h"
 #include "EIPlayGameModeInternal.h"
+#include "EIFormats_shops.h"
 
 // Cached process command line; timers keep their original value captures and never retain a mode pointer.
 void RequestPlaySmokeScreenshot(const FString& Name, bool bShowUI, bool bAddSuffix)
@@ -101,6 +102,7 @@ void AEIPlayGameMode::StoryFields(FJsonObject& J) const
 	J.SetBoolField(TEXT("story_autosave_before_vm"), bAutosaveBeforeVm);
 	J.SetNumberField(TEXT("story_arrival_hour"), ArrivalHourSet);
 	J.SetNumberField(TEXT("story_absence_steps"), AbsenceSteps);
+	if (const UEIScriptSubsystem* DeployScript = UEIScriptSubsystem::Get(this)) J.SetNumberField(TEXT("story_deploy_steps"), DeployScript->DeployStepsRun);  // CL-610
 	J.SetNumberField(TEXT("story_absence_ticks"), AbsenceTicksRun);
 	J.SetNumberField(TEXT("story_absence_ms"), AbsenceMs);
 	J.SetNumberField(TEXT("story_absence_units"), AbsenceUnits);
@@ -310,6 +312,11 @@ void AEIPlayGameMode::FightSmokeTick()
 		bOrdered = Best != nullptr;
 		FightTarget = Best;
 		MeleeGapSmoke(Best);
+		// -EIPlayParry=<rating>: the target parries with this rating, so the hero's blows miss (AUD-d59c337).
+		if (int32 Parry = 0; Best && FParse::Value(FCommandLine::Get(), TEXT("EIPlayParry="), Parry))
+		{
+			Best->Stats.Parry = float(Parry);
+		}
 		if (Best && FParse::Param(FCommandLine::Get(), TEXT("EIPlayBreak")))
 		{
 			// Every piece the hero wears or holds left at 0.6 durability: the next wear breaks it.
@@ -999,13 +1006,13 @@ void AEIPlayGameMode::SmokeTick(float DeltaSeconds)
 		}
 	}
 	MinimapSmokeTick();
-	if (bBeltSmoke && BeltSmokeStep < 5)
+	if (bBeltSmoke && BeltSmokeStep < 8)
 	{
 		AEIPlayerController* PC = Cast<AEIPlayerController>(GetWorld()->GetFirstPlayerController());
 		AEIHUD* Hud = PC ? Cast<AEIHUD>(PC->GetHUD()) : nullptr;
 		UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
 		AEIPlayGameState* GS = GetWorld()->GetGameState<AEIPlayGameState>();
-		const float Steps[5] = {0.3f, 0.45f, 0.5f, 0.56f, 0.64f};
+		const float Steps[8] = {0.3f, 0.45f, 0.5f, 0.56f, 0.64f, 0.7f, 0.76f, 0.82f};
 		if (Hud && Data && Data->IsOpen() && GS && Hud->DialSize > 0.0f && Elapsed >= PlaySeconds * Steps[BeltSmokeStep])
 		{
 			int32 W = 0, H = 0;
@@ -1060,18 +1067,44 @@ void AEIPlayGameMode::SmokeTick(float DeltaSeconds)
 			}
 			else if (BeltSmokeStep == 2)
 			{
-				const FVector2D P = CellCentre(1);
+				// The first wand or potion (quick kind 5 / 8) is picked; with none, cell 1 is clicked as before.
+				for (int32 I = 0; I < FMath::Min(Hud->BeltItems.Num(), 4) && BeltSmokePickCell < 0; ++I)
+				{
+					const int32 Kind = Hud->BeltItems[I].IsEmpty() ? 0 : ei::shops::quickKind(*Data->Game().db, TCHAR_TO_UTF8(*Hud->BeltItems[I]));
+					if (Kind == 5 || Kind == 8) BeltSmokePickCell = I;
+				}
+				const FVector2D P = CellCentre(BeltSmokePickCell >= 0 ? BeltSmokePickCell : 1);
 				BeltSmokeClicks += Hud->ClickHud(float(P.X), float(P.Y)) ? 1 : 0;
 			}
 			else if (BeltSmokeStep == 3)
 			{
+				BeltSmokePicked = Hud->BeltPicked;
 				const FVector2D P = CellCentre(0);
 				PC->PlaceCursor(FMath::RoundToInt(P.X), FMath::RoundToInt(P.Y));
 			}
-			else
+			else if (BeltSmokeStep == 4)
 			{
 				BeltSmokeTip = Hud->BeltTip;
 				RequestPlaySmokeScreenshot(FPaths::GetBaseFilename(PlayLog, false) + TEXT("-belttip.png"), false, false);
+			}
+			else if (BeltSmokeStep == 5)
+			{
+				if (BeltSmokePickCell >= 0)
+				{
+					const FVector2D P = CellCentre(BeltSmokePickCell);
+					BeltSmokeClicks += Hud->ClickHud(float(P.X), float(P.Y)) ? 1 : 0;  // the same cell again cancels
+				}
+			}
+			else if (BeltSmokeStep == 6)
+			{
+				BeltSmokeUnpicked = Hud->BeltPicked;
+				const FVector2D P = CellCentre(4);  // the first quest item: its information opens
+				BeltSmokeClicks += Hud->ClickHud(float(P.X), float(P.Y)) ? 1 : 0;
+			}
+			else if (BeltSmokeStep == 7)
+			{
+				BeltSmokeInspected = Hud->BeltInspected;
+				RequestPlaySmokeScreenshot(FPaths::GetBaseFilename(PlayLog, false) + TEXT("-beltinspect.png"), false, false);
 			}
 			++BeltSmokeStep;
 		}

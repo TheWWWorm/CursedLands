@@ -37,6 +37,7 @@ public:
 	FString LastSaved;
 
 private:
+	friend class FEIWorldStepsFrameTimeTest;  // CL-557
 	FString Marker, PreviousMarker, LastNote;
 	// CrashReport.info state / focus: Android and iOS may end a paused app at any time, which is not a crash.
 	FString State = TEXT("foreground"), Focus = TEXT("in");

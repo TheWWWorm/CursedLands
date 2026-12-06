@@ -36,6 +36,10 @@ public:
 	// Whether the unit left a body behind for IsDead and WasLooted; a unit RemoveUnitFromServer
 	// took leaves none, and ForgetRemovedUnit restores that on a load.
 	bool HasTomb(int64 Id) const { return Tombs.Contains(Id); }
+	// Where the body was when it left the zone (EI metres), for the zone save; MoveTomb puts it back there after a
+	// reload records the tomb at the authored spawn (AUD-faf0809).
+	bool TombAt(int64 Id, FVector2D& Out) const { const FTomb* T = Tombs.Find(Id); if (T) Out = T->Pos; return T != nullptr; }
+	void MoveTomb(int64 Id, const FVector2D& At) { if (FTomb* T = Tombs.Find(Id)) T->Pos = At; }
 	void ForgetRemovedUnit(AEIUnit* Unit);
 	static UEIScriptSubsystem* Get(const UObject* WorldContext);
 	// HideObject on a map object (a torch: GameSound._torch_tick stops its sound).
@@ -74,6 +78,9 @@ public:
 	bool HasStarted() const { return bStarted; }
 	// The machine's passes since this zone's script started (Load resets it).
 	int32 PassesRun() const { return bStarted ? Ticks - StartTicks : 0; }
+	// The party deploy's five main-script steps (game.exe 0x590700 at 0x5909c8..0x5909fe; CL-610).
+	void RunDeploySteps();
+	int32 DeployStepsRun = 0;
 	// CL-162: the order slot a conversation takes. Queued RotateTo / PlayAnimation steps of the unit are dropped,
 	// as the original's staging order (game.exe 608990 through 5d7ae0) replaces a script turn.
 	void DropQueuedSteps(AEIUnit* Unit);
@@ -199,6 +206,10 @@ public:
 	// GSDelVar.
 	void DelVar(const std::string& Key);
 	void FireEvent(const std::string& Name, float Player, const std::string& Text);
+	// The level script's ticks run at once, without the world clock (MainScript()->Tick(): a briefing completed in a
+	// base zone runs five, ei-rebuild world_quests.cpp QueueBriefingScript; ACC-2823a03). FlushedTicks counts them.
+	void RunTicksNow(int32 Count);
+	int32 FlushedTicks = 0;
 	// Source: XpRules.give's "quest" / "side" / "talk" (a formula mod's context).
 	void GivePartyExperience(float Amount, const char* Source = "quest", int64 Owner = 0);
 	AEIUnit* Hero() const { return Party.IsEmpty() ? nullptr : Party[0].Get(); }
@@ -219,6 +230,10 @@ public:
 	// each a step further; ready once every guest hero is past y 80 (idle laggards are sent again).
 	void RunEscapeGuest(AEIUnit* Guest, int32 Index);
 	bool EscapeGuestsReady();
+	// CL-562 (owner, Q-121): in a co-op campaign a hero's fall is no story failure while a counted player hero still
+	// stands (the party can revive it); a solo game or a wiped party fails as the original does. One host rule: the
+	// Heroes group drops its corpses (CheckFail's Every(Heroes, IsAlive)) and gz1h's Kel watch waits on it.
+	bool CoopPartyRecovers() const;
 	int32 EscapeGuestRuns = 0;
 	// A .mob object's place (EI metres, z above the ground); false when it has none.
 	bool ObjectPlace(int64 Id, FVector& OutPlace) const;
@@ -291,6 +306,12 @@ public:
 	int32 Ticks = 0, Scripts = 0, ParseErrors = 0, Moves = 0, Teleports = 0, Kills = 0, Hides = 0, Removes = 0, AlarmsInvoked = 0;
 	int32 DiplomacyChanges = 0, Rotations = 0, Attacks = 0, Idles = 0, VarChanges = 0, Animations = 0, AnimationsMissing = 0, MotivationChanges = 0, LightsMade = 0, LeverSwitches = 0, ScriptCastsFrom = 0, ScienceSets = 0;
 	// Items, quest items and money: grants, checks and removals; quests completed and their experience.
+	// UnitSee / GroupSee / PlayerSee: each watcher's noticed units, kept while the script tick runs until a builtin
+	// that is not a pure query does (vm.gd _seen_memo; AUD-2f33378: every predicate rescanned every unit, about 88%
+	// of the Foothills' script time). NoticeScans counts the full scans.
+	bool bSightMemo = false;
+	int32 NoticeScans = 0;
+	TMap<const AEIUnit*, TArray<AEIUnit*>> SightMemo;
 	int32 ItemsGiven = 0, MoneyGiven = 0, QuestItemsErased = 0, UnitQuestItemsGiven = 0, UnitQuestItemsRemoved = 0, ItemChecks = 0, QuestsCompleted = 0, UnknownQuestsCompleted = 0;
 	// QuestComplete's Session.restock_shops: trader records flagged to restock.
 	int32 ShopRestocksFlagged = 0;

@@ -1,4 +1,5 @@
 #include "EICameraPawn.h"
+#include "EIGamepadSubsystem.h"
 #include "EIGraphicsSettings.h"
 
 #include "Camera/CameraComponent.h"
@@ -178,9 +179,14 @@ void AEICameraPawn::TickOriginal(float Dt)
 		At.X = LookX * 100.0;
 		At.Y = -LookY * 100.0;
 	}
-	// _apply: exactly on the terrain, no terrain correction of the pitch.
-	At.Z = Ground(At.X, At.Y);
+	// The original's update (FUN_0040fb30): the focus height closes a tenth of the way each 55 ms tick toward the
+	// tracked unit's own height (a unit on a raised bridge) or, tracking none, the terrain under the look-at point; no
+	// terrain correction of the pitch. Before, it sat exactly on the terrain under a followed unit too (AUD-473ff41).
+	// A jump (Focus, a restored pose) starts on its height.
+	const float HeightGoal = Followed ? float(Followed->GetActorLocation().Z) : Ground(At.X, At.Y);
+	At.Z = bFocusHeightSet ? FocusHeight + (HeightGoal - FocusHeight) * (1.0f - FMath::Pow(0.9f, Ticks)) : HeightGoal;
 	FocusHeight = At.Z;
+	bFocusHeightSet = true;
 	SetActorLocation(At);
 	FinishView(OrigPitch);
 }
@@ -218,6 +224,7 @@ void AEICameraPawn::ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis,
 	PC.GetViewportSize(VX, VY);
 	const bool bMouse = PC.GetMousePosition(MX, MY);
 	const FVector2D Mouse(MX, MY);
+	const bool bPadOwnsEdges = UEIGamepadSubsystem::NoEdgeScroll(&PC);
 	const bool bModifier = PC.IsInputKeyDown(EKeys::LeftControl) || PC.IsInputKeyDown(EKeys::RightControl) || PC.IsInputKeyDown(EKeys::LeftAlt) || PC.IsInputKeyDown(EKeys::RightAlt);
 	if (!ModernStyle())
 	{
@@ -235,7 +242,7 @@ void AEICameraPawn::ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis,
 		const float Edge = float(EIOptions::Get("scroll_border"));
 		// camera_rig.gd _edge_scroll: none under touch input. A phone's last touch leaves the pointer where it was
 		// (often a corner), which scrolled the camera off the map.
-		if (bMouse && VX > 0 && !In.bDragging && !bSelecting && Edge >= 1.0f && !FPlatformMisc::SupportsTouchInput() && !(PC.IsInputKeyDown(EKeys::LeftMouseButton) && EIOptions::Get("rubber_select") > 0))
+		if (bMouse && VX > 0 && !In.bDragging && !bSelecting && Edge >= 1.0f && !bPadOwnsEdges && !FPlatformMisc::SupportsTouchInput() && !(PC.IsInputKeyDown(EKeys::LeftMouseButton) && EIOptions::Get("rubber_select") > 0))
 		{
 			In.Edge.X = MX < Edge ? -1.0 : MX >= VX - Edge ? 1.0 : 0.0;
 			In.Edge.Y = MY < Edge ? -1.0 : MY >= VY - Edge ? 1.0 : 0.0;
@@ -265,7 +272,7 @@ void AEICameraPawn::ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis,
 	// Screen-edge scrolling; off while rotating or holding the left button.
 	// A like-for-like run must not depend on where the desktop's real pointer happens to be.
 	static const bool bStillRun = FParse::Param(FCommandLine::Get(), TEXT("EIPlayStill"));
-	if (bMouse && VX > 0 && !bSelecting && !bRotating && Edge >= 1.0f && !bStillRun && !FPlatformMisc::SupportsTouchInput())
+	if (bMouse && VX > 0 && !bSelecting && !bRotating && Edge >= 1.0f && !bStillRun && !bPadOwnsEdges && !FPlatformMisc::SupportsTouchInput())
 	{
 		if (MX < Edge) Pan.X -= 1;
 		if (MX > VX - 1 - Edge) Pan.X += 1;
@@ -449,6 +456,9 @@ void AEICameraPawn::TouchApply(const FVector2D& Moved, float Ratio, float Degree
 void AEICameraPawn::Focus(const FVector& At)
 {
 	SetActorLocation(FVector(At.X, At.Y, GetActorLocation().Z));
+	// A jump ends the pan it interrupts: its eased velocity carried the view past the point (AUD-5f9f6be).
+	PanVelocity = FVector2D::ZeroVector;
+	OrigPanV = FVector2D::ZeroVector;
 	bFocusHeightSet = false;
 	bGroundRefSet = false;
 }

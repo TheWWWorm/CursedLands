@@ -47,7 +47,12 @@ public:
 	static std::unique_ptr<ResArchive> fromBytes(Bytes bytes);
 	static bool isArchive(const Bytes& b) { return b.size() >= 16 && u32(b, 0) == MAGIC; }
 
-	bool has(const std::string& name) const { return entries_.count(lower(name)) != 0 || (overrides && overrides->count(lower(name)) != 0); }
+	bool has(const std::string& name) const {
+		if (entries_.count(lower(name)) != 0 || (overrides && overrides->count(lower(name)) != 0)) return true;
+		for (const auto& l : layers)
+			if (l && l->has(name)) return true;
+		return false;
+	}
 	Bytes read(const std::string& name) const;
 	// The archive's own bytes, under any mounted override (identity checks, EIResArchive.read_original).
 	Bytes readOriginal(const std::string& name) const;
@@ -65,6 +70,9 @@ public:
 	std::function<Bytes(const std::string&,const Bytes&)> entryFilter;
 	// GameData.text falls back to textsLmp.res (the original multiplayer game's texts).
 	const ResArchive* fallback = nullptr;
+	// A member this archive lacks comes from the first of these holding it (has and read): GameData::figureArchive's
+	// per-member view of figures.res over menus.res (AUD-37b8670).
+	std::vector<std::shared_ptr<const ResArchive>> layers;
 
 private:
 	bool parse();
@@ -428,6 +436,13 @@ public:
 	int codePage = 1251;
 	std::string language = "en";
 	bool officialAstral = false;
+	// GH-308: the loose files mounted mods replace or add ("maps/zone1.mob", "config/lightsgipat.ini": the mod's
+	// file). findFile and readFile answer with them first, so the maps, their scripts, side quests and lighting read
+	// the mod's copy wherever they are opened. Null without such mods.
+	std::shared_ptr<const std::map<std::string, std::string>> looseOverrides;
+	// Sets looseOverrides and reads config/ai.reg again when a mod replaces it or no longer does (ai is parsed when
+	// the game data opens, before any mod is mounted).
+	void setLooseOverrides(std::shared_ptr<const std::map<std::string, std::string>> overrides);
 	// RemakeText.t for the remake's own texts the rules build (the "Spell: " and
 	// "Rune: " item title prefixes): the front end's translation of the English
 	// key; unset, the English key itself.
@@ -445,6 +460,10 @@ public:
 	// remakeText stay this copy's own. `from` must stay open while this copy is used (load audit LDP: every map
 	// load opened the whole game again).
 	void share(const GameData& from);
+	// The database from database.res as it reads now (GH-308: a mod's overrides laid over it), with the campaign's
+	// Astral filter and databaselmp.res's quest items, as open builds it. A new table object: copies that borrowed the
+	// old one keep it.
+	void loadDatabase();
 	const ResArchive* textArchive() const { return texts ? texts.get() : borrowedTexts_; }
 	const ResArchive* textLmpArchive() const { return textsLmp ? textsLmp.get() : borrowedTextsLmp_; }
 
@@ -460,14 +479,18 @@ public:
 	// res/aiinfo.res tiledesc.reg: the ground types (empty when absent).
 	reg::File tiledesc;
 	Bytes readFile(const std::string& rel) const;
-	std::string findFile(const std::string& rel) const;
+	std::string findFile(const std::string& rel) const;  // a mounted loose override first (looseOverrides)
 	Image loadImage(const std::string& name, bool* fromOverride = nullptr) const;  // <name>.mmp from textures (or menus)
 	FigModel model(const std::string& templ) const;
-	// The archive holding a figure template's .mod / .anm: figures.res, else
-	// menus.res (the main menu's signpost "unmoco2", the Esc menu's "unmoco1").
+	// The archive holding a figure template's .mod / .fig / .bon / .anm: figures.res, else menus.res (the main menu's
+	// signpost "unmoco2", the Esc menu's "unmoco1"). Each file is looked up on its own, figures.res first, as
+	// Godot's read_figure: a template whose files are split between the two gets a view over both (AUD-37b8670: a
+	// menu-only FIG was ignored, and a MOD in figures with its ANM in menus had no clips).
 	const ResArchive& figureArchive(const std::string& templ) const;
 
 private:
+	struct FigureViews;
+	std::shared_ptr<FigureViews> figureViews_;
 	const ResArchive* borrowedTexts_ = nullptr;
 	const ResArchive* borrowedTextsLmp_ = nullptr;
 	TextFilter textFilter_;
@@ -548,6 +571,11 @@ Vec3 samplePos(const AnimTrack& t, float frame);
 // P = P_parent + rotate(W_parent, bone). Vertices: P + rotate(W, v).
 void pose(const FigModel& model, const std::vector<int>& parent, const std::vector<Vec3>& bone, const AnimClip* clip,
 	float time, float heightK, std::vector<Vec3>& pos, std::vector<Quat>& rot);
+// A cross-fade from `from` (at fromTime, weight w) to `clip` (weight 1 - w), as the remake's player blends the parts'
+// keys (unit_model.gd, anim_part.gd): each part's key slerps (a root's translation lerps) and the blended keys then
+// compose as pose() does, so an attached part keeps its bone length through the fade (AUD-2776ce1). w = 0 is pose().
+void poseBlend(const FigModel& model, const std::vector<int>& parent, const std::vector<Vec3>& bone, const AnimClip* clip,
+	float time, const AnimClip* from, float fromTime, float w, float heightK, std::vector<Vec3>& pos, std::vector<Quat>& rot);
 // <template>.adb height factor (unit_model.gd height_scale); h = complexion z.
 float heightScale(const Bytes& adb, float h);
 
@@ -1015,6 +1043,9 @@ struct Training {
 	// The level script's GiveStrength / GiveDexterity / GiveIntelligence on
 	// top of the npcs row's attributes (the remake's hero record holds the sums).
 	int str = 0, dex = 0, intel = 0;
+	// training_refund.gd "credit" (AUD-4ae3f87): a Godot hero's overpayment under the remake's older acquisition-order
+	// perk prices, paid once by the next reset (full or to the starting skills) and gone after it.
+	double refundCredit = 0;
 };
 Training heroTraining(const Database& db, const std::string& prototype);
 // Training: the hero's own skills and perks instead of the npcs row's.
@@ -1099,6 +1130,10 @@ struct Stack {
 	int count = 1;
 };
 Stack parseStack(const std::string& spec);
+// Items.canonical_equipment: the database's raw '<base>.<material>[<spell> {<runes>}]' (a unique item in a
+// prototype's weapon or wears, a map kit) as the remake's '<base>.<material>|<spell>{<runes>}', its wear kept;
+// only when the item, its material and its spell all exist, else the id unchanged (GH-313).
+std::string canonicalEquipment(const Database& db, const std::string& id);
 // Items.roll_loot: the prototype's items (each stack's count), the map
 // record's quick and quest items, then for loot and rare_loot with max > 0
 // "money [n]" when random01() x 100 < chance, n = randomRange(max(1, min),
@@ -1154,16 +1189,22 @@ float lootReach(float unitRadius, float corpseRadius);
 float stealValue(const UnitStats& s, bool hero);
 // Session.steal: the theft works when the thief's value is above the target's.
 inline bool stealWorks(float thiefValue, float targetValue) { return thiefValue > targetValue; }
+// ACC-2457ef6: game.exe's party state sender 0x66e3f0 counts a hostile unit aiming at a party unit only from that
+// unit's nearby list: the units within its sight or hearing reach (metres; the list's refresh, ei-rebuild
+// AIViewer::Refresh). Within that reach its aggression puts the party in danger.
+inline bool dangerReach(float distance, float sight, float hearing) { return distance <= (sight > hearing ? sight : hearing); }
 // ScriptVM._interact_reach "steal": both body radii + 0.6 m (float32).
 float stealReach(float thiefRadius, float targetRadius);
-// What one theft takes from the target's pockets (its rolled loot): the first
-// pocket item that is in its quest bag; with none, everything at once, and
-// the unit counts as looted (a later theft and its corpse give nothing).
+// What one theft takes from the target's pockets (its rolled loot), as game.exe's steal (0x54f000 ->
+// Unit 0x531400, else WorldServer::Loot 0x5942d0): one item per theft. First its first carried item (the
+// quest bag, in order); with none, one of its filled belt slots, drawn with pick(count) -> [0, count); with
+// neither, everything at once, and the unit counts as looted (a later theft and its corpse give nothing).
 struct Theft {
 	std::vector<std::string> taken;
 	bool emptied = false;  // took the rest: the unit is now looted
 };
-Theft stealFrom(std::vector<std::string>& pockets, const std::vector<std::string>& questItems, bool looted);
+Theft stealFrom(std::vector<std::string>& pockets, const std::vector<std::string>& questItems,
+	const std::vector<std::string>& quickItems, bool looted, const std::function<int(int)>& pick);
 
 // GameUnit body parts (unit.gd _init_parts ... heal): six parts sized
 // max HP x size / torso size; the unit's health is max - sum of each part's
@@ -1730,8 +1771,10 @@ std::vector<WornLayer> wornLayerItems(const Database& db, const std::vector<std:
 float itemMaxDurability(const Database& db, const std::string& id);
 // Items.weight: the prototype's weight x its material's (1 without a record).
 float itemWeight(const Database& db, const std::string& id);
-// Combat.equipment_weight: weapons, armour and belt stacks.
-float equipmentWeight(const Database& db, const std::vector<std::string>& items);
+// A unit's load (game.exe 0x5307b0): its weapons, armour and belt items, each item's weight once (a belt stack weighs
+// as one item: its count, item +0x48, is not read), and each of its spells (at most 8) as its spell container, the
+// "spell container" quick item (ACC-a21dc30).
+float equipmentWeight(const Database& db, const std::vector<std::string>& items, int spells = 0);
 // CampView._item_info for the bag's goods: weapons, armour, quick items
 // (potions and wands), loot, quest items and materials. name: Items.title;
 // rows: "Type", then by kind "Material %s x %d" (matshort, components),
@@ -2016,9 +2059,17 @@ struct Unit {
 	bool hasArmors = false, hasWeapons = false;
 	std::vector<std::string> armors, weapons;
 	std::string texture;             // OBJPRIMTXTR (creatures)
-	int skin = -1, hair = -1;        // < 0: the prototype's
+	int skin = -1, hair = -1;        // -1: the prototype's; PlainSkin: the race's plain face (GitHub #311)
 	bool peaceful = false;           // no helm or weapon
 };
+// GitHub #311: a story NPC whose character a player plays wears a face without its own features: the redress skin
+// 07 for a man (unhuma), 15 for a woman (unhufe), as the issue proposes; its body and head both take it.
+constexpr int PlainSkin = -2;
+inline int plainSkin(const std::string& mask) { return mask == "unhufe" ? 15 : 7; }
+// The skin a unit wears: its own index, the race's plain one, else the prototype's.
+inline int skinIndex(int unitSkin, const std::string& mask, int prototypeSkin) {
+	return unitSkin == PlainSkin ? plainSkin(mask) : unitSkin >= 0 ? unitSkin : prototypeSkin;
+}
 struct Plan {
 	std::string mask;                // the race's redress mask (its template)
 	std::map<std::string, std::string> meshFor;  // link part -> fig part drawn there
@@ -2190,7 +2241,7 @@ Vec2 deployCentre(const Zone& z, int entrance, float mapWidth, float mapHeight);
 bool hasDeploy(const Zone& z, int entrance);
 // Session._deploy_parties: EI heading, not an engine yaw. Explicit body angle
 // takes precedence over #view; authored models face EI -Y (a -90 degree offset).
-float deployFacingDegrees(const Zone& z, int entrance);
+float deployFacingDegrees(const Zone& z, int entrance, Vec2 start, float mapWidth, float mapHeight);
 // WorldServer::Redeploy's rotation angle (radians): the exit's #deployangle, else facing away from the map's
 // centre, atan2(start - centre) - pi / 2 (rebuild world_party.cpp:142-146).
 float deployLineRadians(const Zone& z, int entrance, Vec2 start, float mapWidth, float mapHeight);

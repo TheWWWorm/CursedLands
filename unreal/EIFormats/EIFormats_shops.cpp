@@ -541,14 +541,36 @@ bool repair(const Database& db, int id, const std::vector<std::string>& items, c
 	return true;
 }
 
-bool repair(const Database& db, int id, const std::vector<std::string>& items, Goods& bag, int& money, Edition e) {
-	// The bag as the remake's item list (each stack's copies in its place).
-	std::vector<std::string> list;
+bool repair(const Database& db, int id, const std::vector<std::string>& items, Goods& bag, int& money, Edition e, size_t* rows) {
+	// The bag as the remake's item list (each stack's copies in its place), kept as runs of equal copies: the list's
+	// first matching copy is the first copy of the first matching run, and its repaired copy is split off in front of
+	// the rest of that run. Restacking the runs gives what restacking the copies gave (AUD-85a25ee).
+	if (rows) *rows = 0;
+	if (!sellsItems(id, e) || items.empty() || items.size() > size_t(MaxTradeItems)) return false;
+	Goods runs;
 	for (const auto& [item, n] : bag)
-		for (int i = 0; i < n; ++i) list.push_back(item);
-	if (!repair(db, id, items, {&list}, money, e)) return false;
+		if (n > 0) runs.emplace_back(item, n);
+	const Coef rates = coef(id, e);
+	int cost = 0;
+	for (const std::string& item : items) {
+		const std::string k = kind(db, unworn(item));
+		if (wearOf(item) <= 0.0 || (k != "weapon" && k != "armor")) return false;
+		const auto at = findStaged(runs.begin(), runs.end(), item, [](const std::pair<std::string, int>& r) -> const std::string& { return r.first; });
+		if (at == runs.end()) return false;
+		const std::string held = at->first;  // the copy as the bag holds it now, with its current charge
+		cost += dealPrice(db, held, Repair, rates);
+		if (at->second == 1)
+			at->first = repaired(held);
+		else {
+			--at->second;
+			runs.insert(at, {repaired(held), 1});
+		}
+		if (rows) *rows = std::max(*rows, runs.size());
+	}
+	if (cost > money) return false;
+	money -= cost;
 	Goods out;
-	for (const std::string& item : list) addGoods(out, item, 1);
+	for (const auto& [item, n] : runs) addGoods(out, item, n);
 	bag = out;
 	return true;
 }
@@ -680,10 +702,16 @@ bool spendCharge(const Database& db, std::string& id, float cost, bool strict) {
 	return true;
 }
 
-bool firesWhenStruck(const Database& db, const std::string& spell) {
-	const spells::Spell p = spells::parse(db, spell);
+namespace {
+// firesWhenStruck for a spell already parsed.
+bool firesWhenStruckParsed(const Database& db, const spells::Spell& p) {
 	const std::vector<DbRow>& rows = db.table("spell_prototypes");
 	return !(p.proto && !rows.empty() && p.proto - rows.data() == 24);
+}
+}
+
+bool firesWhenStruck(const Database& db, const std::string& spell) {
+	return firesWhenStruckParsed(db, spells::parse(db, spell));
 }
 
 std::string tipKey(const std::string& tip, const std::string& key) {
@@ -760,8 +788,11 @@ void constantSpells(const Database& db, std::vector<std::string>& gear, std::map
 	std::map<std::string, int> copies;
 	bool healed = false;
 	for (size_t i = 0; i < gear.size(); ++i) {
-		const std::string sp = constantSpell(db, gear[i]);
+		// constantSpell, keeping its parse for the cast below (AUD-2f8aba7: a ready entry parsed its spell three times).
+		const std::string sp = spellOf(gear[i]);
 		if (sp.empty()) continue;
+		const spells::Spell p = spells::parse(db, sp);
+		if (!(p.flags & 0x20000u)) continue;
 		const std::string item = unworn(gear[i]);
 		const std::string key = item + "#" + std::to_string(copies[item]++);
 		const auto it = countdowns.find(key);
@@ -771,8 +802,7 @@ void constantSpells(const Database& db, std::vector<std::string>& gear, std::map
 			continue;
 		}
 		next[key] = n;
-		const spells::Spell p = spells::parse(db, sp);
-		const bool heal = !firesWhenStruck(db, sp);
+		const bool heal = !firesWhenStruckParsed(db, p);
 		if (heal && (healed || !hurt())) continue;
 		if (!spendCharge(db, gear[i], float(p.mana), true)) continue;
 		healed = healed || heal;
@@ -829,8 +859,8 @@ int constructMaterialPurchase(int needed, int inBag, int inShop, bool preferShop
 }
 
 int constrCost(const Database& db, const std::string& ready, const std::string& bp, const std::string& mat, const std::string& spell,
-		const Goods& bag, const Coef& rates, int materialInShop, bool preferShopMaterials) {
-	if (!ready.empty()) return deconstructPrice(db, ready, rates);
+		const Goods& bag, const Coef& rates, int materialInShop, bool preferShopMaterials, bool readyFromShop) {
+	if (!ready.empty()) return deconstructPrice(db, ready, rates) + (readyFromShop ? buyPrice(db, ready, rates) : 0);
 	if (bp.empty() || mat.empty()) return 0;
 	const std::string unit = "material." + lower(mat);
 	int cost = constructPrice(db, bp, mat, spell, rates);
@@ -908,6 +938,22 @@ bool deconstruct(const Database& db, int id, const std::string& staged, Goods& b
 	if (money < cost) return false;
 	money -= cost;
 	takeGoods(bag, item, 1);
+	const std::string bp = blueprintOf(db, item);
+	addGoods(bag, bp, 1);
+	addGoods(bag, "material." + materialOf(db, item), components(db, bp));
+	if (const std::string sp = spellOf(item); !sp.empty()) addGoods(bag, "spell:" + sp, 1);
+	return true;
+}
+
+bool deconstructGoods(const Database& db, int id, const std::string& staged, Shop& shop, Goods& bag, int& money, Edition e) {
+	const auto held = findStaged(shop.goods.begin(), shop.goods.end(), staged, [](const auto& stack) -> const std::string& { return stack.first; });
+	const std::string item = held != shop.goods.end() ? held->first : staged;
+	if (!sellsItems(id, e) || goodsCount(shop.goods, item) == 0 || !canDeconstruct(db, item)) return false;
+	const Coef rates = coef(id, e);
+	const int cost = buyPrice(db, item, rates) + deconstructPrice(db, item, rates);
+	if (money < cost) return false;
+	money -= cost;
+	takeGoods(shop.goods, item, 1);
 	const std::string bp = blueprintOf(db, item);
 	addGoods(bag, bp, 1);
 	addGoods(bag, "material." + materialOf(db, item), components(db, bp));

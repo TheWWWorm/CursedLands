@@ -58,6 +58,7 @@ public:
 	bool bMoviePaused = false;  // a movie holds the music; a track that finishes decoding meanwhile starts paused (AUD-9069137)
 	FString StartedTracks;  // in order, space separated
 	int32 CombatFlag = 0;
+	int32 CombatSamples = 0;  // ComputeCombatFlag calls of the world ticks: one a frame (AUD-35f8f9f)
 	int32 ComputeCombatFlag() const;
 	// ai.gd _player_in_combat(p): whether the player owning `Runner` is in combat (flag 2). Campaign and campaign
 	// co-op share every party member's eyes (the world flag); in LMP only that player's own units and what they see
@@ -79,7 +80,10 @@ public:
 
 private:
 	friend class FEIMusicTrackExistsTest;
+	friend class FEIMusicCatchUpSampleTest;
 	bool EnsureOpen();
+	// The world ticks (55 ms) a frame of DeltaTime owes: the combat flag and the zone rules.
+	void WorldTicksFor(float DeltaTime);
 	void StartPlayback();
 
 	struct FDeckAdapter : ei::music::Deck

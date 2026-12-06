@@ -5,6 +5,7 @@
 // so a guest's bag never followed its purchase. The authority now sends the received rows as the settlement's Made.
 #include "EICamp.h"
 #include "EICampScreen.h"
+#include "EIGameData.h"
 #include "EIFormats_coop.h"
 #include "EIOptions.h"
 #include "Engine/Engine.h"
@@ -59,6 +60,23 @@ bool FEICoopCampReceivedTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("a refused trade marks nothing"), Screen->FiltersKept - Kept, 0);
 	Screen->GuestSettled(uint8(Order::Repair), true, FString(), {});
 	TestEqual(TEXT("a repair receives nothing"), Screen->FiltersKept - Kept, 0);
+	// GitHub #324 item 4: the shared settlement (the host's and every guest's) leaves the deal's pieces piled: the
+	// built item ready to take apart, the parts of a taken-apart item ready to build again (before: an empty pile).
+	if (UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(Camp); Data && Data->IsOpen() && Data->Game().db)
+	{
+		Screen->GuestSettled(uint8(Order::Construct), true, FString(), {TEXT("hammer.bronze")});
+		TestEqual(TEXT("a settled build keeps the made item ready"), FString(UTF8_TO_TCHAR(Screen->Constr.ready.c_str())), FString(TEXT("hammer.bronze")));
+		Screen->GuestSettled(uint8(Order::Deconstruct), true, FString(), {TEXT("bp:hammer"), TEXT("material.bronze")});
+		TestEqual(TEXT("a take-apart keeps the blueprint"), FString(UTF8_TO_TCHAR(Screen->Constr.bp.c_str())), FString(TEXT("bp:hammer")));
+		TestEqual(TEXT("a take-apart keeps the material"), FString(UTF8_TO_TCHAR(Screen->Constr.mat.c_str())), FString(TEXT("bronze")));
+		TestTrue(TEXT("the kept parts build again"), Screen->Constr.ready.empty() && ei::camp::constrReadyBuilds(Screen->Constr));
+		Screen->GuestSettled(uint8(Order::Deconstruct), false, FString(), {});
+		TestEqual(TEXT("a refused deal keeps the pile"), FString(UTF8_TO_TCHAR(Screen->Constr.bp.c_str())), FString(TEXT("bp:hammer")));
+	}
+	else
+	{
+		AddWarning(TEXT("no game data: the GitHub #324 pile checks need EI_UE_DATA"));
+	}
 	return !HasAnyErrors();
 }
 #endif

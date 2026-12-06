@@ -11,6 +11,8 @@ enum class Profile { Godot, Web };
 std::string normalize(std::string_view value,Profile profile=Profile::Godot);
 int distance(std::string_view left,std::string_view right,Profile profile=Profile::Godot);
 int score(std::string_view query,std::string_view title,std::string_view text={},Profile profile=Profile::Godot);
+// score() calls so far (AUD-933d55b: each builds a one-row index; a list filtered on every key uses Index::ranks).
+unsigned long long scoreCalls();
 int naturalCompare(std::string_view left,std::string_view right);
 
 struct Document {
@@ -23,6 +25,9 @@ class Index {
 public:
  void rebuild(std::vector<Document> documents,Profile profile=Profile::Godot);
  std::vector<Hit> query(std::string_view value,const std::string& category="All pages",const std::string& subcategory={}) const;
+ // Each row's rank in row order, -1 where it does not match: score(value, title, text) of each row, prepared once,
+ // without query()'s exact-match cut, filters or order (AUD-933d55b, the planner's item picker).
+ std::vector<int> ranks(std::string_view value) const;
  std::vector<std::string> subcategories() const;
  size_t size() const { return rows.size(); }
 private:

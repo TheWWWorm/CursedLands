@@ -777,6 +777,7 @@ bool UEICampSubsystem::Construct(const FString& Bp, const FString& Mat, const FS
 		{
 			Who->Spells.Add(EIUnreal::Wide(Sp));
 		}
+		Who->RefreshLoad();  // each spell is a spell item (ACC-a21dc30)
 	}
 	{
 		FString Code = Spell.ToLower();
@@ -935,6 +936,7 @@ bool UEICampSubsystem::SpellConstr(const ei::camp::SpellPile& Pile, FString& Op,
 		{
 			Who->Spells.Add(EIUnreal::Wide(Sp));
 		}
+		Who->RefreshLoad();  // each spell is a spell item (ACC-a21dc30)
 	}
 	Op = EIUnreal::Wide(Result.op);
 	Made.Reset();
@@ -946,11 +948,11 @@ bool UEICampSubsystem::SpellConstr(const ei::camp::SpellPile& Pile, FString& Op,
 	return true;
 }
 
-bool UEICampSubsystem::Deconstruct(const FString& Item)
+bool UEICampSubsystem::Deconstruct(const FString& Item, bool bFromShop)
 {
     CharacterFrame=MAX_uint64;
     ON_SCOPE_EXIT { CharacterFrame=MAX_uint64; };
-	if (EICoopGuest::IsGuest(this)) return SendGuestDeal(ei::coopguest::Order::Deconstruct, Item, FString(), TArray<FString>(), TArray<FString>(), false);
+	if (EICoopGuest::IsGuest(this)) return SendGuestDeal(ei::coopguest::Order::Deconstruct, Item, FString(), TArray<FString>(), TArray<FString>(), bFromShop);
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
 	AEIPlayGameState* GS = PlayState();
 	if (!GS || !Data || !Data->IsOpen() || ShopId == 0)
@@ -965,11 +967,15 @@ bool UEICampSubsystem::Deconstruct(const FString& Item)
 	}
 	int Money = GS->Money;
 	const ei::Database& Db = *Data->Game().db;
-	if (!ei::shops::deconstruct(Db, ShopId, EIUnreal::Utf8(Item), Bag, Money, ShopEdition()))
+	FEIShopRecord* R = bFromShop ? GS->Shops.Find(ShopId) : nullptr;
+	ei::shops::Shop S = R ? ShopFrom(*R) : ei::shops::Shop();
+	if (bFromShop ? !R || !ei::shops::deconstructGoods(Db, ShopId, EIUnreal::Utf8(Item), S, Bag, Money, ShopEdition())
+		: !ei::shops::deconstruct(Db, ShopId, EIUnreal::Utf8(Item), Bag, Money, ShopEdition()))
 	{
 		++ConstrRefused;
 		return false;
 	}
+	if (R) *R = RecordFrom(S);
 	GS->Money = Money;
 	GS->Bag.Reset();
 	for (const auto& [Id, N] : Bag)
@@ -1227,6 +1233,7 @@ void UEICampSubsystem::PressSpell(const FString& Item, bool bFromBag)
 		if (TakeFromBag(Item))
 		{
 			U->Spells.Add(Spell.ToLower());
+			U->RefreshLoad();  // each spell is a spell item (ACC-a21dc30)
 			++SpellLearns;
 			LastPress += TEXT("learn");
 		}
@@ -1236,6 +1243,7 @@ void UEICampSubsystem::PressSpell(const FString& Item, bool bFromBag)
 	if (Known != INDEX_NONE)
 	{
 		U->Spells.RemoveAt(Known);
+		U->RefreshLoad();
 		AddToBag(TEXT("spell:") + Spell);
 		++SpellUnlearns;
 		LastPress += TEXT("unlearn");

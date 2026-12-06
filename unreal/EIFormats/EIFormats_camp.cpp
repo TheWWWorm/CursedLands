@@ -369,9 +369,11 @@ bool constrTake(const Database& db, ConstrPile& c, const std::string& id, bool f
 		}
 	} else if (lower(id).rfind("spell:", 0) == 0 && spellFits(db, c, id)) {
 		c.spell = id;
-	} else if (fromBag && shops::canDeconstruct(db, id)) {
+	} else if (shops::canDeconstruct(db, id)) {
+		// GitHub #324 item 5: a trader's item too, bought and taken apart in one deal (before: the bag's only).
 		c = ConstrPile{};
 		c.ready = id;
+		c.readyFromShop = !fromBag;
 	}
 	return !(c == before);
 }
@@ -395,7 +397,41 @@ void constrDrop(ConstrPile& c, const std::string& cell) {
 
 bool constrReadyBuilds(const ConstrPile& c) { return c.ready.empty() && !c.bp.empty() && !c.mat.empty(); }
 
-ConstrView constrView(const Database& db, const ConstrPile& c) {
+ConstrPile constrAfterDeal(const Database& db, bool deconstructed, const std::vector<std::string>& made) {
+	ConstrPile c;
+	if (!deconstructed) {
+		if (!made.empty() && shops::canDeconstruct(db, made.front())) c.ready = made.front();
+		return c;
+	}
+	for (const std::string& piece : made) {
+		const std::string id = lower(piece);
+		if (id.rfind("spell:", 0) == 0) c.spell = id;
+		else if (id.rfind("material.", 0) == 0) c.mat = id.substr(9);
+		else if (bagKind(db, id) == "blueprint") c.bp = id;
+	}
+	if (c.bp.empty() || (!c.mat.empty() && !shops::materialFits(db, c.bp, c.mat))) c.mat.clear();
+	if (!c.spell.empty() && !shops::canEnchant(db, c.bp.empty() || c.mat.empty() ? std::string() : c.bp.substr(3) + "." + c.mat, c.spell.substr(6))) c.spell.clear();
+	return c;
+}
+
+void constrKeepHeld(ConstrPile& c, const HeldCount& held) {
+	auto anywhere = [&held](const std::string& id) { return held(id, "bag") + held(id, "shop"); };
+	if (!c.ready.empty() && held(c.ready, c.readyFromShop ? "shop" : "bag") < 1) c = ConstrPile{};
+	if (!c.bp.empty() && anywhere(c.bp) < 1) {
+		c.bp.clear();
+		c.mat.clear();
+		c.spell.clear();
+		c.preferShopMaterials = false;
+	}
+	if (!c.mat.empty() && anywhere("material." + c.mat) < 1) {
+		c.mat.clear();
+		c.preferShopMaterials = false;
+		c.spell.clear();
+	}
+	if (!c.spell.empty() && anywhere(c.spell) < 1) c.spell.clear();
+}
+
+ConstrView constrView(const Database& db, const ConstrPile& c, int held) {
 	ConstrView v;
 	if (!c.ready.empty()) {
 		v.result = c.ready;
@@ -408,6 +444,8 @@ ConstrView constrView(const Database& db, const ConstrPile& c) {
 	v.spell = c.spell;
 	v.matUnit = c.mat.empty() ? std::string() : "material." + c.mat;
 	v.mats = !c.bp.empty() ? shops::components(db, c.bp) : (c.mat.empty() ? 0 : 1);
+	if (held >= 0 && !c.bp.empty()) v.mats = std::min(v.mats, c.mat.empty() ? 0 : held);
+	if (!c.bp.empty()) v.needed = std::max(0, std::min(shops::components(db, c.bp), ConstrMatCells) - (c.mat.empty() ? 0 : v.mats));
 	return v;
 }
 
@@ -442,6 +480,11 @@ bool constrMaterialRefused(const Database& db, const ConstrPile& c, const std::s
 	return bagKind(db, id) == "material" && (c.bp.empty() || !shops::materialFits(db, c.bp, lower(id).substr(9)));
 }
 
+bool constrRefused(const Database& db, const ConstrPile& c, const std::string& id) {
+	if (lower(id).rfind("spell:", 0) == 0) return !spellFits(db, c, id);
+	return constrMaterialRefused(db, c, id);
+}
+
 bool constrGoodsPasses(const Database& db, const std::string& id) {
 	const std::string k = bagKind(db, id);
 	return (k == "weapon" || k == "armor") && shops::canDeconstruct(db, id);
@@ -454,7 +497,7 @@ bool constrPasses(const Database& db, const std::string& id) {
 
 int constrBagLeft(const Database& db, const ConstrPile& c, const std::string& id, int inBag, int inShop) {
 	if (lower(id).rfind("spell:", 0) == 0) return id == c.spell ? 0 : 1;
-	int used = id == c.ready || id == c.bp ? 1 : 0;
+	int used = (id == c.ready && !c.readyFromShop) || id == c.bp ? 1 : 0;
 	if (!c.mat.empty() && id == "material." + c.mat && !c.bp.empty()) {
 		used = shops::components(db, c.bp) - constrGoodsUsed(db, c, id, inBag, inShop);
 	}
@@ -462,6 +505,7 @@ int constrBagLeft(const Database& db, const ConstrPile& c, const std::string& id
 }
 
 int constrGoodsUsed(const Database& db, const ConstrPile& c, const std::string& id, int inBag, int inShop) {
+	if (c.readyFromShop && id == c.ready) return 1;
 	if (c.bp.empty()) return 0;
 	int used = id == c.bp && inBag == 0 ? 1 : 0;
 	if (!c.mat.empty() && id == "material." + c.mat) {
@@ -529,6 +573,25 @@ void spellDrop(SpellPile& s, const std::string& cell, const std::string& id) {
 	}
 }
 
+void spellKeepHeld(SpellPile& s, const HeldCount& held) {
+	if (s.spell.empty()) return;
+	if (held(s.item(), s.from) < 1) {
+		s = SpellPile{};
+		return;
+	}
+	std::vector<std::string> runes, from;
+	for (size_t i = 0; i < s.runes.size(); ++i) {
+		int used = 0;
+		for (size_t k = 0; k < runes.size(); ++k) used += runes[k] == s.runes[i] && from[k] == s.runeFrom[i] ? 1 : 0;
+		if (used < held(s.runes[i], s.runeFrom[i])) {
+			runes.push_back(s.runes[i]);
+			from.push_back(s.runeFrom[i]);
+		}
+	}
+	s.runes = runes;
+	s.runeFrom = from;
+}
+
 int spellUsed(const SpellPile& s, const std::string& id, const std::string& from) {
 	int n = !s.spell.empty() && s.item() == id && s.from == from ? 1 : 0;
 	for (size_t i = 0; i < s.runes.size(); ++i)
@@ -594,6 +657,19 @@ std::vector<Region> tradeCentre(const std::string& base) {
 			out.push_back({base + std::to_string((xi < 2 ? 1 : 2) + (yi < 2 ? 0 : 2)), {200 + float(xi) * 100, 100 + float(yi) * 100, 100, 100},
 				{xi % 2 == 0 ? 28.0f : 128.0f, yi % 2 == 0 ? 28.0f : 128.0f, 100, 100}});
 	return out;
+}
+
+std::vector<Region> centre(const std::string& mode) {
+	if (mode == "swap") {
+		std::vector<Region> out = swapRow();
+		for (const Region& r : tradeCentre("trade")) out.push_back(r);
+		return out;
+	}
+	if (mode == "itemtrade" || mode == "spelltrade") return tradeCentre("trade");
+	if (mode == "repair") return tradeCentre("repair");
+	if (mode == "itemconstr") return constrCentre();
+	if (mode == "spellconstr") return spellCentre();
+	return mode == "spells" ? skillsTop() : dressing();
 }
 
 hud::Rect pileRect(bool sell, int i) { return {200 + float(i % 4) * 100, (sell ? 300 : 100) + float(i / 4) * 100, 100, 100}; }

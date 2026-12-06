@@ -70,3 +70,34 @@ EI_TEST_CASE(testCoopGuestRefusalAtomic,"coop guest refuses invalid missing and 
     CHECK(error=="character_overflow_unsupported"&&d.name=="sentinel");
     CHECK(ei::coopcharacter::classes().size()==10&&!ei::coopcharacter::allowed("Human Hero"));
 }
+
+EI_TEST_CASE(testCoopStartingPreset, "GH-310: a new co-op class hero starts at the campaign hero's experience with cheap gear") {
+    auto [p,n]=rows();ei::coopcharacter::Draft d;std::string error;
+    CHECK(ei::coopcharacter::build("Human Mercenary Shaivar","Guest","Shaivar",&p,&n,d,error));
+    const auto npcSkills=d.training.skills;
+    const float budget=600.0f;
+    CHECK(ei::coopcharacter::applyStartingPreset(d,budget));
+    // The same total as the campaign hero; what was spent plus what is left is the budget.
+    CHECK(d.totalExperience==budget&&d.experience>=0.0f);
+    double spent=0;ei::play::Training zero;
+    for(int i=0;i<ei::play::SkillCount;++i) for(int k=0;k<d.training.skills[size_t(i)];++k) {zero.skills[size_t(i)]=k;spent+=ei::training::skillCost(zero,i);}
+    CHECK(std::fabs(spent+d.experience-budget)<0.01);
+    // Its specialization: only the skills its NPC row has, the main one highest.
+    for(int i=0;i<ei::play::SkillCount;++i) if(npcSkills[size_t(i)]==0) CHECK(d.training.skills[size_t(i)]==0);
+    const int main=ei::coopcharacter::mainSkill(npcSkills);
+    for(int i=0;i<ei::play::SkillCount;++i) CHECK(d.training.skills[size_t(i)]<=d.training.skills[size_t(main)]);
+    // A Gipat mage: thin leather, a stone dagger and the fire arrow, no potions, no perks (before: the NPC's kit).
+    CHECK((d.armors==std::vector<std::string>{"gipat low plate.thin","gipat low leggins.thin"}));
+    CHECK((d.weapons==std::vector<std::string>{"stone dagger.rock"})&&(d.spells==std::vector<std::string>{"arrow"})&&d.quick.empty()&&d.training.perks.empty());
+    // CL-591 (Q-124): a deliberate preset per class. Naya, the Gipat Thief whose largest skill is a magic school, keeps
+    // the fire arrow and holds a stone short bow (before: the fire arrow and no weapon); every class holds a weapon.
+    using ei::coopcharacter::startingGear;
+    const auto* naya=startingGear("Human Mercenary Thief");
+    CHECK(naya&&(naya->weapons==std::vector<std::string>{"stone short bow.rock"})&&(naya->spells==std::vector<std::string>{"arrow"}));
+    for(const char* c:ei::coopcharacter::classes()) {const auto* g=startingGear(c);CHECK(g&&g->weapons.size()==1&&!g->armors.empty());}
+    CHECK((startingGear("Human Mercenary Warrior")->weapons==std::vector<std::string>{"stone axe.rock"}));
+    CHECK((startingGear("Human Mercenary Kania Paladin")->weapons==std::vector<std::string>{"long sword.bronze"}));
+    CHECK(startingGear("Human Mercenary Hadagan Rogue")->armors.size()==4&&startingGear("Human Hero")==nullptr);
+    CHECK(ei::coopcharacter::culture("Human Mercenary Kania Paladin")==1&&ei::coopcharacter::culture("Human Mercenary Hadagan Rogue")==2);
+    CHECK(ei::coopcharacter::culture("Human Hero")==-1);
+}

@@ -45,6 +45,9 @@ constexpr int DoubleMs = 330;            // ... and 330 ms is a double tap
 class Gesture {
 public:
 	explicit Gesture(float target = 48.f) : target_(target) {}
+	// The screen's touch target for the next gesture; the last tap is kept, so a second tap can still be a double
+	// tap (AUD-79a70be: a new Gesture per touch-down forgot it).
+	void setTarget(float target) {target_ = target;}
 
 	// `overUi`: the finger came down on the interface (TouchInput's _control).
 	std::vector<Event> press(int id, Point p, bool overUi) {

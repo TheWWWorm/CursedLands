@@ -1,4 +1,5 @@
 #pragma once
+#include "EIFormats_wikilibrary.h"
 #include "EITipPaint.h"
 #include "Styling/SlateTypes.h"
 #include "CoreMinimal.h"
@@ -6,6 +7,7 @@
 #include "Fonts/SlateFontInfo.h"
 #include "EIWikiReference.h"
 #include "EIFormats_wikiplan.h"
+#include "EIFormats_wikisearch.h"
 
 class UWorld;
 class SEditableTextBox;
@@ -13,6 +15,8 @@ class SVerticalBox;
 template<class OptionType>class SComboBox;
 DECLARE_DELEGATE_OneParam(FWikiPlanArticle,const FString&);
 DECLARE_DELEGATE_ThreeParams(FWikiPlanCraft,const FString&,const FString&,const FString&);
+// A build link of another campaign (wiki_panel.gd _import_plan, AUD-ad6c51e): the campaign and the link's text.
+DECLARE_DELEGATE_TwoParams(FWikiPlanCampaign,const FString&,const FString&);
 
 class SEIWikiPlanner : public SCompoundWidget {
 public:
@@ -22,6 +26,7 @@ public:
   SLATE_EVENT(FWikiPlanCraft,OnCraft)
   SLATE_EVENT(FSimpleDelegate,OnSave)
   SLATE_EVENT(FSimpleDelegate,OnLibrary)
+  SLATE_EVENT(FWikiPlanCampaign,OnOtherCampaign)
  SLATE_END_ARGS()
  void Construct(const FArguments&);
  bool Setup(UWorld*,const ei::wiki::Catalog&,ei::wiki::plan::Plan&);
@@ -31,6 +36,10 @@ public:
  void FocusQuery();
  void Notify(const char* Key);
  void NotifyLocalized(FString Text){Status=std::move(Text);}
+ // A refused link (the wiki could not open its campaign): the plan stays, the status says why.
+ void RefuseLocalized(FString Text){++Refusals;Status=std::move(Text);}
+ // Imports a build link's text into this campaign's plan, or hands another campaign's link to the wiki.
+ void ImportText(const FString& Text);
  const ei::wiki::plan::Plan* CurrentPlan()const{return Model;}
  const ei::wiki::plan::Totals& Values()const{return Snapshot;}
  const TArray<FString>& DisplayRows()const{return VisibleValues;}
@@ -50,7 +59,21 @@ public:
  void ChooseSlot(const FString& Slot);
  void PaintArt(const FGeometry&,FSlateWindowElementList&,int32)const;
 private:
- struct FChoice{FString Id,Title,Type,SearchAlias;};
+ friend class FEIWikiPlannerSavedRecipeTest;
+ friend class FEIWikiLibraryReadCacheTest;
+ friend class FEIWikiPlannerSearchIndexTest;
+ // AUD-933d55b: CatalogChoices' titles and base names prepared once, in their order; each key typed ranks them all
+ // (ei::wiki::search::Index::ranks) instead of a one-row index per row (search::score).
+ ei::wiki::search::Index CatalogIndex;
+ // AUD-933d55b: the saved creations the open picker lists. Each key typed filters them again; the file is read again
+ // only when the picker opens or the file changed (its size or time stamp).
+ ei::wiki::library::State PickerLibrary;
+ int64 PickerLibrarySize=-2;
+ FDateTime PickerLibraryStamp;
+ bool bPickerLibrary=false;
+ const ei::wiki::library::State& PickerRecipes();
+ // Saved: a saved recipe's entry as the picker listed it (wiki_planner.gd _picker_record, AUD-e573608).
+ struct FChoice{FString Id,Title,Type,SearchAlias;TSharedPtr<const ei::wiki::plan::Entry> Saved;};
  using Choice=TSharedPtr<FChoice>;
  struct FRow {TArray<Choice> Options;TSharedPtr<SComboBox<Choice>> Box;};
  TWeakObjectPtr<UWorld> World;
@@ -59,6 +82,7 @@ private:
  ei::wiki::plan::Plan* Model=nullptr;
  ei::wiki::plan::Totals Snapshot;
  FSimpleDelegate Back,Saved,Library;
+ FWikiPlanCampaign OtherCampaign;
  FWikiPlanArticle Article;
  FWikiPlanCraft Craft;
  TArray<Choice> SlotChoices,ItemChoices,VersionChoices,CatalogChoices;

@@ -76,6 +76,10 @@ void AEIWaterMirror::Tick(float DeltaSeconds)
 		M->SetWaterMirrorStrength(false);
 		bMirrorShown = false;
 		Plane = ei::watermirror::None;
+		// AUD-4315231: back on Mirror it scans on its first frame (the countdown was kept, and the mirror stayed
+		// hidden until it ran out).
+		Poll = 0.0f;
+		bRescan = true;
 		return;
 	}
 	const FMinimalViewInfo View = PC->PlayerCameraManager->GetCameraCacheView();
@@ -89,19 +93,31 @@ void AEIWaterMirror::Tick(float DeltaSeconds)
 		FViewport* Viewport = Player && Player->ViewportClient ? Player->ViewportClient->Viewport : nullptr;
 		// The camera record alone (no viewport yet) keeps the scan going as before.
 		if (!RenderedViewProjection(PC, Viewport, ViewProj)) UGameplayStatics::GetViewProjectionMatrix(View, ViewM, Proj, ViewProj);
-		FConvexVolume Frustum;
-		GetViewFrustumBounds(Frustum, ViewProj, false);
-		// Unreal (cm, y south) to EI (m, y north): n.(100x, -100y, 100z) - W.
-		std::vector<ei::watermirror::Plane> Planes;
-		for (const FPlane& P : Frustum.Planes) Planes.push_back({float(P.X), float(-P.Y), float(P.Z), float(-P.W / 100.0)});
-		ei::watermirror::Grid G;
-		G.width = Terrain->sectorsX * ei::Terrain::SECTOR;
-		G.height = Terrain->sectorsY * ei::Terrain::SECTOR;
-		G.water = &Terrain->water;
-		G.liquidGround = Terrain->liquidGround.empty() ? nullptr : &Terrain->liquidGround;
-		G.ground = [Terrain](float X, float Y) { return Terrain->heightAt(X, Y); };
-		Plane = ei::watermirror::selectPlane(G, EyeX, EyeY, EyeZ, Planes, Plane);
-		++Scans;
+		// AUD-a510004 (water_reflection.gd's cache key): the same view over the same water selects the same plane,
+		// so a still camera keeps it; a move, a level change (LevelsChanged) or a return to Mirror scans again.
+		const bool bSameView = !bRescan && ViewProj.Equals(LastViewProj, 1e-9);
+		LastViewProj = ViewProj;
+		bRescan = false;
+		if (bSameView)
+		{
+			++KeptScans;
+		}
+		else
+		{
+			FConvexVolume Frustum;
+			GetViewFrustumBounds(Frustum, ViewProj, false);
+			// Unreal (cm, y south) to EI (m, y north): n.(100x, -100y, 100z) - W.
+			std::vector<ei::watermirror::Plane> Planes;
+			for (const FPlane& P : Frustum.Planes) Planes.push_back({float(P.X), float(-P.Y), float(P.Z), float(-P.W / 100.0)});
+			ei::watermirror::Grid G;
+			G.width = Terrain->sectorsX * ei::Terrain::SECTOR;
+			G.height = Terrain->sectorsY * ei::Terrain::SECTOR;
+			G.water = &Terrain->water;
+			G.liquidGround = Terrain->liquidGround.empty() ? nullptr : &Terrain->liquidGround;
+			G.ground = [Terrain](float X, float Y) { return Terrain->heightAt(X, Y); };
+			Plane = ei::watermirror::selectPlane(G, EyeX, EyeY, EyeZ, Planes, Plane);
+			++Scans;
+		}
 	}
 	bMirrorShown = ei::watermirror::mirrorActive(Plane, EyeZ);
 	if (bMirrorShown) Place(Planar, View.Location, Plane, M->SizeEI());

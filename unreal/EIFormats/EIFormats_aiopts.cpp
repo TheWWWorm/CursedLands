@@ -30,14 +30,28 @@ int optionType(int spellIndex) {
 	}
 }
 
+namespace {
+Option weaponOption(const UnitInfo& u) {
+	Option w;
+	for (int t = 0; t < 7; ++t) w.v[size_t(t)] = roundi(double(u.weaponDamage) * double(u.damageTypes[size_t(t)]));
+	return w;
+}
+void setPower(Options& os) {
+	os.power = 0.0f;
+	for (const Option& o : os.a) {
+		const int m = *std::max_element(o.v.begin(), o.v.end());
+		os.power = std::max(os.power, o.type == 0 ? float(m) : o.type <= 3 ? 1.3f * float(m) : 1.0f);
+	}
+}
+}
+
 Options options(const Database& db, const UnitInfo& u) {
 	Options os;
+	os.hero = u.hero;
+	os.scripted = u.scripted;
+	os.weaponTypeId = u.weaponTypeId;
 	const bool only16 = u.weaponTypeId == 16;
-	if (!only16 || u.hero) {
-		Option w;
-		for (int t = 0; t < 7; ++t) w.v[size_t(t)] = roundi(double(u.weaponDamage) * double(u.damageTypes[size_t(t)]));
-		os.a.push_back(w);
-	}
+	if (!only16 || u.hero) os.a.push_back(weaponOption(u));
 	// Scripted characters (and heroes) get the weapon option alone.
 	if (!u.hero && !u.scripted) {
 		const std::vector<DbRow>& rows = db.table("spell_prototypes");
@@ -70,10 +84,15 @@ Options options(const Database& db, const UnitInfo& u) {
 			(ty <= 4 ? os.a : os.b).push_back(o);
 		}
 	}
-	for (const Option& o : os.a) {
-		const int m = *std::max_element(o.v.begin(), o.v.end());
-		os.power = std::max(os.power, o.type == 0 ? float(m) : o.type <= 3 ? 1.3f * float(m) : 1.0f);
-	}
+	setPower(os);
+	return os;
+}
+
+Options refreshWeapon(const Database& db, const Options& built, const UnitInfo& u) {
+	if (built.hero != u.hero || built.scripted != u.scripted || built.weaponTypeId != u.weaponTypeId) return options(db, u);
+	Options os = built;
+	if (!os.a.empty() && os.a[0].type == 0 && os.a[0].slot.empty()) os.a[0] = weaponOption(u);
+	setPower(os);
 	return os;
 }
 
@@ -191,6 +210,9 @@ Choice choose(const Options& os, const Caster& u, const std::vector<Candidate>& 
 	const std::function<float(const Option&,const Candidate&)>& targetBonus) {
 	Choice cur;
 	if (os.b.empty() && (foes.empty() || os.a.empty())) return cur;
+	// AUD-735abed: score adds the bonus only to an attack (type 0-3), and the Arena's bonus copies the board's state
+	// each time it is asked, so it is asked only for those.
+	const auto bonusFor = [&targetBonus](const Option& o, const Candidate& c) { return targetBonus && o.type <= 3 ? targetBonus(o, c) : 0.0f; };
 	static const std::vector<Candidate> none;
 	const std::vector<Candidate>& fr = os.b.empty() ? none : friends;
 	float best = -1e20f;
@@ -210,7 +232,7 @@ Choice choose(const Options& os, const Caster& u, const std::vector<Candidate>& 
 		if (cur.valid && !areaSafe(cur.option, current.target)) cur = Choice{};
 		if (cur.valid) {
 			if (foes.size() == 1 && os.a.size() == 1 && os.b.empty()) return cur;
-			const float s = score(u, current.target, cur.option, *curList, true, -1e20f, targetBonus ? targetBonus(cur.option,current.target) : 0);
+			const float s = score(u, current.target, cur.option, *curList, true, -1e20f, bonusFor(cur.option, current.target));
 			if (s < -1e20f) {
 				cur = Choice{};
 			} else {
@@ -229,7 +251,7 @@ Choice choose(const Options& os, const Caster& u, const std::vector<Candidate>& 
 	if (!friendlyOnly) {
 		for (const Candidate& e : foes) {
 			for (const Option& o : os.a) {
-				const float s = score(u, e, o, foes, e.id == curT, best, targetBonus ? targetBonus(o,e) : 0);
+				const float s = score(u, e, o, foes, e.id == curT, best, bonusFor(o, e));
 				if (s > best) kept.push_back({s, false, &o, &e});
 			}
 		}
@@ -237,7 +259,7 @@ Choice choose(const Options& os, const Caster& u, const std::vector<Candidate>& 
 	for (const Candidate& f : fr) {
 		for (const Option& o : os.b) {
 			if (friendlyOnly && o.type == 6) continue;
-			const float s = score(u, f, o, fr, f.id == curT, best, targetBonus ? targetBonus(o,f) : 0);
+			const float s = score(u, f, o, fr, f.id == curT, best, bonusFor(o, f));
 			if (s > best) kept.push_back({s, true, &o, &f});
 		}
 	}

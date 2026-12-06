@@ -67,12 +67,18 @@ void AEIHUD::DrawWeaponCells()
 }
 void AEIHUD::DrawBeltCells()
 {
-    BeltFilled=BeltTiles=0;
+    BeltFilled=BeltTiles=0;BeltPicked=BeltInspected=INDEX_NONE;
     auto* Stage=AEIPortraits::Get(GetWorld());const float K=DialSize/80.f;TSet<int32> Shown;
+    // GitHub #317: the picked wand or potion's cell is drawn raised and lit (belt_strip.gd: scale 0.65, add_color
+    // 0x40) until it is used, cancelled or another is picked; every seat asks its field the same (FieldBeltCellArmed).
+    // A quest item's cell is drawn picked while its information is open (belt_strip.gd inspected, scale 1.0).
+    auto* Seat=Cast<AEICampaignViewController>(GetOwningPlayerController());const FString Inspected=InspectedQuestItem();
     for(int32 I=0;Stage && I<BeltItems.Num();++I)
     {
         if(BeltItems[I].IsEmpty())continue;
-        ++BeltFilled;const auto P=ei::hud::beltPlace(I,false,DialSize,Canvas->ClipX,Canvas->ClipY);
+        const bool bPicked=I<4?Seat && Seat->FieldBeltCellArmed(I):!Inspected.IsEmpty() && Inspected==BeltItems[I];
+        if(bPicked)(I<4?BeltPicked:BeltInspected)=I;
+        ++BeltFilled;const auto P=ei::hud::beltPlace(I,bPicked,DialSize,Canvas->ClipX,Canvas->ClipY);
         Shown.Add(AEIPortraits::BeltSlotBase+I);
         if(auto* M=Stage->ItemView(AEIPortraits::BeltSlotBase+I,BeltItems[I],P,K))
         {
@@ -199,7 +205,7 @@ void AEIHUD::DrawCoopGuestField(AEICoopPlayerController* PC)
 		MapActor = nullptr;
 	}
 	const auto& Selection = PC->HUDSelection();
-	PaintMinimap(PC, PC->HUDCameraPawn(), [PC, &R, &Selection](const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest)
+	PaintMinimap(PC, PC->HUDCameraPawn(), [PC, &R, &Selection](const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)
 	{
 		// The host's fog decided what is shown and hostility is the host's (is_enemy(u, mine[0])); this seat's
 		// primitives are its selection and those lists, keyed by the replica's entity (ONE-minimap).
@@ -208,7 +214,7 @@ void AEIHUD::DrawCoopGuestField(AEICoopPlayerController* PC)
 			[&](const AActor& A) { const int64 Id = EntityOf(A);
 				return Id && std::find(Selection.selected().begin(), Selection.selected().end(), uint64(Id)) != Selection.selected().end(); },
 			[&](const AActor& A) { const int64 Id = EntityOf(A); return Id && R.MinimapRed.Contains(Id); },  // CL-362: the authority's
-			Units, Quest);
+			PC->MinimapPlayer(), Units, Quest, Bodies);
 	}, bCursor, MX, MY, Scale);
 	if (CanShowGuestLog(PC))
 	{

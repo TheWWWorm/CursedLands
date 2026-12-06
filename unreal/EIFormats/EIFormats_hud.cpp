@@ -905,6 +905,8 @@ bool minimapHas(const Minimap& m, float x, float y) {
 
 void toggleMinimap(Minimap& m) { m.open = !m.open; }
 
+bool minimapFeeds(const Minimap& m) { return m.open || m.slide < 1.0f; }
+
 void northMinimap(Minimap& m) { m.northLit = MinimapNorthSeconds; }
 
 MapButton pressMinimap(Minimap& m, float x, float y) {
@@ -985,7 +987,7 @@ std::vector<Tri> minimapPictures(const MapLayout& l, const Minimap& m, Vec2 c, V
 }
 
 std::vector<MarkTri> minimapMarks(const MapLayout& l, const Minimap& m, Vec2 c, float mapL, const std::vector<MapUnit>& units,
-	const std::vector<Vec2>& questLights, const std::vector<Vec2>& exits) {
+	const std::vector<Vec2>& questLights, const std::vector<Vec2>& exits, const std::vector<Vec2>& bodies) {
 	std::vector<MarkTri> out;
 	const float off = minimapOffset(m.slide);
 	if (off >= MinimapSlide || mapL <= 0.0f) return out;
@@ -1010,19 +1012,33 @@ std::vector<MarkTri> minimapMarks(const MapLayout& l, const Minimap& m, Vec2 c, 
 		};
 		tri(turned(0.0f, 0.07f), turned(-0.75f * Pi, 0.04f), turned(0.75f * Pi, 0.04f), u.color);
 	}
-	auto square = [&](Vec2 p, int color) {
+	// The non-unit marks' place: zoomed inside the zoomed disc, else on the rim of the unzoomed square, else none.
+	auto place = [&](Vec2 p, Vec2& o) {
 		Vec2 n{(p.x - c.x) * 2.0f / mapL, (p.y - c.y) * 2.0f / mapL};
 		if ((n.x * n.x + n.y * n.y) * m.zoom * m.zoom <= 0.6f) {
 			n = {n.x * m.zoom, n.y * m.zoom};
 		} else if (n.x * n.x + n.y * n.y < 0.68f || std::abs(n.x) > 0.97f || std::abs(n.y) > 0.97f) {
-			return;
+			return false;
 		}
-		const Vec2 o{MapCentre.x + n.x * 80.0f, MapCentre.y - n.y * 80.0f};
+		o = {MapCentre.x + n.x * 80.0f, MapCentre.y - n.y * 80.0f};
+		return true;
+	};
+	auto square = [&](Vec2 p, int color) {
+		Vec2 o;
+		if (!place(p, o)) return;
 		tri({o.x - 2.4f, o.y - 2.4f}, {o.x + 2.4f, o.y - 2.4f}, {o.x + 2.4f, o.y + 2.4f}, color);
 		tri({o.x - 2.4f, o.y - 2.4f}, {o.x + 2.4f, o.y + 2.4f}, {o.x - 2.4f, o.y + 2.4f}, color);
 	};
 	for (const Vec2& p : questLights) square(p, 3);
 	for (const Vec2& p : exits) square(p, 1);
+	// 643d80: (x, y - r), (x + r, y), (x - r, y), (x, y + r) with r = 0.04 map units, green.
+	constexpr float r = 0.04f * 80.0f;
+	for (const Vec2& p : bodies) {
+		Vec2 o;
+		if (!place(p, o)) continue;
+		tri({o.x, o.y - r}, {o.x + r, o.y}, {o.x - r, o.y}, 0);
+		tri({o.x + r, o.y}, {o.x, o.y + r}, {o.x - r, o.y}, 0);
+	}
 	return out;
 }
 
@@ -1611,6 +1627,11 @@ const std::array<Board, 6> Boards = {{
 Vec2 to800(float x, float y, float w, float h) {
 	const float k = 600.0f / std::max(h, 1.0f);
 	return {400.0f + (x - w * 0.5f) * k, y * k};
+}
+
+std::array<float, 4> windowRect(const std::array<float, 4>& r, float w, float h) {
+	const float k = std::max(h, 1.0f) / 600.0f;
+	return {w * 0.5f + (r[0] - 400.0f) * k, r[1] * k, w * 0.5f + (r[2] - 400.0f) * k, r[3] * k};
 }
 
 int boardAt(const std::vector<std::array<float, 4>>& rects, float x800, float y800) {

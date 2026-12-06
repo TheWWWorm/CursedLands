@@ -113,8 +113,12 @@ struct Transform {
 	std::string error;
 	int invocations = 0;
 };
+// A loaded save's own option values, package id -> option id -> value: they win over the bundle's mounted options for
+// the bundles that run. The mounted bundles are read in place; nothing of a package that does not declare the hook is
+// copied (AUD-e382fbb).
+using OptionOverrides = std::map<std::string, std::map<std::string, double>>;
 EI_MODLUA_API Transform transform(const std::vector<Bundle>& bundles, const std::string& hookName, double value, Value context,
-	const std::string& campaign, const std::string& mode);
+	const std::string& campaign, const std::string& mode, const OptionOverrides* overrides = nullptr);
 // ModFormula._kernel: the bundle configures and declares every hook it names.
 EI_MODLUA_API Result activate(const Bundle& bundle);  // not "check": an Unreal macro
 

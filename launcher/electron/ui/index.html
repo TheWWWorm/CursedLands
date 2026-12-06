@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Cursed Lands</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="i18n.js"></script>
+  <script defer src="renderer.js"></script>
+</head>
+<body>
+  <header class="titlebar">
+    <span class="app-name"><span class="small-diamond">◇</span> CURSED LANDS <span class="title-suffix">LAUNCHER</span></span>
+    <div class="title-actions"><div class="language-switch" role="group" aria-label="Language"><button id="language-en" lang="en" aria-pressed="true" title="English">EN</button><button id="language-de" lang="de" aria-pressed="false" title="Deutsch">DE</button><button id="language-ru" lang="ru" aria-pressed="false" title="Русский">RU</button></div><div class="window-controls">
+      <button data-window="minimize" aria-label="Minimize">─</button>
+      <button data-window="maximize" aria-label="Maximize or restore">□</button>
+      <button data-window="close" aria-label="Close">×</button>
+    </div></div>
+  </header>
+  <div class="art" aria-hidden="true"><img src="../../assets/cursed-lands-art.png" alt=""></div>
+  <main>
+    <div class="brand">
+      <img class="wordmark" src="../../assets/cursed-lands-title.png" alt="Cursed Lands">
+    </div>
+    <div class="launch-area">
+      <div class="launch-buttons">
+      <button id="play" class="primary" disabled><span id="play-icon" class="play-icon" aria-hidden="true">▷</span><span id="play-label">Play</span><span class="key-hint">↵</span></button>
+      <button id="quick-update" class="quick-update" hidden><span id="download-icon" aria-hidden="true">⇩</span><span id="download-version"></span></button>
+      </div>
+      <div class="version-line"><span id="versions">Reading installation…</span><span id="saved-state"></span></div>
+      <div id="graphics-state" class="graphics-state checking" role="status" aria-live="polite"><span class="graphics-indicator" aria-hidden="true"></span><span id="graphics-message">Reading graphics settings…</span></div>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="Launcher options">
+      <button id="tab-graphics" role="tab" aria-selected="true" aria-controls="graphics">Graphics</button>
+      <button id="tab-updates" role="tab" aria-selected="false" aria-controls="updates" tabindex="-1">Updates<span id="update-dot" hidden></span></button>
+    </nav>
+    <div class="panels">
+      <section id="graphics" role="tabpanel" aria-labelledby="tab-graphics">
+        <div id="first-install" class="first-install" hidden>
+          <span class="eyebrow">WELCOME TO CURSED LANDS</span>
+          <h1>Your adventure starts here</h1>
+          <p>Install the latest game here. The launcher will download it, check your graphics and get everything ready to play.</p>
+          <div class="install-note"><span aria-hidden="true">◇</span><p>Choose your original Evil Islands or Lost in Astral files when the game first opens.</p></div>
+        </div>
+        <div id="graphics-settings">
+        <div id="gpu-field" class="field" hidden>
+          <label for="gpu">Graphics card</label>
+          <select id="gpu" disabled></select>
+        </div>
+        <div class="field">
+          <label for="renderer">Renderer</label>
+          <select id="renderer" disabled><option value="1">DirectX 12</option></select>
+        </div>
+        <div class="field-pair">
+          <div class="field"><label for="upscaler">Upscaling</label><select id="upscaler" disabled><option value="3">Automatic</option><option value="0">Unreal TSR</option><option value="2">NVIDIA DLSS</option><option value="1">AMD FSR 3.1</option><option value="4">AMD FSR 4</option></select></div>
+          <div class="field"><label for="upscale_quality">Quality</label><select id="upscale_quality" disabled><option value="0">Native AA</option><option value="1">Quality</option><option value="2">Balanced</option><option value="3">Performance</option><option value="4">Ultra Performance</option></select></div>
+        </div>
+        <div class="switches">
+          <label class="switch-row"><span><span class="setting-title">Path-traced lighting</span><span class="setting-help" id="pt-help">Natural light and reflections</span></span><input id="path_tracing" type="checkbox" role="switch" disabled><span class="toggle" aria-hidden="true"></span></label>
+          <label class="switch-row"><span><span class="setting-title">Frame generation</span><span class="setting-help" id="fg-help">Smoother motion with supported hardware</span></span><select id="frame_generation" aria-label="Frame generation" disabled><option value="0">Off</option><option value="1">NVIDIA DLSS</option><option value="2">AMD FSR 3.1</option><option value="3">AMD FSR 4</option></select></label>
+          <label class="switch-row"><span><span class="setting-title">Ray reconstruction</span><span class="setting-help" id="rr-help">Requires DLSS and path-traced lighting</span></span><input id="ray_reconstruction" type="checkbox" role="switch" disabled><span class="toggle" aria-hidden="true"></span></label>
+        </div>
+        <div id="capabilities" class="capabilities" hidden><span class="eyebrow">GRAPHICS CHECK</span><strong id="adapter"></strong><span id="api"></span><p id="capability-detail"></p></div>
+        </div>
+      </section>
+      <section id="updates" role="tabpanel" aria-labelledby="tab-updates" hidden>
+        <p class="panel-intro">Keep your worlds up to date.</p>
+        <div class="release-card"><span class="eyebrow">INSTALLED</span><div class="release-row"><span>Game</span><strong id="game-version">—</strong></div><div class="release-row"><span>Launcher</span><strong id="launcher-version">—</strong></div></div>
+        <div class="update-copy"><h1 id="update-title">Ready when you are</h1><p id="update-description">Check for the latest game and launcher releases. Your saves and preferences stay with you.</p></div>
+        <button id="check" class="secondary wide">Check for updates <span>↻</span></button>
+        <button id="install" class="secondary wide" hidden>Download and install</button>
+        <button id="restart" class="secondary wide" hidden>Restart launcher</button>
+        <div class="rollback"><h2>Previous game version</h2><p>If an update causes trouble, restore the previous installed version.</p><button id="rollback" class="text-button" disabled>Restore previous version <span>↶</span></button></div>
+      </section>
+    </div>
+    <div id="graphics-actions" class="actions"><button id="probe" class="secondary" disabled title="Graphics are checked automatically. Recheck only if needed.">Recheck graphics <span>↻</span></button><button id="save" class="secondary" disabled>Save settings</button></div>
+    <footer>
+      <div class="status-row"><span id="status-light" class="status-light busy"></span><p id="status" role="status" aria-live="polite">Loading your settings…</p><button id="cancel" class="text-button" hidden>Cancel</button></div>
+      <div class="utility-row"><button id="safe" class="text-button" disabled>Play in recovery mode <span>↗</span></button><button id="logs" class="text-button" title="Open diagnostic logs">Logs</button></div>
+    </footer>
+  </main>
+</body>
+</html>

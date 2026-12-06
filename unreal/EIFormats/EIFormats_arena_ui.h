@@ -115,6 +115,15 @@ inline Box railBox(double hudWidth, double hudHeight, bool companyDetails, bool 
     return {hudWidth - right - width, top, width, std::clamp(contentHeight + 20.0, 80.0, maximum)};
 }
 
+// CL-585: the standings give way only to a rail in their column: the creature details and a hover's help stand at
+// the right edge over them; the company details (the level button's hover) stand beside the bust and leave them in
+// view. Godot hid them under any rail, so hovering the level button emptied the corner.
+inline bool railCoversStandings(double hudWidth, double hudHeight, bool companyDetails, bool creatureDetails, bool expanded) {
+    const Box rail = railBox(hudWidth, hudHeight, companyDetails, creatureDetails, 0, hudHeight, hudHeight, 0);
+    const Box list = standingsBox(hudWidth, hudHeight, 0, expanded, 0);
+    return rail.x < list.right() && list.x < rail.right();
+}
+
 // _layout_outcome: a camp reward is centred; the round and game results stay under the badge.
 inline Box outcomeBox(const std::string& stage, double hudWidth, double hudHeight, double contentHeight) {
     const double width = std::min(stage == "reward" ? 900.0 : stage == "result" ? 248.0 : 292.0, hudWidth - 48.0);
@@ -436,6 +445,18 @@ struct VolleyPoint { double x = 0, y = 0; };
 inline VolleyPoint volleyMetres(double px, double py) { return {px / VolleyPixelsPerMetre, -py / VolleyPixelsPerMetre}; }
 inline VolleyPoint volleyPixels(double x, double y) { return {x * VolleyPixelsPerMetre, -y * VolleyPixelsPerMetre}; }
 // true when it has arrived; at is then the destination.
+// ArenaResultVolley.clear on landing and on a new session (AUD-614cba0): the results' effects belong to the run they
+// came from. Before, the landing page kept advancing them after their standings were gone, and a new run inherited them.
+// arena_pve_screen.gd _open_wiki: a hovered card's or the rail's creature ("preview:<prototype>:...") is its creature
+// page (AUD-4ee5a66); another key names none here.
+inline std::string previewCreature(const std::string& key) {
+    if (key.rfind("preview:", 0) != 0) return std::string();
+    const size_t end = key.find(':', 8);
+    return key.substr(8, end == std::string::npos ? std::string::npos : end - 8);
+}
+inline bool volleyOutlived(bool landing, const void* runNow, const void* runShown) {
+    return landing || runNow != runShown;
+}
 inline bool volleyStep(VolleyPoint& at, const VolleyPoint& to, int& ticks) {
     const double dx = to.x - at.x, dy = to.y - at.y, d = std::sqrt(dx * dx + dy * dy);
     ++ticks;
@@ -505,6 +526,12 @@ inline std::vector<DamageRow> damageRows(const std::vector<int>& deployed, const
         return std::abs(a.amount - b.amount) > 1e-8 ? a.amount > b.amount : a.uid < b.uid; });
     return rows;
 }
+// ArenaPveMatch.damage_report: while preparing, the finished battle's roster stays with its totals until the next
+// fight starts; else the army now. AUD-e66d1a7: the sidebar took the new roster beside the old damage, so a sold or
+// benched contributor's row went and a new recruit showed with nothing.
+template <class Army> const Army& damageArmy(bool preparing, const Army* fought, const Army& now) {
+    return preparing && fought ? *fought : now;
+}
 // What the panel shows: order and whole numbers. A change redraws it.
 inline std::string damageSignature(const std::vector<DamageRow>& rows) {
     std::string out;
@@ -521,5 +548,23 @@ inline const char* phaseKey(const std::string& stage, bool paused, bool active, 
 }
 inline bool boardActive(bool fighting, bool finished, bool guestCombat, bool guestDone) {
     return guestCombat ? !guestDone : fighting && !finished;
+}
+// CL-584: ArenaUnitInfo.summary's spell line: each damaging spell's title with its hit (or per-pulse) amount at every
+// rank, the current one bold, after the translated "Spells: ". Rows are one per rank (three) or the unit's own one;
+// each row holds .code, .damage and .pulsed. Empty when the current row has no damaging spell.
+template <class Row, class Title>
+std::string spellLine(const std::vector<Row>& rows, int rank, Title title, const std::string& spellsWord, const std::string& perPulse) {
+    if (rows.empty()) return {};
+    const auto& current = rows[rows.size() == 3 ? size_t(rank) : 0];
+    if (current.empty()) return {};
+    std::string out = spellsWord;
+    for (size_t index = 0; index < current.size(); ++index) {
+        std::vector<std::string> parts;
+        for (const auto& row : rows) parts.push_back(index < row.size() ? number(row[index].damage) : "-");
+        if (index) out += "; ";
+        out += title(current[index].code) + " (" + (rows.size() == 3 ? series(parts, rank) : parts[0])
+            + (current[index].pulsed ? " \xC2\xB7 " + perPulse : "") + ")";
+    }
+    return out;
 }
 } // namespace ei::arena::ui

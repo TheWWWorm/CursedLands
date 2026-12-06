@@ -248,18 +248,17 @@ bool SpellCue(const UObject* Context, const FString& Spell, int32 Part, const FV
 	return true;
 }
 
-bool VisionFog(const UObject* Context, int64 Owner, bool bOn, const ei::progression::VisionParams* V, const FVector& Eye, bool bFirst, const FVector& Feet)
+bool VisionFog(const UObject* Context, int64 Owner, bool bOn, const ei::progression::VisionParams* V, const FVector& Eye)
 {
 	auto* Session = BroadcastHostSession(Context);
 	if (!Session || Owner <= 0) return false;
 	FEICoopGuestEvent E = Event(EEICoopGuestEvent::VisionFog);
 	E.Entity = Session->WorldEpoch();
 	E.Number = bOn && V ? 1 : 0;
-	E.bFlag = bFirst;
 	if (bOn && V)
 	{
 		E.Hours = {V->x, V->y, V->forwardX, V->forwardY, V->sight, V->visionArcDegrees, V->lifeSense, V->peripheral, V->height,
-			float(V->gridX), float(V->gridY), float(Eye.X), float(Eye.Y), float(Eye.Z), float(Feet.X), float(Feet.Y), float(Feet.Z)};
+			float(V->gridX), float(V->gridY), float(Eye.X), float(Eye.Y), float(Eye.Z)};
 	}
 	Session->BroadcastGuests(E, Owner);
 	return true;

@@ -1,5 +1,6 @@
 // AEIPlayGameMode: saves, snapshots, party records, travel and restoring a save.
 #include "EIPlayGameMode.h"
+#include "EISavedSpawnIndex.h"
 #include "EIPlayGameModeInternal.h"
 #include "EICoopSessionPlayGameMode.h"
 
@@ -246,6 +247,13 @@ UEISaveGame* AEIPlayGameMode::MakeSnapshot(bool bCancelSwaps, bool bSaveShots, T
 	{
 		Save->Units[I].bPresent = false;
 		Save->Units[I].bLooted = TombScript && TombScript->HasTomb(Map->UnitSpawns[I].Nid);
+		// An absent row's Location is the looted body's last place (scripts measure distances and areas from it,
+		// AUD-faf0809); a present unit's SaveState below overwrites it with the actor's own.
+		FVector2D Tomb;
+		if (Save->Units[I].bLooted && TombScript->TombAt(Map->UnitSpawns[I].Nid, Tomb))
+		{
+			Save->Units[I].Location = FVector(Tomb.X * 100.0, -Tomb.Y * 100.0, 0.0);
+		}
 	}
 	for (const AEIUnit* U : Units)
 	{
@@ -976,7 +984,13 @@ void AEIPlayGameMode::RestoreSnapshot(const UEISaveGame& Save, const FDeployedPe
 			{
 				if (S.bLooted)
 				{
+					const int64 Id = U->ScriptId;
 					Script->OnUnitRemoved(U);
+					// The body was looted where it lay, not at its spawn; an older save has no place (zero).
+					if (!S.Location.IsNearlyZero())
+					{
+						Script->MoveTomb(Id, FVector2D(S.Location.X / 100.0, -S.Location.Y / 100.0));
+					}
 				}
 				else
 				{
@@ -1181,21 +1195,14 @@ void AEIPlayGameMode::RestoreSavedActions(const UEISaveGame& Save, const TArray<
 	bool bRestorePartyActions)
 {
 	const auto PetById = IndexRestoredPets(Units);
-	const auto Resolve = [this, &PetById](int32 PartyAt, int32 Spawn, const FGuid& Pet) -> AEIUnit*
+	// One index per load, not a roster walk per reference (AUD-9a236c8). A legacy save can still identify a same-map
+	// pet by its authored spawn.
+	const TMap<int32, AEIUnit*> BySpawn = EISavedSpawnIndex::Build(Units);
+	const auto Resolve = [this, &PetById, &BySpawn](int32 PartyAt, int32 Spawn, const FGuid& Pet) -> AEIUnit*
 	{
 		if (Pet.IsValid()) return PetById.FindRef(Pet);
 		if (Party.IsValidIndex(PartyAt)) return Party[PartyAt];
-		if (Spawn < 0) return nullptr;
-		AEIUnit* Match = nullptr;
-		for (AEIUnit* Unit : Units)
-		{
-			// A legacy save can still identify a same-map pet by its authored spawn.
-			if (!IsValid(Unit) || Unit->IsActorBeingDestroyed() || (Unit->bPlayerUnit && !Unit->bPet) || Unit->SpawnIndex != Spawn)
-				continue;
-			if (Match) return nullptr;
-			Match = Unit;
-		}
-		return Match;
+		return BySpawn.FindRef(Spawn);
 	};
 	const bool bResumeZoneActions = !bArrival && !Save.bRedeploy && Save.Zone == CurrentZone;
 	// GitHub #261: leaving a zone removes the party's units from its world (StoreParty / RemoveObject), and each

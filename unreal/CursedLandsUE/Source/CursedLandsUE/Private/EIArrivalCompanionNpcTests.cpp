@@ -77,7 +77,9 @@ bool FEIArrivalCompanionNpcTest::RunTest(const FString& Parameters)
 	const auto SetEntrance = [&](int32 Number)
 	{
 		Mode->ArrivalEntrance = Number;
-		Mode->DeployYaw = -ei::daylight::deployFacingDegrees(Zone, Number);
+		const FVector2D Size = Mode->Map->SizeEI();
+		const ei::Vec2 Start = ei::daylight::deployCentre(Zone, Number, float(Size.X), float(Size.Y));
+		Mode->DeployYaw = -ei::daylight::deployFacingDegrees(Zone, Number, Start, float(Size.X), float(Size.Y));
 	};
 	SetEntrance(1);
 	const FEIUnitStats Human = Game->GetSubsystem<UEIGameDataSubsystem>()->UnitStats(TEXT("Human Hero"), true);

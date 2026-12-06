@@ -168,6 +168,28 @@ EI_TEST_CASE(testSmithOffers, "LiA smith offers follow the buyer's purse") {
 	CHECK(talkoffers::smithAssortment("BZ5H", script::nameId("NSheriff"), "", shop));
 }
 
+EI_TEST_CASE(testGuestTakesNoStoryTopic, "GitHub #315: a co-op campaign guest takes trade, hire and paid rows, not the story") {
+	using talk::Topic;
+	const std::vector<talkoffers::PaidOffer> offers{{"b.Spletnica.fq9", 50, {}}};
+	talkoffers::Buyer buyer;
+	buyer.offers = &offers;
+	const std::vector<Topic> rows{{"Elder", "s1"}, {"Elder", "q1_1"}, {"Trader", "constr_3"}, {"Trader", "CONSTR"},
+		{"merc2", "n1_2"}, {"merc3", "n10_3"}, {"NSheriff", "buy_sw_01"}, {"spletnica", "fq9f"}, {"Elder", "intro_2"},
+		{"merc2", "n1_3"}};
+	// The host, and any seat outside the co-op campaign (a network quest game), keeps every row.
+	CHECK(talkoffers::seatTopics(rows, buyer, false).size() == rows.size());
+	const auto guest = talkoffers::seatTopics(rows, buyer, true);
+	std::vector<std::string> ids;
+	for (const Topic& t : guest) ids.push_back(t.owner + "." + t.id);
+	// Before: every row (the elder's story conversation s1 played with the guest's hero as the speaker).
+	CHECK((ids == std::vector<std::string>{"Trader.constr_3", "Trader.CONSTR", "merc2.n1_2", "merc3.n10_3",
+		"NSheriff.buy_sw_01", "spletnica.fq9f"}));
+	// No paid offers recognised (outside Lost in Astral): the fortune row is a story row like the others.
+	talkoffers::Buyer plain;
+	CHECK(!talkoffers::guestMayTake({"spletnica", "fq9f"}, plain));
+	CHECK(!talkoffers::guestMayTake({"Elder", "s1"}, plain) && talkoffers::guestMayTake({"Trader", "constr"}, plain));
+}
+
 EI_TEST_CASE(testPaidOffersShippedScripts, "LiA paid offers: the shipped bz5h and bz11g scripts and rows are recognised") {
 	// The recognised shape must be the one Lost in Astral 1.02 ships, with its database prices. Skips without data.
 	const char* env = std::getenv("EI_TALKOFFERS_ASTRAL");

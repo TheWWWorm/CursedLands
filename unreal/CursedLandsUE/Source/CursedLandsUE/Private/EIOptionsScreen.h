@@ -76,6 +76,9 @@ public:
  ei::pad::Bindings PadKeys,PadKeysSnapshot;
 	FString KeysText(const FString& Action) const;
 	bool OriginalLookOn() const;
+	static bool LookOn(const ei::options::Values& Of);
+	// options_panel.gd _look_from: the detected tier Original look went on over in this visit (-2: not switched on here).
+	int LookFrom = -2;
 	bool ClassicLayout() const;
  FString PadBindingsHelp(const FString& Action)const;
  void PadBindingFields(class FJsonObject& Json)const;
@@ -110,7 +113,7 @@ public:
 
 	TMap<int32, FRow> Rows;
 	float Slide = 1.0f;
-	int32 Opens = 0, Accepts = 0, Cancels = 0, Boxes = 0, LeaveApplies = 0;
+	int32 Opens = 0, Accepts = 0, Cancels = 0, Boxes = 0, LeaveApplies = 0, VramWarnings = 0;
 	void ShowGroup(int32 G);
 	void SetValue(const FString& Name, int32 V);
 	// bList: a pointer click or Enter, which opens a long choice's dropdown; a smoke's click steps the value.

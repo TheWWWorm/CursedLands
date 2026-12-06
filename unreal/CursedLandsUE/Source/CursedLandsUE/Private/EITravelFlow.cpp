@@ -324,6 +324,11 @@ void AEIPlayGameMode::TravelMapSmoke()
 		if (!Zone.IsEmpty() && Zone != TEXT("stay") && TravelMap->PlaceCentre(Zone, X, Y))
 		{
 			TravelMap->Hover(X, Y);
+			TravelMap->bPinnedHover = true;  // until the press below (the real pointer would move it off)
+			if (UEICampaignSubsystem* Campaign = UEICampaignSubsystem::Get(this))
+			{
+				Campaign->TravelMapLog += FString::Printf(TEXT(" point %s %.1f,%.1f -> %d '%s'"), *Zone, X, Y, TravelMap->HoverIndex, *TravelMap->HoverName);
+			}
 		}
 		if (FParse::Param(FCommandLine::Get(), TEXT("EIPlayTravelMapEsc")) && TravelMap->OnMenu)
 		{
@@ -341,6 +346,12 @@ void AEIPlayGameMode::TravelMapSmoke()
 			TravelMapSmokeDoll = Stage ? Stage->DollClipTime() : -1.0f;
 			FScreenshotRequest::RequestScreenshot(Base + TEXT("-travelmap-camp.png"), true, false);
 			break;
+		}
+		// The pieces' shapes may come after the +1.5 s point: point again before the shot when nothing is hovered.
+		if (!IsEscMenuOpen() && TravelMap->HoverIndex < 0 && !Zone.IsEmpty() && Zone != TEXT("stay") && TravelMap->PlaceCentre(Zone, X, Y))
+		{
+			TravelMap->Hover(X, Y);
+			TravelMap->bPinnedHover = true;
 		}
 		FScreenshotRequest::RequestScreenshot(Base + (IsEscMenuOpen() ? TEXT("-travelmap-esc.png") : TEXT("-travelmap-hover.png")), true, false);
 		if (UEICampaignSubsystem* Campaign = UEICampaignSubsystem::Get(this))
@@ -376,13 +387,30 @@ void AEIPlayGameMode::TravelMapSmoke()
 		{
 			TravelMap->OnStay();
 		}
-		else if (TravelMap->PlaceCentre(Zone, X, Y) && (TravelMap->Press(X, Y), !TravelMap->IsOpen() || IsObjectivesOpen()))
-		{
-		}
 		else
 		{
-			// No clickable place (no piece, or an unexplored one): its quickest option, as the pick.
+			// AUD-d1ece45: the log names how the pick was made. "pick click" is the map's own press (the piece taken,
+			// or its objectives screen up); "pick route-only" calls the travel callback past a place the map refused
+			// (no piece, or an unexplored one, which Godot and the original reject too), so a run that arrives by it
+			// proves the route and arrival, not the map's input.
+			const bool bPlace = TravelMap->PlaceCentre(Zone, X, Y);
+			TravelMap->bPinnedHover = false;
+			if (bPlace)
+			{
+				TravelMap->Press(X, Y);
+			}
+			const bool bClicked = bPlace && (!TravelMap->IsOpen() || IsObjectivesOpen());
 			UEICampaignSubsystem* Campaign = UEICampaignSubsystem::Get(this);
+			if (Campaign)
+			{
+				Campaign->TravelMapLog += bClicked ? TEXT(" pick click ") + Zone
+					: TEXT(" pick route-only ") + Zone + (bPlace ? TEXT(" (press refused)") : TEXT(" (no place)"));
+			}
+			if (bClicked)
+			{
+				break;
+			}
+			// The quickest option to the zone, as the pick.
 			const AEITravelMap::FOption* Best = nullptr;
 			for (const AEITravelMap::FOption& O : TravelMap->Options)
 			{
@@ -390,10 +418,6 @@ void AEIPlayGameMode::TravelMapSmoke()
 				{
 					Best = &O;
 				}
-			}
-			if (Campaign)
-			{
-				Campaign->TravelMapLog += TEXT(" no place for ") + Zone;
 			}
 			if (Best && TravelMap->OnPicked)
 			{

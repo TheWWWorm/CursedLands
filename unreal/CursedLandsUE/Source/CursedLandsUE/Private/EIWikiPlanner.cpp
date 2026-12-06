@@ -21,6 +21,7 @@
 #include "EIFigureComponent.h"
 #include "EIUnrealConvert.h"
 #include "EIWikiLibraryJson.h"
+#include "HAL/FileManager.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Fonts/FontMeasure.h"
@@ -85,7 +86,7 @@ private:
  const SEIWikiPlanner* Owner=nullptr;
 };
 }
-void SEIWikiPlanner::Construct(const FArguments& Args){Back=Args._OnBack;Article=Args._OnArticle;Craft=Args._OnCraft;Saved=Args._OnSave;Library=Args._OnLibrary;SetVisibility(EVisibility::Collapsed);}
+void SEIWikiPlanner::Construct(const FArguments& Args){Back=Args._OnBack;Article=Args._OnArticle;Craft=Args._OnCraft;Saved=Args._OnSave;Library=Args._OnLibrary;OtherCampaign=Args._OnOtherCampaign;SetVisibility(EVisibility::Collapsed);}
 float SEIWikiPlanner::ScaleNow()const{return KNow();}
 float SEIWikiPlanner::WindowH()const{const auto& G=GetCachedGeometry();return FMath::Max(1.f,float(G.GetLocalSize().Y*G.Scale)+122.f);}
 float SEIWikiPlanner::KNow()const{return FMath::Clamp((WindowH()-28)/900.f,.85f,3.f);}
@@ -126,10 +127,20 @@ FString SEIWikiPlanner::FreeSlotTag(const FString& Kind)const{
 void SEIWikiPlanner::RevealControl(const TSharedPtr<SWidget>& Widget){if(Scroll.IsValid() && Widget.IsValid())Scroll->ScrollDescendantIntoView(Widget,false,EDescendantScrollDestination::IntoView);}
 void SEIWikiPlanner::ChooseSlot(const FString& Slot){
  // WikiPlanner._choose_slot.
- PickerSlot=Slot;Filter.Reset();if(Query.IsValid())Query->SetText(FText::GetEmpty());
+ PickerSlot=Slot;Filter.Reset();bPickerLibrary=false;if(Query.IsValid())Query->SetText(FText::GetEmpty());
  bPickerOpen=true;FillItems();if(Query.IsValid())FSlateApplication::Get().SetKeyboardFocus(Query,EFocusCause::SetDirectly);
 }
-void SEIWikiPlanner::ClosePicker(){bPickerOpen=false;PickerSlot=TEXT("auto");}
+void SEIWikiPlanner::ClosePicker(){bPickerOpen=false;PickerSlot=TEXT("auto");bPickerLibrary=false;}
+const ei::wiki::library::State& SEIWikiPlanner::PickerRecipes(){
+ const FString File=EIWikiLibrary::Path();
+ const int64 Size=IFileManager::Get().FileSize(*File);
+ const FDateTime Stamp=Size>=0?IFileManager::Get().GetTimeStamp(*File):FDateTime::MinValue();
+ if(!bPickerLibrary || Size!=PickerLibrarySize || Stamp!=PickerLibraryStamp){
+  PickerLibrary=EIWikiLibrary::Read();PickerLibrarySize=Size;PickerLibraryStamp=Stamp;
+  bPickerLibrary=PickerLibrary.error==ei::wiki::library::Error::None;  // a busy or damaged read is tried again
+ }
+ return PickerLibrary;
+}
 void SEIWikiPlanner::AddSlotButton(SConstraintCanvas& Canvas,const char* Slot){
  const std::string Name=Slot;const FVector2f At=WikiPlannerSlotAt(Name);
  Canvas.AddSlot().Alignment(FVector2D::ZeroVector).Offset_Lambda([this,At]{const float F=Unit(),S=FMath::Max(.01f,GetCachedGeometry().Scale);const FVector2f C=CanvasAt();return FMargin((C.X+At.X*F)/S,(C.Y+At.Y*F)/S,100*F/S,100*F/S);})
@@ -334,7 +345,15 @@ void SEIWikiPlanner::FillItems() {
   FString Name=UTF8_TO_TCHAR(Page.title.c_str());if(Key.rfind("item/",0)==0)Name=UTF8_TO_TCHAR(ei::wiki::variants::caption(Pages,*Reference.View,Key,Row.variant,Reference.View->language).c_str());
   CatalogChoices.Add(MakeShared<FChoice>(FChoice{UTF8_TO_TCHAR(Key.c_str()),Name,UTF8_TO_TCHAR(ei::wiki::plan::entryType(*Reference.View,Pages,Row).c_str()),UTF8_TO_TCHAR(Page.title.c_str())}));
  }
- for(const auto& Value:CatalogChoices){if(ei::wiki::search::score(TCHAR_TO_UTF8(*Filter),TCHAR_TO_UTF8(*Value->Title),TCHAR_TO_UTF8(*Value->SearchAlias))<0)continue;
+ if(CatalogIndex.size()!=size_t(CatalogChoices.Num()))
+ {
+  // Row I is CatalogChoices[I]: no kind or listing filter applies to these documents (Index::rebuild).
+  std::vector<ei::wiki::search::Document> Documents;Documents.reserve(CatalogChoices.Num());
+  for(int32 I=0;I<CatalogChoices.Num();++I)Documents.push_back({std::to_string(I),TCHAR_TO_UTF8(*CatalogChoices[I]->Title),TCHAR_TO_UTF8(*CatalogChoices[I]->SearchAlias),"","","",{},true});
+  CatalogIndex.rebuild(std::move(Documents));
+ }
+ const std::vector<int> Ranks=CatalogIndex.ranks(TCHAR_TO_UTF8(*Filter));
+ for(int32 I=0;I<CatalogChoices.Num();++I){const auto& Value=CatalogChoices[I];if(size_t(I)>=Ranks.size() || Ranks[size_t(I)]<0)continue;
   if(PickerSlot!=TEXT("auto") && PickerSlot!=TEXT("inventory") && TCHAR_TO_UTF8(*Value->Type)!=ei::wiki::plan::slotType(TCHAR_TO_UTF8(*PickerSlot)))continue;ItemChoices.Add(Value);}
  ItemChoices.StableSort([](const Choice& A,const Choice& B){return ei::wiki::search::naturalCompare(TCHAR_TO_UTF8(*A->Title),TCHAR_TO_UTF8(*B->Title))<0;});
  // WikiPlanner._filter_picker: what this build holds and the saved recipes come first.
@@ -348,13 +367,13 @@ void SEIWikiPlanner::FillItems() {
    if(ei::wiki::search::score(TCHAR_TO_UTF8(*Filter),Snapshot.rows[At].title,"")<0)continue;
    First.Add(MakeShared<FChoice>(FChoice{FString::Printf(TEXT("row:%d"),int32(At)),WikiPlannerT("From this build")+TEXT(" · ")+FString(UTF8_TO_TCHAR(Snapshot.rows[At].title.c_str()))}));
   }
-  const auto Library_=EIWikiLibrary::Read();
+  const auto& Library_=PickerRecipes();
   for(const auto& Record:Library_.records)
   {
    if(Record.type=="character" || Record.plan.campaign!=Model->campaign || Record.plan.entries.empty())continue;
    if(ei::wiki::plan::entryType(*Reference.View,Pages,Record.plan.entries[0])!=Wanted || ei::wiki::search::score(TCHAR_TO_UTF8(*Filter),Record.name,"")<0)continue;
    if(!ei::wiki::plan::totals(*Reference.View,Pages,Record.plan).rows[0].valid)continue;
-   First.Add(MakeShared<FChoice>(FChoice{TEXT("saved:")+FString(UTF8_TO_TCHAR(Record.id.c_str())),WikiPlannerT("Saved creations")+TEXT(" · ")+FString(UTF8_TO_TCHAR(Record.name.c_str()))}));
+   First.Add(MakeShared<FChoice>(FChoice{TEXT("saved:")+FString(UTF8_TO_TCHAR(Record.id.c_str())),WikiPlannerT("Saved creations")+TEXT(" · ")+FString(UTF8_TO_TCHAR(Record.name.c_str())),{},{},MakeShared<const ei::wiki::plan::Entry>(Record.plan.entries[0])}));
   }
   ItemChoices.Insert(First,0);
  }
@@ -422,7 +441,10 @@ void SEIWikiPlanner::AddPicked() {
  if(Item.IsValid() && Item->Id.StartsWith(TEXT("saved:")))
  {
   if(Model->entries.size()>=ei::wiki::plan::Limit)return;
-  for(const auto& Record:EIWikiLibrary::Read().records)if(Record.id==TCHAR_TO_UTF8(*Item->Id.Mid(6)) && !Record.plan.entries.empty()){Model->entries.push_back(Record.plan.entries[0]);ei::wiki::plan::assignSlot(*Reference.View,Pages,*Model,int(Model->entries.size())-1,TCHAR_TO_UTF8(*PickerSlot));break;}
+  // _equip_selected: the recipe as listed, not a second library read; a busy or changed library (Unavailable,
+  // the record deleted since) closed the picker with nothing equipped and no word (AUD-e573608).
+  if(!Item->Saved.IsValid())return;
+  Model->entries.push_back(*Item->Saved);ei::wiki::plan::assignSlot(*Reference.View,Pages,*Model,int(Model->entries.size())-1,TCHAR_TO_UTF8(*PickerSlot));
   ClosePicker();Refresh(true);return;
  }
  const auto Selected=VersionBox->GetSelectedItem();if(!Selected.IsValid())return;
@@ -430,10 +452,18 @@ void SEIWikiPlanner::AddPicked() {
  Status=WikiPlannerT(Result==EIWikiPlanJson::AddResult::Added?"Added to your build plan.":Result==EIWikiPlanJson::AddResult::Full?"A plan can contain up to 32 entries.":"This item or spell is unavailable in the current campaign.");if(Result==EIWikiPlanJson::AddResult::Added){++Adds;ClosePicker();Refresh(true);}else ++Refusals;
 }
 void SEIWikiPlanner::Import() {
- if(!Model || !Link.IsValid())return;const auto Parsed=EIWikiPlanJson::Decode(Link->GetText().ToString());
+ if(Link.IsValid())ImportText(Link->GetText().ToString());
+}
+void SEIWikiPlanner::ImportText(const FString& Text) {
+ if(!Model)return;const auto Parsed=EIWikiPlanJson::Decode(Text);
  if(!Parsed){++Refusals;Status=WikiPlannerT("This build link is invalid or uses an unsupported version.");return;}
- if(Parsed->campaign!=Model->campaign){++Refusals;Status=WikiPlannerT("Open this campaign's wiki before importing its build.");return;}
- *Model=*Parsed;++Imports;Status=WikiPlannerT("Build plan imported.");bLinkOpen=false;Link->SetText(FText::GetEmpty());Refresh(true);
+ // _import_plan: another campaign's link switches the wiki to it first (AUD-ad6c51e; before: refused). The wiki
+ // refuses a campaign that is not installed before any plan changes.
+ if(Parsed->campaign!=Model->campaign){
+  if(OtherCampaign.IsBound()){OtherCampaign.Execute(UTF8_TO_TCHAR(Parsed->campaign.c_str()),Text);return;}
+  ++Refusals;Status=WikiPlannerT("Open this campaign's wiki before importing its build.");return;
+ }
+ *Model=*Parsed;++Imports;Status=WikiPlannerT("Build plan imported.");bLinkOpen=false;if(Link.IsValid())Link->SetText(FText::GetEmpty());Refresh(true);
 }
 // AUD-6bd9588: a plan too large for a link gets no link and says so, instead of copying an empty build.
 void SEIWikiPlanner::CopyLink(){if(!Model || !Link.IsValid())return;const FString Url=EIWikiPlanJson::Url(*Model,EIText::Language());if(Url.IsEmpty()){Status=WikiPlannerT("This build is too large to share as a link.");return;}FPlatformApplicationMisc::ClipboardCopy(*Url);++Exports;Status=WikiPlannerT("Build link copied.");}
@@ -451,6 +481,6 @@ void SEIWikiPlanner::ReleaseControls() {
  ClearRows();for(const auto& Box:{ItemBox,VersionBox})if(Box.IsValid()){Box->SetIsOpen(false);Box->ClearItemsSource();}
  if(AEIPortraits* Stage=World.IsValid()?AEIPortraits::Find(World.Get()):nullptr){Stage->RetainItems(910,950,{});Stage->ReleaseBoard(TEXT("wiki-plan-doll"));}
  SlotBrushes.Empty();Scroll.Reset();bPickerOpen=false;bLinkOpen=false;HoverTip.Reset();
- ChildSlot[SNullWidget::NullWidget];ItemBox.Reset();VersionBox.Reset();Query.Reset();Link.Reset();Rows.Reset();SlotChoices.Empty();ItemChoices.Empty();VersionChoices.Empty();CatalogChoices.Empty();
+ ChildSlot[SNullWidget::NullWidget];ItemBox.Reset();VersionBox.Reset();Query.Reset();Link.Reset();Rows.Reset();SlotChoices.Empty();ItemChoices.Empty();VersionChoices.Empty();CatalogChoices.Empty();CatalogIndex.rebuild({});
  Model=nullptr;Snapshot={};Reference.View.reset();Reference.Data.Reset();Pages.clear();VisibleValues.Empty();World.Reset();Filter.Reset();PickerKey.Reset();Status.Reset();bRefreshing=false;
 }

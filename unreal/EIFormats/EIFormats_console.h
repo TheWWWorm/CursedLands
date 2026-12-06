@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <functional>
 #include <map>
 #include <set>
@@ -458,6 +459,17 @@ inline std::vector<Candidate> candidates(const std::string& text, size_t caret, 
 		if (out.size() >= 16) break;
 	}
 	return out;
+}
+
+// game_console.gd cursor (AUD-637773f): the ground point in map metres, truncated to the printed thousandths, only
+// inside the map that teleport takes (0 <= x < width, 0 <= y < height): a point at the far edge is none.
+inline bool cursorMapPoint(double x, double y, double width, double height, double& outX, double& outY) {
+	if (!(x >= 0.0) || !(y >= 0.0)) return false;
+	const double tx = std::floor(x * 1000.0) / 1000.0, ty = std::floor(y * 1000.0) / 1000.0;
+	if (!(tx < width) || !(ty < height)) return false;
+	outX = tx;
+	outY = ty;
+	return true;
 }
 
 }  // namespace ei::console

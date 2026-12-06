@@ -7,6 +7,7 @@
 #include "EIBriefings.h"
 #include "EICameraPawn.h"
 #include "EIFormats_controls.h"
+#include "EIFormats_lmp.h"
 #include "EIFormats_spells.h"
 #include "EIFormats_shops.h"
 #include "EIEquipmentView.h"
@@ -330,6 +331,10 @@ EIFaceClick AEICampaignViewController::FieldFaceClick(uint64 Unit, AActor* Body,
 	if (bOwn) SeatSelectFace(Unit, Body);
 	FieldLastFace = Unit;
 	FieldLastFaceTime = Now;
+	// Remake (touch, TouchInput.enabled): one tap also makes the camera follow the unit, an own one or another
+	// player's, as a double tap is awkward there (AUD-7d3728f: the port asked for the double click on touch too).
+	const ei::enemybars::InputUse* Use = FieldInputUse();
+	if (Use && Use->touch && SeatFollowFace(Unit, Body)) return EIFaceClick::Follow;
 	return EIFaceClick::Click;
 }
 
@@ -892,6 +897,16 @@ bool AEICampaignViewController::FieldBeltItem(int32 Slot, FString& Item, uint64&
 	return EIEquipmentView::BeltCell(EIEquipmentView::Read(this), Slot, Item, Holder);
 }
 
+bool AEICampaignViewController::FieldBeltCellArmed(int32 Slot)
+{
+	FString Item;
+	uint64 Holder = 0;
+	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
+	if (!FieldBeltItem(Slot, Item, Holder) || !Data || !Data->IsOpen() || !Data->Game().db) return false;
+	const FString Spell = UTF8_TO_TCHAR(ei::shops::beltSpell(*Data->Game().db, TCHAR_TO_UTF8(*Item)).c_str());
+	return !Spell.IsEmpty() && SeatBeltArmed(Holder, Item, Spell, Slot);
+}
+
 void AEICampaignViewController::FieldBeltUse(int32 Slot, bool bNow)
 {
 	FString Item;
@@ -1138,7 +1153,9 @@ void AEICampaignViewController::FieldSeatMessage(const FString& Text, const FLin
 	// sent every line to the chat overlay too); without one the overlay's notice line shows it.
 	const AEIHUD* Hud = Cast<AEIHUD>(GetHUD());
 	if (!ei::hud::messageNoticeToo(GS && Hud && SeatFieldLogReady(), Hud && Hud->IsFieldLogShown(), Hud ? Hud->MessageLog().mode : 0)) return;
-	if (UEICoopFrontend* Frontend = UEICoopFrontend::Get(this)) Frontend->Notice(Text);
+	// CL-553: the overlay only. Notice writes a session notice into the field log (AUD-551d325), so through it every
+	// line of a seat with its log hidden was written twice.
+	if (UEICoopFrontend* Frontend = UEICoopFrontend::Get(this)) Frontend->OverlayNotice(Text);
 }
 
 void AEICampaignViewController::FieldSeatQuestNote(const FString& Label, const FString& Quest, int32 Objective, int32 SoundPriority, bool bBird)
@@ -1162,7 +1179,14 @@ void AEICampaignViewController::FieldSeatQuestNote(const FString& Label, const F
 	ei::play::QuestVar Var;
 	Var.objective = Objective;
 	const FString Line = Data->TextLine(Label).TrimStartAndEnd() + TEXT(" ") + UTF8_TO_TCHAR(Title.c_str());
-	FieldSeatMessage(Line, FLinearColor(FColor::FromHex(FString::Printf(TEXT("%06X"), ei::play::questNoteColor(Var)))));
+	// game.exe 636990 writes the line only while the text window shows the messages (its mode 0); the dial's pulse and
+	// the sound's priority are set either way (game_hud.gd _quest_note: the collected-items tab discards the line).
+	// AUD-6fc8677: the line went into the messages under the Collected Items tab too.
+	const AEIHUD* Hud = Cast<AEIHUD>(GetHUD());
+	if (!Hud || Hud->MessageLog().mode == 0)
+	{
+		FieldSeatMessage(Line, FLinearColor(FColor::FromHex(FString::Printf(TEXT("%06X"), ei::play::questNoteColor(Var)))));
+	}
 	Script->JournalNoteLines.Add(Line);
 	++Script->JournalNotes;
 }
@@ -1409,6 +1433,12 @@ void AEICampaignViewController::FieldSelectClicked(uint64 Unit, AActor* Body, bo
 	if (SeatSelectClicked(Unit, Body, bAdd)) SeatSaySelected(Unit, Body);
 }
 
+int32 AEICampaignViewController::FieldExitShown(int32 Exit) const
+{
+	if (!SeatLabelExitOpen(Exit)) return 1;
+	return SeatLeadsExits() ? 0 : 2;
+}
+
 uint64 AEICampaignViewController::FieldDirectLeader() const
 {
 	TArray<uint64> Selected;
@@ -1579,4 +1609,9 @@ void AEICampaignViewController::FieldTouchActions(TSharedPtr<SEITouchActions>& B
 		Bar = Make();
 		Viewport->AddViewportWidgetContent(Bar.ToSharedRef(), 1700);
 	}
+}
+
+bool AEICampaignViewController::FieldMayLoot(int64 BodyOwner) const
+{
+	return ei::lmp::bodyLootable(BodyOwner, SeatLocalPlayer());
 }

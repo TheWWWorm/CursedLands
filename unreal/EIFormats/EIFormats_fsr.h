@@ -74,6 +74,16 @@ inline std::vector<int> framesChoices(const Facts& f) {
 	if (f.fg4) c.push_back(2);
 	return c;
 }
+// UPS-6f40884: a stored frame-generation version this computer cannot run (FSR 4 on an NVIDIA GPU, one a driver
+// dropped): the row reads Off, but the early module installs FSR's swap chain for any stored value at every start and
+// so blocks DLSS frame generation. Once the facts are known (the plugin on Direct3D 12) it is stored as Off. A build
+// without FSR, another API or a null renderer leaves the stored value for a computer that can run it.
+inline bool storedFramesStale(const Facts& f, int stored) {
+	if (stored <= 0 || !f.engine || !f.api) return false;
+	for (int id : framesChoices(f))
+		if (id == stored) return false;
+	return true;
+}
 
 // r.FidelityFX.FSR.RequestProvider picks the upscaler's major version. Frame generation's
 // override only reaches FSR 3 (the plugin ignores 4 and above): 0 is its best provider, the ML
@@ -101,7 +111,11 @@ struct FramesState {
 	}
 };
 
-// FsrGraphics.campaign_gate and _process: frames are generated only in live campaign gameplay.
+// FsrGraphics.campaign_gate and _process: frames are generated only in the live campaign view. CL-565: an open HUD
+// panel (Tab objectives, the journal, the Esc menu) and a pause no longer stop generation: each stop and restart
+// changed the frame generator's latency and skipped presents, which made the UI blink, and both providers keep the UI
+// out of the generated frames themselves (Streamline's UI colour and HUD-less tags, FSR's UI extraction). hudPanel
+// and paused stay as facts for the diagnostics. A conversation still stops it: its shots cut the camera.
 struct Gate {
 	bool option = false;      // fsr_frame_generation > 0
 	bool supported = false;   // blockFrames == None
@@ -109,20 +123,20 @@ struct Gate {
 	bool campaignView = false;
 	bool loading = false;
 	bool movie = false;
-	bool hudPanel = false;
-	bool paused = false;
+	bool hudPanel = false;      // diagnostics only (CL-565)
+	bool paused = false;        // diagnostics only (CL-565)
 	bool focused = false;
+	bool conversation = false;  // a conversation or briefing on this seat
 };
 inline std::vector<std::string> blockers(const Gate& g) {
 	std::vector<std::string> b;
 	if (!g.campaignView) b.push_back("no_active_campaign_view");
 	if (g.loading) b.push_back("loading");
 	if (g.movie) b.push_back("movie");
-	if (g.hudPanel) b.push_back("hud_panel");
+	if (g.conversation) b.push_back("conversation");
 	if (!g.option) b.push_back("option_off");
 	if (!g.supported) b.push_back("unsupported");
 	if (!g.swapchain) b.push_back("restart_required");
-	if (g.paused) b.push_back("paused");
 	if (!g.focused) b.push_back("window_unfocused");
 	return b;
 }

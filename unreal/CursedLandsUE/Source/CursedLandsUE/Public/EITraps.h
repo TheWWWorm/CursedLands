@@ -48,6 +48,7 @@ public:
 	// Smoke: ticks run, casts (each unit or point), ActivateTrap calls, and the
 	// first casts ("<nid> <spell> -> <target>").
 	int32 Ticks = 0, Casts = 0, Activations = 0;
+	int32 UnitListsBuilt = 0;  // AUD-ee34f88: the passes that gathered the world's units (none while every trap sleeps)
 	TArray<FString> CastLog;
 	// Smoke: each trap ("<nid> <spell> mask=<hex> areas=<n> targets=<n> interval=<n> once=<0/1>").
 	TArray<FString> Describe() const;
@@ -59,6 +60,7 @@ private:
 	friend class FEITrapSeenRestoreTest;
 	friend class FEITrapLaterAfterLoadTest;
 	friend class FEITrapHiddenTargetTest;
+	friend class FEITrapsAsleepTest;  // AUD-ee34f88
 	struct FTrap
 	{
 		ei::traps::Trap T;

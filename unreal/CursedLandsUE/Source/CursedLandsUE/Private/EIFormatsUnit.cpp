@@ -37,8 +37,6 @@ THIRD_PARTY_INCLUDES_START
 #include "EIFormats_mist.cpp"
 #include "EIFormats_ambient.cpp"
 #include "EIFormats_fargrass.cpp"
-#include "EIFormats_cover.cpp"
-#include "EIFormats_cover_tiles.cpp"
 #include "EIFormats_heads.cpp"
 #include "EIFormats_wounds.cpp"
 #include "EIFormats_audio.cpp"

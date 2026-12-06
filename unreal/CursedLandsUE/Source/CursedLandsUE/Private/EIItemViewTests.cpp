@@ -59,6 +59,25 @@ bool FEIItemViewOneSidedTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("the item view draws front faces only"), Shown->IsTwoSided());
     TestEqual(TEXT("from the item view's unlit material"), Base->GetName(), FString(TEXT("M_EIFigureItemUnlit")));
 
+    // AUD-c6bebf1: a charge or wear change writes a new item string ("<id>@<wear>~<spent>") but not a new look, so the
+    // slot keeps its built figure and capture; another item still rebuilds it.
+    {
+        const auto SlotMesh = [Portraits]() -> const UStaticMeshComponent*
+        {
+            const AEIPortraits::FItem* I = Portraits->Items.FindByPredicate([](const AEIPortraits::FItem& X) { return X.Slot == 7; });
+            return I ? I->Mesh : nullptr;
+        };
+        Portraits->ItemView(7, TEXT("hadagan highest plate.steel@0~1"), Place, 1.0f);
+        const UStaticMeshComponent* Built = SlotMesh();
+        if (!TestNotNull(TEXT("the charged item's view is built"), Built)) return false;
+        Portraits->ItemView(7, TEXT("hadagan highest plate.steel@0~2"), Place, 1.0f);
+        TestTrue(TEXT("a recharge keeps the slot's figure"), SlotMesh() == Built);
+        Portraits->ItemView(7, TEXT("hadagan highest plate.steel@12.5"), Place, 1.0f);
+        TestTrue(TEXT("so does new wear"), SlotMesh() == Built);
+        Portraits->ItemView(7, TEXT("uniquegipathadagan plate.adamantium"), Place, 1.0f);
+        TestTrue(TEXT("another item builds its own"), SlotMesh() != nullptr && SlotMesh() != Built);
+    }
+
     // The normal figure material still makes a two-sided HUD variant.
     UMaterialInterface* Lit = Data->LayeredMaterial(TEXT("unhuma"), {TEXT("pl_08.st.0")});
     UMaterialInterface* Hud = Portraits->Unlit(Lit);

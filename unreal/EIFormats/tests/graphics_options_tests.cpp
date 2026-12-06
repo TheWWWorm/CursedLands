@@ -62,6 +62,29 @@ EI_TEST_CASE(testHandheldStartTier,"graphics detection: gfx_detect.gd's handheld
  CHECK(HandheldHeadroom<Headroom && HandheldMaxSteps==5);
 }
 
+EI_TEST_CASE(testVideoMemoryStepDown,"video memory: shadows a level at a time, then HD textures, only over the budget") {
+ using namespace ei::graphics_options;
+ VramCap cap;
+ // Under 90 % of the budget nothing changes; a missing budget never counts as full.
+ CHECK(vramStep(cap,3,true,8900,10000)==VramStep::None && cap.shadows==3 && cap.hdTextures);
+ CHECK(!vramHigh(5000,0) && vramHigh(9100,10000) && !vramHigh(9000,10000));
+ // Over it: the stored level 2 goes to 1, then 0, then the HD textures go, then nothing is left.
+ CHECK(vramStep(cap,2,true,9500,10000)==VramStep::Shadows && cap.shadows==1);
+ CHECK(vramStep(cap,2,true,9500,10000)==VramStep::Shadows && cap.shadows==0);
+ CHECK(vramStep(cap,2,true,9500,10000)==VramStep::HdTextures && !cap.hdTextures);
+ CHECK(vramStep(cap,2,true,9500,10000)==VramStep::None);
+ // Shadows already Off and HD textures off: nothing to lower.
+ VramCap off;
+ CHECK(vramStep(off,0,false,9900,10000)==VramStep::None && off.shadows==3 && off.hdTextures);
+ // The warning: memory past 80 % and a row asking more; a lower or equal row, or memory to spare, asks nothing.
+ const std::map<std::string,int> now{{"q_shadows",1},{"gfx_hd_textures",0},{"render_scale",4}};
+ CHECK(vramWarn(now,{{"q_shadows",2},{"gfx_hd_textures",0},{"render_scale",4}},8500,10000));
+ CHECK(vramWarn(now,{{"q_shadows",1},{"gfx_hd_textures",1},{"render_scale",4}},8500,10000));
+ CHECK(!vramWarn(now,{{"q_shadows",0},{"gfx_hd_textures",0},{"render_scale",3}},8500,10000));
+ CHECK(!vramWarn(now,{{"q_shadows",3},{"gfx_hd_textures",1},{"render_scale",8}},7000,10000));
+ CHECK(!vramWarn(now,{{"q_shadows",3}},8500,0));
+}
+
 EI_TEST_CASE(testHandheldChoose,"graphics detection: a handheld goes on down the ladder and falls back to 30 FPS as gfx_detect.gd") {
  using namespace ei::gfx_presets;
  ChooseConfig cfg;for(int t=0;t<=LastTier;++t)cfg.tiers.push_back(tierValues(t,{{"gfx_grass",1},{"gfx_bloom",1},{"gfx_terrain",2},{"render_scale",4}}));

@@ -15,6 +15,7 @@
 #include "EIGridNav.h"
 #include "EngineUtils.h"
 #include "EISeveredLimb.h"
+#include "Misc/ScopeExit.h"
 
 // Severed limbs are physics props without a query body (severed_limb.gd): the spell sight traces pass them (AUD-8b8867d).
 static void IgnoreSeveredLimbs(UWorld* World, FCollisionQueryParams& Q)
@@ -29,6 +30,51 @@ namespace
 	{
 		return Map ? Map->StandableHeightAtEI(float(At.X / 100.0), float(-At.Y / 100.0)) : float(At.Z / 100.0);
 	}
+
+	// AUD-3be1eba (spells.gd: one local pool a cast): the recipients of a multi-target cast with each one's ground,
+	// sampled once and again only for a unit that has moved since (an earlier recipient's spell may move it). The pick
+	// still reads every unit's place and life each round (castPick's living and target rules).
+	struct FRecipientPool
+	{
+		TArray<AEIUnit*> Units;
+		TArray<FVector> Sampled;
+		TArray<float> Ground;
+		int32 Samples = 0;
+
+		void Add(AEIUnit* U, int32 At = INDEX_NONE)
+		{
+			const int32 I = At == INDEX_NONE ? Units.Num() : At;
+			Units.Insert(U, I);
+			Sampled.Insert(FVector(TNumericLimits<double>::Max()), I);
+			Ground.Insert(0.0f, I);
+		}
+		std::vector<ei::spells::CastCandidate> Candidates(const AEIMapActor* Map, const AEIUnit* Target)
+		{
+			std::vector<ei::spells::CastCandidate> Out;
+			Out.reserve(size_t(Units.Num()));
+			for (int32 I = 0; I < Units.Num(); ++I)
+			{
+				const AEIUnit* U = Units[I];
+				const FVector L = U->LogicLocation();
+				if (L != Sampled[I])
+				{
+					Sampled[I] = L;
+					Ground[I] = EIRecipientGround(Map, L);
+					++Samples;
+				}
+				Out.push_back({float(L.X / 100.0), float(-L.Y / 100.0), Ground[I], !U->IsAlive(), U == Target});
+			}
+			return Out;
+		}
+		AEIUnit* Take(int32 I)
+		{
+			AEIUnit* U = Units[I];
+			Units.RemoveAt(I);
+			Sampled.RemoveAt(I);
+			Ground.RemoveAt(I);
+			return U;
+		}
+	};
 
 	// _trace_ok on a grid world: NavGrid.ray alone, up to 1.8 x the figure's half height over the pick's ground.
 	bool EIGridTraceClear(const UEIGridNav& Grid, const FVector& From, const AEIUnit& Pick, float GroundMetres)
@@ -63,7 +109,7 @@ void UEISpellSubsystem::CastNoise(AEIUnit* Caster, const FString& Spell)
 {
 	const ei::Database* D = UEIGameDataSubsystem::Db(this);
 	const ei::spells::Spell Sp = D ? ei::spells::parse(*D, TCHAR_TO_UTF8(*Spell)) : ei::spells::Spell();
-	if (UEIHostilitySubsystem* Net = Caster && Caster->IsAlive() && Sp.proto && ei::Database::number(*Sp.proto, "type_id", 0) != 1
+	if (UEIHostilitySubsystem* Net = Caster && Caster->IsAlive() && Sp.proto && ei::spells::castNoticed(Sp)
 		? UEIHostilitySubsystem::Get(this) : nullptr)
 	{
 		++CastNoises;
@@ -112,7 +158,7 @@ void UEISpellSubsystem::CastUnit(AEIUnit* Caster, const FString& Spell, AEIUnit*
 		One(Target, Point);
 	}
 	// world.units_near(caster, range), the target first.
-	TArray<AEIUnit*> Pool;
+	FRecipientPool Pool;
 	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
 	{
 		if (*It != Target && !It->bScriptHidden && EIArenaHooks::Scope(Caster, *It, true) && FVector::Dist2D(It->LogicLocation(), Caster->LogicLocation()) <= float(P.range) * 100.0f)
@@ -122,8 +168,13 @@ void UEISpellSubsystem::CastUnit(AEIUnit* Caster, const FString& Spell, AEIUnit*
 	}
 	if (Target)
 	{
-		Pool.Insert(Target, 0);
+		Pool.Add(Target, 0);
 	}
+	ON_SCOPE_EXIT { RecipientGroundSamples += Pool.Samples; };
+	// A party caster shares its living members' notice: the members are found once a cast (their life is read at
+	// each pick); the world was walked again for every pick it did not know.
+	TArray<AEIUnit*> Party;
+	bool bPartyFound = false;
 	const AEIMapActor* Map = nullptr;
 	for (TActorIterator<AEIMapActor> It(GetWorld()); It; ++It)
 	{
@@ -137,27 +188,31 @@ void UEISpellSubsystem::CastUnit(AEIUnit* Caster, const FString& Spell, AEIUnit*
 	const AEIUnitAI* CasterAI = Cast<AEIUnitAI>(Caster->GetController());
 	while (N > 0)
 	{
-		std::vector<ei::spells::CastCandidate> Cands;
-		for (const AEIUnit* U : Pool)
-		{
-			const FVector L = U->LogicLocation();
-			Cands.push_back({float(L.X / 100.0), float(-L.Y / 100.0), EIRecipientGround(Map, L), !U->IsAlive(), U == Target});
-		}
+		const std::vector<ei::spells::CastCandidate> Cands = Pool.Candidates(Map, Target);
 		const int32 I = ei::spells::castPick(Cands, float(PointEI.X), float(PointEI.Y), PointZ);
 		if (I < 0)
 		{
 			break;
 		}
-		AEIUnit* Pick = Pool[I];
-		Pool.RemoveAt(I);
+		AEIUnit* Pick = Pool.Take(I);
 		// Party casters share living members' notice. An NPC also knows
 		// recipients whose diplomacy toward its faction is friendly.
 		bool bKnown = EIArenaHooks::Knows(Caster, Pick) || (Caster->bPlayerUnit ? Pick->bPlayerUnit
 			: (CasterAI && CasterAI->HasNoticed(Pick))
 				|| (Map ? Map->Relation(Pick->Side, Caster->Side) == 0 : Pick->Side == Caster->Side));
-		for (TActorIterator<AEIUnit> It(GetWorld()); Caster->bPlayerUnit && !bKnown && It; ++It)
+		if (Caster->bPlayerUnit && !bKnown && !bPartyFound)
 		{
-			const AEIUnitAI* MemberAI = It->bPlayerUnit && It->IsAlive() ? Cast<AEIUnitAI>(It->GetController()) : nullptr;
+			bPartyFound = true;
+			++PartyNoticeWalks;
+			for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
+			{
+				if (It->bPlayerUnit) Party.Add(*It);
+			}
+		}
+		for (int32 M = 0; Caster->bPlayerUnit && !bKnown && M < Party.Num(); ++M)
+		{
+			const AEIUnit* Member = Party[M];
+			const AEIUnitAI* MemberAI = IsValid(Member) && Member->IsAlive() ? Cast<AEIUnitAI>(Member->GetController()) : nullptr;
 			bKnown = MemberAI && MemberAI->HasNoticed(Pick);
 		}
 		bool bClear = true;
@@ -263,7 +318,7 @@ void UEISpellSubsystem::CastFrom(const FString& Spell, const FVector& From, AEIU
 		One(Target, Point);
 	}
 	// world.units_near(from, range), the target first.
-	TArray<AEIUnit*> Pool;
+	FRecipientPool Pool;
 	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
 	{
 		if (*It != Target && !It->bScriptHidden && FVector::Dist2D(It->LogicLocation(), From) <= float(P.range) * 100.0f)
@@ -273,26 +328,21 @@ void UEISpellSubsystem::CastFrom(const FString& Spell, const FVector& From, AEIU
 	}
 	if (Target)
 	{
-		Pool.Insert(Target, 0);
+		Pool.Add(Target, 0);
 	}
+	ON_SCOPE_EXIT { RecipientGroundSamples += Pool.Samples; };
 	const float PointZ = Target ? EIRecipientGround(Map, Target->LogicLocation()) : 0.0f;
 	const FVector2D PointEI(Point.X / 100.0, -Point.Y / 100.0);
 	const bool bTrace = ei::Database::number(*P.proto, "require_trace", 0.0) != 0.0;
 	while (N > 0)
 	{
-		std::vector<ei::spells::CastCandidate> Cands;
-		for (const AEIUnit* U : Pool)
-		{
-			const FVector L = U->LogicLocation();
-			Cands.push_back({float(L.X / 100.0), float(-L.Y / 100.0), EIRecipientGround(Map, L), !U->IsAlive(), U == Target});
-		}
+		const std::vector<ei::spells::CastCandidate> Cands = Pool.Candidates(Map, Target);
 		const int32 I = ei::spells::castPick(Cands, float(PointEI.X), float(PointEI.Y), PointZ);
 		if (I < 0)
 		{
 			break;
 		}
-		AEIUnit* Pick = Pool[I];
-		Pool.RemoveAt(I);
+		AEIUnit* Pick = Pool.Take(I);
 		bool bClear = true;
 		const UEIGridNav* TraceGrid = UEIGridNav::Get(this);
 		if (bTrace && TraceGrid && TraceGrid->Applies())
@@ -362,10 +412,16 @@ void UEISpellSubsystem::Apply(AEIUnit* Caster, const FString& Spell, AEIUnit* Ta
 	}
 	if (P.code == "vision_fog")
 	{
-		// case 0x17: needs a caster and a target unit; shown to the caster's player.
-		if (Caster && Target && Caster->bPlayerUnit)
+		// case 0x17: needs a caster and a target unit; the overlay is shown to the caster's player. AUD-6700645: the
+		// target's VisionFog/start.wav is the spell's own cue (spell_sounds.gd on the spell event), heard for every
+		// caster and on every seat through the shared CastSound, not a part of the overlay.
+		if (Caster && Target)
 		{
-			StartVisionFog(Caster, Target, float(P.duration) * ei::play::LogicTick);
+			if (Caster->bPlayerUnit)
+			{
+				StartVisionFog(Caster, Target, float(P.duration) * ei::play::LogicTick);
+			}
+			CastSound(Caster, P, Target, At);
 		}
 		CastFx(Caster, P, Target, At);
 		return;
@@ -830,9 +886,15 @@ void UEISpellSubsystem::ImpactTick()
 		}
 		const FVector Dest = T ? EILogicAt(T) : M.Point;
 		const FVector2D To(Dest - M.Pos);
-		if (To.Size() < ei::spells::MissileStep * 100.0f || ++M.Ticks + 1 > ei::spells::MissileTicks)
+		if (To.Size() < ei::spells::MissileStep * 100.0f)
 		{
 			Due.Add({M.ImpactOrder, M.Caster, M.Target, MoveTemp(M.Spell), M.Point, true});
+			return true;
+		}
+		// Not there on its last update: the original ends it with no hit (ACC-8375b38).
+		if (ei::spells::missileExpired(++M.Ticks))
+		{
+			++MissilesExpired;
 			return true;
 		}
 		const FVector2D Step = To.GetSafeNormal() * ei::spells::MissileStep * 100.0f;

@@ -16,6 +16,33 @@
 
 namespace ei::script {
 
+namespace {
+// A builtin whose first operand names a player, resolved through the player list (0x594180): with no such player
+// (a co-op seat nobody holds, or every player during a revisit's catch-up, when the party's record is out of the
+// world; 0x5957e0 empties the list before 0x57a060) the statement does nothing and the query answers its kind's
+// nothing. game.exe 0x4b6760 / 0x4b41e0 / 0x4b56c0 / 0x4b5b00 (ACC-53f4846).
+enum class PlayerOperand { None, Statement, Number, Object, Group };
+PlayerOperand playerOperand(const std::string& builtin) {
+	static const std::map<std::string, PlayerOperand> table = {
+		// statements skipped by 0x4b6760 when 0x594180 finds no player
+		{"QuestComplete", PlayerOperand::Statement}, {"GiveItem", PlayerOperand::Statement},
+		{"GiveQuestItem", PlayerOperand::Statement}, {"GiveMoney", PlayerOperand::Statement},
+		{"EraseQuestItem", PlayerOperand::Statement}, {"PlayMusic", PlayerOperand::Statement},
+		{"LeaveToZone", PlayerOperand::Statement}, {"RedeployParty", PlayerOperand::Statement},
+		{"AddUnitToParty", PlayerOperand::Statement}, {"RemoveUnitFromParty", PlayerOperand::Statement},
+		{"CopyItems", PlayerOperand::Statement},
+		// queries: 0, null, an empty group
+		{"GetMoney", PlayerOperand::Number}, {"HaveItem", PlayerOperand::Number},
+		{"IsPlayerInDanger", PlayerOperand::Number}, {"GetMercsNumber", PlayerOperand::Number},
+		{"GetLootItemsCount", PlayerOperand::Number},
+		{"GetUnitOfPlayer", PlayerOperand::Object}, {"GetLeader", PlayerOperand::Object},
+		{"PlayerSee", PlayerOperand::Group},
+	};
+	const auto it = table.find(builtin);
+	return it == table.end() ? PlayerOperand::None : it->second;
+}
+}  // namespace
+
 // ================================================================ parser
 
 namespace {
@@ -430,6 +457,64 @@ Script HellManAlive (
 	const Node var{Node::Call, 0, "GSGetVar", {Node{Node::Num, 0}, Node{Node::Str, 0, "b.bz2h.brief_6"}}};
 	Node limit{Node::Num, 2};
 	watch->second.blocks[0].conds.insert(watch->second.blocks[0].conds.begin(), Node{Node::Call, 0, "IsLess", {var, limit}});
+	// CL-562 (owner, Q-121): in co-op Kel's fall kills Kir only when the party cannot recover (no player hero stands
+	// to revive her); solo it is the original's game over at once.
+	watch->second.blocks[0].conds.push_back(Node{Node::Call, 0, "RemakeStoryFailureDue", {}});
+}
+
+// CL-564 (Q-95, owner 2026-12-02: failing must not break the playthrough): in Lost in Astral's 'Secret refuge' (q1h)
+// a guard who sees a hero fails objective 2 ("avoid the soldiers", .2 = 3), and both ways on from there (the guards
+// reaching their post, VCheck#1#11, or the timeout, #11a) required .2 != 3, so objective 3 never opened, #13 never
+// completed the quest and the Ukryvatel's door (z.bz2h) stayed shut. A remake rule: the failed objective stays failed
+// (GSSetVarMax keeps the 3) and the quest goes on as after a success. Only the condition is removed, from the exact
+// authored pair: statement indexes hold for suspended saves, and a modded refuge keeps its own rules.
+void repairShelterFailure(Program& program) {
+	const auto guards = program.scripts.find("VCheck#1#11");
+	const auto timeout = program.scripts.find("VCheck#1#11a");
+	if (guards == program.scripts.end() || timeout == program.scripts.end()) return;
+	const Program expected = Program::parse(R"(DeclareScript VCheck#1#11 ( this : object )
+DeclareScript VCheck#1#11a ( this : object )
+Script VCheck#1#11
+(
+  if
+  (
+    Every( i, CityGuard, IsInArea( 4, GetX( i ) , GetY( i )  )  )
+    Not( IsEqual( GSGetVar( 0, "q.gz1h.q1h.2" ) , 3 ) )
+    Not( IsEqual( GSGetVar( 0, "q.gz1h.q1h.2" ) , 2 ) )
+  )
+  then
+  (
+    KillScript(  )
+    GSSetVarMax( 0, "q.gz1h.q1h.2", 2 )
+    GSSetVarMax( 0, "q.gz1h.q1h.3", 1 )
+    DeleteArea( 4 )
+    VCheck#1#13( this )
+  )
+)
+
+Script VCheck#1#11a
+(
+  if
+  (
+    Not( IsEqual( GSGetVar( 0, "q.gz1h.q1h.2" ) , 3 ) )
+    Not( IsEqual( GSGetVar( 0, "q.gz1h.q1h.2" ) , 2 ) )
+  )
+  then
+  (
+    KillScript(  )
+    GSSetVarMax( 0, "q.gz1h.q1h.2", 2 )
+    GSSetVarMax( 0, "q.gz1h.q1h.3", 1 )
+    DeleteArea( 4 )
+    VCheck#1#13( this )
+  )
+)
+)");
+	if (!sameDef(guards->second, expected.scripts.at("VCheck#1#11")) || !sameDef(timeout->second, expected.scripts.at("VCheck#1#11a"))) return;
+	const Node failed = expected.scripts.at("VCheck#1#11a").blocks[0].conds[0];  // Not(IsEqual(GSGetVar(.2), 3))
+	for (ScriptDef* def : {&guards->second, &timeout->second}) {
+		auto& conds = def->blocks[0].conds;
+		conds.erase(std::remove_if(conds.begin(), conds.end(), [&](const Node& n) { return sameNode(n, failed); }), conds.end());
+	}
 }
 
 // story_revenge.gd: the discarded bridge route keeps a native watcher after
@@ -803,6 +888,7 @@ Program Program::parse(const std::string& text, std::string_view zone, bool offi
 	applyTrapFamilies(out, zone, officialAstral);
 	gipatarrival::apply(out,zone,officialAstral);
 	if (officialAstral && zone == "gz1h") repairShelterWatch(out);
+	if (officialAstral && zone == "gz1h") repairShelterFailure(out);
 	if (officialAstral && zone == "bz1h") repairEscapeParty(out);
 	if (officialAstral && zone == "gz4h") recognizeWormfaceRiddle(out);
 	if (officialAstral && zone == "gz2h") repairRevenge(out);
@@ -1810,7 +1896,7 @@ void VM::checkQuestObjectives() {
 			const std::string id = q.id;
 			q.finished = true;
 			++questsFinished;
-			if (host) {
+			if (host && host->playerExists(0)) {  // 0x4b6760 case 0x9f needs the player (ACC-53f4846)
 				bool known = true;
 				host->call("QuestComplete", {Value::number(0), Value::string(id)}, known);
 			}
@@ -2269,6 +2355,12 @@ Value VM::call(const std::string& name, const std::vector<Node>& a, Instance& in
 			q->objs.push_back(o);
 		else if (!questRetained.empty())
 			questAfter.push_back(o);  // after a QFinish: for the next one
+		return Value();
+	}
+	// ---- a player's records: nothing for a player who is not in the world (ACC-53f4846)
+	if (const PlayerOperand operand = playerOperand(name); operand != PlayerOperand::None && !gsPlayer()) {
+		if (operand == PlayerOperand::Number) return Value::number(0.f);
+		if (operand == PlayerOperand::Group) return Value::groupOf({});
 		return Value();
 	}
 	// ---- the world

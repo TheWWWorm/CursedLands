@@ -64,6 +64,11 @@ public:
 	// The stages shown ("0 1 2 ..."), the load count and the last load's movie.
 	FString FramesShown, LastMovie;
 	int32 Loads = 0, Shots = 0, CoverFrames = 0, Removed = 0;
+	// AUD-80685b7: the cover counts the game viewport's presented draws (UGameViewportClient::OnViewportRendered),
+	// as loading_screen.gd waits for frame_post_draw, not core ticks; ticks while it waited, and whether it fell back
+	// to ticks because no viewport drew at all (a run without one).
+	int32 CoverTicks = 0;
+	bool bCoverTickFallback = false;
 	float ShotLuma = -1.0f;
 
 private:
@@ -87,6 +92,9 @@ private:
 	int32 Decoded = -1;
 	int32 StartupFilmsEnded = 0;
 	int32 Drawn = 0, Stable = 0;
+	FDelegateHandle ViewportDrawn;
+	double LastViewportDraw = 0.0;
+	void OnViewportDrawn(class FViewport* Viewport);
 	bool bUp = false, bFinishing = false, bSplash = false, bSplashDone = false;
 	double SplashNext = 0.0;
 	bool Attach();

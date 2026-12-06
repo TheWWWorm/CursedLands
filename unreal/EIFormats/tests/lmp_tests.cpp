@@ -3,6 +3,22 @@
 #include "../EIFormats_lmp.h"
 #include "ei_test.h"
 
+EI_TEST_CASE(testLmpPlainStoryFace, "a story NPC whose character a player plays wears the plain face; Kir, Zak, Kel keep theirs (GitHub #311)") {
+    using ei::lmp::plainStoryFace;
+    const std::vector<std::string> heroes{"aliana", "drawer"};
+    // Before: nothing changed the zone's NPC of the hero's prototype (the same face twice).
+    CHECK(plainStoryFace("Aliana", "aliana1", false, heroes));
+    CHECK(!plainStoryFace("Aliana", "aliana1", true, heroes));   // the player's own hero
+    CHECK(!plainStoryFace("Torn", "torn", false, heroes));        // nobody plays it
+    CHECK(!plainStoryFace("Human Hero", "zak", false, {"human hero"}));  // Zak and Kir
+    CHECK(!plainStoryFace("Kel", "merc2", false, {"kel"}));       // Kel
+    CHECK(!plainStoryFace("", "x", false, {""}));
+    // The face: 07 for a man, 15 for a woman, on the body and the head alike.
+    CHECK(ei::gear::plainSkin("unhuma") == 7 && ei::gear::plainSkin("unhufe") == 15);
+    CHECK(ei::gear::skinIndex(ei::gear::PlainSkin, "unhufe", 3) == 15);
+    CHECK(ei::gear::skinIndex(-1, "unhuma", 3) == 3 && ei::gear::skinIndex(5, "unhuma", 3) == 5);
+}
+
 EI_TEST_CASE(testLmpBodyLoot, "an LMP hero's body is its owner's and carries the toll and the bag") {
     using namespace ei::lmp;
     CHECK(bodyLootable(-1, 0) && bodyLootable(-1, 3));

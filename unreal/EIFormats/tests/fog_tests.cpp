@@ -29,11 +29,16 @@ EI_TEST_CASE(testFogRange, "unit fog range") {
 	CHECK(lifeSees(10.0f, 0.5f, 4.9f, false) && !lifeSees(10.0f, 0.5f, 5.0f, false) && !lifeSees(10.0f, 1.0f, 1.0f, true) && !lifeSees(0.0f, 1.0f, 0.1f, false));
 }
 
-EI_TEST_CASE(testFogNoticedAtAnyRange, "unit fog tests a noticed unit beyond the range") {
-	CHECK(ei::fog::eyeTests(10.0f, 40.0f, false));
-	CHECK(!ei::fog::eyeTests(50.0f, 40.0f, false));
-	CHECK(!ei::fog::eyeTests(40.0f, 40.0f, false));
-	CHECK(ei::fog::eyeTests(50.0f, 40.0f, true));
+EI_TEST_CASE(testFogNoticedAtAnyRange, "unit fog tests a noticed unit beyond the range, within the relevance radius") {
+	const float r = ei::fog::relevance(40.0f);
+	CHECK(r == 85.0f);
+	CHECK(ei::fog::eyeTests(10.0f, 40.0f, false, r));
+	CHECK(!ei::fog::eyeTests(50.0f, 40.0f, false, r));
+	CHECK(!ei::fog::eyeTests(40.0f, 40.0f, false, r));
+	CHECK(ei::fog::eyeTests(50.0f, 40.0f, true, r));
+	// CL-559: no farther (before: a noticed unit at any range).
+	CHECK(ei::fog::eyeTests(84.0f, 40.0f, true, r));
+	CHECK(!ei::fog::eyeTests(85.0f, 40.0f, true, r) && !ei::fog::eyeTests(300.0f, 40.0f, true, r));
 }
 
 EI_TEST_CASE(testFogRays, "unit fog rays") {

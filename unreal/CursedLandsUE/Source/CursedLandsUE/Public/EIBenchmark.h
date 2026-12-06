@@ -80,7 +80,13 @@ private:
 	FDelegateHandle FrameSeriesHook;
 	double FrameStep = 0.0, FrameHoldAt = -1.0;
 	int32 SeriesFrames = 0;
+	// AUD-cebb491: the series' frame size, from its header; a capture of another size (a resize) is left out and
+	// counted, as the reader takes every frame at the header's stride.
+	int32 SeriesW = 0, SeriesH = 0, SeriesResized = 0;
 	FString SeriesFile;  // -EIBenchStills writes its PNGs beside it
+#if WITH_DEV_AUTOMATION_TESTS
+	friend class FEIBenchSeriesResizeTest;
+#endif
 	// Opt-in trace readiness; ordinary benchmarks leave this disabled.
 	ei::bench_trace::Gate TraceGate;
 	FString TraceChannelsStart, TraceChannelsEnd;

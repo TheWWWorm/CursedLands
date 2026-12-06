@@ -1,4 +1,5 @@
 #include "EIFormats_talkoffers.h"
+#include "EIFormats_training.h"
 
 #include <algorithm>
 #include <cctype>
@@ -171,6 +172,21 @@ std::vector<talk::Topic> buyerTopics(const std::vector<talk::Topic>& visible, co
 	std::vector<talk::Topic> out = buyer.offers ? paidEntries(visible, *buyer.offers, buyer.gsVar, buyer.money) : visible;
 	if (smithAssortment(buyer.zone, buyer.unitId, buyer.unitName, out))
 		out = smithEntries(out, buyer.rewardMoney, buyer.hasText, buyer.money);
+	return out;
+}
+
+bool guestMayTake(const talk::Topic& topic, const Buyer& buyer) {
+	const std::string id = lower(topic.id);
+	if (id.rfind("constr", 0) == 0 || id.rfind("buy_", 0) == 0) return true;
+	if (training::mercTopic("b." + topic.owner + "." + topic.id).first > 0) return true;
+	return buyer.offers && findOffer(*buyer.offers, offerKey(topic.owner, topic.id)) != nullptr;
+}
+
+std::vector<talk::Topic> seatTopics(const std::vector<talk::Topic>& topics, const Buyer& buyer, bool guestOfCampaign) {
+	if (!guestOfCampaign) return topics;
+	std::vector<talk::Topic> out;
+	for (const talk::Topic& t : topics)
+		if (guestMayTake(t, buyer)) out.push_back(t);
 	return out;
 }
 

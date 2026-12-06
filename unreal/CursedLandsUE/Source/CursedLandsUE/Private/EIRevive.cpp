@@ -133,15 +133,12 @@ void AEIUnitAI::OnRisen()
 	GetPerceptionComponent()->SetSenseEnabled(UAISense_Sight::StaticClass(), true);
 }
 
-namespace
-{
 // _cross_clip: the model's crossing clip between two ADB pose states with its weapon, empty when it has none.
-FString ReviveCross(const AEIUnit* U, uint32 From, uint32 To)
+FString AEIUnitAI::KneelCrossClip(const AEIUnit* U, uint32 From, uint32 To)
 {
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(U);
 	if (!Data || !U->Figure) return FString();
 	return Data->PickClipCode(U->Figure->Template(), ei::anim::crossCode(From, To, ei::gear::weaponBit(TCHAR_TO_UTF8(*U->Figure->WeaponType()))));
-}
 }
 
 bool AEIUnit::CanHelpUp(const AEIUnit* Fallen) const
@@ -239,7 +236,7 @@ void AEIUnitAI::ReviveTick(float DeltaSeconds)
 		{
 			const uint32 From = U->PoseState();
 			ReviveCrossFrom = int64(From);
-			if (U->PlayPickedAction(ReviveCross(U, From, ei::anim::ST_WARRY), TEXT("cross")) > 0.0f)
+			if (U->PlayPickedAction(KneelCrossClip(U, From, ei::anim::ST_WARRY), TEXT("cross")) > 0.0f)
 			{
 				LootPhase = 4;
 				return;
@@ -297,7 +294,7 @@ void AEIUnitAI::ReviveTick(float DeltaSeconds)
 			// The cross back to the pose the helper knelt from.
 			if (ReviveCrossFrom >= 0)
 			{
-				U->PlayPickedAction(ReviveCross(U, ei::anim::ST_WARRY, uint32(ReviveCrossFrom)), TEXT("cross"));
+				U->PlayPickedAction(KneelCrossClip(U, ei::anim::ST_WARRY, uint32(ReviveCrossFrom)), TEXT("cross"));
 				ReviveCrossFrom = -1;
 			}
 		}

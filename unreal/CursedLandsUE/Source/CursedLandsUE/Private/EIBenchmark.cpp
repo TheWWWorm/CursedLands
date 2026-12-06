@@ -128,6 +128,17 @@ void AEIBenchmark::WriteSeriesFrame(int32 Width, int32 Height, const TArray<FCol
 		uint32 Head[3] = {uint32(W), uint32(H), uint32(FrameStep * 1e6 + 0.5)};
 		FrameSeries->Serialize(const_cast<char*>(Magic), 4);
 		FrameSeries->Serialize(Head, sizeof(Head));
+		SeriesW = W;
+		SeriesH = H;
+	}
+	else if (W != SeriesW || H != SeriesH)
+	{
+		// A frame of another size would run into the next at the header's stride (AUD-cebb491).
+		if (SeriesResized++ == 0)
+		{
+			UE_LOG(LogEIBench, Warning, TEXT("EI_FRAME_SERIES capture %dx%d differs from the series' %dx%d: such frames are left out"), W, H, SeriesW, SeriesH);
+		}
+		return;
 	}
 	TArray<uint8> Grey;
 	Grey.SetNumUninitialized(W * H);
@@ -558,6 +569,7 @@ void AEIBenchmark::Finish()
 	if (SeriesFrames > 0)
 	{
 		R->SetNumberField(TEXT("series_frames"), SeriesFrames);
+		R->SetNumberField(TEXT("series_resized"), SeriesResized);
 	}
 	UEIUnitMovement::AppendStats(GetWorld(), *R);
 	UEIFigureComponent::AppendPoseStats(GetWorld(), *R);

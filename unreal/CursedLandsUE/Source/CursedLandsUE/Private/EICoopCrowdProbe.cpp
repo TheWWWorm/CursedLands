@@ -1,5 +1,9 @@
 #include "EICoopCrowdProbe.h"
+#include "EIGameEngine.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
 #include "GameFramework/Actor.h"
+#include "GameFramework/WorldSettings.h"
 
 namespace
 {
@@ -13,6 +17,36 @@ FEICoopCrowdProbe::FSend& FEICoopCrowdProbe::Send()
 {
 	static FSend Counts;
 	return Counts;
+}
+
+FEICoopCrowdProbe::FPace FEICoopCrowdProbe::PaceNow(const UWorld* World)
+{
+	FPace P;
+	P.Real = FPlatformTime::Seconds();
+	P.Frames = GFrameNumber;
+	if (World)
+	{
+		P.World = World->GetTimeSeconds();
+		if (const AWorldSettings* Settings = World->GetWorldSettings()) P.Dilation = Settings->GetEffectiveTimeDilation();
+	}
+	if (const auto* Stepper = Cast<UEIGameEngine>(GEngine))
+	{
+		P.Steps = Stepper->StepsRun;
+		P.Split = Stepper->FramesSplit;
+	}
+	return P;
+}
+
+void FEICoopCrowdProbe::PaceFields(FJsonObject& Out, const FPace& From, const FPace& To)
+{
+	const double Real = FMath::Max(1e-3, To.Real - From.Real);
+	const double Frames = double(To.Frames - From.Frames);
+	Out.SetNumberField(TEXT("pace_real_s"), Real);
+	Out.SetNumberField(TEXT("pace_fps"), Frames / Real);
+	Out.SetNumberField(TEXT("pace_world_rate"), (To.World - From.World) / Real);
+	Out.SetNumberField(TEXT("pace_dilation"), To.Dilation);
+	Out.SetNumberField(TEXT("pace_steps_per_frame"), Frames > 0 ? double(To.Steps - From.Steps) / Frames : 0.0);
+	Out.SetNumberField(TEXT("pace_split_frames"), To.Split - From.Split);
 }
 
 void FEICoopCrowdProbe::Start()

@@ -165,6 +165,19 @@ EI_TEST_CASE(testAiOptions, "AI attack options, scores and choice") {
 	CHECK(!ch.valid);  // the area check refuses the current action first
 	ch = aiopts::choose(weaponOnly, u, {a}, {}, {"", a}, false, safe, never, ign);
 	CHECK(ch.valid && ch.option.type == 0 && ch.target == 1);
+	// AUD-735abed: the target bonus is asked only for the attacks it can change (types 0-3), and the choice is the same.
+	int asked = 0, attacks = 0, support = 0;
+	auto bonus = [&](const aiopts::Option& o, const aiopts::Candidate&) { ++asked; support += o.type > 3; return 0.0f; };
+	for (const auto& o : os.a) attacks += o.type <= 3 ? int(foes.size()) : 0;
+	for (const auto& o : os.b) attacks += o.type <= 3 ? int(self.size()) : 0;
+	const aiopts::Choice plain = aiopts::choose(os, u, foes, self, {}, false, safe, safe, ign);
+	const aiopts::Choice bonused = aiopts::choose(os, u, foes, self, {}, false, safe, safe, ign, bonus);
+	CHECK(bonused.valid == plain.valid && bonused.option.slot == plain.option.slot && bonused.target == plain.target);
+	int supportOptions = 0;
+	for (const auto* list : {&os.a, &os.b}) for (const auto& o : *list) supportOptions += o.type > 3;
+	CHECK(supportOptions > 0);
+	CHECK(support == 0);  // before: every heal, buff and support option asked too
+	CHECK(asked == attacks);
 }
 
 
@@ -297,4 +310,54 @@ EI_TEST_CASE(testAiDamageSixteenBit, "AUD-7657fc9: 0x522ae0 drops a channel whos
 	CHECK(aiopts::damage(o, none) == 32767);
 	o.v = {5, 10, 0, 0, 0, 0, 0};
 	CHECK(aiopts::damage(o, {10, 3, 0, 0, 0, 0, 0}) == 7);  // -5 dropped, 7 kept
+}
+
+namespace {
+bool sameOptions(const aiopts::Options& x, const aiopts::Options& y) {
+	auto same = [](const std::vector<aiopts::Option>& p, const std::vector<aiopts::Option>& q) {
+		if (p.size() != q.size()) return false;
+		for (size_t i = 0; i < p.size(); ++i)
+			if (p[i].type != q[i].type || p[i].slot != q[i].slot || p[i].idx != q[i].idx || p[i].v != q[i].v || p[i].range != q[i].range
+				|| p[i].radius != q[i].radius || p[i].effect != q[i].effect || p[i].n1 != q[i].n1 || p[i].dur != q[i].dur
+				|| p[i].point != q[i].point || p[i].key != q[i].key)
+				return false;
+		return true;
+	};
+	return same(x.a, y.a) && same(x.b, y.b) && x.power == y.power;
+}
+}  // namespace
+
+EI_TEST_CASE(testAiOptionsRefreshWeapon, "AI options refresh the weapon alone, as a full rebuild (AUD-c872bfe)") {
+	const Database db = optsDb();
+	aiopts::UnitInfo info;
+	info.weaponTypeId = 8;
+	info.weaponDamage = 6.0f;
+	info.spells = {"Lightning ", "fireball", "firewall", "protect_fire", "speed", "healing", "slow", "p20", ""};
+	const aiopts::Options built = aiopts::options(db, info);
+	// The damage factor of the moment (a Strength or Weakness buff), and a weapon whose top damage passes a spell's.
+	for (const float dmg : {1.0f, 3.5f, 6.0f, 9.0f, 25.0f}) {
+		aiopts::UnitInfo now = info;
+		now.weaponDamage = dmg;
+		now.damageTypes = {0, 0, 0.5f, 0.5f, 0, 0, 0};
+		CHECK(sameOptions(aiopts::refreshWeapon(db, built, now), aiopts::options(db, now)));
+	}
+	// A spell-only caster (weapon type 16) has no weapon option to refresh.
+	aiopts::UnitInfo spellOnly = info;
+	spellOnly.weaponTypeId = 16;
+	spellOnly.attackRange = 14.0f;
+	const aiopts::Options so = aiopts::options(db, spellOnly);
+	spellOnly.weaponDamage = 40.0f;
+	CHECK(sameOptions(aiopts::refreshWeapon(db, so, spellOnly), aiopts::options(db, spellOnly)));
+	// A list built for another weapon type, or before the unit became scripted, is built again.
+	CHECK(sameOptions(aiopts::refreshWeapon(db, built, spellOnly), aiopts::options(db, spellOnly)));
+	aiopts::UnitInfo scripted = info;
+	scripted.scripted = true;
+	CHECK(sameOptions(aiopts::refreshWeapon(db, built, scripted), aiopts::options(db, scripted)));
+	CHECK(aiopts::refreshWeapon(db, built, scripted).a.size() == 1);
+	// A hero's list (the weapon alone).
+	aiopts::UnitInfo hero = info;
+	hero.hero = true;
+	const aiopts::Options h = aiopts::options(db, hero);
+	hero.weaponDamage = 12.0f;
+	CHECK(sameOptions(aiopts::refreshWeapon(db, h, hero), aiopts::options(db, hero)));
 }

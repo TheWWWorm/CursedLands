@@ -167,6 +167,45 @@ struct ScreenRect {
 	bool meets(const ScreenRect& o) const { return x0 <= o.x1 && o.x0 <= x1 && y0 <= o.y1 && o.y0 <= y1; }
 };
 
+// flying_hp.gd _anchor (AUD-e76d8fc): a unit's floating numbers stand at the centre of the drawn screen rectangle of
+// the first of its parts hd / bd / hp, else of the union of its drawn parts' rectangles. Each rectangle is clipped
+// to the screen, and one wholly off it is not drawn. Without such a part (`hasPart` false), or with nothing drawn,
+// there is no number.
+inline bool flyingAnchor(bool hasPart, const ScreenRect* part, const std::vector<ScreenRect>& drawn, float width,
+	float height, float& x, float& y) {
+	const auto clip = [&](ScreenRect r, ScreenRect& out) {
+		r.x0 = r.x0 > 0.0f ? r.x0 : 0.0f;
+		r.y0 = r.y0 > 0.0f ? r.y0 : 0.0f;
+		r.x1 = r.x1 < width ? r.x1 : width;
+		r.y1 = r.y1 < height ? r.y1 : height;
+		if (!(r.x0 < r.x1 && r.y0 < r.y1)) return false;
+		out = r;
+		return true;
+	};
+	if (!hasPart) return false;
+	ScreenRect at;
+	bool any = part && clip(*part, at);
+	if (!any) {
+		for (const ScreenRect& r : drawn) {
+			ScreenRect c;
+			if (!clip(r, c)) continue;
+			if (!any) {
+				at = c;
+				any = true;
+				continue;
+			}
+			at.x0 = c.x0 < at.x0 ? c.x0 : at.x0;
+			at.y0 = c.y0 < at.y0 ? c.y0 : at.y0;
+			at.x1 = c.x1 > at.x1 ? c.x1 : at.x1;
+			at.y1 = c.y1 > at.y1 ? c.y1 : at.y1;
+		}
+	}
+	if (!any) return false;
+	x = (at.x0 + at.x1) * 0.5f;
+	y = (at.y0 + at.y1) * 0.5f;
+	return true;
+}
+
 // Game.pick_lever: the nearest lever with a part rectangle under the pointer,
 // else the nearest origin within 40 pixels. -1 none.
 constexpr float LeverAssistPixels = 40.0f;

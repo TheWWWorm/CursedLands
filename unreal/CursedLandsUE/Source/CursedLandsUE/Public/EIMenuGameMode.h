@@ -61,6 +61,10 @@ public:
 	// Music-group audio components in any world (a game's track left over too): live ones, or only those playing
 	// (a muted test profile stops its voices). Smoke reports (GitHub #162).
 	static int32 MusicVoices(bool bPlayingOnly = false);
+	// The menu camera for a W x H window: the original's vertical angle at the window's aspect (GH-300), as the boards'
+	// hit areas assume, whatever the engine's aspect axis constraint.
+	static void SetMenuView(class UCameraComponent& View, int32 W, int32 H);
+	static float MenuVerticalFovDegrees();
 	virtual void StartPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
@@ -94,6 +98,12 @@ public:
  bool GamepadNavigate(FKey Key);
 	// Available only during the opt-in native wiki interaction regression.
 	TSharedPtr<class SEIOptions> WikiTestOpenOptions();
+	// The menu driver's "optionsgroup N": the Options screen, opened if it is not up, at page N (a screenshot of a
+	// page in each language, CL-544).
+	TSharedPtr<class SEIOptions> DriverOptionsPage(int32 Group);
+	// The menu driver's "crashok": OK on the previous session's crash box (a rejoin test cuts the first guest's
+	// process, so its profile's next start offers the box before the menu). False when no box is up.
+	bool DriverCloseCrashBox();
 
 	// Smoke counters.
 	int32 Hovers = 0, Clicks = 0, NotPorted = 0, LabelParts = 0;
@@ -111,6 +121,7 @@ private:
 	bool bSceneStarted = false;  // the environment or the island has been built
 	bool bStartPlayEarly = false;  // StartPlay ran for the box; the scene comes after it
 	int32 CrashBoxWithScene = -1;  // at the offer: 1 when the 3D scene was already there (smoke field)
+	TFunction<void()> CrashBoxClose;  // the shown box's OK, empty once it has closed
 	void FinishStartup(const FString& Root, bool bPrepared, FString Error);
 	bool PrepareIsland(const FString& Root, bool bRemember, FString& Error);
 	bool BuildIsland(const FString& Root, bool bRemember, FString& Error);
@@ -151,6 +162,9 @@ private:
 	float MenuSunIntensity() const;
 	int32 CampaignSwitchesRefused = 0;  // AUD-9e42c0c
 	bool bFolderWasShown = false;
+	// AUD-acece53: the loading picture stood over the window when the menu's island began to build (the smoke's
+	// menu_island_covered): -1 no island built yet.
+	int32 IslandCovered = -1;
 	bool bFolderOverrideRejected = false;
 	int32 LightingPreview = -1;
 	FString LightingPreviewLabel;

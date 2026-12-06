@@ -260,3 +260,56 @@ EI_TEST_CASE(testGhostSplineDots, "show_path's dots follow the unit's motion spl
 	// No record (Recast): no spline dots.
 	CHECK(marks::ghostSplineDots(marks::ghostSpline(q.from, end, nav::MotionRecord{}, 0.0), 1e6).empty());
 }
+
+EI_TEST_CASE(testGhostDotsWalkTheRouteOnce, "marks a long polyline ghost walks its segments once (AUD-783e8d2)") {
+    using namespace ei::marks;
+    // 1,024 segments of a zig-zag (0.3-0.9 m long), a zero-length one among them.
+    std::vector<Vec2> route{{0.0f, 0.0f}};
+    for (int i = 1; i <= 1024; ++i) {
+        const Vec2 p = route.back();
+        route.push_back(i == 500 ? p : Vec2{p.x + 0.3f + 0.6f * float(i % 3) / 2.0f, p.y + (i % 2 ? 0.4f : -0.35f)});
+    }
+    int visits = 0;
+    const std::vector<Vec2> dots = ghostDots(route, -1.0f, &visits);
+    const float l = routeLength(route);
+    CHECK(!dots.empty());
+    // The points along the route, against an exact (double) walk from the first segment for each dot; before,
+    // each dot walked the route from the start in float.
+    auto exact = [&route](double d) {
+        for (size_t i = 1; i < route.size(); ++i) {
+            const double seg = std::sqrt(double(dist2(route[i - 1], route[i])));
+            if (d <= seg && seg > 0.0) {
+                const double t = d / seg;
+                return Vec2{float(route[i - 1].x + (route[i].x - route[i - 1].x) * t), float(route[i - 1].y + (route[i].y - route[i - 1].y) * t)};
+            }
+            d -= seg;
+        }
+        return route.back();
+    };
+    float worst = 0.0f, alongWorst = 0.0f;
+    const float last = std::ceil(l / GhostStep);
+    const int steps = int(dots.size()) - 1;
+    for (int i = 0; i <= steps; ++i) {
+        const float t = steps > 0 ? last * float(i) / float(steps) : 0.0f;
+        const float d = std::min(l, t * GhostStep);
+        worst = std::max(worst, std::sqrt(dist2(exact(d), dots[size_t(i)])));
+        alongWorst = std::max(alongWorst, std::sqrt(dist2(exact(d), along(route, d))));
+    }
+    CHECK(worst < 2e-3f);
+    CHECK(worst <= alongWorst + 1e-4f);  // no worse than the old float walk
+    // Each dot measures its own segment again and moves on: at most dots + segments, not dots x segments / 2.
+    CHECK(visits <= int(dots.size()) + int(route.size()));
+    CHECK(visits > 1024);
+    // The cutoff sweep too, and it finds the same first contact.
+    const Vec2 goal = route[700];
+    int cutVisits = 0;
+    const float cut = reachCutoff(route, goal, 1.5f, &cutVisits);
+    float expected = l;
+    for (float d = 0.0f; d < l; d += GhostStep * 0.5f)
+        if (dist2(along(route, d), goal) <= 1.5f * 1.5f) { expected = d; break; }
+    CHECK(std::abs(cut - expected) <= GhostStep * 0.5f + 1e-4f);  // the same contact, to one sweep step
+    CHECK(cutVisits <= int(cut / (GhostStep * 0.5f)) + 2 + int(route.size()));
+    // The end of the route and an empty one.
+    CHECK(std::sqrt(dist2(dots.back(), route.back())) < 1e-3f);
+    CHECK(ghostDots({}, -1.0f).empty());
+}

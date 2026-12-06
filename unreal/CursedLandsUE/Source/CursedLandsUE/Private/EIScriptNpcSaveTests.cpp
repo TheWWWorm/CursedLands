@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
+#include "EICoopCommandFacade.h"
 #include "EICoopSessionGameplayState.h"
 #include "EICoopSessionState.h"
 #include "EICoopSessionSubsystem.h"
@@ -1272,6 +1273,165 @@ bool FEIAlarmSightEnemyListTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("a visible noticed hostile alerts the guard"), Hostility->IsAlerted(Guard));
 	return !HasAnyErrors();
 }
+// ACC-9bf084d: game.exe's hit handler (0x553f40 -> 0x5d7e90) alerts a unit whose alarm condition is 1 on any hit;
+// only its call to allies is skipped for an allied attacker. Ours alerted it only for a non-friend's hit.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIFriendlyHitAlertsTest, "CursedLands.Campaign.AI.FriendlyHitAlerts",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIFriendlyHitAlertsTest::RunTest(const FString& Parameters)
+{
+	FNpcSaveWorld World;
+	if (!TestTrue(TEXT("script world"), World.Setup(1))) return false;
+	UEIHostilitySubsystem* Hostility = UEIHostilitySubsystem::Get(World.World);
+	if (!TestNotNull(TEXT("hostility"), Hostility)) return false;
+	AEIUnit* Guard = World.Actors[0];
+	AEIUnit* Friend = World.Actors[1];
+	AEIUnit* Sentry = World.Actors[2];
+	Guard->Side = Friend->Side = Sentry->Side = 3;
+	if (!TestEqual(TEXT("the attacker is a friend"), Guard->RelationToSide(Friend->Side), 0)) return false;
+	const auto Logic = [](int32 Cond)
+	{
+		FEIUnitLogic L;
+		L.LogicModel = 1;
+		L.AlarmCond = Cond;
+		L.AlarmRaise = 1;
+		return L;
+	};
+	AEIUnitAI* GuardAI = World.AI(0);
+	AEIUnitAI* SentryAI = World.AI(2);
+	if (!TestTrue(TEXT("two minds"), GuardAI && SentryAI)) return false;
+	GuardAI->Logics = {Logic(1)};
+	GuardAI->LogicIdx = 0;
+	SentryAI->Logics = {Logic(0)};
+	SentryAI->LogicIdx = 0;
+	Hostility->Register(Guard);
+	Hostility->Register(Sentry);
+	Hostility->Register(Friend);
+	const int32 Calls = Hostility->HelpCalls;
+
+	GuardAI->OnAttacked(Friend);
+	TestTrue(TEXT("a friend's hit alerts a unit of alarm condition 1 (before: not alerted)"), Hostility->IsAlerted(Guard));
+	TestEqual(TEXT("and calls no help against the friend"), Hostility->HelpCalls, Calls);
+	SentryAI->OnAttacked(Friend);
+	TestFalse(TEXT("a unit of alarm condition 0 is not alerted by a hit"), Hostility->IsAlerted(Sentry));
+	// A hit with no attacker (a lasting spell's tick): 0x5d7e90 calls help at the unit and alerts it all the same.
+	AEIUnit* Burnt = World.Actors[3];
+	AEIUnitAI* BurntAI = World.AI(3);
+	if (!TestTrue(TEXT("a fourth mind"), Burnt && BurntAI)) return false;
+	Burnt->Side = 3;
+	BurntAI->Logics = {Logic(1)};
+	BurntAI->LogicIdx = 0;
+	Hostility->Register(Burnt);
+	BurntAI->OnAttacked(nullptr);
+	TestTrue(TEXT("a hit with no attacker alerts a unit of alarm condition 1 (before: not alerted)"), Hostility->IsAlerted(Burnt));
+	return !HasAnyErrors();
+}
+// ACC-2457ef6: game.exe's party danger (0x66e3f0 -> PlayerServer+0x5120 == 2, read by PartyInDanger 0x5d4830) is
+// each player's own: a living unit of that party fights, or a hostile unit aims at one of them within its sight or
+// hearing reach. Ours had only 'any party unit of any seat fighting' (PartyInCombat), so one seat's fight held
+// every seat's walk, and an enemy closing in on a party unit was no danger.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIPartyDangerPerOwnerTest, "CursedLands.Campaign.AI.PartyDangerPerOwner",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIPartyDangerPerOwnerTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* Game = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (UWorld* W = Context.World(); W && W->GetGameInstance())
+			{
+				Game = W->GetGameInstance();
+				break;
+			}
+	if (!TestNotNull(TEXT("game instance"), Game)) return false;
+	UEICoopSessionSubsystem* Session = Game->GetSubsystem<UEICoopSessionSubsystem>();
+	if (!TestNotNull(TEXT("co-op session"), Session)) return false;
+	FNpcSaveWorld World;
+	if (!TestTrue(TEXT("script world"), World.Setup(1, Game))) return false;
+	AEIMapActor* Map = const_cast<AEIMapActor*>(AEIMapActor::Find(World.World));
+	if (!TestNotNull(TEXT("map"), Map)) return false;
+	// Two seats' parties through the one rule: the host's hero (actor 5) and a guest's hero (actor 6, owner 7).
+	auto Authority = MakeShared<FEICoopSessionAuthority>();
+	auto Gameplay = MakeShared<FEICoopSessionGameplayState>();
+	Authority->Gameplay = Gameplay;
+	TGuardValue<TSharedPtr<FEICoopSessionAuthority>> KeepAuthority(Session->Authority, Authority);
+	AEIUnit* Foe = World.Actors[0];
+	AEIUnit* Host = World.Actors[5];
+	AEIUnit* Guest = World.Actors[6];
+	Guest->bPlayerUnit = true;
+	Host->Side = Guest->Side = 0;
+	Foe->Side = 3;
+	Map->SetRelation(3, 0, 2);
+	Map->SetRelation(0, 3, 2);
+	Gameplay->Entities.Add(50, Guest);
+	Gameplay->OwnerEntity.Add(7, 50);
+	TestEqual(TEXT("the host's hero is the host's party"), int64(EICoopCommand::Commander(Host)), int64(0));
+	TestEqual(TEXT("the guest's hero is its owner's"), int64(EICoopCommand::Commander(Guest)), int64(7));
+	AEIUnitAI* HostAI = World.AI(5);
+	AEIUnitAI* FoeAI = World.AI(0);
+	if (!TestTrue(TEXT("minds"), HostAI && FoeAI && FoeAI->IsHostile(Guest))) return false;
+	TestFalse(TEXT("calm: the host's party is safe"), AEIUnitAI::PartyInDanger(Host));
+	TestFalse(TEXT("calm: the guest's party is safe"), AEIUnitAI::PartyInDanger(Guest));
+
+	// The host's hero fights: its party is in danger, the guest's is not.
+	HostAI->State = AEIUnitAI::EState::Fighting;
+	HostAI->Target = Foe;
+	TestTrue(TEXT("a fighting unit puts its own party in danger"), AEIUnitAI::PartyInDanger(Host));
+	TestFalse(TEXT("but not another seat's party (before: every seat's)"), AEIUnitAI::PartyInDanger(Guest));
+	HostAI->State = AEIUnitAI::EState::Idle;
+	HostAI->Target.Reset();
+
+	// The foe goes for the guest's hero, 60 m away: danger within the hero's hearing reach of 80 m, none at 10 m.
+	Guest->Stats.Sight = 0.0f;
+	Guest->Stats.Hearing = 80.0f;
+	FoeAI->State = AEIUnitAI::EState::Fighting;
+	FoeAI->Target = Guest;
+	TestTrue(TEXT("a hostile aiming at a party unit within its reach puts that party in danger (before: no)"), AEIUnitAI::PartyInDanger(Guest));
+	TestFalse(TEXT("the host's party stays safe"), AEIUnitAI::PartyInDanger(Host));
+	Guest->Stats.Hearing = 10.0f;
+	TestFalse(TEXT("out of the hero's reach it is no danger"), AEIUnitAI::PartyInDanger(Guest));
+	FoeAI->State = AEIUnitAI::EState::Idle;
+	FoeAI->Target.Reset();
+	return !HasAnyErrors();
+}
+// Port audit AUD-ebfbfc0: CorpseScan paired every body with the whole registry. It now builds the living non-player
+// watchers once a scan, in registry order, and the same watchers discover the same bodies.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICorpseScanWatchersTest, "CursedLands.Campaign.AI.CorpseScanWatchers",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEICorpseScanWatchersTest::RunTest(const FString& Parameters)
+{
+	FNpcSaveWorld World;
+	if (!TestTrue(TEXT("script world"), World.Setup(1))) return false;
+	UEIHostilitySubsystem* Hostility = UEIHostilitySubsystem::Get(World.World);
+	if (!TestNotNull(TEXT("hostility"), Hostility)) return false;
+	// Actors stand 10 m apart on a line: 0 and 1 are bodies, 5 is the player's hero, 2, 3, 4 and 6 live.
+	for (AEIUnit* Unit : World.Actors)
+	{
+		Unit->Side = 3;
+		Hostility->Register(Unit);
+	}
+	for (int32 I : {0, 1}) World.Actors[I]->Kill();
+	for (int32 I : {2, 3, 4, 6})
+	{
+		World.AI(I)->ApplySenses(1500.0f, 360.0f);
+		if (!TestTrue(TEXT("the living NPCs watch for bodies"), World.AI(I)->WatchesCorpses())) return false;
+	}
+	if (!TestFalse(TEXT("the bodies are dead"), World.Actors[0]->IsAlive() || World.Actors[1]->IsAlive())) return false;
+	Hostility->CorpsePairChecks = 0;
+	Hostility->CorpseScan();
+	// Two bodies against the four living NPCs (the hero and the bodies themselves are no watchers): 8 pairs, where
+	// pairing each body with the whole registry of 7 looked at 14.
+	TestEqual(TEXT("each body is paired with the living NPCs only"), Hostility->CorpsePairChecks, 8);
+	// Within 15 m only the NPC 10 m from body 1 sees a body: that one, once, and the others none.
+	TestTrue(TEXT("the near NPC finds the body in sight"), World.AI(2)->SeenCorpses.Contains(World.Actors[1])
+		&& !World.AI(2)->SeenCorpses.Contains(World.Actors[0]) && World.AI(2)->CorpsesSeen == 1);
+	for (int32 I : {3, 4, 6})
+		TestEqual(TEXT("a far NPC finds no body"), World.AI(I)->CorpsesSeen, 0);
+	Hostility->CorpseScan();
+	TestEqual(TEXT("a body already seen is not found again"), World.AI(2)->CorpsesSeen, 1);
+	return !HasAnyErrors();
+}
 // Port audit AUD-0bd6cae: IsUnitVisible used PlayerSee's group, so a body the party had seen was never visible to it.
 // The original (0x66e0f0) and vm.gd add the watchers' seen corpses to IsUnitVisible's group only.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIScriptCorpseVisibleTest, "CursedLands.Campaign.Script.IsUnitVisibleSeenCorpse",
@@ -1339,6 +1499,40 @@ bool FEIScriptClairvoyanceTest::RunTest(const FString& Parameters)
 	Spells->Timed.Reset();
 	if (!TestTrue(TEXT("queries after the spell"), Query(TEXT("after")))) return false;
 	TestEqual(TEXT("the unit is out of PlayerSee once the spell ends"), Var(TEXT("after_see")), 0.0f);
+	return !HasAnyErrors();
+}
+
+// AUD-e2ca8c8: UMAg, UMSuspection and UMCorpseWatcher were unknown builtins (logged, nothing done). They now change
+// the motivations as game.exe's handlers do (dispatcher 0x4b6760: cases 0xc8, 0x2f, 0x30), and keep the calm post.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIScriptAggressionModeTest, "CursedLands.Campaign.Script.AggressionModesAndWatchers",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext | EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEIScriptAggressionModeTest::RunTest(const FString& Parameters)
+{
+	FNpcSaveWorld W;
+	if (!TestTrue(TEXT("isolated world"), W.Setup(306))) return false;
+	if (!TestTrue(TEXT("the commands dispatch"), W.Script->RunSnippet(TEXT(
+		"UMSentry(GetObject(101),31,28) UMStandard(GetObject(101)) UMFear(GetObject(101),1) UMAg(GetObject(101),0) "
+		"UMSentry(GetObject(102),31,28) UMAg(GetObject(102),1) "
+		"UMStandard(GetObject(103)) UMAg(GetObject(103),2) "
+		"UMRevenge(GetObject(104)) UMAg(GetObject(104),2.5) "
+		"UMStandard(GetObject(105)) UMFear(GetObject(105),1) UMAg(GetObject(105),5) UMSuspection(GetObject(105)) UMCorpseWatcher(GetObject(105))")))) return false;
+	W.Script->Tick(ei::play::LogicTick);
+	const auto Mots = [&](int32 I) { return W.AI(I)->ScriptMotivations(); };
+	for (const TCHAR* Name : {TEXT("UMAg"), TEXT("UMSuspection"), TEXT("UMCorpseWatcher")})
+		TestFalse(*FString::Printf(TEXT("%s is a known builtin"), Name), W.Script->UnknownCalls().Contains(Name));  // before: unknown
+	const ei::play::Motivations M0 = Mots(0), M1 = Mots(1), M2 = Mots(2), M3 = Mots(3), M4 = Mots(4);
+	TestTrue(TEXT("mode 0: Fear(1), Suspection, CorpseWatcher; no fight"), M0.fear == 1 && M0.suspicion && M0.corpse && !M0.fight && !M0.revenge);
+	TestEqual(TEXT("mode 0 keeps the sentry post"), W.AI(0)->CalmModel(), 3);
+	TestTrue(TEXT("mode 1: Fear(0), Suspection, CorpseWatcher"), M1.fear == 0 && M1.suspicion && M1.corpse && !M1.fight);
+	TestEqual(TEXT("mode 1 keeps the sentry post"), W.AI(1)->CalmModel(), 3);
+	TestTrue(TEXT("mode 2: Revenge, Fear(0), Suspection, CorpseWatcher"), M2.fight && M2.revenge && M2.fear == 0 && M2.suspicion && M2.corpse);
+	TestTrue(TEXT("2.5 rounds half to even: mode 2"), M3.fight && M3.revenge && M3.fear == 0);
+	TestTrue(TEXT("mode 5 only removes; the watchers added after it stay"), !M4.fight && M4.fear == -1 && M4.suspicion && M4.corpse);
+	TestTrue(TEXT("mode 3: Aggression without revenge"), W.Script->RunSnippet(TEXT("UMAg(GetObject(103),3)")));
+	W.Script->Tick(ei::play::LogicTick);
+	const ei::play::Motivations M5 = Mots(2);
+	TestTrue(TEXT("mode 3 fights on notice"), M5.fight && !M5.revenge && M5.fear == 0 && M5.suspicion && M5.corpse);
 	return !HasAnyErrors();
 }
 

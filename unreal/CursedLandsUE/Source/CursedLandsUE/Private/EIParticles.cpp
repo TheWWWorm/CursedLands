@@ -1,4 +1,5 @@
 #include "EIParticles.h"
+#include "EIGrass.h"
 #include "EICoopMenuDriver.h"
 #include "EIFormats_arena_ui.h"
 #include "EIGraphicsSettings.h"
@@ -15,6 +16,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "EIDaylightSubsystem.h"
 #include "EILmp.h"
+#include "EICampaignViewController.h"
 #include "EIScriptSubsystem.h"
 #include "EIRenderLighting.h"
 #include "EIFormats_gfx.h"
@@ -126,11 +128,16 @@ AEIParticles* AEIParticles::Find(const UObject* WorldContext)
 
 bool AEIParticles::Spawn(int32 Type, const ei::Vec3& AtEI, float Size)
 {
+	return SpawnAt(Type, AtEI, Size) != 0;
+}
+
+int32 AEIParticles::SpawnAt(int32 Type, const ei::Vec3& AtEI, float Size)
+{
 	FEIFxRecipe R;
 	R.Type = Type;
 	R.Size = Size;
 	R.At = R.Ofs = R.Wp = AtEI;
-	return SpawnRecipe(R, nullptr, nullptr) != 0;
+	return SpawnRecipe(R, nullptr, nullptr);
 }
 
 bool AEIParticles::SpawnSpell(int32 Type, const ei::Vec3& AtEI, float Size, float K118, int32 LifeTicks)
@@ -168,6 +175,14 @@ int32 AEIParticles::SpawnSpellAged(int32 Type, const ei::Vec3& AtEI, float Size,
 	const int32 Id = SpawnRecipe(R, nullptr, nullptr, float(Age) * TickSeconds);
 	if (FEffect* Made = Id ? EffectById(Id) : nullptr) Made->Born = Ticks - Age;
 	return Id;
+}
+
+bool AEIParticles::SetEffectAge(int32 Id, int32 AgeTicks)
+{
+	FEffect* Made = Id ? EffectById(Id) : nullptr;
+	if (!Made) return false;
+	Made->Born = Ticks - FMath::Max(0, AgeTicks);
+	return true;
 }
 
 bool AEIParticles::EffectAge(int32 Id, int32& OutAge, int32& OutLeft) const
@@ -406,8 +421,18 @@ int32 AEIParticles::SpawnDeployGuide(const ei::Vec3& AtEI, float Size, const ei:
 	Made.Emitter.e4 = Guide::EmitEvery;
 	Made.Emitter.a110 = float(Guide::Rise);
 	Made.Emitter.m114 = float(Guide::Damping);
-	for (int32 I = 0; I < Guide::PrewarmTicks; ++I) ei::fx::update(Made.Emitter, nullptr);
+	Prewarm(Made, Guide::PrewarmTicks);
 	return Made.Id;
+}
+
+float AEIParticles::ExitShown(int32 Exit) const
+{
+	// GH-314: the local seat's rule (AEICampaignViewController::FieldExitShown); without a campaign seat (a menu or
+	// test world), the story's rule on this world.
+	if (const auto* Seat = Cast<AEICampaignViewController>(GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr))
+		return float(Seat->FieldExitShown(Exit));
+	const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(this);
+	return Day && !EILmp::ExitOpen(this, Day->Zone, Exit) ? 1.0f : 0.0f;
 }
 
 int32 AEIParticles::SpawnZoneExit(const ei::Vec3& AtEI, float HalfX, float HalfY, int32 ExitIndex)
@@ -423,11 +448,26 @@ int32 AEIParticles::SpawnZoneExit(const ei::Vec3& AtEI, float HalfX, float HalfY
 	FEffect& Made = Effects.Last();
 	Made.Emitter.k120 = 1.0f;
 	Made.Emitter.k124 = 0.0f;
-	const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(this);
-	Made.Emitter.v130 = {Day && !EILmp::ExitOpen(this, Day->Zone, ExitIndex) ? 1.0f : 0.0f, 0.0f, 0.0f};
-	for (int32 I = 0; I < 20; ++I) ei::fx::update(Made.Emitter, nullptr);
+	Made.Emitter.v130 = {ExitShown(ExitIndex), 0.0f, 0.0f};
+	Prewarm(Made, 20);
 	ZoneExits.Add({Made.Id, ExitIndex});
 	return Made.Id;
+}
+
+void AEIParticles::Prewarm(FEffect& Made, int32 Steps)
+{
+	// GitHub #320: the prewarm runs the emitter's ticks with the ground bound, as a frame's tick does (Godot's
+	// spawn prewarm reads its ground too). Unbound, a star stood at the ground of height 0, under a zone's terrain:
+	// after a load made while paused the exit's stars were missing until the game ran, and the new ones rising then
+	// looked like a first visit's fade-in.
+	BindGround();
+	Made.Emitter.ground = Ground;
+	Made.Emitter.water = Water;
+	for (int32 I = 0; I < Steps; ++I) ei::fx::update(Made.Emitter, Made.At);
+	Made.Emitter.ground = nullptr;
+	Made.Emitter.water = nullptr;
+	// While paused no tick draws them: the prewarmed particles show at once (prime_order_mark does the same).
+	if (GetWorld() && GetWorld()->IsPaused()) Draw(1.0f);
 }
 
 int32 AEIParticles::DeployGuideParticles(int32 Id) const
@@ -526,7 +566,7 @@ void AEIParticles::BodyGeometry(const AActor& Body, const FVector& Point, ei::fx
 {
 	// The centre's height above the carrier point, half the box diagonal, its height.
 	FVector Origin, Extent;
-	Body.GetActorBounds(true, Origin, Extent);
+	EIUnitView::BodyBox(&Body, Origin, Extent);  // one body box for a unit and a guest's replica (CL-554)
 	E.carrierCentre = float((Origin.Z - Point.Z) / 100.0);
 	E.carrierRadius = FMath::Max(0.1f, float(Extent.Size() / 100.0));
 	E.carrierHeight = FMath::Max(0.1f, float(Extent.Z * 2.0 / 100.0));
@@ -859,11 +899,16 @@ bool AEIParticles::Add(FEffect&& F, int32 Type, float Size, const FEIFxRecipe* M
 		const float Half = Type == 0x2002 ? F.Emitter.k11c : Size;
 		if (AEIGroundMarks* Marks = AEIGroundMarks::FindAt(this,P.x,P.y))
 		{
-			Marks->AddScorch(P.x, P.y, Half, Half, float(FMath::Rand32()) * (UE_TWO_PI / 4294967296.0f), Strength);
+			Marks->AddScorch(P.x, P.y, Half, Half, ei::burn::scorchAngle(P.x, P.y), Strength);  // CL-551: the same turn on every seat
 		}
 		if (Type == 0x2030)
 		{
 			UEICameraShakeModifier::ShakeAt(this, P.x, P.y, Size, 2.0f, 0.25f);
+		}
+		// CL-549: a fire blast burns the grass under its scorch for the rest of the zone (both seats, this event).
+		else if (AEIGrass* Grass = AEIGrass::Find(this))
+		{
+			Grass->Burn(ei::burn::blast(P.x, P.y, Half));
 		}
 	}
 	else if (Type == 0x2010 && !F.bPersistentScript)
@@ -873,6 +918,11 @@ bool AEIParticles::Add(FEffect&& F, int32 Type, float Size, const FEIFxRecipe* M
 		if (AEIGroundMarks* Marks = AEIGroundMarks::FindAt(this,F.Emitter.wp.x,F.Emitter.wp.y))
 		{
 			Marks->AddScorch(F.Emitter.wp.x, F.Emitter.wp.y, S.a, S.b, S.angle, FMath::Min(F.Emitter.k118 * 0.6f, 1.0f));
+		}
+		// CL-549: and burns the grass along it.
+		if (AEIGrass* Grass = AEIGrass::Find(this))
+		{
+			Grass->Burn(ei::burn::wall(F.Emitter.wp.x, F.Emitter.wp.y, S));
 		}
 	}
 	Effects.Add(MoveTemp(F));
@@ -1016,7 +1066,7 @@ void AEIParticles::Tick(float DeltaSeconds)
 		{
 			if (FEffect* Found = Effects.FindByPredicate([&Exit](const FEffect& E) { return E.Id == Exit.Key; }))
 			{
-				Found->Emitter.v130.x = Day && !EILmp::ExitOpen(this, Day->Zone, Exit.Value) ? 1.0f : 0.0f;
+				Found->Emitter.v130.x = ExitShown(Exit.Value);
 			}
 		}
 	}
@@ -1206,15 +1256,15 @@ void AEIParticles::TickOrderMarks()
 	}
 }
 
-void AEIParticles::AddHaze(const ei::Vec3& AtEI, float FireSize)
+UStaticMeshComponent* AEIParticles::AddHaze(const ei::Vec3& AtEI, float FireSize)
 {
     const auto BirthOwner=EIArenaFx::Capture(this,AtEI);
-    if(EIArenaHooks::IsArena(this)&&!BirthOwner.IsLive())return;
+    if(EIArenaHooks::IsArena(this)&&!BirthOwner.IsLive())return nullptr;
 	UMaterialInterface* Base = UEIGameDataSubsystem::LoadBase(TEXT("/Game/EI/M_EIHeatHaze.M_EIHeatHaze"));
 	UStaticMesh* Plane = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane"));
 	if (!Base || !Plane)
 	{
-		return;
+		return nullptr;
 	}
 	UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(Base, this);
 	M->SetScalarParameterValue(TEXT("Width"), ei::gfx::hazeWidth(FireSize));
@@ -1242,6 +1292,20 @@ void AEIParticles::AddHaze(const ei::Vec3& AtEI, float FireSize)
 	Q->SetWorldLocation(EIUnreal::ToUnreal({AtEI.x, AtEI.y, AtEI.z + 0.3f}));
 	Hazes.Add(Q);
     if(BirthOwner.HasIdentity())HazeOwners.Add(TObjectKey<UStaticMeshComponent>(Q),BirthOwner);
+	return Q;
+}
+
+void AEIParticles::PlaceHaze(UStaticMeshComponent* Haze, const ei::Vec3* AtEI)
+{
+	if (!IsValid(Haze) || !Hazes.Contains(Haze)) return;
+	if (AtEI)
+	{
+		Haze->SetWorldLocation(EIUnreal::ToUnreal({AtEI->x, AtEI->y, AtEI->z + 0.3f}));
+		return;
+	}
+	Hazes.Remove(Haze);
+	HazeOwners.Remove(TObjectKey<UStaticMeshComponent>(Haze));
+	Haze->DestroyComponent();
 }
 
 void AEIParticles::Draw(float T)

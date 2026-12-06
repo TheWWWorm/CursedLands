@@ -30,6 +30,7 @@
 #include "EIFormats.h"
 #include "EIFigureComponent.h"
 #include "EIUnit.h"
+#include "EIGridNav.h"
 #include "EIUnitAI.h"
 #include "EIBeltCast.h"
 #include "EIEquipmentView.h"
@@ -987,6 +988,7 @@ void AEIPlayerController::OnClickEnd(const FInputActionValue&)
 	const bool bHudClick = std::exchange(bDialClick, false);
     float X=0,Y=0;
     const bool HasPointer=CursorPosition(X,Y);
+    if (AEIHUD* Hud = Cast<AEIHUD>(GetHUD())) Hud->ReleaseHud(X, Y, HasPointer);  // the strip's release (AUD-d8ae6e0)
     const auto Released=FieldGesture.release(X,Y,EIFieldFrameThreshold(DirectSelected()),
         GetWorld()->GetUniqueID(),bAimWheelClick || bHudClick || FieldClickRefused() || !HasPointer);  // CL-465
     if(!Released.valid)return;
@@ -1099,6 +1101,8 @@ ei::controls::Circle AEIPlayerController::MoveOrderLimit(const FVector& Goal, bo
 FVector AEIPlayerController::IssueGroundOrder(AEIUnit& Unit, const FVector& Center, int32 Slot, const ei::controls::Circle& Limit,
 	bool bRun, TOptional<int32> SwarmAim, TSharedPtr<FEIGroupMove> Group)
 {
+	// CL-566: a player's order to a unit standing still steps it in this frame (every seat's one order path).
+	UEIGridNav::FFirstStepNow FirstStep(UEIGridNav::Get(&Unit));
 	const FVector2D Offset = GroupOffset(Slot);
 	FVector To = Center + FVector(Offset.X, -Offset.Y, 0);
 	float EX = float(To.X / 100.), EY = float(-To.Y / 100.);

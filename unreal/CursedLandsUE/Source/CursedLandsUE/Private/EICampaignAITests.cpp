@@ -2415,6 +2415,43 @@ bool FEICampaignPatrolCursorTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("a guard saves no cursor"), Guard.PatrolPoint, -1);
     return true;
 }
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampaignEmptyPatrolTest, "CursedLands.Campaign.AI.EmptyPatrolOwnPoint",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext | EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEICampaignEmptyPatrolTest::RunTest(const FString& Parameters)
+{
+    // ACC-9bf084d: game.exe's patrol with no points (0x5d16b0) adds one at the unit, the coordinates
+    // (round(2 m) + 0.5) * 0.5 (0x5d12b0), and patrols it: it arrives and looks round with the default looks.
+    // Ours made it a sentry at its home instead.
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    AEIUnit* U = World->SpawnActor<AEIUnit>();
+    AEIUnitAI* AI = World->SpawnActor<AEIUnitAI>();
+    if (!TestTrue(TEXT("actors"), U && AI)) return false;
+    AI->Possess(U);
+    U->SetActorLocation(FVector(123, -456, 200));  // logic (1.23 m, 4.56 m)
+    AI->Configure(2, 1000, FVector(20000, 0, 200), nullptr);
+    AI->StartCalm();
+    float Radius = 0.0f, Stay = 0.0f;
+    FVector Home;
+    TArray<FEIPatrolPoint> Route;
+    AI->CalmParams(Radius, Home, Stay, Route);
+    if (!TestEqual(TEXT("one point was added (before: none, a sentry)"), Route.Num(), 1)) return false;
+    const FVector At = EILogicAt(U);
+    const FVector Expected(125.0, -475.0, At.Z);  // x: round(2.46) = 2 -> 1.25 m; y: round(9.12) = 9 -> 4.75 m
+    TestTrue(FString::Printf(TEXT("at the unit's cell, %s"), *Route[0].Location.ToString()), Route[0].Location.Equals(Expected, 0.01));
+    TestTrue(TEXT("with no looks of its own"), Route[0].Glances.IsEmpty());
+    TestEqual(TEXT("the patrol reached its point at once (not a walk to its home)"), AI->PatrolArrivals, 1);
+    AI->StartCalm();
+    AI->CalmParams(Radius, Home, Stay, Route);
+    TestEqual(TEXT("the next round keeps the one point"), Route.Num(), 1);
+    TestEqual(TEXT("and patrols it again"), AI->PatrolArrivals, 2);
+    return true;
+}
 #endif
 
 #if WITH_DEV_AUTOMATION_TESTS

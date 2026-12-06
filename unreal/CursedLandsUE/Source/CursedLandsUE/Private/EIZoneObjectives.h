@@ -110,6 +110,10 @@ public:
 	virtual FReply OnKeyDown(const FGeometry& G, const FKeyEvent& E) override;
 	// Smoke runs: the pointer rests at an 800 x 600 point; the tip it shows.
 	void RestPointer(const FVector2f& P) { Pointer = P; }
+	// AUD-cfce864: the description and the zone text are wrapped and measured once per text and font size (Godot's
+	// retained rich text, replaced on a selection or zone change), not on every paint; a paint draws the rows inside
+	// their boxes only. The layouts done, and the description text elements submitted.
+	mutable int32 TextLayouts = 0, DescTextDraws = 0;
 	const FString& ShownTip() const { return Tip.Shown; }
 
 private:
@@ -125,6 +129,7 @@ private:
 	friend class FEICoopOneTravelObjectivesTest;
 	friend class FEIObjectivesFrameReleaseTest;  // AUD-f0d2cbd
 	friend class FEIObjectivesHoldResetTest;  // AUD-b74cfab
+	friend class FEIObjectivesTextLayoutTest;  // AUD-cfce864
 	ei::objectives::Picture PicRect;
 	int32 SectorsX = 1, SectorsY = 1;
 	float Clock = 0.0f;
@@ -132,6 +137,18 @@ private:
 	mutable EITip::FState Tip;  // the hovered control's tip (TipLayer)
 	mutable ei::hud::ScrollBar ListBar, DescBar, ZoneBar;
 	mutable float DescHeight = 0.0f, ZoneHeight = 0.0f;
+	struct FTextPiece
+	{
+		FString Text;
+		FLinearColor Color;
+		float X = 0.0f, W = 0.0f;  // pixels
+	};
+	uint32 TextRevision = 0;  // Desc or ZoneLines changed
+	mutable TArray<TArray<FTextPiece>> DescRows;  // one per line height; an empty paragraph is an empty row
+	mutable TArray<FString> ZoneRows;
+	mutable uint32 RowsRevision = MAX_uint32;
+	mutable int32 RowsPx = -1;
+	mutable float RowsK = -1.0f;
 	std::map<std::string, std::vector<ei::Vec2>> AllAreas;
 	ei::objectives::QuestZones RowZones;
 	void Fill(const FString& Id);

@@ -1,11 +1,20 @@
 #include "EIGameEngine.h"
 
 #include "EIFormats.h"
+#include "EIFormats_stepcost.h"
 #include "EIHostilitySubsystem.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "GameFramework/WorldSettings.h"
 #include "Misc/App.h"
+
+float UEIGameEngine::FrameSeconds = 0.0f;
+ei::play::StepCostGuard UEIGameEngine::StepCost;
+
+float UEIGameEngine::ShownFrameSeconds()
+{
+	return Cast<UEIGameEngine>(GEngine) && FrameSeconds > 0.0f ? FrameSeconds : float(FApp::GetDeltaTime());
+}
 
 UWorld* UEIGameEngine::SteppedWorld(UGameInstance* Instance)
 {
@@ -24,24 +33,30 @@ float UEIGameEngine::RunEarlySteps(UWorld& World, float DeltaSeconds, int32& Out
 	if (!Clock || !(Dilation > 0.0f) || !(DeltaSeconds > 0.0f)) return DeltaSeconds;
 	const std::vector<float> Steps = ei::play::worldSteps(Clock->SimAccumNow(), DeltaSeconds * Dilation, Dilation);
 	if (Steps.size() < 2) return DeltaSeconds;
-	for (size_t I = 0; I + 1 < Steps.size(); ++I)
+	// CL-557: early steps that cost more real time than they play are held back (the frame plays the step completing
+	// its next tick and drops the rest), so a reload hitch at 2x no longer leaves the frames growing to the cap.
+	const size_t Early = StepCost.allow(Steps.size() - 1, Dilation, ei::play::LogicTick);
+	for (size_t I = 0; I < Early; ++I)
 	{
 		const float Step = Steps[I] / Dilation;
 		FApp::SetDeltaTime(Step);  // what the presentation reads as this step's frame
 		++GFrameCounter;  // each tick function runs once per frame counter, as EIAbsence's catch-up
+		const double Start = FPlatformTime::Seconds();
 		World.Tick(LEVELTICK_All, Step);
+		StepCost.measured(float(FPlatformTime::Seconds() - Start));
 		++OutSteps;
 	}
 	// The frame's own world tick next: a counter of its own, or every tick function (the units, the modes) would
 	// skip it as already run this frame and lose the frame's last step.
 	++GFrameCounter;
-	const float Last = Steps.back() / Dilation;
+	const float Last = (Early + 1 < Steps.size() ? Steps[Early] : Steps.back()) / Dilation;
 	FApp::SetDeltaTime(Last);
 	return Last;
 }
 
 void UEIGameEngine::Tick(float DeltaSeconds, bool bIdleMode)
 {
+	FrameSeconds = DeltaSeconds;
 	if (UWorld* World = SteppedWorld(GameInstance))
 	{
 		int32 Steps = 0;

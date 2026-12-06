@@ -359,9 +359,16 @@ void SEIArenaPanel::Construct(const FArguments& Args)
 	Surface = FLinearColor::FromSRGBColor(FLinearColor(Args._Surface.R, Args._Surface.G, Args._Surface.B).ToFColor(false)).CopyWithNewOpacity(Args._Surface.A); Edge = Args._Edge; bDecorated = Args._Decorated; bAccented = Args._Accented; Strip = Args._Strip;
 	ChildSlot.Padding(Args._Pad)[Args._Content.Widget];
 }
+namespace
+{
+// CL-581: the rail's settle (CL-189) paints it at render opacity 0 for two frames; these painters drew with fixed
+// colours, so its frame, figure and portraits showed during those 'hidden' frames before the rail was in place.
+bool Unpainted(const FWidgetStyle& Style) { return Style.GetColorAndOpacityTint().A <= 0.001f; }
+}
+
 int32 SEIArenaPanel::OnPaint(const FPaintArgs& A, const FGeometry& G, const FSlateRect& C, FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle& Style, bool Enabled) const
 {
-	if (bDecorated)
+	if (bDecorated && !Unpainted(Style))
 	{
 		const FVector2D Size = G.GetLocalSize();
 		FSlateDrawElement::MakeBox(Out, Layer, G.ToPaintGeometry(), FCoreStyle::Get().GetBrush("WhiteBrush"), ESlateDrawEffect::None, Surface);
@@ -566,7 +573,7 @@ void SEIArenaFigure::Construct(const FArguments& Args)
 	Glow = Args._Glow;
 	SetVisibility(EVisibility::HitTestInvisible);
 }
-int32 SEIArenaFigure::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle&, bool) const
+int32 SEIArenaFigure::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle& Style, bool) const
 {
 	auto* M = Mode.Get();
 	auto* Stage = M ? AEIPortraits::Get(M->GetWorld()) : nullptr;
@@ -579,19 +586,22 @@ int32 SEIArenaFigure::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlat
 	if (!Material) return Layer;
 	Brush.SetResourceObject(Material);
 	Brush.ImageSize = Local;
-	FSlateDrawElement::MakeBox(Out, Layer, G.ToPaintGeometry(), &Brush, AEIPortraits::SlateEffect, FLinearColor(1, 1, 1, Opacity));
+	// Prepared (the preview and its slot) while unpainted, so the first shown frame has it ready.
+	if (Unpainted(Style)) return Layer;
+	FSlateDrawElement::MakeBox(Out, Layer, G.ToPaintGeometry(), &Brush, AEIPortraits::SlateEffect, FLinearColor(1, 1, 1, Opacity * Style.GetColorAndOpacityTint().A));
 	return Layer + 1;
 }
 
-int32 SEIArenaImage::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle&, bool) const
+int32 SEIArenaImage::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle& Style, bool) const
 {
 	const FSlateBrush* Shown = Getter ? Getter() : Brush;
-	if (Shown) FSlateDrawElement::MakeBox(Out, Layer, G.ToPaintGeometry(), Shown);
+	if (Shown && !Unpainted(Style)) FSlateDrawElement::MakeBox(Out, Layer, G.ToPaintGeometry(), Shown, ESlateDrawEffect::None, FLinearColor(1, 1, 1, Style.GetColorAndOpacityTint().A));
 	return Layer + 1;
 }
-int32 SEIArenaPortraitArt::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle&, bool) const
+int32 SEIArenaPortraitArt::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle& Style, bool) const
 {
-	if (const FSlateBrush* Shown = PortraitBrush(Family, Rank)) FSlateDrawElement::MakeBox(Out, Layer, G.ToPaintGeometry(), Shown);
+	if (Unpainted(Style)) return Layer + 1;
+	if (const FSlateBrush* Shown = PortraitBrush(Family, Rank)) FSlateDrawElement::MakeBox(Out, Layer, G.ToPaintGeometry(), Shown, ESlateDrawEffect::None, FLinearColor(1, 1, 1, Style.GetColorAndOpacityTint().A));
 	return Layer + 1;
 }
 void SEIArenaRewardArt::Construct(const FArguments& Args)

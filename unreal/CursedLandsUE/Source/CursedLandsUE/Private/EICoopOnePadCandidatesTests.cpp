@@ -22,6 +22,7 @@
 #include "EIPlayerController.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
+#include "EIUnitView.h"
 #include "EIFormats_spells.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -785,6 +786,21 @@ bool FEICoopOnePadExamineTest::RunTest(const FString& Parameters)
         P.Refresh();
         P.Seat->FieldExamineTarget();
         Is(TEXT("the ring's examine examines the target"), P.Examined(), Enemy);
+        // AUD-d83bb06 (pad_field.gd _on_mode): input leaving the pad ends its examination, so the pinned unit does not
+        // outlast the switch to the mouse; while the pad drives it stays.
+        if (UEIGamepadSubsystem* Pad = UEIGamepadSubsystem::Get(P.Seat); TestNotNull(Say(TEXT("the seat's pad")), Pad))
+        {
+            const bool bDriving = Pad->State.driving, bEnabled = Pad->State.config.enabled, bWas = Pad->bWasDriving;
+            ON_SCOPE_EXIT {Pad->State.driving = bDriving; Pad->State.config.enabled = bEnabled; Pad->bWasDriving = bWas;};
+            Pad->State.driving = Pad->State.config.enabled = true;
+            Pad->NoteDriving(P.Seat);
+            Pad->NoteDriving(P.Seat);
+            Is(TEXT("the pad still drives: the examination stays"), P.Examined(), Enemy);
+            Pad->State.driving = false;
+            Pad->NoteDriving(P.Seat);
+            Is(TEXT("input leaves the pad: the examination ends (before: it outlived the pad)"), P.Examined(), uint64(0));
+            P.Seat->FieldExamineTarget();
+        }
         if (P.Leaderless)
         {
             // No leader: _candidates is empty, the target goes and the examination with it (before: it stayed).
@@ -816,8 +832,21 @@ bool FEICoopOnePadMarkerTest::RunTest(const FString& Parameters)
     Host->UpdatePadTarget(FVector::ZeroVector);
     if (!TestTrue(TEXT("host: a marker on the soft target"), Host->FieldPadMarker(Feet, Head, Name, HostCursor))) return false;
     TestTrue(TEXT("host: at the enemy's feet"), Feet.Equals(S.Enemy->FeetLocation(), 0.1));
-    TestTrue(TEXT("host: the head over its body's height"),
-        FMath::IsNearlyEqual(Head.Z - Feet.Z, S.Enemy->GetSimpleCollisionHalfHeight() * 2.0f, 0.1f));
+    // AUD-f04611e: the head is the HP bar's own anchor (EnemyBarTop, a drawn body's measured head) where the figure
+    // has one, else the body's height.
+    const auto WantHead = [](const AActor* Body, const FVector& At)
+    {
+        EIUnitView::Presentation P;
+        bool bBounds = false;
+        if (Body && EIUnitView::ReadPresentation(const_cast<AActor*>(Body), P) && P.Figure)
+        {
+            const FVector Top = AEIHUD::EnemyBarTop(At, *P.Figure, &bBounds);
+            if (bBounds) return float(Top.Z - At.Z);
+        }
+        return Body ? Body->GetSimpleCollisionHalfHeight() * 2.0f : 0.0f;
+    };
+    TestTrue(FString::Printf(TEXT("host: the head over its bar's anchor (%.1f, want %.1f)"), Head.Z - Feet.Z, WantHead(S.Enemy, Feet)),
+        FMath::IsNearlyEqual(Head.Z - Feet.Z, WantHead(S.Enemy, Feet), 0.1f));
     TestEqual(TEXT("host: its name"), Name, FString(TEXT("Enemy")));
     TestEqual(TEXT("host: the attack cursor on an enemy"), HostCursor, int32(ei::cursor::Attack));
 
@@ -828,8 +857,8 @@ bool FEICoopOnePadMarkerTest::RunTest(const FString& Parameters)
     const auto* View = Guest->HUDView(S.EnemyId);
     const AActor* Shown = Guest->HUDSubject(S.EnemyId);
     TestTrue(TEXT("guest: at the enemy's shown feet"), View && Feet.Equals(FVector(View->feet[0], View->feet[1], View->feet[2]), 0.1));
-    TestTrue(TEXT("guest: the head over its shown body's height"),
-        Shown && FMath::IsNearlyEqual(Head.Z - Feet.Z, Shown->GetSimpleCollisionHalfHeight() * 2.0f, 0.1f));
+    TestTrue(FString::Printf(TEXT("guest: the head over its shown body's bar anchor (%.1f, want %.1f)"), Head.Z - Feet.Z, WantHead(Shown, Feet)),
+        Shown && FMath::IsNearlyEqual(Head.Z - Feet.Z, WantHead(Shown, Feet), 0.1f));
     TestFalse(TEXT("guest: its shown name"), Name.IsEmpty());
     TestEqual(TEXT("guest: the host's cursor"), GuestCursor, HostCursor);
 
@@ -1366,6 +1395,58 @@ bool FEICoopOnePadInteractTest::RunTest(const FString& Parameters)
     S.HostView(0, nullptr, false);
     S.AsGuest();
     S.GuestView(1, 0, false);
+    return !HasAnyErrors();
+}
+
+// AUD-2f31b03: the pad's candidates (and the reticle, the shown-loot marks and the ring, which read the same facts) offered
+// Loot on another player's LMP body on both seats, and the take then refused it (UEILmpSubsystem::MayLoot). Each seat now
+// asks the one rule FieldMayLoot (ei::lmp::bodyLootable for its own player) of the body's player, which the authority's
+// view row carries to a guest (bodyOwner).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneLmpBodyLootTest, "CursedLands.Coop.Architecture.OneLmpBodyLoot",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneLmpBodyLootTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    // Three bodies by the lead: the host's (player 0), the guest's (player 1) and a third player's (2).
+    struct FBody {int64 Owner; int64 Entity; FVector At; AEIUnit* Unit = nullptr;};
+    TArray<FBody> Bodies{{0, 51, FVector(1100, -900, 100)}, {1, 52, FVector(1100, -1100, 100)}, {2, 53, FVector(900, -1000, 100)}};
+    for (FBody& B : Bodies)
+    {
+        B.Unit = S.AddHero(B.At, TEXT("Body"));
+        if (!TestNotNull(TEXT("a player's body"), B.Unit)) return false;
+        B.Unit->bPlayerUnit = false;
+        B.Unit->LmpBodyOwner = B.Owner;
+        B.Unit->Kill();
+        if (!TestTrue(TEXT("a lootable body"), B.Unit->IsLootable()) || !S.Show(*this, *B.Unit, B.Entity, -1)) return false;
+    }
+    TestTrue(TEXT("the view row carries the body's player"), S.Guest->HUDView(52) && S.Guest->HUDView(52)->bodyOwner == 1);
+    S.AsHost();
+    S.HostSelects({S.Lead});
+    S.AsGuest();
+    if (!TestTrue(TEXT("guest: selects its hero"), S.Guest->SelectHUD(S.LeadId))) return false;
+
+    const auto Lootable = [](const TArray<FEISeatPadUnit>& Units, const TFunctionRef<bool(const FEISeatPadUnit&)> Is)
+    {
+        for (const FEISeatPadUnit& U : Units) if (Is(U)) return int32(U.bLootable);
+        return -1;
+    };
+    S.AsHost();
+    TArray<FEISeatPadUnit> HostUnits;
+    FVector At;
+    if (!TestTrue(TEXT("host: its pad's units"), S.Host->SeatPadUnits(S.Host->FieldDirectLeader(), At, HostUnits))) return false;
+    S.AsGuest();
+    TArray<FEISeatPadUnit> GuestUnits;
+    if (!TestTrue(TEXT("guest: its pad's units"), S.Guest->SeatPadUnits(S.Guest->FieldDirectLeader(), At, GuestUnits))) return false;
+    for (const FBody& B : Bodies)
+    {
+        const int32 OnHost = Lootable(HostUnits, [&](const FEISeatPadUnit& U) { return U.Body == B.Unit; });
+        const int32 OnGuest = Lootable(GuestUnits, [&](const FEISeatPadUnit& U) { return U.Unit == uint64(B.Entity); });
+        // Before: 1 on both seats for every body.
+        TestEqual(FString::Printf(TEXT("player %lld's body: Loot on the host's seat only for the host's"), B.Owner), OnHost, B.Owner == 0 ? 1 : 0);
+        TestEqual(FString::Printf(TEXT("player %lld's body: Loot on the guest's seat only for the guest's"), B.Owner), OnGuest, B.Owner == 1 ? 1 : 0);
+    }
     return !HasAnyErrors();
 }
 #endif

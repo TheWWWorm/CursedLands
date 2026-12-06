@@ -39,6 +39,8 @@
   {"gfx_severed_limbs",TEXT("Severed limbs fly off"),TEXT("A severed head, arm or leg is cut from the figure and thrown to the ground, where it lies for a while. Off: as the original, the part stays on the body, bloodied.")},
   {"gfx_rain_puddles",TEXT("Rain puddles"),TEXT("Shallow reflective patches gather on exposed, nearly level ground during rain and dry afterwards. Requires Rain on surfaces.")},
   {"gfx_cloud_shadows",TEXT("Cloud shadows"),TEXT("Clouds soften sunlight on terrain, creatures and water. Requires Sky clouds. Disable to reduce rendering cost while keeping clouds in the sky.")},
+  {"gfx_weather_sand",TEXT("Sand storms"),TEXT("Now and then sand storms blow over the Suslanger deserts: streaks of blowing sand and a sand-coloured haze that shortens the view. Off hides them on this computer.")},
+  {"gfx_fire_burns",TEXT("Fire burns the grass"),TEXT("Fire spells burn away the grass where they land; the burnt patches stay until you leave the zone.")},
   {"gfx_weather_mist",TEXT("Local water mist"),TEXT("Thin drifting mist above verified water and swamp surfaces, strongest on misty mornings and after rain. Requires Volumetric fog.")},
   {"q_aa",TEXT("Anti-aliasing"),TEXT("Smooths jagged edges. TSR (default) rebuilds the image over time and suits Lumen best; it draws the 3D view at 67 % and upscales it, and a lower Render scale goes further. TAA is cheaper and softer. FXAA is the cheapest and leaves Lumen and shadow noise visible; Off shows it all. DLSS replaces this choice while active.")},
   {"auto_graphics",TEXT("Detect graphics automatically"),TEXT("On the first start and after a change of graphics card, a short test picks the graphics settings this device runs smoothly. It never changes settings you have set yourself.")},

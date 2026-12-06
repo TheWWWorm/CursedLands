@@ -966,6 +966,10 @@ void AEIArenaGameMode::SmokeTick()
     case 130:{
         if(P.Phase==13 && P.PhaseTime()<3)return;
         if(!FParse::Param(FCommandLine::Get(),TEXT("EIArenaFacingProbe"))){Click(TEXT("start"),14);break;}
+        // CL-577: a standing fighter's single move order walks it to its slot, with no board rebuild in between
+        // (before: the order went to Recast and the fighter stood still until another unit was moved).
+        static bool bWalkChecked=false;
+        if(P.Phase==13&&!bWalkChecked){bWalkChecked=true;P.Next(131);break;}
         auto& Board=*S->Boards.at(0);
         AEIUnit* Moving=nullptr;
         for(auto& Actor:Board.Actors)if(Actor->Placement.Core.team==0 && Actor->Unit.IsValid()){Moving=Actor->Unit.Get();break;}
@@ -1030,6 +1034,38 @@ void AEIArenaGameMode::SmokeTick()
             }
             P.Record(this,TEXT("battle"),true);P.Next(P.FxFinishProbe?800:139);
         }else P.Next(15);break;}
+    case 131:case 132:{
+        static TWeakObjectPtr<AEIUnit> Walker;static FVector Slot;
+        auto& Board=*S->Boards.at(0);
+        if(P.Phase==131){
+            AEIUnit* U=nullptr;for(auto& Actor:Board.Actors)if(Actor->Placement.Core.team==0&&Actor->Unit.IsValid()&&!Board.PreparationMoves.Contains(Actor->Unit.Get())){U=Actor->Unit.Get();break;}
+            if(!U){Fail(TEXT("No standing deployed fighter for the single move order"));break;}
+            Walker=U;Slot=U->FeetLocation()+FVector(0,-200,0);
+            PrepareMove(Board,U,Slot,false);
+            if(!Board.PreparationMoves.Contains(U)){Fail(TEXT("Deployment movement was not queued"));break;}
+            P.Next(132);break;}
+        AEIUnit* U=Walker.Get();if(!U){Fail(TEXT("The walking fighter is gone"));break;}
+        if(!Board.PreparationMoves.Contains(U)&&FVector::Dist2D(U->FeetLocation(),Slot)<60){P.Record(this,TEXT("deployment-single-order-arrived"),true);P.Next(133);break;}
+        if(P.PhaseTime()>5){Fail(*FString::Printf(TEXT("A single deployment order did not walk the fighter (%.0f cm from its slot, queued %d)"),FVector::Dist2D(U->FeetLocation(),Slot),Board.PreparationMoves.Contains(U)?1:0));break;}
+        break;}
+    case 133:{
+        // AUD-7786569: a board this seat does not show takes no walk-in. A move queued while shown is put on its slot
+        // once the view leaves, and a move ordered while hidden is placed at once (Godot's formation_motion.settle).
+        auto& Board=*S->Boards.at(0);
+        AEIUnit* U=nullptr;for(auto& Actor:Board.Actors)if(Actor->Placement.Core.team==0&&Actor->Unit.IsValid()&&!Board.PreparationMoves.Contains(Actor->Unit.Get())){U=Actor->Unit.Get();break;}
+        if(!U){Fail(TEXT("No standing deployed fighter for the hidden-board settle"));break;}
+        const FVector Home=U->FeetLocation(),Slot=Home+FVector(0,200,0);
+        PrepareMove(Board,U,Slot,false);
+        if(!Board.PreparationMoves.Contains(U)){Fail(TEXT("A shown board's move was not queued"));break;}
+        const int32 Settles=S->HiddenSettles,Watched=S->Watched;const bool Overview=S->bOverview;
+        S->Watched=Board.Player+100;S->bOverview=false;
+        AdvancePreparation(0.0f);
+        const bool bWalkSettled=!Board.PreparationMoves.Contains(U)&&FVector::Dist2D(U->FeetLocation(),Slot)<10&&S->HiddenSettles==Settles+1;
+        PrepareMove(Board,U,Home,false);
+        const bool bOrderSettled=!Board.PreparationMoves.Contains(U)&&FVector::Dist2D(U->FeetLocation(),Home)<10&&S->HiddenSettles==Settles+2;
+        S->Watched=Watched;S->bOverview=Overview;
+        if(!bWalkSettled||!bOrderSettled){Fail(*FString::Printf(TEXT("A hidden board's movers were not put on their slots (walk %d, order %d, %.0f cm)"),bWalkSettled?1:0,bOrderSettled?1:0,FVector::Dist2D(U->FeetLocation(),Home)));break;}
+        P.Record(this,TEXT("hidden-board-settled"),true);P.Next(13);break;}
     case 139:{auto B=S->Boards.find(0);if(B!=S->Boards.end())P.PausedBoardTime=B->second->Time;Click(TEXT("pause"),140);break;}
     case 140:{if(P.PhaseTime()<.6)return;auto B=S->Boards.find(0);if(!S->bPaused||!GetWorld()->IsPaused()||B==S->Boards.end()||FMath::Abs(B->second->Time-P.PausedBoardTime)>.001){Fail(TEXT("Slate pause did not hold native combat clock"));break;}P.Record(this,TEXT("paused"));Click(TEXT("pause"),141);break;}
     case 141:if(S->bPaused||GetWorld()->IsPaused()){Fail(TEXT("Slate resume left native world paused"));break;}P.Record(this,TEXT("resumed"));P.Next(15);break;
@@ -1108,8 +1144,15 @@ void AEIArenaGameMode::SmokeTick()
     case 31:Click(TEXT("unequip"),32);break;
     case 32:if(!R->itemFor(1).empty()){Fail(TEXT("Unequip left item on the creature"));break;}P.Record(this,TEXT("unequipped"));P.Next(S->Mode?80:33);break;
     // The rival's board from case 24's Continue may still be queued (PendingBoards); its creature is hovered at 82.
-    case 80:if(!S->PendingBoards.IsEmpty()&&P.PhaseTime()<20)break;Click(TEXT("watch/1"),81);break;
-    case 81:Click(TEXT("unit/1"),82);break;
+    // CL-588: after the unequip the pointer rests where the tray's 'Return to stash' row was, now over the field; a
+    // creature there opens its rail, which covers the standings (as Godot's _hover_inspector), so watch/1 has no place
+    // to click. The probe parks its pointer on the standings and drops that rail first, as a player moving there would.
+    case 80:if(!S->PendingBoards.IsEmpty()&&P.PhaseTime()<20)break;
+        if(auto At=S->Screen->WidgetCentre(TEXT("watch/1")))S->Screen->SetTestPointer(*At);
+        else S->Screen->SetTestPointer(S->Screen->GetCachedGeometry().LocalToAbsolute(FVector2D(8.0,S->Screen->GetCachedGeometry().GetLocalSize().Y*.5)));  // the sidebar
+        S->Screen->ClearSelectionUi();P.Next(85);break;
+    case 85:Click(TEXT("watch/1"),81);break;
+    case 81:S->Screen->ClearTestPointer();Click(TEXT("unit/1"),82);break;
     // The rival's creature, hovered: Godot's own items stay on the player's tray.
     case 82:
     {

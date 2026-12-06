@@ -20,6 +20,9 @@ public:
 
 	void Open(int32 Width, int32 Height, bool bAnchored, float X, float Y, UEIGameDataSubsystem* Data);
 	void Hover(float X, float Y);
+	// PadWheel._geom from the control's current size, as it draws and reads the pointer: the open wheel follows a
+	// resized window with the anchor it opened at (AUD-996feb8: it kept the geometry of the size it opened in).
+	void Refit(int32 Width, int32 Height) const;
 	const ei::pad::AimWheelGeom& Geom() const { return Wheel; }
 	FVector2D CellCentre(int32 Part) const;
 	// -1: the centre.
@@ -32,7 +35,9 @@ public:
 	virtual int32 OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRect&, FSlateWindowElementList& Out, int32 Layer, const FWidgetStyle&, bool) const override;
 
 private:
-	ei::pad::AimWheelGeom Wheel;
+	mutable ei::pad::AimWheelGeom Wheel;
+	bool bAnchoredOpen = false;
+	FVector2D Anchor = FVector2D::ZeroVector;
 	double OpenedAt = 0.0;
 	struct FStrip
 	{

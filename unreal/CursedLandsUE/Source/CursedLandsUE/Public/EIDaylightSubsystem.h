@@ -97,9 +97,12 @@ public:
 	float MenuBorderM = 0.0f;
 	// ei::gfx::arenaLight is on: the arena, and any Lumen world whose project has MPC_EIArena.
 	bool bRasterLit = false;
+	// CL-576: whether the figures took the raster light at the last apply (ei::gfx::figuresRasterLit).
+	bool FiguresRasterLit = false;
 	bool bRasterAngle = false;
 	float RasterUp = 0.0f, RasterShadow = 0.5f;
 	bool bCave = false, bLightsFound = false;
+	int32 SkippedApplies = 0;  // AUD-9554195: hours left to the level's own lights for want of the zone's lights file
 	FString LightsPath;
 	ei::daylight::Rgb SunColor, AmbientColor, SkyColor;
 	float FogEndM = 0.0f;  // the hour's fog end (gfx_far_view), far grass fades out before it
@@ -126,6 +129,12 @@ public:
 	float AppliedStorm = 0.0f;
 	// The storm now, from this seat's weather (the authority's state on a guest).
 	float StormNow() const;
+	// CL-547: the sand storm's haze the fog shows now (AEISandStorm::ShownStrength, 0..1), and the fog the component
+	// holds under it (ei::weather::sand::haze of FogStartM, FogDensity and FogColor, which stay the hour's).
+	float AppliedSand = 0.0f;
+	float SandFogStartM = 0.0f, SandFogDensity = 0.0f;
+	std::array<float, 3> SandFogColor{};
+	void ApplySandHaze(float Strength);
 	// The sun / moon disc's reflection through the fill light (ei::gfx::discLight).
 	ei::gfx::DiscLight Disc;
 	FString SkyMode;  // "dome" or "atmosphere"
@@ -136,6 +145,7 @@ private:
     friend class FEICloudSheetShadowTest;  // CursedLands.Rendering.Clouds.SheetShadowWithLandSun (AUD-ecd4155)
     friend class FEITimedSpellActivityTest;
     friend class FEIFrozenBuffExpiryWakeTest;  // AUD-5b1480d
+    friend class FEIDaylightMissingLightsTest;  // AUD-9554195
 #endif
     bool StartImpl(const FString& MapName);
     TOptional<FEIDaylightScene> SceneOverride;
@@ -145,6 +155,8 @@ private:
 	ei::daylight::Rgb NoonAmbient, CapturedAmbient;
 	// The last capture's lower hemisphere followed the path tracer's palette (ei::gfx::pathSky).
 	bool bCapturedPathSky = false;
+	// The path tracer's ground share of the fill in the last capture's lower hemisphere (EISkyGround, AUD-d427e64).
+	std::array<float, 3> CapturedGroundShare{};
 	// AEIMapActor::UpdateLandSun's field, through the sun's light function.
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> LandSunField;

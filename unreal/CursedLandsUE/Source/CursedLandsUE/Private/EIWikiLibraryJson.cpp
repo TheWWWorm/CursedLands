@@ -46,6 +46,10 @@ ei::wiki::plan::JsonReader EIWikiLibrary::Reader(){return [](std::string_view By
  TSharedPtr<FJsonObject> Object;if(!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Json),Object)||!Object.IsValid())return {};
  ei::wiki::plan::Value Out;if(!WikiLibraryJsonValue(MakeShared<FJsonValueObject>(Object),Out,0))return {};return Out;
 };}
-ei::wiki::library::State EIWikiLibrary::Read(){return ei::wiki::library::ProfileFile(WikiLibraryProfileDirectory(),Reader()).read();}
+namespace {
+int32 GWikiLibraryDiskReads=0;
+}
+ei::wiki::library::State EIWikiLibrary::Read(){++GWikiLibraryDiskReads;return ei::wiki::library::ProfileFile(WikiLibraryProfileDirectory(),Reader()).read();}
+int32 EIWikiLibrary::DiskReads(){return GWikiLibraryDiskReads;}
 ei::wiki::library::SaveResult EIWikiLibrary::Save(const FString& Name,const FString& Type,const ei::wiki::plan::Plan& Plan){const auto Now=FDateTime::UtcNow();return ei::wiki::library::ProfileFile(WikiLibraryProfileDirectory(),Reader()).save(WikiLibraryUtf8(FGuid::NewGuid().ToString(EGuidFormats::Digits)),WikiLibraryUtf8(Name),WikiLibraryUtf8(Type),Now.ToUnixTimestamp()*1000+Now.GetMillisecond(),Plan);}
 ei::wiki::library::Error EIWikiLibrary::Remove(const FString& Id){return ei::wiki::library::ProfileFile(WikiLibraryProfileDirectory(),Reader()).remove(WikiLibraryUtf8(Id));}

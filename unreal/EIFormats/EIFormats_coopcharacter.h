@@ -1,5 +1,6 @@
 #pragma once
 #include "EIFormats.h"
+#include "EIFormats_training.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -60,7 +61,89 @@ struct Draft {
     std::vector<std::string> armors,weapons,quick,spells;
     play::Training training;
     float totalExperience=0;
+    float experience=0;  // unspent (GH-310: what the starting preset could not buy)
 };
+
+// GH-310 (owner, 2026-12-03): a newly created co-op class hero starts balanced instead of with its story NPC's
+// later-game level and gear (mithril, adamantine): the campaign hero's own starting experience (100 %), spent on
+// the class's six skills in the proportions of its NPC row (its specialization), and cheap gear of its allod
+// (Gipat: thin leather; Ingos and Suslanger: the campaign hero's wool) for its main skill. Its prototype, figure,
+// complexion and attributes stay its own. Saved, carried and brought heroes, story roles and NPCs are untouched.
+inline int culture(const std::string& prototype) {
+    const auto& c=classes();
+    for(size_t i=0;i<c.size();++i) if(prototype==c[i]) return i<4?0:i<7?1:2;  // Gipat, Ingos (Kania), Suslanger (Hadagan)
+    return -1;
+}
+// The skill a class is made for: its NPC row's largest (the first on a tie).
+inline int mainSkill(const std::array<int,play::SkillCount>& shape) {
+    return int(std::max_element(shape.begin(),shape.end())-shape.begin());
+}
+struct StartingGear {std::vector<std::string> armors,weapons,spells;};
+// CL-591 (owner, Q-124, 2026-12-03): each class has a deliberate preset instead of gear derived from its largest
+// skill (which left Naya, the Gipat Thief whose largest skill is a magic school, without a weapon). Every class holds
+// a cheap weapon of its allod in the kind of its own kit; the casters also know the fire arrow. Nullptr when the
+// prototype is not a class.
+inline const StartingGear* startingGear(const std::string& prototype) {
+    static const std::vector<std::string> gipat{"gipat low plate.thin","gipat low leggins.thin"};
+    static const std::vector<std::string> wool{"hadagan low shirt.wool","hadagan low pants.wool","hadagan low boots.wool","hadagan low gloves.wool"};
+    static const std::array<StartingGear,10> presets{{
+        {gipat,{"stone axe.rock"},{}},                  // Warrior
+        {gipat,{"stone short bow.rock"},{"arrow"}},     // Thief (Naya): a fire mage with a bow
+        {gipat,{"stone short bow.rock"},{}},            // Bodyguard
+        {gipat,{"stone dagger.rock"},{"arrow"}},        // Shaivar
+        {wool,{"short bow.bronze"},{}},                 // Kania Archer
+        {wool,{"dagger.bronze"},{"arrow"}},             // Kania Thief
+        {wool,{"long sword.bronze"},{}},                // Kania Paladin
+        {wool,{"spear.bronze"},{}},                     // Hadagan Warrior
+        {wool,{"dagger.bronze"},{"arrow"}},             // Hadagan Thief
+        {wool,{"curved dagger.bronze"},{}},             // Hadagan Rogue
+    }};
+    const auto& c=classes();
+    for(size_t i=0;i<c.size();++i) if(prototype==c[i]) return &presets[i];
+    return nullptr;
+}
+// Spends budget on the skills from zero in the shape's proportions: each point goes to the skill furthest below its
+// share of what has been spent. Returns what is left (no affordable point).
+inline float spendStartingBudget(play::Training& t,float budget,const std::array<int,play::SkillCount>& shape) {
+    t.skills.fill(0);
+    int weight=0;for(int s:shape) weight+=std::max(0,s);
+    float left=std::max(0.0f,budget);
+    if(weight<=0) return left;
+    std::array<double,play::SkillCount> spent{};
+    for(;;) {
+        int best=-1;double bestScore=0;
+        for(int i=0;i<play::SkillCount;++i) {
+            if(shape[size_t(i)]<=0||t.skills[size_t(i)]>=100) continue;
+            const int cost=training::skillCost(t,i);
+            if(float(cost)>left) continue;
+            const double score=(spent[size_t(i)]+cost)/double(shape[size_t(i)]);
+            if(best<0||score<bestScore) {best=i;bestScore=score;}
+        }
+        if(best<0) return left;
+        const int cost=training::skillCost(t,best);
+        left-=float(cost);spent[size_t(best)]+=cost;++t.skills[size_t(best)];
+    }
+}
+// CL-592: the starting preset's skills for a class (its npcs row's shape, the campaign hero's experience), the
+// baseline "Reset skills" returns that hero to; recomputed by the host for a brought record (never trusted).
+inline bool presetSkills(const Database& db,const std::string& prototype,std::array<int,play::SkillCount>& out) {
+    const DbRow* hero=db.find("npcs","Human Hero");
+    if(culture(prototype)<0||!hero||!db.find("npcs",prototype)) return false;
+    play::Training t;
+    spendStartingBudget(t,number(*hero,"experience",0),play::heroTraining(db,prototype).skills);
+    out=t.skills;
+    return true;
+}
+inline bool applyStartingPreset(Draft& d,float budget) {
+    const StartingGear* g=startingGear(d.prototype);
+    if(!g||!std::isfinite(budget)||budget<0) return false;
+    const std::array<int,play::SkillCount> shape=d.training.skills;
+    d.armors=g->armors;d.weapons=g->weapons;d.spells=g->spells;d.quick.clear();
+    d.training.perks.clear();
+    d.experience=spendStartingBudget(d.training,budget,shape);
+    d.totalExperience=budget;
+    return true;
+}
 // No partial output and no silent overflow discard. The current original ten
 // classes fit the original 4 weapon / 4 belt slots. A modified oversized kit
 // needs an explicit transactional bag channel before this NEW path supports it.

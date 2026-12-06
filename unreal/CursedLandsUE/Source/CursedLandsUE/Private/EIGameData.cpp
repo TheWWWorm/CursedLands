@@ -69,7 +69,9 @@ struct FEIGameDataCache
 	TOptional<TMap<int64, FString>> VillagePersonas;
 	ei::campaignprofile::Id Profile = ei::campaignprofile::Id::Original;
 	std::map<std::string, std::shared_ptr<ei::FigModel>> Models;
-	std::map<std::tuple<const ei::Fig*, std::string, UMaterialInterface*>, UStaticMesh*> PartMeshes;
+	// Figure part geometry by fig and complexion; the material is the component's own (slot 0), so outfits of one
+	// figure share it (AUD-d73529c, Godot figure.gd's figure and complexion key).
+	std::map<std::pair<const ei::Fig*, std::string>, UStaticMesh*> PartMeshes;
 	std::map<std::string, std::unique_ptr<ei::AnimClip>> Clips;  // "<template>|<clip>", null when missing
 	std::map<std::string, std::unique_ptr<ei::anim::Morphs>> Morphs;  // "<template>"
 	std::map<std::string, TArray<FString>> ClipNames;
@@ -556,7 +558,7 @@ UStaticMesh* UEIGameDataSubsystem::PartMesh(const ei::Fig& Fig, const ei::Vec3& 
 {
 	char Key[96];
 	std::snprintf(Key, sizeof Key, "%.6g|%.6g|%.6g", Complexion.x, Complexion.y, Complexion.z);
-	UStaticMesh*& Mesh = Cache->PartMeshes[{&Fig, std::string(Key), Material}];
+	UStaticMesh*& Mesh = Cache->PartMeshes[{&Fig, std::string(Key)}];
 	if (!Mesh)
 	{
 		ei::FigMesh Built = ei::fig::build(Fig, Complexion, EIRenderLighting::FigureZeroNormal());
@@ -1047,8 +1049,13 @@ TArray<FString> UEIGameDataSubsystem::RollLoot(const FString& Prototype, const T
 
 FString UEIGameDataSubsystem::CanonicalItem(const FString& Id)
 {
-	return IsOpen() && Id.StartsWith(TEXT("rune."), ESearchCase::IgnoreCase)
-		? FString(UTF8_TO_TCHAR(ei::spells::canonicalRune(*Game().db, TCHAR_TO_UTF8(*Id)).c_str())) : Id;
+	if (!IsOpen()) return Id;
+	if (Id.StartsWith(TEXT("rune."), ESearchCase::IgnoreCase))
+		return UTF8_TO_TCHAR(ei::spells::canonicalRune(*Game().db, TCHAR_TO_UTF8(*Id)).c_str());
+	// GH-313: a unique item's raw '[spell {runes}]' (an older save's bag or kit) in the enchanted '|spell{runes}' form.
+	if (Id.Contains(TEXT("[")))
+		return UTF8_TO_TCHAR(ei::play::canonicalEquipment(*Game().db, TCHAR_TO_UTF8(*Id)).c_str());
+	return Id;
 }
 
 void UEIGameDataSubsystem::CanonicalBag(const UObject* WorldContext, TMap<FString, int32>& Bag)

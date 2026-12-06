@@ -202,7 +202,7 @@ void SEIModPanel::BuildMods(TSharedRef<SVerticalBox> Body)
 		return;
 	}
 	const bool bDefault = EIRulesProfiles::SelectedId() == TEXT("default");
-	Body->AddSlot().AutoHeight().Padding(0, 0, 0, 12 * K)[Line(EIText::T(bDefault ? TEXT("Enabling mods creates a separate game profile. Your existing saves stay unchanged.") : TEXT("Choose mods for this profile, then apply and restart.")), true)];
+	Body->AddSlot().AutoHeight().Padding(0, 0, 0, 12 * K)[Line(EIText::T(bDefault ? TEXT("Texture, sound and film mods keep your saves. Gameplay mods create a separate game profile, and your existing saves stay unchanged.") : TEXT("Choose mods for this profile, then apply and restart.")), true)];
 	const ModPanelNs::Catalog& Installed = EIMods::Store().catalog();
 	const std::string Language = EIMods::Language();
 	const std::string Campaign = EIMods::ToUtf8(EIMods::MountedCampaign());

@@ -985,7 +985,7 @@ FString AEIPortraits::DollLook(const AEIUnit* Unit)
 	// figure's build with its body effects, so another unit's look or an expired effect is never kept.
 	const FVector C = Unit->FigureComplexion();
 	return FString::Join(TArray<FString>{Spawn.Template, Spawn.Prototype, Spawn.Texture, FString::Join(Spawn.Parts, TEXT(",")),
-		GearLook(Unit->ShownArmors()), GearLook(Unit->ShownWeapons()), FString::Printf(TEXT("%.4f,%.4f,%.4f"), C.X, C.Y, C.Z)}, TEXT("|"));
+		GearLook(Unit->ShownArmors()), GearLook(Unit->ShownWeapons()), FString::Printf(TEXT("%.4f,%.4f,%.4f|%d"), C.X, C.Y, C.Z, Spawn.Skin)}, TEXT("|"));
 }
 
 bool AEIPortraits::BuildDoll(FDollView& V,AEIUnit* Unit,float Rate)
@@ -1150,9 +1150,8 @@ UMaterialInstanceDynamic* AEIPortraits::Doll(AEIUnit* Unit, float Angle, float K
 		DollClip = CampDoll.Clip;
 		++DollsBuilt;
 	}
-	// GitHub #276, CL-54: placed every frame it is shown, as it is captured. The torso pivot follows the idle's pose,
-	// and placing it only on a build or a turn let the body drift off the pedestal (16.8 cm on the character list)
-	// while the doll stood still, back onto it at the next turn.
+	// GitHub #276, CL-54: placed every frame it is shown, as it is captured, about the idle's mean torso (CL-570):
+	// the body sways over planted feet and turns about its middle.
 	CampDoll.Angle = Angle;
 	CampDoll.K = K;
 	PlaceDoll();
@@ -1192,36 +1191,88 @@ void AEIPortraits::PlaceDoll()
 		return FVector(Z, X, -Y);
 	};
 	const FMatrix Turn(Axis(1, 0, 0), Axis(0, -1, 0), Axis(0, 0, 1), FVector::ZeroVector);
-	{
-		// GitHub #276 (#133 again): the doll turns about its torso as it stands now. The box of every drawn part,
-		// measured once per build, took in the weapon and the idle's first pose: the idle variants (cidle02, 10, 11,
-		// 12 ...) hold the weapon out and stand the body in different places, and some swung round a point beside the
-		// body (front and back views 44 px apart against 6). The hips and body parts ("hp", "bd"; every drawn part when
-		// a figure has neither), unturned and unscaled at the origin, at every placement (Parts() updates the pose).
-		CampDoll.bPivot = true;
-		CampDoll.Figure->SetWorldTransform(FTransform::Identity);
-		const TArray<FString> Names = CampDoll.Figure->PartNames();
-		const auto& Drawn = CampDoll.Figure->Parts();
-		const auto Measure = [&](bool bTorso)
-		{
-			FBox Box(ForceInit);
-			for (int32 I = 0; I < Drawn.Num(); ++I)
-			{
-				const UStaticMeshComponent* P = Drawn[I];
-				const bool bPart = !bTorso || (Names.IsValidIndex(I) && (Names[I] == TEXT("hp") || Names[I] == TEXT("bd")));
-				if (bPart && P && P->IsVisible()) Box += P->CalcBounds(P->GetComponentTransform()).GetBox();
-			}
-			return Box;
-		};
-		FBox Box = Measure(true);
-		if (!Box.IsValid) Box = Measure(false);
-		CampDoll.Pivot = Box.IsValid ? FVector(Box.GetCenter().X, Box.GetCenter().Y, 0.0) : FVector::ZeroVector;
-		DollPivotCm = FVector2D(CampDoll.Pivot.X, CampDoll.Pivot.Y).Size();
-	}
 	const FQuat Rot(Turn);
-	const FVector Stage = ToStage(ei::camp::dollPoint()) - Rot.RotateVector(CampDoll.Pivot * ei::camp::DollScale);
+	const auto TorsoBox = [&](bool bTorso)
+	{
+		const TArray<FString> Names = CampDoll.Figure->PartNames();
+		const auto& Drawn = CampDoll.Figure->Parts();  // the pose as it is now
+		FBox Box(ForceInit);
+		for (int32 I = 0; I < Drawn.Num(); ++I)
+		{
+			const UStaticMeshComponent* P = Drawn[I];
+			const bool bPart = !bTorso || (Names.IsValidIndex(I) && (Names[I] == TEXT("hp") || Names[I] == TEXT("bd")));
+			if (bPart && P && P->IsVisible()) Box += P->CalcBounds(P->GetComponentTransform()).GetBox();
+		}
+		return Box;
+	};
+	if (!CampDoll.bPivot || CampDoll.PivotClip != CampDoll.Figure->CurrentClip())
+	{
+		// GitHub #276 (#133 again): the doll turns about its torso, the hips and body parts ("hp", "bd"; every drawn
+		// part when a figure has neither), not the box of every drawn part: that took in the weapon held out, and
+		// some idle variants (cidle02, 10, 11, 12 ...) swung round a point beside the body.
+		// CL-570: the torso's middle over the whole idle, measured once for each idle, and the feet stay where they
+		// stand. Measured on the pose of each frame instead, the doll was held by its hips, so the idle's weight
+		// shifts slid its legs across the pedestal: cidle02 moves the hips 17 cm in its first second, and every
+		// opening of the character screen starts the idle anew. The figure sways on planted feet, as in Godot
+		// (paperdoll.gd _camp_transform) and the original.
+		CampDoll.bPivot = true;
+		CampDoll.PivotClip = CampDoll.Figure->CurrentClip();
+		CampDoll.Figure->SetWorldTransform(FTransform::Identity);
+		const auto& Measure = TorsoBox;
+		const FString Clip = CampDoll.Figure->CurrentClip();
+		const float Now = CampDoll.Figure->ClipTime(), Length = CampDoll.Figure->ClipLength();
+		const float Rate = CampDoll.Figure->ClipRate();  // the samples leave the clip playing at its own speed (CursedLands.Camp.DollContinuity)
+		const int32 Samples = !Clip.IsEmpty() && Length > 0.0f ? ei::camp::DollPivotSamples : 1;
+		FVector2D Sum(0, 0);
+		int32 Measured = 0;
+		for (int32 S = 0; S < Samples; ++S)
+		{
+			if (Samples > 1) CampDoll.Figure->Resume(Clip, Rate, Length * float(S) / float(Samples));
+			FBox Box = Measure(true);
+			if (!Box.IsValid) Box = Measure(false);
+			if (!Box.IsValid) continue;
+			Sum += FVector2D(Box.GetCenter().X, Box.GetCenter().Y);
+			++Measured;
+		}
+		if (Samples > 1) CampDoll.Figure->Resume(Clip, Rate, Now);
+		const FVector2D Mean = Measured ? Sum / double(Measured) : FVector2D::ZeroVector;
+		CampDoll.Pivot = FVector(Mean.X, Mean.Y, 0.0);
+		DollPivotCm = Mean.Size();
+		CampDoll.bPlaced = false;
+	}
+	if (!CampDoll.bPlaced)
+	{
+		// A new idle: its mean torso on the pedestal's point.
+		CampDoll.Feet = ToStage(ei::camp::dollPoint()) - Rot.RotateVector(CampDoll.Pivot * ei::camp::DollScale);
+		CampDoll.bPlaced = true;
+	}
+	else if (!Rot.Equals(CampDoll.Placed, 1e-6))
+	{
+		// GitHub #276: a turn goes round the torso as it stands now, so the body stays in its place through the turn
+		// whatever the idle's sway; the feet move with the turn, not while the doll stands.
+		const FBox Box = [&] { const FBox Torso = TorsoBox(true); return Torso.IsValid ? Torso : TorsoBox(false); }();
+		if (Box.IsValid)
+		{
+			FVector Live = CampDoll.Figure->GetComponentTransform().InverseTransformPosition(Box.GetCenter());
+			Live.Z = 0.0;
+			const FVector Held = CampDoll.Feet + CampDoll.Placed.RotateVector(Live * ei::camp::DollScale);
+			CampDoll.Feet = Held - Rot.RotateVector(Live * ei::camp::DollScale);
+		}
+	}
+	CampDoll.Placed = Rot;
+	const FVector Stage = CampDoll.Feet;
 	CampDoll.Figure->SetWorldTransform(FTransform(Rot, Stage, FVector(ei::camp::DollScale)));
 	Aim(CampDoll.Capture, CampDoll.Target, ei::camp::DollRect, CampDoll.K);
+	// -EIDollTrack (CL-570): the first placements after each build, the pivot and the figure origin (its feet).
+	static const bool bTrack = FParse::Param(FCommandLine::Get(), TEXT("EIDollTrack"));
+	if (bTrack)
+	{
+		static int32 TrackBuild = -1, TrackN = 0;
+		if (TrackBuild != DollsBuilt) { TrackBuild = DollsBuilt; TrackN = 0; }
+		if (TrackN++ < 120)
+			UE_LOG(LogTemp, Display, TEXT("EIDollTrack build=%d n=%d real=%.3f t=%.3f clip=%s pivot=%.2f,%.2f feet=%.2f,%.2f,%.2f"), DollsBuilt, TrackN,
+				FPlatformTime::Seconds(), CampDoll.Figure->ClipTime(), *CampDoll.Clip, CampDoll.Pivot.X, CampDoll.Pivot.Y, Stage.X, Stage.Y, Stage.Z);
+	}
 }
 
 void AEIPortraits::ReleaseDoll()
@@ -1667,6 +1718,7 @@ bool AEIPortraits::BuildSlot(FSlotView& V, AEIUnit* Look, bool bBust)
 	F->bPreserveFace = bBust;
 	// ArenaCommanderPortrait: native clothing, no helmet or weapons in the close crop.
 	F->bPeacefulGear = bBust;
+	F->SkinOverride = Spawn.Skin;  // GitHub #311
 	if (!Base || !F->SetupGear(Spawn.Template, Spawn.Prototype, Spawn.Texture, Spawn.Complexion, Spawn.Parts, bBust ? nullptr : &Look->Armors, bBust ? nullptr : &Look->Weapons))
 	{
 		F->DestroyComponent();

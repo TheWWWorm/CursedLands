@@ -611,6 +611,19 @@ void UEICampSubsystem::SmokeTick()
 		{
 			RefundState(TEXT("unlearnt"));
 			J.SetStringField(TEXT("camp_unlearn_help"), Screen->DescUnlearn);
+			// GitHub #322: each attribute row's help on the skills screen, "title=body chars" (the body was empty).
+			{
+				TArray<FString> Helps;
+				for (int32 Row = 0; Row < Screen->HeroRows.Num(); ++Row)
+				{
+					Screen->UpdateHover(30, ei::camp::HeroRowsTop + Row * ei::camp::HeroRowStep + 5);
+					if (Screen->HoverRow != Row) continue;
+					Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
+					Helps.Add(FString::Printf(TEXT("%s=%d"), *Screen->HelpTitle, Screen->HelpText.Len()));
+				}
+				J.SetStringField(TEXT("camp_attribute_helps"), FString::Join(Helps, TEXT(" | ")));
+				Screen->UpdateHover(-1.0f, -1.0f);
+			}
 			// "Reset skills...": its help, then the full reset through the dialog.
 			Screen->UpdateHover(Screen->Refund.rect.x + Screen->Refund.rect.w * 0.5f, Screen->Refund.rect.y + Screen->Refund.rect.h * 0.5f);
 		}
@@ -965,10 +978,18 @@ void UEICampSubsystem::SmokeTick()
 			// No blueprint yet: every material red, and a material pressed takes no cell (GitHub #131 case 5).
 			Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
 			J.SetNumberField(TEXT("constr_red_rows_empty"), Screen->RedRows);
-			Click(TEXT("material.leather"), true);
+			const int32 SoundsBefore = Screen->RefusalSounds;
+			const int32 RefusalsBefore = Screen->PileRefusals;
+			J.SetBoolField(TEXT("constr_material_clicked"), Click(TEXT("material.bone"), true));
+			J.SetNumberField(TEXT("constr_material_refusals"), Screen->PileRefusals - RefusalsBefore);
 			J.SetStringField(TEXT("constr_mat_without_bp"), UTF8_TO_TCHAR(Screen->Constr.mat.c_str()));
+			// GitHub #324 item 7: the refused material played the cancel sound.
+			J.SetNumberField(TEXT("constr_refusal_sounds"), Screen->RefusalSounds - SoundsBefore);
 			Click(TEXT("bp:hammer"), true);
 			Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
+			// GitHub #324: with the blueprint and no material every material cell it takes is needed.
+			J.SetNumberField(TEXT("constr_needed_empty"), Screen->ConstrShown.needed);
+			J.SetNumberField(TEXT("constr_components"), ei::shops::components(*UEIGameDataSubsystem::Get(this)->Game().db, "bp:hammer"));
 			// With the blueprint piled and no material yet: the rows it cannot be made of are red (issue 125).
 			J.SetNumberField(TEXT("constr_red_rows"), Screen->RedRows);
 			J.SetStringField(TEXT("constr_cells_blueprint"), TradeCells());
@@ -1006,6 +1027,7 @@ void UEICampSubsystem::SmokeTick()
 			J.SetStringField(TEXT("constr_preview_shown"), CellItem);
 			J.SetStringField(TEXT("constr_preview_label"), EIText::T(TEXT("Build preview")));
 			J.SetNumberField(TEXT("constr_mats"), Screen->ConstrShown.mats);
+			J.SetNumberField(TEXT("constr_needed"), Screen->ConstrShown.needed);
 			J.SetStringField(TEXT("constr_result_name"), UTF8_TO_TCHAR(Screen->ResultInfo.name.c_str()));
 			const ei::camp::TradeDeal D = Screen->Deal();
 			J.SetStringField(TEXT("constr_deal_label"), Text(UTF8_TO_TCHAR(D.label.c_str())));
@@ -1046,6 +1068,8 @@ void UEICampSubsystem::SmokeTick()
 			J.SetNumberField(TEXT("constr_constructs"), Constructs);
 			J.SetNumberField(TEXT("constr_hammers_made"), (Has ? *Has : 0) - HammersBefore);
 			J.SetBoolField(TEXT("constr_pile_empty"), Screen->Constr.empty());
+			// GitHub #324 item 4: the built hammer stays in the ready cell.
+			J.SetStringField(TEXT("constr_ready_after_build"), UTF8_TO_TCHAR(Screen->Constr.ready.c_str()));
 			Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
 			Click(TEXT("hammer.bronze"), true);
 			Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
@@ -1077,6 +1101,63 @@ void UEICampSubsystem::SmokeTick()
 			J.SetNumberField(TEXT("deconstr_bag_bp"), Bp ? *Bp : 0);
 			J.SetNumberField(TEXT("deconstr_bag_bronze"), Bronze ? *Bronze : 0);
 			J.SetNumberField(TEXT("constr_refused"), ConstrRefused);
+			// GitHub #324 item 4: the hammer's blueprint and material stay piled to build again; item 6: they stay
+			// through another shop page and back.
+			auto PileText = [this]() { const ei::camp::ConstrPile& P = Screen->Constr; return FString::Printf(TEXT("%s|%s|%s|%s"),
+				UTF8_TO_TCHAR(P.ready.c_str()), UTF8_TO_TCHAR(P.bp.c_str()), UTF8_TO_TCHAR(P.mat.c_str()), UTF8_TO_TCHAR(P.spell.c_str())); };
+			J.SetStringField(TEXT("deconstr_pile_after"), PileText());
+			const int32 KeptBefore = Screen->PilesKept;
+			ClickSide("itemtrade");
+			Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
+			J.SetStringField(TEXT("constr_pile_on_trade"), PileText());
+			ClickSide("itemconstr");
+			Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
+			J.SetStringField(TEXT("constr_pile_back"), PileText());
+			J.SetNumberField(TEXT("constr_piles_kept"), Screen->PilesKept - KeptBefore);
+			J.SetBoolField(TEXT("constr_back_builds"), ei::camp::constrReadyBuilds(Screen->Constr));
+			// GitHub #324 item 5: a trader's ready item (the goods' "All items") is piled, then bought and taken apart
+			// in one accepted deal.
+			if (GS)
+			{
+				const int32 Was = Screen->GoodsFilter[0];
+				Screen->GoodsFilter[0] = ei::camp::ConstrGoodsFilter;
+				Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
+				FString Offer;
+				int32 At = INDEX_NONE;
+				for (int32 I = 0; I < Screen->ShownGoods.Num() && At == INDEX_NONE; ++I)
+				{
+					if (!Screen->ShownGoods[I].IsEmpty()) {At = I;Offer = Screen->ShownGoods[I];}
+				}
+				J.SetStringField(TEXT("goods_apart_item"), Offer);
+				if (At != INDEX_NONE)
+				{
+					const ei::Database& GoodsDb = *UEIGameDataSubsystem::Get(this)->Game().db;
+					const ei::shops::Coef Rates = ei::shops::coef(ShopId, ShopEdition());
+					const std::string OfferId = TCHAR_TO_UTF8(*Offer);
+					const int32 StockBefore = GoodsWith(Offer);
+					const FString OfferBp = UTF8_TO_TCHAR(ei::shops::blueprintOf(GoodsDb, OfferId).c_str());
+					const int32 BpBefore = GS->Bag.FindRef(OfferBp);
+					Screen->GoodsScroll[0] = FMath::Max(0, At - ei::camp::BagCells + 1);
+					Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
+					Screen->ClickAt(100.0f + float(At - Screen->GoodsScroll[0]) * 100.0f, 50.0f);
+					Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
+					J.SetStringField(TEXT("goods_apart_pile"), PileText());
+					J.SetBoolField(TEXT("goods_apart_from_shop"), Screen->Constr.readyFromShop);
+					const ei::camp::TradeDeal Apart = Screen->Deal();
+					J.SetBoolField(TEXT("goods_apart_can"), Apart.can);
+					J.SetNumberField(TEXT("goods_apart_total"), Apart.total);
+					J.SetNumberField(TEXT("goods_apart_expected"), ei::shops::buyPrice(GoodsDb, OfferId, Rates) + ei::shops::deconstructPrice(GoodsDb, OfferId, Rates));
+					const int32 MoneyBefore = GS->Money;
+					ClickSide("accept");
+					Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
+					J.SetNumberField(TEXT("goods_apart_paid"), MoneyBefore - GS->Money);
+					J.SetNumberField(TEXT("goods_apart_stock_taken"), StockBefore - GoodsWith(Offer));
+					J.SetNumberField(TEXT("goods_apart_bp_got"), GS->Bag.FindRef(OfferBp) - BpBefore);
+					J.SetStringField(TEXT("goods_apart_pile_after"), PileText());
+				}
+				Screen->GoodsFilter[0] = Was;
+				Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
+			}
 			// The spell constructor: the trader's first keystone the party can
 			// build with, then its first rune that fits, clicked in the goods row.
 			ClickSide("spellconstr");

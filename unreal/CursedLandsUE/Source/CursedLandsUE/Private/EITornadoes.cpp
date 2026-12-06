@@ -12,6 +12,7 @@
 #include "EngineUtils.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Async/Async.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogEITornado, Log, All);
 
@@ -284,18 +285,7 @@ void AEITornadoes::Tick(float DeltaSeconds)
 		}
 	}
 	Accumulator += DeltaSeconds;
-	const ei::nav::Grid* Grid = nullptr;
-	if (const UEIGridNav* Nav = UEIGridNav::Get(this))
-	{
-		Grid = Nav->View();
-	}
-	ei::weather::tornado::Probe Probe;
-	if (Grid)
-	{
-		Probe.ground = [Grid](ei::Vec2 P) { return Grid->cellGround(P); };
-		Probe.wet = [Grid](ei::Vec2 P) { return Grid->cellWet(P); };
-		Probe.maxStep = [Grid](ei::Vec2 A, ei::Vec2 B) { return Grid->maxStep(A, B); };
-	}
+	const ei::weather::tornado::Probe Probe = SpawnProbe();
 	int32 N = 0;
 	while (Accumulator >= TornadoTick && N < MaxCatchUp)
 	{
@@ -340,6 +330,54 @@ void AEITornadoes::Tick(float DeltaSeconds)
 		Accumulator = FMath::Fmod(Accumulator, TornadoTick);
 	}
 	FollowSounds();
+}
+
+ei::weather::tornado::Probe AEITornadoes::SpawnProbe()
+{
+	ei::weather::tornado::Probe Probe;
+	const ei::nav::Grid* Grid = nullptr;
+	UEIGridNav* Nav = UEIGridNav::Get(this);
+	if (Nav) Grid = Nav->View();
+	// Only a zone that can start one asks (EnsureReady joins a grid still building, as a unit's query would).
+	if (!Grid && State.on && bGameZone && (!Nav || !Nav->Applies() || (Nav->EnsureReady() && !Nav->View())))
+	{
+		// The original's weather update asks the world's ground, water and height map whatever moves the units
+		// (AUD-579531f): the terrain's cells without the objects, as the grid builds them.
+		if (!TerrainGrid && !bTerrainFailed)
+		{
+			const AEIMapActor* Map = AEIMapActor::Find(this);
+			const ei::Terrain* Terrain = Map ? Map->TerrainData() : nullptr;
+			if (!Terrain)
+			{
+				bTerrainFailed = true;
+			}
+			else
+			{
+				TSharedPtr<ei::nav::Grid> Built = MakeShared<ei::nav::Grid>();
+				TerrainGrid = Built;
+				TerrainBuild = Async(EAsyncExecution::ThreadPool, [Built, Cells = ei::nav::cellSource(*Terrain, ei::reg::File{})]()
+				{
+					return Built->build(Cells, {}, 1);
+				});
+			}
+		}
+		if (TerrainBuild.IsValid() && TerrainBuild.IsReady())
+		{
+			bTerrainReady = TerrainBuild.Get();
+			bTerrainFailed = !bTerrainReady;
+			TerrainBuild.Reset();
+			if (bTerrainFailed) TerrainGrid.Reset();
+			UE_LOG(LogEITornado, Log, TEXT("EITornado: no navigation grid; the terrain's own %s"), bTerrainReady ? TEXT("is ready") : TEXT("failed"));
+		}
+		if (bTerrainReady) Grid = TerrainGrid.Get();
+	}
+	if (Grid)
+	{
+		Probe.ground = [Grid](ei::Vec2 P) { return Grid->cellGround(P); };
+		Probe.wet = [Grid](ei::Vec2 P) { return Grid->cellWet(P); };
+		Probe.maxStep = [Grid](ei::Vec2 A, ei::Vec2 B) { return Grid->maxStep(A, B); };
+	}
+	return Probe;
 }
 
 void AEITornadoes::EndPlay(const EEndPlayReason::Type Reason)

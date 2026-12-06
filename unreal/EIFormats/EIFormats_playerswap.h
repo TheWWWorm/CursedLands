@@ -20,7 +20,7 @@ namespace ei::swap {
 constexpr int Pile = 8;                 // distinct exact-item stacks per pile
 constexpr int MoneyDigits = 9;
 constexpr int MoneyMax = 999999999;
-constexpr int MaxItems = 64;            // Session.MAX_TRADE_ITEMS
+constexpr int MaxItems = 4096;          // Session.MAX_TRADE_ITEMS (AUD-b558b52: was 64, so a 65-copy stack was refused)
 
 // Host-only identity. A numeric owner can play multiple parties, and several
 // owners may share the campaign's current party.
@@ -109,6 +109,37 @@ inline bool pileFits(const std::vector<std::string>& items) {
     std::vector<std::string> d = items;
     std::sort(d.begin(), d.end());
     return int(std::unique(d.begin(), d.end()) - d.begin()) <= Pile;
+}
+
+// AUD-b558b52: a pile on the wire, a guest's set command and the offers the host publishes, as its stacks
+// ("<count>|<item>", in the order the copies first appear) instead of one string per copy, so the at most eight stacks
+// of up to MaxItems copies fit the guest order's 64-entry lists. unpackPile gives the copies back; false for a
+// malformed stack or more than MaxItems copies.
+inline std::vector<std::string> packPile(const std::vector<std::string>& items) {
+    std::vector<std::pair<std::string, int>> stacks;
+    for (const std::string& it : items) {
+        auto f = std::find_if(stacks.begin(), stacks.end(), [&it](const auto& s) { return s.first == it; });
+        if (f == stacks.end()) stacks.push_back({it, 1});
+        else ++f->second;
+    }
+    std::vector<std::string> out;
+    for (const auto& [it, n] : stacks) out.push_back(std::to_string(n) + "|" + it);
+    return out;
+}
+inline bool unpackPile(const std::vector<std::string>& stacks, std::vector<std::string>& out) {
+    out.clear();
+    for (const std::string& s : stacks) {
+        const size_t bar = s.find('|');
+        if (bar == std::string::npos || bar == 0 || bar > 4 || bar + 1 >= s.size()) return false;
+        int n = 0;
+        for (size_t i = 0; i < bar; ++i) {
+            if (s[i] < '0' || s[i] > '9') return false;
+            n = n * 10 + (s[i] - '0');
+        }
+        if (n <= 0 || int(out.size()) + n > MaxItems) return false;
+        out.insert(out.end(), size_t(n), s.substr(bar + 1));
+    }
+    return true;
 }
 
 inline bool currentPurse(const Purses& p, int64_t player, const Offer& o) {

@@ -19,6 +19,8 @@ public:
 	void Setup(UWorld* InWorld) { World = InWorld; }
 	// SideQuestPanel.open: the offers as they are now.
 	void Open();
+	// Opens over these rows (id, text; an empty id is a message line): Open's own step, and the layout tests'.
+	void OpenRows(const TArray<TPair<FString, FString>>& IdText);
 	void Close();
 	bool IsUp() const { return bUp; }
 	// A click at a widget-local pixel (also the smoke's).
@@ -28,6 +30,9 @@ public:
 	TArray<FString> Offered;
 	TArray<FString> ShownLines;
 	int32 Opens = 0, Accepts = 0;
+	// AUD-cabe5dd: the rows are wrapped once per entries, width and font size (side_quest_panel.gd fills its rows on
+	// open), not on every paint; a paint only places them. The wraps done, and the Accept buttons drawn.
+	mutable int32 RowLayouts = 0, AcceptsDrawn = 0;
 	// The last layout's Accept buttons (widget pixels), each only its part inside the scrolled list (invalid when the
 	// row is scrolled out of view), for clicks and smoke clicks.
 	mutable TArray<FBox2f> AcceptRects;
@@ -51,6 +56,15 @@ private:
 		FString Id, Text;  // Id empty: the message line
 	};
 	TArray<FEntry> Entries;
+	struct FRowCache
+	{
+		TArray<TArray<FString>> Lines;  // per entry
+		float Width = -1.0f;
+		int32 Px = -1;
+		uint32 Revision = MAX_uint32;
+	};
+	mutable FRowCache RowCache;
+	uint32 EntriesRevision = 0;
 	TWeakObjectPtr<UWorld> World;
 	bool bUp = false;
 	float Scroll = 0.0f;

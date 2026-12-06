@@ -112,6 +112,9 @@ public:
 	AActor* DirectViewSubject() const override;
 	AEICameraPawn* CameraPawn() const;
 	AEIUnit* AimedEnemyBarTarget() const;
+	// The unit the reticle's bar names along the view: the spell picker's own target (EIDirectAim::PickSpellTarget),
+	// so a hidden, fogged or dead body in the way neither takes the bar nor hides the target behind it (AUD-faa86bb).
+	static AEIUnit* AimedBarUnit(AEIUnit& Actor, const FVector& Eye, const FVector& Direction);
 	const ei::enemybars::InputUse& LastInputUse() const { return DeviceInput; }
 	virtual bool InputKey(const FInputKeyEventArgs& Args) override;
 	virtual bool InputTouch(FTouchId TouchId, ETouchType::Type Type, const FVector2D& Location, float Force, uint64 Timestamp) override;
@@ -179,6 +182,11 @@ public:
 	// the classic one (config/keyboard.ini), each with the player's changes.
 	static bool ClassicKeyLayout();
 	static TArray<FKey> DefaultOptionKeysIn(const FString& Action, bool bClassic);
+	// The port's compiled keys (the stock keyboard.ini's): the input context's own mappings, and the defaults when the
+	// installation has no keyboard.ini. DefaultOptionKeysIn takes the installed file's (AUD-3e488cb).
+	static TArray<FKey> CompiledOptionKeysIn(const FString& Action, bool bClassic);
+	// Checks: a keyboard.ini text to use instead of the installation's (unset: the installation's).
+	static TOptional<FString>& InstalledKeyboardForTests();
 	static TArray<FKey> OptionKeysIn(const FString& Action, bool bClassic);
 	static FString OptionKeys(const FString& Action);
 	// The mapping context from the defaults with the player's key map laid

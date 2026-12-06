@@ -1,3 +1,4 @@
+#include "../EIFormats_arena.h"
 #include "../EIFormats_arena_appearance.h"
 #include "../EIFormats_arena_scenery.h"
 #include "../EIFormats_music.h"
@@ -29,6 +30,12 @@ EI_TEST_CASE(testArenaRankAppearance,"arena palette and localized variant select
     CHECK(appearance("elementalicef8",22,0,true).lookRace=="Elemental Earth");CHECK(appearance("elementalicef8",22,2,true).lookRace.empty());
     CHECK(appearance("custom_mod",15,2,false).texture.empty()&&appearance("custom_mod",15,2,false).lookRace.empty());
     CHECK(appearance("dragonbrownm15",23,3,true).texture=="dragon02");
+    // AUD-ff18c86: all three dragon ranks share dragonbrownm16 and the unicorn ranks unicornwhitem15; only the palette
+    // tells them apart, so the inspector's slot-figure key (AEIPortraits::DollLook: the spawn texture) must see it.
+    CHECK(prototype(23,0)==prototype(23,2)&&prototype(20,0)==prototype(20,2));
+    CHECK(appearance(prototype(23,0),23,0,true).texture=="dragon00"&&appearance(prototype(23,1),23,1,true).texture=="dragon01"
+        &&appearance(prototype(23,2),23,2,true).texture=="dragon02");
+    CHECK(appearance(prototype(20,0),20,0,true).texture=="unicorn00"&&appearance(prototype(20,2),20,2,true).texture=="unicorn01");
 }
 EI_TEST_CASE(testArenaSceneryOwnership,"arena scenery scales owned render and collision geometry and preserves authored sources") {
     using namespace ei;auto mob=arena::sceneryMob();CHECK(mob.objects.size()==21&&mob.objects[0].templ=="stst13"&&mob.objects[20].texture=="tree03");

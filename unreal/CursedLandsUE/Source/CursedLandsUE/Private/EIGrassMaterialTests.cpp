@@ -45,8 +45,7 @@ bool FEIGrassMaterialGcLifetimeTest::RunTest(const FString& Parameters)
  ON_SCOPE_EXIT {
   // Never resolve a dead unreflected TObjectPtr during the negative run.
   if(auto Grass=GrassWeak.Get()){
-   Grass->SetActorTickEnabled(false);Grass->MoundMaterial=nullptr;Grass->ContactMaterial=nullptr;
-   Grass->Material=nullptr;Grass->CoverMaterial=nullptr;Grass->FarMaterial=nullptr;
+   Grass->SetActorTickEnabled(false);Grass->Material=nullptr;Grass->FarMaterial=nullptr;
   }
   if(auto Settings=World->GetWorldSettings(false))Settings->SetPauserPlayerState(nullptr);
   World->EndPlay(EEndPlayReason::Quit);World->DestroyWorld(false);GEngine->DestroyWorldContext(World);
@@ -79,37 +78,33 @@ bool FEIGrassMaterialGcLifetimeTest::RunTest(const FString& Parameters)
  // Create has no mesh attachment, strong local, AddToRoot or FGCObject. Only
  // each real actor field can retain its MID. Weak observations never root it.
  const auto Assign=[&](TObjectPtr<UMaterialInstanceDynamic>& Field,const TCHAR* Name){Field=UMaterialInstanceDynamic::Create(Parent,Grass,FName(Name));return TWeakObjectPtr<UMaterialInstanceDynamic>(Field.Get());};
- const auto Mound=Assign(Grass->MoundMaterial,TEXT("GrassGcMound"));
- const auto Contact=Assign(Grass->ContactMaterial,TEXT("GrassGcContact"));
- const auto Base=Assign(Grass->Material,TEXT("GrassGcBaseControl"));
- const auto Cover=Assign(Grass->CoverMaterial,TEXT("GrassGcCoverControl"));
- const auto Far=Assign(Grass->FarMaterial,TEXT("GrassGcFarControl"));
+ // CL-587: the ground cover's mound, contact and cover MIDs are gone with its code; the grass's two remain.
+ const auto Base=Assign(Grass->Material,TEXT("GrassGcBase"));
+ const auto Far=Assign(Grass->FarMaterial,TEXT("GrassGcFar"));
  const TWeakObjectPtr<UMaterialInstanceDynamic> Unowned=UMaterialInstanceDynamic::Create(Parent,Grass,TEXT("GrassGcUnownedControl"));
- const bool Ready=Mound.IsValid()&&Contact.IsValid()&&Base.IsValid()&&Cover.IsValid()&&Far.IsValid()&&Unowned.IsValid();
- Report->SetBoolField(TEXT("all_six_mids_live_before_gc"),Ready);
+ const bool Ready=Base.IsValid()&&Far.IsValid()&&Unowned.IsValid();
+ Report->SetBoolField(TEXT("all_three_mids_live_before_gc"),Ready);
  TestEqual(TEXT("no chunk references exist before GC"),Grass->Chunks(),0);
  TestEqual(TEXT("no geometry has existed before GC"),Grass->ChunksBuilt,0);
- if(!TestTrue(TEXT("all six actual MID observations valid before GC"),Ready))return false;
- for(const auto Weak:{Mound,Contact,Base,Cover,Far,Unowned})TestFalse(TEXT("MIDs have no artificial roots"),Weak->IsRooted());
+ if(!TestTrue(TEXT("all three actual MID observations valid before GC"),Ready))return false;
+ for(const auto Weak:{Base,Far,Unowned})TestFalse(TEXT("MIDs have no artificial roots"),Weak->IsRooted());
  World->GetWorldSettings()->SetPauserPlayerState(Pauser);
  const bool Paused=UGameplayStatics::IsGamePaused(World);Report->SetBoolField(TEXT("actual_world_paused"),Paused);
  if(!TestTrue(TEXT("actual game pause before collection"),Paused))return false;
  CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS,true);
- const bool OwnerAlive=GrassWeak.IsValid(),MoundAlive=Mound.IsValid(),ContactAlive=Contact.IsValid();
- const bool ControlsAlive=Base.IsValid()&&Cover.IsValid()&&Far.IsValid(),UnownedGone=!Unowned.IsValid();
- Report->SetBoolField(TEXT("grass_owner_survives"),OwnerAlive);Report->SetBoolField(TEXT("mound_survives_paused_gc"),MoundAlive);Report->SetBoolField(TEXT("contact_survives_paused_gc"),ContactAlive);
- Report->SetBoolField(TEXT("three_reflected_controls_survive"),ControlsAlive);Report->SetBoolField(TEXT("unowned_mid_collected"),UnownedGone);
+ const bool OwnerAlive=GrassWeak.IsValid();
+ const bool ControlsAlive=Base.IsValid()&&Far.IsValid(),UnownedGone=!Unowned.IsValid();
+ Report->SetBoolField(TEXT("grass_owner_survives"),OwnerAlive);
+ Report->SetBoolField(TEXT("two_reflected_mids_survive"),ControlsAlive);Report->SetBoolField(TEXT("unowned_mid_collected"),UnownedGone);
  TestTrue(TEXT("rooted world's real Grass actor survives"),OwnerAlive);
- TestTrue(TEXT("nearby reflected material controls survive paused GC"),ControlsAlive);
+ TestTrue(TEXT("the grass's reflected materials survive paused GC"),ControlsAlive);
  TestTrue(TEXT("unowned control proves full GC actually collected MIDs"),UnownedGone);
- TestTrue(TEXT("MoundMaterial survives actual paused GC"),MoundAlive);
- TestTrue(TEXT("ContactMaterial survives actual paused GC"),ContactAlive);
- if(!OwnerAlive||!ControlsAlive||!UnownedGone||!MoundAlive||!ContactAlive){Report->SetBoolField(TEXT("early_weak_loss_avoided_dereference"),true);AddInfo(TEXT("GRASS_GC_EARLY_WEAK_LOSS: no stale material dereference"));return false;}
+ if(!OwnerAlive||!ControlsAlive||!UnownedGone){Report->SetBoolField(TEXT("early_weak_loss_avoided_dereference"),true);AddInfo(TEXT("GRASS_GC_EARLY_WEAK_LOSS: no stale material dereference"));return false;}
  World->GetWorldSettings()->SetPauserPlayerState(nullptr);
  const bool Resumed=!UGameplayStatics::IsGamePaused(World);Report->SetBoolField(TEXT("actual_world_resumed"),Resumed);TestTrue(TEXT("actual pause owner released before production tick"),Resumed);
  Grass->Tick(.016f); // exact production bool/dereference path, no mesh refs
  Report->SetBoolField(TEXT("production_resume_tick_completed"),true);
- TestTrue(TEXT("production tick retains exact material identities"),Grass->MoundMaterial.Get()==Mound.Get()&&Grass->ContactMaterial.Get()==Contact.Get());
+ TestTrue(TEXT("production tick retains exact material identities"),Grass->Material.Get()==Base.Get()&&Grass->FarMaterial.Get()==Far.Get());
  TestEqual(TEXT("no chunk attachment can mask material reachability"),Grass->Chunks(),0);
  TestEqual(TEXT("no geometry creation during lifetime fixture"),Grass->ChunksBuilt,0);
  return !HasAnyErrors();

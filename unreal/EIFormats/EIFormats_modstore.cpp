@@ -113,13 +113,64 @@ bool identifier(const std::string& value) {
 	});
 }
 
+const std::vector<std::string>& overlaidArchives() {
+	static const std::vector<std::string> out = {"textures.res", "redress.res", "menus.res", "figures.res", "texts.res", "textslmp.res"};
+	return out;
+}
+
+bool figureEntry(const std::string& entry) {
+	const std::string e = ModLower(entry);
+	return ModEndsWith(e, ".mod") || ModEndsWith(e, ".fig") || ModEndsWith(e, ".bon") || ModEndsWith(e, ".anm");
+}
+
+bool databaseEntry(const std::string& entry) {
+	const std::string e = ModLower(entry);
+	for (const char* ext : {".udb", ".idb", ".pdb", ".sdb", ".qdb", ".ldb", ".db"})
+		if (ModEndsWith(e, ext)) return true;
+	return false;
+}
+
+bool looseFolder(const std::string& archive) {
+	return archive == "maps" || archive == "config" || archive == "camera";
+}
+
+bool looseEntry(const std::string& archive, const std::string& entry) {
+	const std::string e = ModLower(entry);
+	if (e.find('/') != std::string::npos || e.find('\\') != std::string::npos) return false;  // the folder's own files
+	if (archive == "maps") return ModEndsWith(e, ".mob") || ModEndsWith(e, ".mpr") || ModEndsWith(e, ".mq");
+	if (archive == "config") return (e.rfind("lights", 0) == 0 && ModEndsWith(e, ".ini")) || e == "ai.reg";
+	if (archive == "camera") return ModEndsWith(e, ".cam");  // the zones' and the main menu's camera paths
+	return false;
+}
+
+std::map<std::string, std::string> looseOverrides(const std::map<std::string, std::map<std::string, std::string>>& overrides) {
+	std::map<std::string, std::string> out;
+	for (const auto& [folder, files] : overrides)
+		if (looseFolder(folder))
+			for (const auto& [entry, file] : files) out[folder + "/" + ModLower(entry)] = file;
+	return out;
+}
+
+bool textArchive(const std::string& archive) {
+	return archive == "texts.res" || archive == "textslmp.res";
+}
+
 bool resourceEntry(const std::string& archive, const std::string& entry) {
 	return ModContains(ModResourceArchives, archive) && ModEndsWith(entry, ".mmp");
 }
 
 bool gameplay(const Json& m) {
 	const auto filled = [&m](const char* key) { const Json* v = m.get(key); return v && v->isArray() && !v->array.empty(); };
-	return m.has("script") || filled("options") || filled("patches");
+	// GH-308: replaced database files change the rules, as patches do, and so do replaced maps (their terrain,
+	// scripts and side quests).
+	bool database = false;
+	if (const Json* overrides = m.get("overrides"); overrides && overrides->isArray())
+		for (const Json& a : overrides->array)
+			if (const Json* archive = a.isObject() ? a.get("archive") : nullptr; archive && archive->isString()
+				&& (archive->string == "database.res" || archive->string == "maps"
+					|| (archive->string == "config" && a.get("entry") && a.get("entry")->isString() && ModLower(a.get("entry")->string) == "ai.reg")))
+				database = true;
+	return m.has("script") || filled("options") || filled("patches") || database;
 }
 
 Msg manifestError(const Json& m) {
@@ -221,7 +272,17 @@ Msg manifestError(const Json& m) {
 			if (!a.isObject() || !file || !entry || !file->isString() || !entry->isString() || !archives::safePath(file->string) || !archives::safePath(entry->string)) return "Invalid override path.";
 			const Json* archive = a.get("archive");
 			const std::string name = archive && archive->isString() ? archive->string : std::string();
-			if (!ModContains(ModResourceArchives, name) && name != "sfx.res" && name != "speech.res" && name != "movies") return "Mods can replace textures.res, redress.res, menus.res, sfx.res, speech.res and movies.";
+			if (!ModContains(ModResourceArchives, name) && name != "figures.res" && !textArchive(name) && name != "database.res" && name != "sfx.res" && name != "speech.res" && name != "movies" && !looseFolder(name)) return "Mods can replace and add files in textures.res, redress.res, menus.res, figures.res, texts.res, textslmp.res, database.res, sfx.res, speech.res, movies, maps, config and camera.";
+			// GH-308: the maps folder takes MOB, MPR and MQ files, the config folder the lighting files.
+			if (name == "maps" && !looseEntry(name, entry->string)) return "Map overrides must be MOB, MPR or MQ files in the maps folder.";
+			if (name == "config" && !looseEntry(name, entry->string)) return "Config overrides must be the lighting files (lights*.ini) or ai.reg.";
+			if (name == "camera" && !looseEntry(name, entry->string)) return "Camera overrides must be CAM files.";
+			// GH-308: database.res takes the game's database files; the database is built again from them at the mount.
+			if (name == "database.res" && !databaseEntry(entry->string)) return "Database overrides must be the game's database files (UDB, IDB, PDB, SDB, QDB, LDB or DB).";
+			// GH-308: map.txt is read when the game data opens, before mods are mounted (campaign and Astral detection).
+			if (textArchive(name) && (ModLower(entry->string) == "map.txt" || ModLower(entry->string) == "map-lmp.txt")) return "The campaign's map list (map.txt) cannot be replaced by a mod.";
+			// GH-308: a model file of figures.res, replaced or new.
+			if (name == "figures.res" && !figureEntry(entry->string)) return "Figure overrides must be MOD, FIG, BON or ANM files.";
 			if (ModContains(ModResourceArchives, name) && !ModEndsWith(entry->string, ".mmp")) return "Texture overrides must be MMP files.";
 			// CL-205: a texture may be marked as authored upside down (or the whole package, as its default).
 			if (const Json* flip = a.get("flip_vertical"); flip && (!flip->isBool() || !ModContains(ModResourceArchives, name))) return "Invalid archive overrides.";
@@ -1037,11 +1098,33 @@ Msg modeError(const Catalog& catalog, const std::vector<std::string>& order, con
 	return {};
 }
 
-bool allowsCosmeticMultiplayer(const Catalog& catalog, const std::vector<std::string>& order, const std::string& mode) {
-	return !order.empty() && std::all_of(order.begin(), order.end(), [&catalog](const std::string& key) {
+bool cosmeticOnly(const Catalog& catalog, const std::vector<std::string>& order) {
+	return std::all_of(order.begin(), order.end(), [&catalog](const std::string& key) {
 		const auto it = catalog.find(key);
 		return it != catalog.end() && !gameplay(it->second.manifest);
-	}) && !modeError(catalog, order, mode);
+	});
+}
+
+bool allowsCosmeticMultiplayer(const Catalog& catalog, const std::vector<std::string>& order, const std::string& mode) {
+	return !order.empty() && cosmeticOnly(catalog, order) && !modeError(catalog, order, mode);
+}
+
+bool chooseDefaultPackages(Settings& next, const Catalog& catalog, const std::vector<std::string>& packages,
+	const std::vector<std::string>& order) {
+	if (!cosmeticOnly(catalog, order)) return false;
+	ProfileMods mods;
+	mods.packages = packages;
+	next.profiles["default"] = std::move(mods);
+	return true;
+}
+
+bool unmoddedRecord(const Json& config) {
+	const Json* packages = config.get("packages");
+	if (!packages || !packages->isArray()) return false;
+	return std::all_of(packages->array.begin(), packages->array.end(), [](const Json& p) {
+		const Json* flag = p.get("gameplay");
+		return flag && flag->isBool() && !flag->boolean;
+	});
 }
 
 // ------------------------------------------------------------------ Catalog ---

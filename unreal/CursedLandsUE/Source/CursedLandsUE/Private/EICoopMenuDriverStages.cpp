@@ -1,6 +1,7 @@
 // Co-op menu driver: staging, sampling and state checks the commands share.
 #include "EICoopMenuDriver.h"
 #include "EICoopMenuDriverInternal.h"
+#include "EICoopPlayerController.h"
 #include "EIFigurePick.h"
 #include "EIFigureComponent.h"
 #include "EIUnit.h"
@@ -258,6 +259,11 @@ bool StageImmediateSpell(FCoopMenuDriverState& D, AEIPlayGameMode& Mode, const F
 	for (int32& Rank : Caster->Skills) Rank = FMath::Max(Rank, Skill);
 	Caster->Stats.Intel = 50.0f;
 	Caster->Stats.MaxMana = Caster->Mana = 1000.0f;
+	// A fixed pool: since GH-310 a new class hero starts with its campaign level's health (27 for the Thief at the
+	// start), and the staged target's blow (its AI steps with the grid, not the actor tick) took the half left in one
+	// hit, so the guest's hero died in the first stage and its spell bar was gone for the next (2026-12-03).
+	Caster->Stats.MaxHP = FMath::Max(Caster->Stats.MaxHP, 200.0f);
+	if (!Caster->Body.empty) ei::play::setBodyMaxHp(Caster->Body, Caster->Stats.MaxHP);  // the parts hold the pool
 	Caster->Stats.HealthRegen = Caster->Stats.RegenHpPercent = 0.0f;
 	Caster->Stats.ManaRegen = Caster->Stats.RegenManaPercent = 0.0f;
 	if (!Caster->Body.empty) ei::play::riseBody(Caster->Body, Caster->Stats.MaxHP * 0.5f);
@@ -674,6 +680,25 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 		return Script && Script->RecordedEval(What.RightChop(11).TrimStartAndEnd(), true, Number, Error) && Number != 0;
 	}
 	if (P[0] == TEXT("coverack")) return bool(D.CoverAck);
+	if (P[0] == TEXT("lmpnewseen"))
+	{
+		// CL-602 (guest): "lmpnewseen N": every body that was not among its subjects at "lmpfog mark", as its first
+		// row showed it (polled each frame), until N of them have come.
+		auto* PC = World ? Cast<AEICoopPlayerController>(Instance->GetFirstLocalPlayerController(World)) : nullptr;
+		if (!PC) return false;
+		for (const int64 Id : PC->HUDSubjects())
+		{
+			if (D.KnownSubjects.Contains(Id) || D.NewSubjects.Contains(Id)) continue;
+			const auto* View = PC->HUDView(Id);
+			if (!View || View->party) continue;
+			D.NewSubjects.Add(Id, View->visible);
+		}
+		int32 Shown = 0;
+		for (const auto& Pair : D.NewSubjects) Shown += Pair.Value;
+		D.Report->SetNumberField(TEXT("lmpfog_spawn_seen"), D.NewSubjects.Num());
+		D.Report->SetNumberField(TEXT("lmpfog_spawn_first_visible"), Shown);
+		return D.NewSubjects.Num() >= (P.Num() > 1 ? FCString::Atoi(*P[1]) : 1);
+	}
 	if (P[0] == TEXT("coverinterrupted"))
 	{
 		const FString Path = FPaths::Combine(FPaths::GetPath(D.ReportPath), TEXT(".."), TEXT("guest"), TEXT("report.json"));
@@ -770,6 +795,9 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 		if (!Hud || !Hero) return false;
 		if (P[0] == TEXT("immediatebelt"))
 			return Hud->BeltFilled > 0 && !Hero->QuickItems.IsEmpty() && !Hero->QuickItems[0].Contains(TEXT("~"));
+		// For a wait that fails: the bar as the guest last drew it.
+		D.Report->SetStringField(TEXT("immediatespells_bar"), FString::Printf(TEXT("tiles %d dimmed %d cells %s"), Hud->SpellTiles,
+			Hud->SpellDimmed, *FString::Join(Hud->SpellCells, TEXT(","))));
 		return Hud->SpellTiles == 3 && Hud->SpellDimmed == 0
 			&& Hud->SpellCells == TArray<FString>{TEXT("lightning"), TEXT("fireball"), TEXT("healing")};
 	}
@@ -891,7 +919,12 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 		return World && Session && Session->CanStart(World->GetFirstPlayerController());
 	}
 	if (P[0] == TEXT("lobby")) return Fe->IsHosting() && Fe->HostPort > 0 && Fe->Screen().IsValid() && Fe->Screen()->HasTarget(TEXT("ok"));
-	if (P[0] == TEXT("ingame")) return Fe->InGame();
+	if (P[0] == TEXT("ingame"))
+	{
+		if (D.bAutoHero && Fe->ChoosingHero() && !Fe->HeroPickTaken()) Fe->AnswerHero(nullptr);
+		return Fe->InGame();
+	}
+	if (P[0] == TEXT("heroasked")) return Fe->ChoosingHero();
 	if (P[0] == TEXT("chess-board"))
 	{
 		const auto* Arena = Cast<AEIArenaGameMode>(PlayMode(World));

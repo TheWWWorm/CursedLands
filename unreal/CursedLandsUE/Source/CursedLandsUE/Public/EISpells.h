@@ -68,6 +68,9 @@ public:
 	TArray<FString> CastsFromTargets, CastsFromTraces;
 	// Smoke: picked casts, the units they went to, and picks refused (unknown, traced or filtered).
 	int32 MultiCasts = 0, MultiApplied = 0, MultiRefused = 0, VillageRefused = 0;
+	// AUD-3be1eba: the recipients' ground samples a multi-target cast took (one per pool unit, again only for a unit
+	// that moved) and its walks over the world for the party's notice (at most one a cast).
+	int32 RecipientGroundSamples = 0, PartyNoticeWalks = 0;
 	// Spells.cast_unit's auto_heal, while an "ic" item casts (AEIUnit::ConstantSpells):
 	// a heal that leaves the target's whole health at its maximum plays no
 	// start sound (AutoHealsSilent), and the effects started give no end warning.
@@ -174,7 +177,7 @@ public:
 	int32 DangersAdded = 0, RestoredDangers = 0, DangerMarkSyncs = 0;
 	FVector LastLastingPoint = FVector::ZeroVector;
 	// Smoke: spells a load restored (lasting, areas, missiles, casts) and their visuals replayed.
-	int32 RestoredLastings = 0, RestoredAreas = 0, RestoredMissiles = 0, RestoredCasts = 0, RunningFxReplayed = 0;
+	int32 RestoredLastings = 0, RestoredAreas = 0, RestoredMissiles = 0, RestoredCasts = 0, RunningFxReplayed = 0, CastFxReplayed = 0;
 	// CampaignState.apply_body / replay_restored: U's restored effects count
 	// down again and, when bShow, their visuals and sounds run on as already running.
 	void RestoreBuffs(AEIUnit* U, bool bShow);
@@ -189,6 +192,8 @@ public:
 	// missiles launched and arrived, casts of spells not ported yet, and the last
 	// spell's code, damage and restored health.
 	int32 Applied = 0, Heals = 0, Hits = 0, BlankHits = 0, MissilesLaunched = 0, MissileHits = 0, Unported = 0, Dropped = 0;
+	// Missiles that never arrived and ended on their last update with no hit (ACC-8375b38).
+	int32 MissilesExpired = 0;
 	// Area spells landed, the units they struck, and the last one's delay in ticks.
 	int32 AreasLanded = 0, AreaStruck = 0, LastAreaTicks = -1;
 	// Lasting spells started, their strikes (and those naming no attacker), the
@@ -200,6 +205,9 @@ public:
 	// Flight visuals launched and landed (missiles with their hit star, fireballs
 	// with their blast), the last one's flight ticks, and casting particles made.
 	int32 FxFlights = 0, FxFlightsLanded = 0, FxLastFlightTicks = -1, FxCastStarts = 0;
+	// Missile flights ended without arriving (no hit star or hit light), and sound
+	// loops of such missiles stopped with no end sound (ACC-8375b38).
+	int32 FxFlightsExpired = 0, SoundMissilesExpired = 0;
 	// Spell lights made (flights, hits, stationary), the most alive at once, and
 	// the last one's colour and radius ("r,g,b@radius").
 	int32 LightsFlight = 0, LightsHit = 0, LightsStationary = 0, LightsPeak = 0, LightsRestored = 0;
@@ -243,7 +251,6 @@ public:
 		float Elapsed = 0.0f, Until = 0.0f, Next = 0.0f;
 		bool bOn = false;
 		int64 GuestOwner = -1;  // a guest's caster: drawn on that guest only
-		bool bSentFirst = false;
 	} VisionFog;
 	void VisionFogTick(float DeltaTime);
 	void EndVisionFog();
@@ -257,7 +264,6 @@ public:
 	void PresentationTick(float DeltaTime);
 	// A guest's own Field of Vision (AUD-bba1c6f): the host computes the parameters, the guest draws them.
 	static int32 DrawVisionCells(class UProceduralMeshComponent& Mesh, const ei::progression::VisionParams& V, const FVector& Eye, const class AEIMapActor& Map);
-	void PresentVisionStart(const FVector& Feet);
 	// The Field of Vision's marker mesh on every seat (ONE-vision): an unshaded two-sided procedural mesh on its own
 	// actor (Owner: the seat's controller on a guest).
 	static class UProceduralMeshComponent* SpawnVisionMesh(UWorld& World, AActor* Owner, AActor*& OutActor);
@@ -277,6 +283,7 @@ private:
 	friend class FEIFogClairvoyanceTest;  // CursedLands.Campaign.Fog.ClairvoyanceShows (GitHub #288)
 	friend class FEIAcidColumnSaveTest;  // AUD-ec4145e
 	friend class FEIInvokeLightningSaveTest;  // AUD-4584e85
+	friend class FEICastFxSaveTest;  // CursedLands.Campaign.Save.CastEffectSurvivesLoad (GitHub #320 item 4)
 	friend class FEIArenaBoardLightsTest;  // CursedLands.Arena.RetiredBoardLightsGo (AUD-ad8baee)
 	friend class FEIOwnerlessAreaFilterTest;  // CursedLands.Campaign.Spells.OwnerlessAreaIgnoresRaces (AUD-6b2b134)
 	friend class FEISpellFreshOnsetTest;  // CursedLands.Campaign.Spells.FreshLastingOnset (AUD-c2e0bfb)
@@ -284,8 +291,10 @@ private:
 	friend class FEISpellDangerExpiryTest;  // CursedLands.Campaign.Spells.DangerRowsExpire (AUD-c3e3332)
 	friend class FEISpellPetSourceTest;  // CursedLands.Campaign.Spells.PetSourceSurvivesLoad (AUD-b7c43a8)
 	friend class FEIFireballFlightReloadTest;  // CursedLands.Campaign.Spells.FireballFlightReload (AUD-c3395c1)
+	friend class FEIMissileExpiryTest;  // CursedLands.Campaign.Spells.MissileExpiresUnarrived (ACC-8375b38)
 	friend class FEIFrozenBuffExpiryWakeTest;  // CursedLands.Campaign.Spells.FrozenBuffExpiryWakes (AUD-5b1480d)
 	friend class FEIScriptClairvoyanceTest;  // CursedLands.Campaign.Script.ClairvoyanceSeenByScripts (AUD-947c6c4)
+	friend class FEIFireworkEndStopsBurstTest;  // CursedLands.Campaign.Spells.FireworkEndStopsBurst (AUD-e166ff6)
 	struct FPending
 	{
 		TWeakObjectPtr<AEIUnit> Caster, Target;
@@ -369,6 +378,15 @@ private:
 		FVector Point = FVector::ZeroVector;
 	};
 	TArray<FShownSpellFx> ShownSpellFx;
+	// GitHub #320 item 4: the cast-start emitter on its caster (0x2027..0x202e). A save writes it as kind 7 (Ticks its
+	// age, Left its life left) and a load starts it again on the caster at that age; before, a load mid-cast lost it.
+	struct FShownCastFx
+	{
+		int32 FxId = 0;
+		TWeakObjectPtr<AEIUnit> Caster;
+		FString Spell;
+	};
+	TArray<FShownCastFx> ShownCastFx;
 	void KeepShownFx(int32 FxId, const FString& Spell, const FVector& Point);
 	void FlightTick();
 	// The spell lights (particle_system.gd add_light for the flights and hits,
@@ -455,11 +473,16 @@ private:
 	{
 		FVector At = FVector::ZeroVector;
 		float Left = 0.0f, WaveLeft = 0.0f;
+		// The burst playing: the end cue stops it first (game.exe 0x68316d removes the attached sound object; Godot
+		// stops its player), AUD-e166ff6.
+		TWeakObjectPtr<class UAudioComponent> Burst;
 	};
 	TArray<FFireworkSound> FireworkSounds;
+	int32 FireworkBurstsStopped = 0;
 	void FireworkSoundTick(float DeltaTime);
 	void CastSound(AActor* Caster, const ei::spells::Spell& P, AActor* Target, const FVector& At);
-	void PlaySpellSound(const FString& Path, const FVector& Where, float MinM, float MaxM);
+	void PlaySpellSound(const FString& Path, const FVector& Where, float MinM, float MaxM,
+		TWeakObjectPtr<class UAudioComponent>* OutPlaying = nullptr);
 	void SoundMoverTick();
 	void SoundLaterTick(float DeltaTime);
 	// The units with effects counting down (EISpellBuffs.cpp).
@@ -515,7 +538,7 @@ private:
 	TArray<TWeakObjectPtr<AActor>> CueBodies;
 	void SendCue(int32 Part, AEIUnit* Caster, const ei::spells::Spell& P, const FVector& At, const TArray<AEIUnit*>& Affected = TArray<AEIUnit*>(),
 		AEIUnit* Target = nullptr, int32 CastTicks = 0);
-	void ShowCastStart(AActor* Caster, const ei::spells::Spell& Spell, int32 Life);
+	void ShowCastStart(AActor* Caster, const ei::spells::Spell& Spell, int32 Life, int32 Age = 0);
 	// spells.gd "healing" _victims: the living units in the radius (over 0.2 m), else the target. The authority's
 	// decision; every seat then draws it on its own bodies through DrawHealing.
 	TArray<AEIUnit*> HealVictims(const ei::spells::Spell& P, AEIUnit* Target, const FVector& At) const;

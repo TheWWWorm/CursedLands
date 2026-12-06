@@ -26,10 +26,12 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "EIWindSubsystem.h"
 #include "EIRainSnow.h"
+#include "EISandStorm.h"
 #include "Components/VolumetricCloudComponent.h"
 #include "Engine/SkyLight.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "EISkyGround.h"
 
 namespace
 {
@@ -131,6 +133,11 @@ bool UEIDaylightSubsystem::StartImpl(const FString& MapName)
 	LightsPath = UTF8_TO_TCHAR(Path.c_str());
 	const ei::Bytes Ini = Game.readFile(Path);
 	bLightsFound = !Ini.empty();
+	if (!bLightsFound)
+	{
+		// AUD-9554195: reported, and the zone keeps the level's own lights (Apply).
+		UE_LOG(LogTemp, Warning, TEXT("EIDaylight: the zone's lights file %s is missing; the level's own lights stay"), *LightsPath);
+	}
 	Lights = ei::daylight::parseLights(std::string(Ini.begin(), Ini.end()));
 	NoonAmbient = Lights.sample("ambient", bCave ? 0.0f : 12.0f);
 	// The day sky is decoded once for its horizon row and the dome (load audit LDP: it was decoded twice).
@@ -451,6 +458,12 @@ void UEIDaylightSubsystem::Tick(float DeltaTime)
 	{
 		Apply(bReplicaPresentation ? ShownHour : CurrentHour());
 	}
+	// CL-547: the sand storm's haze follows its fade on the fog alone (no new palette, no sky capture).
+	{
+		const AEISandStorm* Sand = AEISandStorm::Find(this);
+		const float Shown = Sand && !bCave && !SceneOverride.IsSet() ? Sand->ShownStrength() : 0.0f;
+		if (FMath::Abs(Shown - AppliedSand) >= 0.01f || (Shown == 0.0f && AppliedSand > 0.0f)) ApplySandHaze(Shown);
+	}
 	// Far view changes the fog at once (Gfx.apply_env), also under a fixed clock, where no new hour applies it
 	// (AUD-78eb969). The fog's end is the row's alone: 100 m or 260 m.
 	if (!SceneOverride.IsSet() && FogEndM > 0.0f)
@@ -503,6 +516,23 @@ void UEIDaylightSubsystem::Tick(float DeltaTime)
 	}
 }
 
+void UEIDaylightSubsystem::ApplySandHaze(float Strength)
+{
+	// CL-547: the hour's depth fog pulled in, thickened and tinted by the sand (ei::weather::sand::haze).
+	AppliedSand = Strength;
+	const ei::weather::sand::Haze H = ei::weather::sand::haze(FogStartM, FogDensity, FogColor, Strength);
+	SandFogStartM = H.startM;
+	SandFogDensity = H.density;
+	SandFogColor = H.colour;
+	if (AExponentialHeightFog* F = Fog.Get())
+	{
+		UExponentialHeightFogComponent* C = F->GetComponent();
+		C->SetFogInscatteringColor(Linear({H.colour[0], H.colour[1], H.colour[2]}) * (EIFullLight() / UE_PI));
+		C->SetStartDistance(H.startM * 100.0f);
+		C->SetFogDensity(H.density);
+	}
+}
+
 float UEIDaylightSubsystem::StormNow() const
 {
 	const AEIRainSnow* W = AEIRainSnow::Find(this);
@@ -513,6 +543,14 @@ void UEIDaylightSubsystem::Apply(float Hour)
 {
 	ShownHour = Hour;
 	bHourShown = true;
+	// AUD-9554195: game.gd _process returns before the authored colour update when the zone's lights file did not load
+	// (EILights.load_for null); the level's own sun, sky and fog stay. Before, the empty table's white sun, ambient and
+	// sky lit the zone.
+	if (!bLightsFound && !SceneOverride.IsSet())
+	{
+		++SkippedApplies;
+		return;
+	}
 	++Applies;
 	bAppliedSampled = EIRenderLighting::EffectiveMode() > 0;
 	bAppliedReconstruction = bAppliedSampled && EIDlss::RayReconstructionEnabled();
@@ -527,7 +565,9 @@ void UEIDaylightSubsystem::Apply(float Hour)
 	}
 	// AUD-ac192ee: gfx.gd update_original under path tracing (game.gd's overcast): rain closes the sky, so the palette
 	// the sampled light shares loses the storm's energy first; a missed ray would otherwise show a clear day in a storm.
-	AppliedStorm = bAppliedSampled && !bCave && !SceneOverride.IsSet() ? StormNow() : 0.0f;
+	// -EINoStormDim: the clear-day palette through a storm, as before AUD-ac192ee (a same-build control for the look).
+	static const bool bNoStormDim = FParse::Param(FCommandLine::Get(), TEXT("EINoStormDim"));
+	AppliedStorm = bAppliedSampled && !bCave && !SceneOverride.IsSet() && !bNoStormDim ? StormNow() : 0.0f;
 	if (AppliedStorm > 0.0f)
 	{
 		const ei::gfx::OvercastLight Dim = ei::gfx::overcast({AmbientColor.r, AmbientColor.g, AmbientColor.b}, {SunColor.r, SunColor.g, SunColor.b}, AppliedStorm, bCave);
@@ -544,10 +584,12 @@ void UEIDaylightSubsystem::Apply(float Hour)
 	// gfx.gd update_original's cave branch only picks colours and a fixed light: the same light_code. On the summed light a
 	// snow cave stood 95 109 117 against 78 88 93.
 	bRasterLit = SceneOverride.IsSet() || (ArenaCollection && !bNoRasterLight && EIRenderLighting::EffectiveMode() == 0);
+	const bool bFiguresRaster = ei::gfx::figuresRasterLit(bRasterLit, SceneOverride.IsSet(), EIRenderLighting::EffectiveMode());
+	FiguresRasterLit = bFiguresRaster;
 	if (ArenaCollection)
 	{
 		UKismetMaterialLibrary::SetScalarParameterValue(GetWorld(), ArenaCollection, TEXT("ReconstructedFigureNormals"),
-			bAppliedReconstruction && !bRasterLit ? 1.0f : 0.0f);
+			bAppliedReconstruction && !bFiguresRaster ? 1.0f : 0.0f);
 	}
 	// The raster's ambient is flat: part of the sky Lumen occludes comes back (ei::gfx::LumenSkyLeaking). The arena's open
 	// snow has little of it to give back and went 189 204 216 to 198 212 224 against 186 199 212.
@@ -615,12 +657,12 @@ void UEIDaylightSubsystem::Apply(float Hour)
 			if (ArenaCollection)
 			{
 				// All 0 while another renderer's light is on: the materials leave figures alone.
-				const FLinearColor ToSun = !bRasterLit ? FLinearColor::Transparent : SceneOverride.IsSet() ? FLinearColor(SceneOverride->ToSun[0], -SceneOverride->ToSun[1], SceneOverride->ToSun[2], RasterUp)
+				const FLinearColor ToSun = !bFiguresRaster ? FLinearColor::Transparent : SceneOverride.IsSet() ? FLinearColor(SceneOverride->ToSun[0], -SceneOverride->ToSun[1], SceneOverride->ToSun[2], RasterUp)
 					: FLinearColor(-RasterTravel.x, RasterTravel.y, -RasterTravel.z, RasterUp);
-				UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), ArenaCollection, TEXT("Fill"), bRasterLit ? FLinearColor(ArenaLit.fill[0], ArenaLit.fill[1], ArenaLit.fill[2]) * (EIFullLight() / UE_PI) : FLinearColor::Transparent);
+				UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), ArenaCollection, TEXT("Fill"), bFiguresRaster ? FLinearColor(ArenaLit.fill[0], ArenaLit.fill[1], ArenaLit.fill[2]) * (EIFullLight() / UE_PI) : FLinearColor::Transparent);
 				UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), ArenaCollection, TEXT("ToSun"), ToSun);
-				UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), ArenaCollection, TEXT("SunLight"), bRasterLit ? FLinearColor(SunColor.r, SunColor.g, SunColor.b) : FLinearColor::Transparent);
-				UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), ArenaCollection, TEXT("AmbientLight"), bRasterLit ? FLinearColor(AmbientColor.r, AmbientColor.g, AmbientColor.b, RasterShadow) : FLinearColor::Transparent);
+				UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), ArenaCollection, TEXT("SunLight"), bFiguresRaster ? FLinearColor(SunColor.r, SunColor.g, SunColor.b) : FLinearColor::Transparent);
+				UKismetMaterialLibrary::SetVectorParameterValue(GetWorld(), ArenaCollection, TEXT("AmbientLight"), bFiguresRaster ? FLinearColor(AmbientColor.r, AmbientColor.g, AmbientColor.b, RasterShadow) : FLinearColor::Transparent);
 			}
 			// path_trace.hlsl sun_light: the tracer's bsdf has a specular lobe at every hit, and on
 			// rough land that is what keeps its greens from going pure (F0 0.04 x sun in all channels).
@@ -628,7 +670,9 @@ void UEIDaylightSubsystem::Apply(float Hour)
 		}
 		if (SunFill)
 		{
-			SunFill->SetLightColor(SunLight, false);
+			// AUD-6208a87: the same encoding as the sun's own share. With false a linear raster or path-traced colour
+			// was read back as display values (0.5 became 0.216), so the fill's tint and energy left the sun's.
+			SunFill->SetLightColor(SunLight, bRasterLit || bPathSky);
 			SunFill->SetLightingChannels(true, bRasterLit, false);
 			SunFill->SetIntensity(SunIntensity * (1.0f - NowShare));
 			// The sun or moon disc on the water (the remake's ray-traced
@@ -654,10 +698,13 @@ void UEIDaylightSubsystem::Apply(float Hour)
 		D->SetColours(SkyColor, bCave ? Black : SceneOverride.IsSet()?AmbientColor:Lights.sample("ambient", ColourHour), bCave ? Black : SunColor, ei::daylight::sunDirection(Hour, bCave));
 		const FLinearColor NowAmbient = Linear(SkyLit), ThenAmbient = Linear(CapturedAmbient);
 		ASkyLight* K = Sky.Get();
-		if (K && !K->GetLightComponent()->bRealTimeCapture && (bCapturedPathSky != bPathSky || ei::gfx::skyRecapture(SkyCaptures, {ThenAmbient.R, ThenAmbient.G, ThenAmbient.B}, {NowAmbient.R, NowAmbient.G, NowAmbient.B})))
+		const std::array<float, 3> GroundShare = EISkyGround::Share(PathLight);
+		if (K && !K->GetLightComponent()->bRealTimeCapture && EISkyGround::Recapture(SkyCaptures, bCapturedPathSky != bPathSky,
+			{ThenAmbient.R, ThenAmbient.G, ThenAmbient.B}, {NowAmbient.R, NowAmbient.G, NowAmbient.B}, bPathSky, CapturedGroundShare, GroundShare))
 		{
 			CapturedAmbient = SkyLit;
 			bCapturedPathSky = bPathSky;
+			CapturedGroundShare = GroundShare;
 			// The capture sees [ambient] in every direction, the lower
 			// hemisphere included: the remake lights each normal by the same
 			// flat ambient (the dome stays visible as the sky).
@@ -716,6 +763,8 @@ void UEIDaylightSubsystem::Apply(float Hour)
 		const std::array<float, 3> Albedo = ei::gfx::mistAlbedo(FogColor);
 		C->SetVolumetricFogAlbedo(FLinearColor(Albedo[0], Albedo[1], Albedo[2]).ToFColor(false));
 	}
+	// A new hour keeps the sand storm's haze over its own fog (CL-547).
+	if (AppliedSand > 0.0f) ApplySandHaze(AppliedSand);
 	if (BorderMaterial)
 	{
 		if (BorderSize.IsZero())

@@ -114,7 +114,7 @@ EI_TEST_CASE(testFsrFrameGate, "Frames are generated only in live campaign gamep
     const struct { bool Gate::*field; bool value; const char* blocker; } Cases[] = {
         {&Gate::option, false, "option_off"}, {&Gate::supported, false, "unsupported"}, {&Gate::swapchain, false, "restart_required"},
         {&Gate::campaignView, false, "no_active_campaign_view"}, {&Gate::loading, true, "loading"}, {&Gate::movie, true, "movie"},
-        {&Gate::hudPanel, true, "hud_panel"}, {&Gate::paused, true, "paused"}, {&Gate::focused, false, "window_unfocused"},
+        {&Gate::conversation, true, "conversation"}, {&Gate::focused, false, "window_unfocused"},
     };
     for (const auto& c : Cases) {
         Gate g = playing();
@@ -122,6 +122,12 @@ EI_TEST_CASE(testFsrFrameGate, "Frames are generated only in live campaign gamep
         CHECK(!generates(g));
         CHECK((blockers(g) == std::vector<std::string>{c.blocker}));
     }
+    // CL-565: an open panel or a pause keeps generating (before: hud_panel / paused stopped it, and each switch made
+    // the UI blink).
+    Gate panel = playing();
+    panel.hudPanel = true;
+    panel.paused = true;
+    CHECK(generates(panel));
     CHECK(wantsSwapChain(1, nvidia()) && !wantsSwapChain(0, nvidia()) && !wantsSwapChain(1, Facts()));
 }
 
@@ -173,4 +179,26 @@ EI_TEST_CASE(testFsrFramesFollowProvider, "AUD-c4942a9: frame generation follows
     CHECK(w.any && w.enabled && w.provider == 3);
     w = s.update(true, 0);  // the option turned off
     CHECK(w.any && !w.enabled && s.request == 0);
+}
+
+EI_TEST_CASE(testFsrStaleStoredFrames, "UPS-6f40884: a stored FSR frame generation this computer cannot run is stored as Off") {
+	using namespace ei::fsr;
+	Facts nvidia;  // FSR 3.1 frame generation only
+	nvidia.engine = nvidia.api = nvidia.sr3 = nvidia.fg3 = true;
+	// FSR 4 from an AMD machine's profile: the row reads Off, the early module would install the swap chain.
+	CHECK(storedFramesStale(nvidia, 2));
+	CHECK(!storedFramesStale(nvidia, 1) && !storedFramesStale(nvidia, 0));
+	Facts amd = nvidia;
+	amd.sr4 = amd.fg4 = true;
+	CHECK(!storedFramesStale(amd, 2));
+	// A driver that dropped every frame generation: any stored version.
+	Facts none = nvidia;
+	none.fg3 = false;
+	CHECK(storedFramesStale(none, 1) && storedFramesStale(none, 2));
+	// Facts not known (a build without FSR, another API, a null renderer): the stored value stays.
+	Facts noPlugin;
+	CHECK(!storedFramesStale(noPlugin, 2));
+	Facts d3d11 = nvidia;
+	d3d11.api = false;
+	CHECK(!storedFramesStale(d3d11, 2));
 }

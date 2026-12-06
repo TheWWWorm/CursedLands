@@ -84,6 +84,15 @@ bool AEIPlayGameMode::ReviveHelperPresent(const AEIUnit* Fallen) const
 	return Party.ContainsByPredicate([Fallen](const TObjectPtr<AEIUnit>& U) { return U && U->CanHelpUp(Fallen); });
 }
 
+void AEIPlayGameMode::HeroFalling(AEIUnit* Unit, float ClipSeconds)
+{
+	if (Unit && Party.Contains(Unit))
+	{
+		HeroFellAt = Elapsed;
+		HeroDeathClip = ClipSeconds;
+	}
+}
+
 void AEIPlayGameMode::HeroDied(AEIUnit* Unit)
 {
 	// check_party_defeat: only the party's own heroes (mercenaries too), never
@@ -95,8 +104,15 @@ void AEIPlayGameMode::HeroDied(AEIUnit* Unit)
 	const TArray<AEIUnit*> Guests = CoopSession ? CoopSession->GuestHeroes() : TArray<AEIUnit*>();
 	if (bGameOver || PlayFrames <= 0 || !Unit || (!Party.Contains(Unit) && !Guests.Contains(Unit)))
 	{
+		if (Unit && Unit->bPlayerUnit)
+		{
+			// CL-599: a hero's fall dropped here says why.
+			UE_LOG(LogTemp, Display, TEXT("Hero fall dropped: %s (game over %d, play frames %d, party %d, guest %d)"), *Unit->GetName(),
+				bGameOver, PlayFrames, Party.Contains(Unit), Guests.Contains(Unit));
+		}
 		return;
 	}
+	if (Party.Contains(Unit)) HeroDeathReportedAt = Elapsed;
 	// A network game: Session.hero_died's own rules across every player's hero.
 	if (CoopSession && EICoopSessionIdentity::MenuSession())
 	{

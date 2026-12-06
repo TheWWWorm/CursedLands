@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EIHUD.h"
 #include "EIPlayerController.h"
+#include "EIUnit.h"
 #include "EIFormats_hud.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -66,6 +67,54 @@ bool FEIHudClickRoutingTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("past the body the press reaches the field"), HUD->ClickHud(188.f * K, 300.f * K));
     const int32 Keys = HUD->PanelClicks;
     TestTrue(TEXT("a tab still turns the page"), HUD->ClickHud(10.f * K, 115.f * K) && HUD->PanelClicks == Keys + 1);
+
+    // AUD-6343c78: the action strip's cells are interface for the field cursor (Godot: gui_get_hovered_control);
+    // CursorOverHud tested every widget but the strip, so its cells showed a field cursor. One living own unit
+    // selected: Follow and Use/Steal (FieldStripCells).
+    AEIUnit* Hero = World->SpawnActor<AEIUnit>();
+    if (!TestNotNull(TEXT("a unit to select"), Hero)) return false;
+    Hero->bPlayerUnit = true;
+    Hero->HP = Hero->Stats.MaxHP = 30.0f;
+    PC->SelectOnly(Hero);
+    ON_SCOPE_EXIT {PC->SelectOnly(nullptr); Hero->Destroy();};
+    const int32 Cells = PC->FieldStripCells();
+    if (!TestEqual(TEXT("a living hero's strip: Follow and Use/Steal"), Cells, 2)) return true;
+    const float S = float(H) / 600.0f;  // the strip's 800 x 600 frame
+    const float Top = (470.f - 40.f + 20.f) * S;  // the Use/Steal cell's middle, clear of the dials
+    TestEqual(TEXT("the point is the Use/Steal cell"), HUD->StripCellAt(20.f * S, Top, S), 1);
+    TestTrue(TEXT("the field cursor treats the strip cell as interface (before: the field cursor)"),
+        HUD->CursorOverHud(20.f * S, Top, float(W), float(H)));
+    const float Above = (470.f - 80.f - 15.f) * S;
+    TestEqual(TEXT("above the strip no cell"), HUD->StripCellAt(20.f * S, Above, S), -1);
+    TestFalse(TEXT("above the strip the field"), HUD->CursorOverHud(20.f * S, Above, float(W), float(H)));
+    const int32 Clicks = HUD->StripClicks;
+    TestTrue(TEXT("the same cell takes the press"), HUD->ClickHud(20.f * S, Top));
+    TestTrue(TEXT("and acts on its release"), HUD->ReleaseHud(20.f * S, Top, true) && HUD->StripClicks == Clicks + 1);
+    HUD->ClickHud(20.f * S, Top);
+    HUD->ReleaseHud(20.f * S, Top, true);  // the lit cell again cancels
+
+    // AUD-d8ae6e0: the strip acted on the press; the original's release handler and action_strip.gd pick the cell under
+    // the release. Follow pressed and released off the strip arms nothing; pressed on Follow and released on Use/Steal,
+    // Use/Steal acts; pressed and released on Follow, Follow.
+    const float Follow = (470.f + 20.f) * S;
+    TestTrue(TEXT("Follow takes the press"), HUD->ClickHud(20.f * S, Follow));
+    TestFalse(TEXT("the press alone arms nothing (before: Follow on the press)"), PC->StripFollowOn());
+    TestTrue(TEXT("the release off the strip ends the strip's press"), HUD->ReleaseHud(20.f * S, Above, true));
+    TestFalse(TEXT("and leaves Follow unarmed"), PC->StripFollowOn() || PC->StripScienceOn());
+    TestFalse(TEXT("a later release belongs to no strip press"), HUD->ReleaseHud(20.f * S, Follow, true));
+    TestFalse(TEXT("and arms nothing"), PC->StripFollowOn());
+    HUD->ClickHud(20.f * S, Follow);
+    HUD->ReleaseHud(20.f * S, Top, true);
+    TestTrue(TEXT("pressed on Follow, released on Use/Steal: Use/Steal (before: Follow)"), PC->StripScienceOn() && !PC->StripFollowOn());
+    HUD->ClickHud(20.f * S, Follow);
+    HUD->ReleaseHud(20.f * S, Follow, true);
+    TestTrue(TEXT("pressed and released on Follow: Follow"), PC->StripFollowOn() && !PC->StripScienceOn());
+    HUD->ClickHud(20.f * S, Follow);
+    HUD->ReleaseHud(20.f * S, Follow, false);
+    TestTrue(TEXT("a release with no pointer acts on no cell"), PC->StripFollowOn());
+    HUD->ClickHud(20.f * S, Follow);
+    HUD->ReleaseHud(20.f * S, Follow, true);
+    TestFalse(TEXT("the lit Follow again cancels it"), PC->StripFollowOn());
     return true;
 }
 #endif

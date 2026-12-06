@@ -4,6 +4,8 @@
 // menu's island until the measured frame cost fits, keeps that tier as the Detected
 // preset, and restores the earlier settings when it is skipped or interrupted.
 #include "CoreMinimal.h"
+#include "EIFormats_graphics_options.h"
+#include <string>
 class UWorld;
 class FJsonObject;
 namespace EIGfxDetect {
@@ -13,6 +15,11 @@ void Recover();
 void AutoStart(UWorld* World);
 bool Start(UWorld* World,bool bManual);
 bool Running();
+// The detection record and this device's fingerprint: Options' Original look keeps the tier it went on over there
+// (GfxDetect.original_look_record, AUD-c6d0338).
+ei::gfx_presets::Record LoadDetectRecord();
+bool SaveDetectRecord(const ei::gfx_presets::Record& Record);
+std::string DetectFingerprint();
 void Fields(FJsonObject& Out);
 // The low-FPS watchdog (GfxDetect.Watchdog): counted in play, paused time left out. In a zone,
 // on a device where the test chose the settings and they are still in force, about 20 s well

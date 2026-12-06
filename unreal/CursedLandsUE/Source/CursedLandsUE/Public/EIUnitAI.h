@@ -82,7 +82,9 @@ public:
 	bool RefreshPostureRoute(const AEIUnit* U);
 
 	// The player's orders.
-	void OrderMove(const FVector& Goal, bool bRun, TSharedPtr<const FEIGroupMove> Group = {});
+	// bLine: the stick's move (unit.gd order.line, AUD-1627236): the grid walks the straight line to Goal when it is
+	// clear (ei::nav::Mover::line), else the ordinary search.
+	void OrderMove(const FVector& Goal, bool bRun, TSharedPtr<const FEIGroupMove> Group = {}, bool bLine = false);
 	// The Ctrl / aimed-key ground click (Session "move" with "swarm", ai.gd
 	// swarm_tick): a move to Goal that takes on, on the way, an enemy noticed
 	// within ai.reg SwarmRadius of Point (or one in its Aggression, or one a
@@ -102,7 +104,14 @@ public:
 	int32 DirectAimNow() const { return DirectStrikeAim; }
 	bool FollowsPartyLeader() const { return PartyLeader.IsValid(); }
 	AEIUnit* PartyLeaderUnit() const { return PartyLeader.Get(); }
+	AEIUnit* CommandedTargetUnit() const { return CommandedTarget.Get(); }
 	bool FollowsOwnPartyLeader(const AEIUnit* Leader) const;
+	// ACC-2457ef6: game.exe's party danger (PartyInDanger 0x5d4830: the player's PartyState value 2, written by
+	// 0x66e3f0): a living unit of the party fights, or a living unit hostile to one has it as its target within
+	// that unit's sight or hearing reach. One rule for every seat's party: the units of the member's commander
+	// (EICoopCommand::Commander: the host's, or a co-op guest's heroes and followers).
+	static bool PartyInDanger(const AEIUnit* Member);
+	static bool InDangerAmong(UWorld* World, TFunctionRef<bool(const AEIUnit*)> InParty);
 	// The Player motivation's own engaging: every unit but a Defensive party unit.
 	bool EngagesByItself() const;
 	// Whether the Player motivation decides this unit's idle think (GH-247). The original's AI tick runs only the
@@ -114,7 +123,29 @@ public:
 	// The leader is walking a plain (not swarm) move order.
 	bool OnPlainMove() const { return State == EState::Ordered && !bSwarm && !bFollowMove; }
 	TOptional<uint32> RemotePadMoveSerial;
+	// The plain move under way is the stick's line order to Goal (OrderMove's bLine). Asked while the grid plans the
+	// order's walk, when a walk it replaces may have just ended the state (Idle until the request returns), so the
+	// order is told by its flag and goal, not by OnPlainMove.
+	bool WalksStickLine(const FVector& Goal) const
+	{
+		return bOrderLine && !bSwarm && !bFollowMove && ActiveAttackOrder == 0
+			&& (State == EState::Ordered || State == EState::Idle) && FVector::DistSquared2D(Goal, OrderGoal) < 1.0;
+	}
+	// PadField._side: the side the stick's goal last turned to round an obstacle (+1 / -1), tried first next time so
+	// the goal does not flip from one side to the other each re-issue (AUD-1627236). The unit's, so every seat's
+	// stick (IssuePadWalk, run by the host for a guest's PadWalk too) keeps its own.
+	float PadTurnSide = 1.0f;
+	// The stick's walk under way (IssuePadWalk, every seat's): its heading, goal and order. PadWalkTick re-aims it
+	// early near its goal (PadField._direct_move's `near`: within 1.6 m), on the host, for the host's stick and for a
+	// guest's, so the walk does not stop at a short goal and wait for the stick's next 200 ms issue (AUD-1627236).
+	FVector PadWalkDirection = FVector::ZeroVector, PadWalkGoal = FVector::ZeroVector;
+	uint32 PadWalkSerial = 0;
+	double PadWalkAimedAt = -1.0;
+	bool StickWalking() const { return PadWalkSerial != 0 && PadWalkSerial == MoveOrderGeneration && OnPlainMove(); }
+	void PadWalkTick(AEIUnit* U);
 	uint32 MoveOrderSerial() const { return MoveOrderGeneration; }
+	// unit.gd order_failed: the last order ended unsuccessfully (no path, no way to attack), until the next order.
+	bool OrderFailed() const { return bOrderFailed; }
 	// Script Idle / SetCP: the order or fight under way stops; the unit stands.
 	void ScriptStop();
 	// A successful taming (0x551ae0) clears the active command and its target; the impact dispatch reads that command,
@@ -259,6 +290,12 @@ public:
 	AEIUnit* DirectMeleeTarget(const FVector& Direction, TOptional<float> WeaponRange = {}) const;
 	float LastCastCost = -1.0f, LastCastManaLeft = -1.0f;
 	int32 CastPhaseNow() const { return State == EState::Casting ? CastPhase : -1; }
+	// CanActFrom's sight test for a cast (rebuild combat/combat_sight.cpp FindSightTarget 124-150, CanActFrom
+	// 176-189; GH-303): a spell with require_trace needs the AI map's line of sight (at least 0.1) from the
+	// caster's eye to the target's eye, or to its point 1 m above the ground, unless the two are within the sum
+	// of their standing heights + 0.3 m. A spell without require_trace needs none.
+	bool CastSightClear(const FString& Spell, const AEIUnit* T, const FVector& Point) const;
+	int32 SightBlockedCasts = 0;  // NPC cast ticks in range held because the line of sight was blocked (GH-303)
 	bool CastThenAttacks() const { return State == EState::Casting && bAiCast && bCastThen; }
 	double GlanceLeftForCheck() const { return GlanceUntil >= 0.0 ? GlanceUntil - SimNow() : -1.0; }
 	int32 LeverUses = 0, LeverUsesFailed = 0, LeverWalksGaveUp = 0;
@@ -433,6 +470,15 @@ public:
 	int32 SwarmEngages = 0;     // swarm moves that took on an enemy on the way
 	int32 SwarmWaits = 0;       // swarm walks held for a far follower (WAIT_FOLLOW)
 	int32 PartyFollowWalks = 0, PartyFollowEngages = 0;  // the F order's moves and fights
+	int32 PartyEngageStops = 0;  // walks and follows another party unit's engage cancelled (ACC-9bf084d)
+	// ACC-9bf084d: game.exe's UpdateCombat (0x5d4170, the loop at 0x5d4437): when a party unit engages by itself
+	// while its party is out of danger, every other unit of its follow group (0x5d4600: its leaders up the chain and
+	// whoever follows one of the group) drops its walk or follow (not an attack, a use or a cast) and keeps its
+	// leader; a unit on a walk order of its own that nobody follows walks on. With the party then in danger it does not follow again until the danger
+	// is over (ACC-2457ef6). One rule for every seat's party (EICoopCommand::Commander).
+	void StopPartyOnEngage(const AEIUnit* Engaged);
+	// AUD-dd3f833: follow decisions taken, and those in the walking branch (the leader on a move order).
+	int32 FollowDecisions = 0, FollowWalkingDecisions = 0;
 	int32 StrikeRescales = 0;  // pending strikes rescheduled by a rate change (ACC-71015af)
 	static int32 SightSourceRegistrations;
 	// Smoke: blows the optional armour formula raised (armour alone would
@@ -470,11 +516,14 @@ private:
 	friend class UEIScriptSubsystem;
 	TSharedPtr<FEIHeroOrderObserver> HeroOrderTrace;
 	friend class FEIArenaAIPolicyTest;
+	friend class FEIAiWeaponRefreshTest;
 	friend class FEICampaignTargetLossTest;
 	friend class FEICoopDirectInputTest;
 	friend class FEICampaignFearWatchTest;
 	friend class FEICampaignAggressionPickTest;  // CL-153
 	friend class FEITameBlowTest;
+	friend class FEIPrototypeDamageRollTest;  // CursedLands.Campaign.Combat.PrototypeDamageSteps (AUD-77162e8)
+	friend class FEIKiteSpotTest;  // CursedLands.Campaign.AI.KiteSpotMustShoot (ACC-46dcd5b)
 	friend class FEIVillageTalkReadyTest;
 	friend class FEIHitSpeedTermTest;  // ACC-edd7267
 	friend class FEIFollowWalkBudgetTest;
@@ -486,6 +535,8 @@ private:
 	friend class FEIMeleeImpactBlockerTest;
 	friend class FEICampaignSupportPostTest;
 	friend class FEICampaignPatrolCursorTest;
+	friend class FEICampaignEmptyPatrolTest;  // CursedLands.Campaign.AI.EmptyPatrolOwnPoint (ACC-9bf084d)
+	friend class FEIPartyDangerPerOwnerTest;  // CursedLands.Campaign.AI.PartyDangerPerOwner (ACC-2457ef6)
 	friend class FEICampaignBackstabReloadTest;
 	friend class FEICampaignDirectStrikeReloadTest;
 	friend class FEICampaignCastBarReloadTest;
@@ -497,12 +548,14 @@ private:
 	friend class FEISwingFacesTargetTest;  // CL-410
 	friend class FEIShortHitReactionTest;  // AUD-874d99e
 	friend class FEICorpseLootReservationTest;  // AUD-c89332d
+	friend class FEIUseKneelTest;  // CursedLands.Campaign.Interaction.UseKneelsFirst (AUD-59ddebe)
 	friend class FEICampaignFearRetreatSaveTest;
 	friend class FEIElementalStrikeAccuracyTest;
 	friend class FEIGameplayCallForHelpOnSightTest;
 	friend class FEIGameplayEscapedBlowMissTest;
 	friend class FEIGameplayArrowFromHandTest;
 	friend class FEILmpFreeRunOwnFightTest;  // CursedLands.Campaign.Stamina.LmpFreeRunOwnFight (AUD-8f4d7b0)
+	friend class FEIGridCasterQueueTest;  // CursedLands.Campaign.Movement.CastersQueueOnSharedTarget (AUD-9d50b8d)
 #endif
 	UFUNCTION()
 	void OnTargetPerception(AActor* Actor, FAIStimulus Stimulus);
@@ -563,6 +616,11 @@ private:
 	// CanActFrom's sight test for an attack beyond sqrt(10) m (rebuild combat/combat_sight.cpp:176-189): the AI
 	// map's line of sight from the attacker's eye to the target must be at least 0.1 (ACC-a16fabe).
 	bool AttackSightClear(const AEIUnit* T) const;
+	// A kiting spot is taken only where the unit could shoot its foe from (FindFlightPoint's CanReachAndPlanFrom,
+	// ACC-46dcd5b): not out of reach in height, within the unit's ranged reach of it, and a clear sight line from the
+	// spot (the attack's own sight test, from there). The original plans the whole attack there; its range, height
+	// and line tests are these.
+	bool KiteSpotUsable(const AEIUnit* T, const FVector& End) const;
 	int32 SightBlockedAttacks = 0;
 	int32 FightEndForgets = 0;  // fights won whose noticed point was forgotten (ACC-288ae84)  // attack ticks held because terrain blocked the line (diagnostics, tests)
 	bool StrikeLineClear(const AEIUnit* T, const FVector& At, int32 ImpactTicks) const;
@@ -583,18 +641,25 @@ private:
 	bool InAggression(const AEIUnit* Other) const;
 	AEIUnit* SwarmTarget() const;
 	bool bSwarm = false;
+	bool bOrderLine = false;  // OrderMove's bLine
 	bool bSwarmChecked = false, bSwarmWaiting = false;
 	// ai.gd _follower_far: a party unit following this one farther than
-	// FollowMaxDist x K + 1; _player_in_combat: a party unit fighting.
+	// FollowMaxDist x K + 1.
 	bool FollowersFar(float K) const;
-	bool PartyInCombat() const;
 	TWeakObjectPtr<AEIUnit> PartyLeader;
+	// ACC-9bf084d: the Player motivation's commanded target (game.exe motivation+8): an attack order sets it, a walk
+	// order clears it (CommandWalk 0x5d39e0, GoTo 0x5d3ae0); follow, use and cast orders keep it. UpdateCombat
+	// (0x5d4170) engages it first while it lives and can be reached, without stopping the party.
+	TWeakObjectPtr<AEIUnit> CommandedTarget;
 	ei::controls::Circle FollowCircle;
 	ei::controls::Circle OrderCircle;            // the village circle on the current move order (AUD-d088680)
 	TFunction<bool(const FVector&)> OrderCorridor;
 	uint32 OrderCircleGeneration = 0;
 	void OrderCircleTick(AEIUnit* U);
 	bool bFollowMove = false;
+	// ACC-2457ef6: the Follow action (game.exe action 6) is running. The Player motivation (0x5d4c32) starts it only
+	// while the party is out of danger; one already running keeps on. Another action (a fight, a walk) ends it.
+	bool bFollowAction = false;
 	FVector FollowGoal = FVector::ZeroVector;
 	int32 FollowCounter = 0;
 	float FollowIn = 0.0f;
@@ -715,6 +780,14 @@ private:
 	float ReviveHeld = 0.0f, ReviveClipLeft = 0.0f;
 	// The pose a kneeling-in helper showed (ADB state), crossed back to at the end; -1: no crossing (AUD-343a34e).
 	int64 ReviveCrossFrom = -1;
+	// AUD-59ddebe: a lever use, theft or crawling loot crosses into kneeling first (LootPhase 5), plays its clip
+	// (7 the clip after the crossing, then 2), and after the clip crosses back to this pose (6); -1: no crossing.
+	int64 UseCrossFrom = -1;
+	int32 UseCrossesIn = 0, UseCrossesBack = 0;
+	bool UseCrossIn(AEIUnit* U, bool bLoot, const TCHAR* Action);
+	void EndUse(AEIUnit* U);
+	// _cross_clip: the model's crossing clip between two ADB pose states with its weapon (empty: none).
+	static FString KneelCrossClip(const AEIUnit* U, uint32 From, uint32 To);
 	float ReviveSeconds = 6.0f;  // this hold's length (revival.seconds, a formula's revival_seconds)
 	void ReviveTick(float DeltaSeconds);
 	float StealReachTo(const AEIUnit* Victim) const;
@@ -725,7 +798,10 @@ private:
 	FVector RetryGoal = FVector::ZeroVector;
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEICampaignDeferredMoveTest;
+	friend class FEITutorialFailedOrderTest;  // AUD-5db09b1
+	bool bOrderFailed = false;
 	friend class FEICampaignMechanismCastTest;
+	friend class FEICastSightTest;
 	friend class FEIRecastInvalidationTest;
 #endif
 	enum class EDeferredMove : uint8 { None, Start, Refuse };

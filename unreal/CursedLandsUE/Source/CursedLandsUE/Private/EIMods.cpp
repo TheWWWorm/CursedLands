@@ -119,6 +119,40 @@ uint64& MountRevisionValue()
 	return Revision;
 }
 
+// GH-308: the game's archive a mod's overrides are laid over, by its name (ModsNs::overlaidArchives).
+static ei::ResArchive* GameArchive(ei::GameData& Game, const std::string& Name)
+{
+	if (Name == "textures.res") return Game.textures.get();
+	if (Name == "redress.res") return Game.redress.get();
+	if (Name == "menus.res") return Game.menus.get();
+	if (Name == "figures.res") return Game.figures.get();
+	if (Name == "texts.res") return Game.texts.get();
+	if (Name == "textslmp.res") return Game.textsLmp.get();
+	return nullptr;
+}
+
+namespace
+{
+void OverlayFrom(const ModsNs::Mounted& Mounted, const char* Archive, ei::ResArchive& Target);
+
+// GH-308: database.res read through the mounted overrides; when a mod replaces any of its files, the database is built
+// again from them, before the field patches (which then patch the mod's tables).
+// GH-308: the loose files (maps, lighting) the mounted mods replace or add, for GameData::findFile and readFile.
+void MountLoose(const ModsNs::Mounted& Mounted, ei::GameData& Game)
+{
+	std::map<std::string, std::string> Loose = ModsNs::looseOverrides(Mounted.overrides);
+	Game.setLooseOverrides(Loose.empty() ? nullptr : std::make_shared<const std::map<std::string, std::string>>(std::move(Loose)));
+}
+
+void MountDatabase(const ModsNs::Mounted& Mounted, ei::GameData& Game)
+{
+	if (!Game.database) return;
+	const bool bHad = Game.database->overrides != nullptr;
+	OverlayFrom(Mounted, "database.res", *Game.database);
+	if (bHad || Game.database->overrides) Game.loadDatabase();
+}
+}
+
 void Mount(const FString& Campaign, ei::GameData& Game)
 {
 	EIModDriver::Start();  // a test's script, whichever mode opened the game first
@@ -150,6 +184,7 @@ void Mount(const FString& Campaign, ei::GameData& Game)
 		}
 	}
 	S.bFormulaStopped = false;
+	MountDatabase(Mounted, Game);
 	// ModStore.patch_database: every patch checked before any is applied.
 	if (Game.db)
 	{
@@ -162,12 +197,14 @@ void Mount(const FString& Campaign, ei::GameData& Game)
 			{
 				S.StartupError = Text(ModsNs::Msg("Cannot patch %s: %s", {Patch.package, Patch.table + "/" + Patch.record + "/" + Patch.field}));
 				S.Current = ModsNs::Mounted{};
+				MountDatabase(S.Current, Game);  // the game's own database again
 				return;
 			}
 			if (ModsNs::patchFieldWhole(Patch.table, Patch.field) && Patch.value != std::floor(Patch.value))
 			{
 				S.StartupError = Text(ModsNs::Msg("This database field requires a whole number: %s", {Patch.field}));
 				S.Current = ModsNs::Mounted{};
+				MountDatabase(S.Current, Game);
 				return;
 			}
 		}
@@ -177,9 +214,10 @@ void Mount(const FString& Campaign, ei::GameData& Game)
 		}
 	}
 	S.Current = MoveTemp(Mounted);
-	Overlay("textures.res", *Game.textures);
-	if (Game.redress) Overlay("redress.res", *Game.redress);
-	if (Game.menus) Overlay("menus.res", *Game.menus);
+	// GH-308: every archive the mods lay their files over (ModsNs::overlaidArchives), and the loose files.
+	for (const std::string& Name : ModsNs::overlaidArchives())
+		if (ei::ResArchive* Target = GameArchive(Game, Name)) Overlay(Name.c_str(), *Target);
+	MountLoose(S.Current, Game);
 }
 
 namespace
@@ -203,6 +241,7 @@ bool MountCopy(const FString& Campaign, ei::GameData& Game)
 	const ModsNs::ProfileMods& Profile = Settings().of(ToUtf8(ModsActiveProfile(Campaign)));
 	const ModsNs::Mounted Mounted = ModsNs::mount(Store().catalog(), Profile, ToUtf8(Campaign));
 	if (Mounted.error) return false;
+	MountDatabase(Mounted, Game);
 	// ModStore.patch_database: every patch checked before any is applied, as Mount.
 	if (Game.db)
 	{
@@ -217,15 +256,16 @@ bool MountCopy(const FString& Campaign, ei::GameData& Game)
 		for (const ModsNs::Patch& Patch : Mounted.patches)
 			if (!Patch.multiplayer) Game.db->patchNumber(Patch.table, Patch.record, Patch.field, Patch.value);
 	}
-	if (Game.textures) OverlayFrom(Mounted, "textures.res", *Game.textures);
-	if (Game.redress) OverlayFrom(Mounted, "redress.res", *Game.redress);
-	if (Game.menus) OverlayFrom(Mounted, "menus.res", *Game.menus);
+	for (const std::string& Name : ModsNs::overlaidArchives())
+		if (ei::ResArchive* Target = GameArchive(Game, Name)) OverlayFrom(Mounted, Name.c_str(), *Target);
+	MountLoose(Mounted, Game);
 	return true;
 }
 
 void ApplyMounted(ei::GameData& Game)
 {
 	++MountRevisionValue();
+	MountDatabase(ModsState().Current, Game);
 	// Checked when they were mounted (Mount): a patch that does not fit stopped the mount.
 	if (Game.db)
 	{
@@ -234,9 +274,9 @@ void ApplyMounted(ei::GameData& Game)
 			if (!Patch.multiplayer) Game.db->patchNumber(Patch.table, Patch.record, Patch.field, Patch.value);
 		}
 	}
-	if (Game.textures) Overlay("textures.res", *Game.textures);
-	if (Game.redress) Overlay("redress.res", *Game.redress);
-	if (Game.menus) Overlay("menus.res", *Game.menus);
+	for (const std::string& Name : ModsNs::overlaidArchives())
+		if (ei::ResArchive* Target = GameArchive(Game, Name)) Overlay(Name.c_str(), *Target);
+	MountLoose(ModsState().Current, Game);
 }
 
 const ModsNs::Mounted& Current() { return ModsState().Current; }
@@ -340,10 +380,13 @@ bool ApplyPackages(const TArray<FString>& Keys, FString& Error)
 	}
 	FString Profile = ModsActiveProfile(Campaign);
 	ModsNs::Settings Next = Settings().data();
-	if (Profile == TEXT("default"))
+	if (Profile == TEXT("default") && ModsNs::chooseDefaultPackages(Next, Store().catalog(), Packages, Checked.order))
 	{
-		if (Packages.empty()) return true;
-		// Validated above, so a failed choice cannot switch the profile. The new
+		// GH-306: cosmetic packages (or none) stay on Current defaults and its saves; committed below.
+	}
+	else if (Profile == TEXT("default"))
+	{
+		// A gameplay mod is in the selection. Validated above, so a failed choice cannot switch the profile. The new
 		// profile's saves are seeded for these packages (ConfigForNewProfile), and
 		// Create records them (RecordNewProfile) before it selects the profile, so
 		// a failed write leaves the default profile selected (AUD-07558f2).
@@ -531,25 +574,23 @@ bool Formula(const UObject* Context, const char* Hook, float& Value, const std::
 	ei::modjson::Value Input = ei::modjson::Value::makeObject();
 	for (const auto& [Key, Number] : Numbers) Input.object[Key] = ei::modjson::Value::makeNumber(Number);
 	if (Source) Input.object["source"] = ei::modjson::Value::makeString(Source);
-	// A loaded save's own option values (session.mod_config), as Capability.
-	std::vector<ei::modlua::Bundle> Bundles = S.Current.formulas;
+	// A loaded save's own option values (session.mod_config), as Capability: passed beside the mounted bundles, which
+	// are not copied (AUD-e382fbb).
+	ei::modlua::OptionOverrides Saved;
 	if (S.bRunValues)
 	{
 		for (const ModsNs::OptionDef& Def : ModsNs::optionDefinitions(Store().catalog(), S.Current.order, "en"))
 		{
 			if (!Def.binding.empty()) continue;
-			const auto Saved = S.RunValues.find(Def.key);
-			if (Saved == S.RunValues.end()) continue;
-			for (ei::modlua::Bundle& Bundle : Bundles)
-			{
-				if (Bundle.id == Def.modId) Bundle.options[Def.id] = Saved->second;
-			}
+			const auto Run = S.RunValues.find(Def.key);
+			if (Run != S.RunValues.end()) Saved[Def.modId][Def.id] = Run->second;
 		}
 	}
 	const UGameInstance* Instance = World->GetGameInstance();
 	const UEILmpSubsystem* Lmp = Instance ? Instance->GetSubsystem<UEILmpSubsystem>() : nullptr;
 	const char* Mode = Lmp && Lmp->Active() ? "original_multiplayer" : World->GetNetMode() != NM_Standalone ? "campaign_coop" : "single_player";
-	const ei::modlua::Transform Result = ei::modlua::transform(Bundles, Hook, double(Value), MoveTemp(Input), ToUtf8(S.Campaign), Mode);
+	const ei::modlua::Transform Result = ei::modlua::transform(S.Current.formulas, Hook, double(Value), MoveTemp(Input), ToUtf8(S.Campaign), Mode,
+		Saved.empty() ? nullptr : &Saved);
 	S.FormulaCalls += Result.invocations;
 	if (!Result.ok)
 	{
@@ -658,12 +699,12 @@ FString CopyDefaultSave(const FString& Slot)
 	const FString Source = bAstral ? FPaths::Combine(TEXT("lost_in_astral"), Slot) : Slot;
 	UEISaveGame* Save = Cast<UEISaveGame>(UGameplayStatics::LoadGameFromSlot(Source, 0));
 	if (!Save || Save->Version != UEISaveGame::CurrentVersion) return EIText::T(TEXT("The source save cannot be read."));
-	// Only an unmodded save: its record names no package, gameplay or otherwise.
+	// Only an unmodded save: its record names no gameplay package (GH-306: Current defaults may run cosmetic ones).
 	ei::modjson::Value Config;
 	if (!Save->ModConfig.IsEmpty())
 	{
-		const ModsNs::Json* Packages = ei::modjson::parse(ToUtf8(Save->ModConfig), Config) ? Config.get("packages") : nullptr;
-		if (!Packages || !Packages->array.empty()) return EIText::T(TEXT("Copy only an unmodded, non-sandbox save from Current defaults."));
+		if (!ei::modjson::parse(ToUtf8(Save->ModConfig), Config) || !ModsNs::unmoddedRecord(Config))
+			return EIText::T(TEXT("Copy only an unmodded, non-sandbox save from Current defaults."));
 	}
 	Save->ModConfig = CaptureConfig();
 	ei::ruleprofiles::Snapshot Snapshot;

@@ -89,6 +89,10 @@ public:
     BudgetStats combatStats(const BudgetStats& base,const AllianceLevels& levels,int family,const std::string& item) const;
     std::vector<SpellPreview> damagingSpells(const TunedPrototype& row,double multiplier = 1,double bonus = 0) const;
     std::array<BudgetStats,3> rankValues(int family,const std::vector<Entry>& army,const std::string& item) const;
+    // CL-584: arena_unit_info.gd rank_values' stats.spells: each rank's damaging spells, the Mages alliance's x0.15 a
+    // level and the item's "spell" bonus included. previewSpells: summary's own row for a unit outside the families.
+    std::array<std::vector<SpellPreview>,3> rankSpells(int family,const std::vector<Entry>& army,const std::string& item) const;
+    std::vector<SpellPreview> previewSpells(const std::string& id) const;
     // Copy only the tuned fields into the already constructed native unit;
     // body, cadence, locomotion, damage types and campaign data are retained.
     void applyRecruit(int family,int rank,play::UnitStats& stats) const;
@@ -117,6 +121,7 @@ public:
     void arrange(Run& bot,const std::string& style) const;
     void equip(Run& bot) const;
     double itemValue(const std::string& item,const Entry& entry) const;
+    mutable int itemValueCalls=0;  // AUD-9677d1e: scored item and unit pairs (tests)
     // Caller owns both planner and tournament lifetime; the adapter performs
     // the exact policy rather than providing extra gold or hidden shop rolls.
     void bind(Tournament& tournament) const;

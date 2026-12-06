@@ -58,6 +58,9 @@
 #include "Perception/AIPerceptionComponent.h"
 #include "Perception/AISense_Sight.h"
 
+#include <cmath>
+#include <unordered_set>
+
 DEFINE_LOG_CATEGORY_STATIC(LogEIScript, Log, All);
 
 using ei::script::Value;
@@ -124,7 +127,10 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 
 	AEIUnit* Unit(int64 Id) const
 	{
-		return S.FindScriptUnit(Id);
+		// During a revisit's catch-up the party is out of the world (0x5957e0, StoreUnits 0x590a40): a script that
+		// kept a hero's id resolves nothing (ACC-53f4846). bAbsent is set for the catch-up alone (EIAbsence.cpp).
+		AEIUnit* U = S.FindScriptUnit(Id);
+		return U && U->bAbsent ? nullptr : U;
 	}
 	AEIUnit* Unit(const Value& V) const { return V.kind == Value::Obj ? Unit(V.obj) : nullptr; }
 	static Value Of(const AEIUnit* U) { return Value::object(U ? U->ScriptId : 0); }
@@ -350,6 +356,8 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 	// One player rule for the grants and the GS variables (AUD-ae71632): 0, or a seated co-op player.
 	virtual bool playerExists(int Player) const override
 	{
+		// A revisit's catch-up runs with no player in the world, the host's and every guest's alike (ACC-53f4846).
+		if (AEIPlayGameMode::AbsenceRunning(&S)) return false;
 		const UEICoopSessionSubsystem* Co = UEICoopSessionSubsystem::Get(&S);
 		return Player == 0 || (Player > 0 && Co && Co->HasSeat(Player));
 	}
@@ -514,6 +522,36 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		}
 		return Out;
 	}
+	// Noticed through the tick's memo (UEIScriptSubsystem::SightMemo): the same watcher asked again in the same tick,
+	// with only queries run since, gets the list it had.
+	void NoticedOf(const AEIUnit* W, TArray<AEIUnit*>& Out) const
+	{
+		if (S.bSightMemo)
+		{
+			if (const TArray<AEIUnit*>* Kept = S.SightMemo.Find(W))
+			{
+				for (AEIUnit* U : *Kept) Out.AddUnique(U);
+				return;
+			}
+		}
+		TArray<AEIUnit*> Own;
+		Noticed(W, Own);
+		++S.NoticeScans;
+		if (S.bSightMemo) S.SightMemo.Add(W, Own);
+		for (AEIUnit* U : Own) Out.AddUnique(U);
+	}
+	// vm.gd PURE_CALLS: the builtins that only read (no world, unit, group or campaign change).
+	static bool PureQuery(const std::string& Name)
+	{
+		static const std::unordered_set<std::string> Pure = {"Not", "IsEqual", "IsLess", "IsGreater", "IsEqualString", "Add",
+			"Sub", "Mul", "Div", "Random", "GSGetVar", "GetObject", "GetObjectByID", "GetObjectByName", "GetObjectID", "GroupSize",
+			"GroupHas", "GroupCross", "UnitSee", "GroupSee", "PlayerSee", "GetUnitOfPlayer", "GetLeader", "GetMercsNumber", "GetX",
+			"GetY", "GetZ", "GetZValue", "HP", "MaxHP", "GetMoney", "GetFutureX", "GetFutureY", "DistanceUnitUnit",
+			"DistanceUnitPoint", "UnitInSquare", "IsDead", "IsAlive", "IsEnemy", "IsPlayerInDanger", "IsUnitVisible", "WasLooted",
+			"IsUnitBlocked", "GetDiplomacy", "IsInArea", "GetLeverState", "HaveItem", "GetWorldTime", "Any", "Every",
+			"RemakePartyAny", "RemakeNearestParty", "RemakeTrapActor"};
+		return Pure.count(Name) != 0;
+	}
 	// UnitSee / GroupSee: what the watchers notice (their sight perception).
 	static void Noticed(const AEIUnit* W, TArray<AEIUnit*>& Out)
 	{
@@ -617,7 +655,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		for (AEIUnit* W : Watchers) Out.AddUnique(W);
 		for (const AEIUnit* W : Watchers)
 		{
-			Noticed(W, Out);
+			NoticedOf(W, Out);
 		}
 		for (const AEIUnit* W : bCorpses ? Watchers : TArray<AEIUnit*>())
 		{
@@ -633,23 +671,10 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 	}
 	bool InDanger() const
 	{
-		for (const AEIUnit* U : Own())
-		{
-			if (const AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController()); AI && AI->IsAlert())
-			{
-				return true;
-			}
-		}
-		for (const TPair<int64, TWeakObjectPtr<AEIUnit>>& P : S.ById)
-		{
-			const AEIUnit* U = P.Value.Get();
-			const AEIUnitAI* AI = U && U->IsAlive() && !U->bPlayerUnit ? Cast<AEIUnitAI>(U->GetController()) : nullptr;
-			if (AI && AI->CurrentTarget() && AI->CurrentTarget()->bPlayerUnit)
-			{
-				return true;
-			}
-		}
-		return false;
+		// ACC-2457ef6: game.exe's IsPlayerInDanger reads the party state 2, the one party rule
+		// (AEIUnitAI::InDangerAmong), here over the script's own units (a guest's heroes count as the host's).
+		const TArray<AEIUnit*> Mine = Own();
+		return AEIUnitAI::InDangerAmong(S.GetWorld(), [&Mine](const AEIUnit* P) { return Mine.Contains(P); });
 	}
 	// A unit the script's motivations apply to: not a party hero.
 	static AEIUnitAI* Npc(AEIUnit* U) { return U && !U->bPlayerUnit && U->IsAlive() ? Cast<AEIUnitAI>(U->GetController()) : nullptr; }
@@ -668,7 +693,11 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			AI.ScriptCalm(0, Point);
 		}
 	}
-	AEIUnit* PartyAt(int32 K) const { return S.Party.IsValidIndex(K) ? S.Party[K].Get() : nullptr; }
+	AEIUnit* PartyAt(int32 K) const
+	{
+		AEIUnit* U = S.Party.IsValidIndex(K) ? S.Party[K].Get() : nullptr;
+		return U && U->bAbsent ? nullptr : U;  // away for a revisit's catch-up (ACC-53f4846)
+	}
 	// GetObjectByName: a unit by its name id, "hero" the main hero (the first
 	// of _story_records: none while the roster is away, between SetCurrentParty
 	// and the new party's deployment), else a unit or object by its .mob name
@@ -708,6 +737,10 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 	{
 		const int32 N = int32(A.size());
 		UEIHostilitySubsystem* Net = UEIHostilitySubsystem::Get(&S);
+		if (!S.SightMemo.IsEmpty() && !PureQuery(Name))
+		{
+			S.SightMemo.Reset();  // this builtin may change what units notice
+		}
 		if (Name == "HaveItem")
 		{
 			++S.ItemChecks;
@@ -749,7 +782,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			TArray<AEIUnit*> Out;
 			for (const AEIUnit* W : Group(Arg(A, 0)))
 			{
-				Noticed(W, Out);
+				NoticedOf(W, Out);
 			}
 			return Value::groupOf(Ids(Out));
 		}
@@ -788,6 +821,10 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		if (Name == "RemakeEscapeReady")
 		{
 			return Value::number(S.EscapeGuestsReady() ? 1.0f : 0.0f);
+		}
+		if (Name == "RemakeStoryFailureDue")
+		{
+			return Value::number(S.CoopPartyRecovers() ? 0.0f : 1.0f);  // CL-562
 		}
 		if (Name == "MoveToPoint")
 		{
@@ -933,6 +970,36 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 					M.revenge = Name == "UMRevenge";
 					M.suspicion = M.suspicion || Name == "UMStandard";
 					M.corpse = M.corpse || Name == "UMStandard";
+				}
+				++S.MotivationChanges;
+			}
+			return Value();
+		}
+		// AUD-e2ca8c8: game.exe dispatcher 0x4b6760. UMSuspection (0x2f) and UMCorpseWatcher (0x30) only add their
+		// motivation (an existing one is replaced, not doubled). UMAg (0xc8) removes Suspection, Aggression/Revenge,
+		// CorpseWatcher and Fear, then by its mode (fistp: rounded half to even; anything but 0-3 adds nothing)
+		// 0 Fear(1), 1 Fear(0), 2 Revenge and Fear(0), 3 Aggression and Fear(0), each with Suspection and
+		// CorpseWatcher. None touches the calm motivation, the Player one, the AI state, the target or orders.
+		if (Name == "UMSuspection" || Name == "UMCorpseWatcher" || Name == "UMAg")
+		{
+			if (AEIUnitAI* AI = Npc(Unit(Arg(A, 0))))
+			{
+				ei::play::Motivations& M = AI->ScriptMotivations();
+				if (Name == "UMSuspection") M.suspicion = true;
+				else if (Name == "UMCorpseWatcher") M.corpse = true;
+				else
+				{
+					M.suspicion = M.corpse = M.fight = M.revenge = false;
+					M.fear = -1;
+					const double Mode = std::nearbyint(double(Num(A, 1)));
+					if (Mode >= 0.0 && Mode <= 3.0)
+					{
+						const int32 Picked = int32(Mode);
+						M.fear = Picked == 0 ? 1 : 0;
+						M.suspicion = M.corpse = true;
+						M.fight = Picked >= 2;
+						M.revenge = Picked == 2;
+					}
 				}
 				++S.MotivationChanges;
 			}
@@ -2650,18 +2717,29 @@ FString UEIScriptSubsystem::HeroesGroup() const
 	return FString::Join(Ids, TEXT(","));
 }
 
+bool UEIScriptSubsystem::CoopPartyRecovers() const
+{
+	const UWorld* World = GetWorld();
+	const AEIPlayGameMode* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
+	const UEICoopSessionSubsystem* Session = Mode ? UEICoopSessionSubsystem::Get(this) : nullptr;
+	return Session && Session->DefeatHasSurvivor(*Mode);
+}
+
 void UEIScriptSubsystem::RefreshHeroes()
 {
-	// The deployment group keeps its corpses (Every(Heroes, IsAlive) sees a death).
+	// The deployment group keeps its corpses (Every(Heroes, IsAlive) sees a death), except in a co-op campaign while
+	// a player hero stands (CL-562: Lost in Astral's CheckFail killed Kir and ended the game when Kel fell, though the
+	// guest could revive her).
 	auto G = Machine->globals.find("Heroes");
 	if (G == Machine->globals.end())
 	{
 		return;
 	}
+	const bool bRecovers = CoopPartyRecovers();
 	std::vector<int64_t> Ids;
 	for (const TWeakObjectPtr<AEIUnit>& W : Party)
 	{
-		if (const AEIUnit* U = W.Get())
+		if (const AEIUnit* U = W.Get(); U && (!bRecovers || U->IsAlive()))
 		{
 			Ids.push_back(U->ScriptId);
 		}
@@ -2805,31 +2883,16 @@ void UEIScriptSubsystem::PrepareQuestLevers()
 	}
 }
 
-void UEIScriptSubsystem::TickAuthority(float DeltaTime)
+void UEIScriptSubsystem::RunDeploySteps()
 {
-	if (bSceneRestoreFailed) return;
-	if (AEIPlayGameMode::AbsenceRunning(this))
+	// game.exe places a party only through 0x590700; called with param_3 = 1 by the message-9 handler 0x671020,
+	// which ends every zone entry (a fresh zone or a revisit, after any catch-up), a loaded save and a new game,
+	// it runs the main script's step 0x4bf000 five times once the units stand: threads, triggers and the Sleep
+	// counter, with no world tick, no second script and no clock (CL-610). The authority alone runs scripts.
+	if (bSceneRestoreFailed || !Machine.IsValid() || AEIPlayGameMode::AbsenceRunning(this)) return;
+	constexpr int32 DeploySteps = 5;
+	for (int32 Step = 0; Step < DeploySteps; ++Step)
 	{
-		TickWater();  // world.gd _tick_body: no VM yet and the clock stands, the water still runs
-		return;
-	}
-	LogUnknownCalls();  // what the last tick met (ACC-01144cb)
-	if (!Machine.IsValid())
-	{
-		// No level script (-EINoScripts, or a zone without one): the clock still runs.
-		if (!bTimeFixed)
-		{
-			WorldHour = ei::play::advanceSceneHour(WorldHourPrecise, WorldHour, double(DeltaTime) / double(HourSeconds));
-			GameHours += DeltaTime / HourSeconds;
-		}
-		return;
-	}
-	PlayQuestSound();
-	TickSteps(DeltaTime);
-	Clock += DeltaTime;
-	for (int32 Steps = 0; Clock >= ei::play::LogicTick && Steps < 10; ++Steps)
-	{
-		Clock -= ei::play::LogicTick;
 		if (bQuestLeversPending) PrepareQuestLevers();
 		if (!bStarted)
 		{
@@ -2837,10 +2900,30 @@ void UEIScriptSubsystem::TickAuthority(float DeltaTime)
 			StartTicks = Ticks;
 			Machine->start();
 		}
-		if (!bTimeFixed)
+		RefreshHeroes();
+		CampaignVars();
+		SightMemo.Reset();
+		bSightMemo = true;
+		Machine->tick(ei::play::LogicTick);
+		bSightMemo = false;
+		SightMemo.Reset();
+		++Ticks;
+		++DeployStepsRun;
+	}
+}
+
+void UEIScriptSubsystem::TickAuthority(float DeltaTime)
+{
+	if (bSceneRestoreFailed) return;
+	// One logic tick of the zone's scripts: the main script and the snippets (game.exe 0x58dcd0 runs 0x4bf000 on both).
+	const auto ScriptTick = [this]()
+	{
+		if (bQuestLeversPending) PrepareQuestLevers();
+		if (!bStarted)
 		{
-			WorldHour = ei::play::advanceSceneHour(WorldHourPrecise, WorldHour, ei::play::TickHours);  // AUD-6fb6bf7
-			GameHours += ei::play::LogicTick / HourSeconds;
+			bStarted = true;
+			StartTicks = Ticks;
+			Machine->start();
 		}
 		// Script orders the AI has finished are dropped (ai_busy's reset).
 		for (auto It = Orders.CreateIterator(); It; ++It)
@@ -2883,11 +2966,16 @@ void UEIScriptSubsystem::TickAuthority(float DeltaTime)
 		RefreshHeroes();
 		TickStoryRepairs();
 		CampaignVars();  // a held zone's script runs on the session's variables (CL-402)
+		// The sight memo lives for this tick's polls only (vm.gd clears it at the start and end of every tick).
+		SightMemo.Reset();
+		bSightMemo = true;
 		Machine->tick(ei::play::LogicTick);
 		for (const TSharedPtr<VM>& Snippet : Snippets)
 		{
 			Snippet->tick(ei::play::LogicTick);
 		}
+		bSightMemo = false;
+		SightMemo.Reset();
 		Snippets.RemoveAll([this](const TSharedPtr<VM>& Snippet)
 		{
 			if (!Snippet->finished()) return false;
@@ -2896,6 +2984,55 @@ void UEIScriptSubsystem::TickAuthority(float DeltaTime)
 		});
 		TickWater();
 		++Ticks;
+	};
+	if (AEIPlayGameMode::AbsenceRunning(this))
+	{
+		// A revisit's catch-up (EIAbsence.cpp, one call per catch-up tick at LogicTick): game.exe runs the zone's
+		// restored scripts once a tick through it (0x57a060 -> 0x58dcd0(1) -> 0x4bf000), so a Sleep counts each
+		// tick and a trigger may fire, with the party out of the world (Host::playerExists, Unit). The clock stands:
+		// 0x58d280 credits the players' elapsed ticks and there is none (ACC-53f4846). A zone whose saved
+		// script was not restored starts no WorldScript here.
+		if (Machine.IsValid() && bStarted)
+		{
+			LogUnknownCalls();
+			ScriptTick();
+		}
+		else
+		{
+			TickWater();  // world.gd _tick_body: the water still runs
+		}
+		return;
+	}
+	LogUnknownCalls();  // what the last tick met (ACC-01144cb)
+	if (!Machine.IsValid())
+	{
+		// No level script (-EINoScripts, or a zone without one): the clock still runs.
+		if (!bTimeFixed)
+		{
+			WorldHour = ei::play::advanceSceneHour(WorldHourPrecise, WorldHour, double(DeltaTime) / double(HourSeconds));
+			GameHours += DeltaTime / HourSeconds;
+		}
+		return;
+	}
+	PlayQuestSound();
+	TickSteps(DeltaTime);
+	Clock += DeltaTime;
+	for (int32 Steps = 0; Clock >= ei::play::LogicTick && Steps < 10; ++Steps)
+	{
+		Clock -= ei::play::LogicTick;
+		if (bQuestLeversPending) PrepareQuestLevers();
+		if (!bStarted)
+		{
+			bStarted = true;
+			StartTicks = Ticks;
+			Machine->start();
+		}
+		if (!bTimeFixed)
+		{
+			WorldHour = ei::play::advanceSceneHour(WorldHourPrecise, WorldHour, ei::play::TickHours);  // AUD-6fb6bf7
+			GameHours += ei::play::LogicTick / HourSeconds;
+		}
+		ScriptTick();
 	}
 	Clock = FMath::Min(Clock, ei::play::LogicTick);
 }
@@ -3298,6 +3435,23 @@ void UEIScriptSubsystem::FireEvent(const std::string& Name, float Player, const 
 	if (Machine.IsValid())
 	{
 		Machine->fireEvent(Name, {ei::script::Value::number(Player), ei::script::Value::string(Text)});
+	}
+}
+
+void UEIScriptSubsystem::RunTicksNow(int32 Count)
+{
+	if (!Machine.IsValid() || !bStarted)
+	{
+		return;
+	}
+	for (int32 I = 0; I < Count; ++I)
+	{
+		SightMemo.Reset();
+		bSightMemo = true;
+		Machine->tick(ei::play::LogicTick);
+		bSightMemo = false;
+		SightMemo.Reset();
+		++FlushedTicks;
 	}
 }
 

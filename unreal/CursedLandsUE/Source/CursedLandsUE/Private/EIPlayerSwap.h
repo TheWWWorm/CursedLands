@@ -30,6 +30,9 @@ bool CanSwapWith(const UObject* Context, int64 Owner);
 bool ShowsFace(const UObject* Context, int64 Owner);
 // PlayerSwap.send: Sub 0 request (Arg the target), 1 withdraw, 2 set, 3 agree (Arg the partner's revision), 4 disagree.
 void Send(const UObject* Context, int32 Sub, int64 Arg = 0, const TArray<FString>& Items = TArray<FString>(), int64 Money = 0);
+// AUD-b558b52: a pile as it travels (ei::swap::packPile / unpackPile): a guest's set command and the published offers.
+TArray<FString> PackItems(const TArray<FString>& Items);
+bool UnpackItems(const TArray<FString>& Stacks, TArray<FString>& Items);
 // NetStatus.set_trading for this computer's player.
 void SetTrading(const UObject* Context, bool bOn);
 // The players in strip order (this computer's first, then by owner) with

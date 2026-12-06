@@ -135,6 +135,10 @@ public:
     void GuestOrder(AEICoopSessionPlayerController* Controller,const FEICoopGuestOrder& Order);
     void GuestViewAcknowledged(AEICoopSessionPlayerController* Controller,int64 Epoch,int64 Serial);
     void GuestBring(AEICoopSessionPlayerController* Controller,const TArray<uint8>& Payload);
+    // GH-316: a guest's answer to the save's hero offers.
+    void ClaimHero(AEICoopSessionPlayerController* Controller,uint8 Claim,const FString& Key);
+    // GH-316: the saved row this peer's deployment reads (its claim, else its name unless another player holds it).
+    FString SavedRowKey(const struct FEICoopSessionPeerRef& Peer,const FString& PlayerName) const;
     void BroadcastGuests(const FEICoopGuestEvent& Event,int64 OnlyOwner=-1);
     // spells.gd "magicfx" to every guest (ONE-magicfx): the unit, the code, its seconds and strength, warn and named.
     void BroadcastMagicFx(const AEIUnit& Unit,const FString& Code,float Secs,float K,bool bWarn,bool bNamed);
@@ -245,6 +249,7 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FEICoopSessionFoundationTest;
+    friend class FEIPartyDangerPerOwnerTest;  // CursedLands.Campaign.AI.PartyDangerPerOwner (ACC-2457ef6)
     friend class FEICoopDepartureTest;
     friend class FEICoopTravelRefusalTest;
     friend class FEICoopHeldGameplayTest;
@@ -281,7 +286,11 @@ private:
     bool SanitizeBrought(FEICoopGuestBring& Bring,const FString& PlayerName) const;
     void ApplyBring(struct FEICoopSessionPeerRef& Peer,int64 Owner,const FString& PlayerName);
     // CL-234: a returning player that brings no save of its own takes up the class hero the host's save kept.
-    void AdoptSavedClassHero(int64 Owner,const FString& PlayerName,bool bBrought);
+    void AdoptSavedClassHero(int64 Owner,const FString& Key,const FString& PlayerName,bool bBrought);
+    // Sends this peer the save's hero offers once; false while its first deployment waits for the answer.
+    bool OfferSavedHeroes(struct FEICoopSessionPeerRef& Peer,double Now);
+    void SendHeroOffers(struct FEICoopSessionPeerRef& Peer,bool bRefused);
+    void OfferLobbyHeroes(struct FEICoopSessionPeerRef& Peer);
     void CheckAloneExits(AEIPlayGameMode& Mode);
     void SyncGuestRoles(AEIPlayGameMode& Mode);
     bool ReplaceGuestHero(struct FEICoopSessionPeerRef& Peer,AEIPlayGameMode& Mode,int64 Owner,const FEISavedUnit& Record);

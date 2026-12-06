@@ -616,6 +616,12 @@ public:
 	int waitOn = -1;
 	// Lifted for the next plan only (liftNearby on a party move order's first plan), then cleared.
 	std::vector<int> liftOnce;
+	// AUD-1627236: the stick's move order (unit.gd order.line, a remake input mode). Its plan is the straight line to
+	// the goal when the unit can walk it as it stands (Grid::directLine) and no blocker is being planned round
+	// (hasAvoidAt); the walk then goes straight at the unit's speed, turning its facing at its turn rate and stopping
+	// at a movement blocker (unit.gd _step_line_path). Otherwise the ordinary search and spline.
+	bool line = false;
+	bool walkingLine() const { return lineWalk_ && !path.empty(); }
 
 	// _path_to. `target` is the attack target's handle (-1 none); flatOverride
 	// -1 keeps the rule: a target or the order's path_flat_cost. It does not
@@ -640,7 +646,10 @@ public:
 	Step stepAlongPath(double ticks, const std::function<bool(Vec2)>& allowed = {});
 	// _motion_future_sample, ticks ahead; the current position with no motion.
 	SplineSample future(double ticks) const;
-	bool hasMotion() const { return active_; }
+	bool hasMotion() const { return active_ || walkingLine(); }
+	// _ensure_motion: the current path's spline, built now if the walk has not stepped since it was planned (as the
+	// step builds it). future_pos builds it the same way (AUD-dd3f833: a leader that has not moved yet).
+	bool ensureMotion();
 	const Spline& spline() const { return spline_; }
 	double motionTick() const { return tick_; }
 	int motionOffset() const { return offset_; }
@@ -652,11 +661,11 @@ private:
 	void remember(const PathResult& result, double limit, std::optional<int64_t> objectKey = std::nullopt,
 		std::vector<int> liftedCells = {});
 	bool crossesNewClosure(Vec2 from, Vec2 to, int cls);
-	bool ensureMotion();
 	void buildBatch(Vec2 from, double angle);
+	Step stepLine(double ticks, const std::function<bool(Vec2)>& allowed);
 	Grid* grid_;
 	int unit_;
-	bool active_ = false, planned_ = false, pathCurrent_ = false;
+	bool active_ = false, planned_ = false, pathCurrent_ = false, lineWalk_ = false;
 	std::vector<Vec2> plannedPath_;
 	MotionRecord plannedRecord_;
 	Vec2 plannedFrom_;

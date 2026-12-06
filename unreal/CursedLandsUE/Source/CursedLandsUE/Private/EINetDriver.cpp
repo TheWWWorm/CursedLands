@@ -2097,6 +2097,8 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 		for (const auto& F : GHitches.Slow) Rows.Add(FString::Printf(TEXT("%.2f %.0f %s"),F.At,F.Ms,*F.What));
 		Rows.Sort([](const FString& A,const FString& B){return FCString::Atod(*A)<FCString::Atod(*B);});
 		Report.SetStringField(Rest+TEXT("_hitch_rows"),FString::Join(Rows,TEXT("\n")));
+		// CL-574: the shader preparation's counters (the Arena's precached fighter and effect materials).
+		EIShaderWarmup::Fields(Report);
 		return true;
 	}
 	if (Cmd == TEXT("chess_release_warmup_hold"))
@@ -2336,6 +2338,9 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 			Report.SetNumberField(Rest + TEXT("_level"), League->capacity());
 			Report.SetNumberField(Rest + TEXT("_training"), League->training);
 			Report.SetNumberField(Rest + TEXT("_army"), int32(League->army.size()));
+			// CL-579: the seat still in its online match, or why it left.
+			Report.SetBoolField(Rest + TEXT("_online"), bool(Arena->OnlineSession()));
+			if (const auto* Closed = Arena->State()) Report.SetStringField(Rest + TEXT("_online_closed"), Closed->OnlineClosedText);
 			// CL-215: what gates the seat's world clicks (AEIArenaController::Click).
 			if (const auto* St = Arena->State(); St && St->Screen)
 			{

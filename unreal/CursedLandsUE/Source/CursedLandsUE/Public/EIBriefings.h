@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include <atomic>
 #include "Subsystems/WorldSubsystem.h"
 #include "EIFormats_talk.h"
 #include "EIBriefings.generated.h"
@@ -143,6 +144,13 @@ public:
 	FString LastCompleted, LastStarted;
 	FVector LastEye = FVector::ZeroVector, LastTarget = FVector::ZeroVector;
 	int32 ShotCuts = 0;  // CL-485: shots that dropped the renderer's history
+	// CL-558 (-EICutLuma): the picture of each of the CutLumaFrames frames presented from every camera cut, as
+	// "cut.present:mean:dark" (the present counted from the cut's frame, its mean grey 0-255, and the per mille of pixels darker
+	// than 8), to catch a single black frame at a shot change. The presented back buffer, UI included, read on the
+	// render thread at every present (owner Q-128: every presented frame; the screenshot path kept about one in four
+	// at 4K).
+	static constexpr int32 CutLumaFrames = 20;
+	TArray<FString> CutLuma;
 	int32 LastExperience = 0, LastMoney = 0;
 
 	virtual void Tick(float DeltaTime) override;
@@ -150,6 +158,17 @@ public:
 	virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UEIBriefingSubsystem, STATGROUP_Tickables); }
 	virtual void Deinitialize() override;
 
+private:
+	void ArmCutLuma();
+	// CL-569: under sampled lighting each cut shows the last settled picture for ShotHoldFrames presents while the
+	// new shot's path-traced picture gathers (EIBriefings.cpp ShotHold). ShotHolds counts the armed cuts,
+	// ShotHoldPresents the presents shown from the kept picture.
+	void ArmShotHold();
+	static bool ShotHoldWanted();
+public:
+	static constexpr int32 ShotHoldFrames = 8;
+	int32 ShotHolds = 0;
+	static inline std::atomic<int32> ShotHoldPresents{0};
 private:
 	FString Active, Brief;
 	// Briefings.active_player: 0 the host; the speaker's hero stands in for "hero".
@@ -235,6 +254,7 @@ private:
 	friend class FEIGuestSpeakerTest;
 	friend class FEIShotMaskTest;  // AUD-334cafd
 	friend class FEITopicListGateTest;
+	friend class FEIBriefingFlushTest;  // CursedLands.Campaign.Talk.BaseZoneBriefingFlush (ACC-2823a03)
 	friend class FEIDialogueClockTest;
 	friend class FEIDialogDoneOneRuleTest;
 	friend class FEICoopTopicListOneSeatTest;  // CursedLands.Coop.Talk.TopicListOneSeat (CL-398)

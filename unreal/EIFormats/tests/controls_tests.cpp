@@ -329,3 +329,20 @@ EI_TEST_CASE(testControlsLeverTipActors, "CL-361: a direct view and its lever ti
 	CHECK(leverTipActors(3, false, 0) == 0);
 	CHECK(leverTipActors(1, false, 0) == 0);
 }
+
+EI_TEST_CASE(testControlsFlyingAnchor, "AUD-e76d8fc: floating numbers stand on the drawn anchor part, clipped, or none") {
+	float x = 0, y = 0;
+	const ScreenRect head{100, 50, 120, 70}, body{90, 70, 130, 150}, legs{95, 150, 125, 200};
+	// flying_hp.gd _anchor: the first of hd / bd / hp, as drawn: its rectangle's centre.
+	CHECK(flyingAnchor(true, &head, {head, body, legs}, 800, 600, x, y) && near(x, 110) && near(y, 60));
+	// A head partly off the screen's top: the centre of the part still on it, not of the whole box.
+	const ScreenRect clipped{100, -30, 120, 10};
+	CHECK(flyingAnchor(true, &clipped, {}, 800, 600, x, y) && near(x, 110) && near(y, 5));
+	// The part is not drawn (severed, hidden or wholly off the screen): the union of the drawn parts.
+	CHECK(flyingAnchor(true, nullptr, {body, legs}, 800, 600, x, y) && near(x, 110) && near(y, 135));
+	const ScreenRect off{900, 50, 950, 90};
+	CHECK(flyingAnchor(true, &off, {body}, 800, 600, x, y) && near(x, 110) && near(y, 110));
+	// Nothing drawn on the screen, or a model without hd / bd / hp: no number (before: a point above the capsule).
+	CHECK(!flyingAnchor(true, nullptr, {off}, 800, 600, x, y));
+	CHECK(!flyingAnchor(false, &head, {head, body}, 800, 600, x, y));
+}

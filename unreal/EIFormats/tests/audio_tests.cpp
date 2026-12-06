@@ -147,6 +147,11 @@ EI_TEST_CASE(testAcksTable, "acks table and pick") {
 	CHECK(acks::codeField(acks::NPC_AGGRESSION) == std::make_pair(2, 10) && acks::codeField(acks::NPC_IN_AGGRESSION) == std::make_pair(2, 14));
 	CHECK(acks::codeField(acks::NPC_KILL) == std::make_pair(2, 12) && acks::codeField(0x16) == std::make_pair(0, 0));
 	CHECK(acks::chatterRoll(1) && acks::chatterRoll(1002) && !acks::chatterRoll(0) && !acks::chatterRoll(1001));
+	// ACC-9bf084d: guard, patrol and sentry say the rest line; any fight the aggression line; follow and the
+	// models with no calm motivation say nothing (before: every calm NPC said the rest line).
+	for (int model : {1, 2, 3, 5}) CHECK(acks::chatterAck(model, false) == acks::NPC_REST);
+	for (int model : {0, 4, 6}) CHECK(acks::chatterAck(model, false) == 0);
+	for (int model : {0, 1, 2, 3, 4, 5, 6}) CHECK(acks::chatterAck(model, true) == acks::NPC_IN_AGGRESSION);
 	const Bytes wolf = dbNode(0, cat({dbNode(1, cstr("Wolf")), dbNode(10, line("animals\\wolf\\howl.wav", 100, ""))}));
 	const acks::Table npc = acks::parse(dbNode(0, dbNode(2, wolf)));
 	CHECK(acks::lines(npc, {"wolf"}, acks::NPC_AGGRESSION) && !acks::lines(npc, {"wolf"}, acks::MOVE));

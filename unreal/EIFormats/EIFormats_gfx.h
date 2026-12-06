@@ -268,6 +268,10 @@ struct ArenaLight {
 	std::array<float, 3> sun{}, skyDisplay{}, fill{};
 };
 ArenaLight arenaLight(const std::array<float, 3>& sun, const std::array<float, 3>& ambient, float up, float shadow = 0.575f);
+// CL-576: whether the figures take the raster light above (MPC_EIArena Fill, ToSun, SunLight, AmbientLight). The arena's
+// scene keeps its raster sun and sky in every mode, but under a traced mode (lightingMode > 0) its figures are left to
+// the tracer, as the campaign's are: the raster fill on top of the traced light made them look flat (fullbright).
+inline bool figuresRasterLit(bool rasterLit, bool arenaScene, int lightingMode) { return rasterLit && !(arenaScene && lightingMode > 0); }
 // shadow_blur 1.8 on an orthogonal map: about a quarter metre on the snow under a tree. Degrees of disc.
 constexpr float ArenaSunSourceAngle = 8.0f;
 constexpr float ArenaShadow = 0.575f;

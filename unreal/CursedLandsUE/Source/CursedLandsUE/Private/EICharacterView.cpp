@@ -109,11 +109,11 @@ FEICharacterView FromRecord(const UObject* Context,const FEISavedUnit& Record,ui
     Out.Stats=SameStats?Previous->Stats:Data->UnitStats(Record.Prototype,true,nullptr,&Record.Armors,&Record.Weapons,Out.Trained?&Out.Training:nullptr);
     AsDeployed(Out.Stats);
     Out.Stats.MaxHP=Look?Look->maxHealth:Record.MaxHP;Out.Stats.MaxMana=Look?Look->maxStamina:Record.MaxMana;Out.Stats.TotalExperience=Record.TotalExperience;
-    if(!SameStats || Previous->QuickItems!=Out.QuickItems)
+    if(!SameStats || Previous->QuickItems!=Out.QuickItems || Previous->Spells!=Out.Spells)
     {
         std::vector<std::string> Gear;
         for(const auto* Items:{&Record.Weapons,&Record.Armors,&Record.QuickItems})for(const auto& Item:*Items)Gear.push_back(EIUnreal::Utf8(Item));
-        Out.Stats.Load=ei::play::equipmentWeight(*Data->Game().db,Gear);
+        Out.Stats.Load=ei::play::equipmentWeight(*Data->Game().db,Gear,Out.Spells.Num());  // the unit's rule (ACC-a21dc30)
     }
     Out.Equipment=EIEquipmentView::FromRecord(Record,Out.Alive,Entity,Epoch);
     if(Look)Out.Look=*Look;

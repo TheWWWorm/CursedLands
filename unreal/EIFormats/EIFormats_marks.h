@@ -158,13 +158,41 @@ inline Vec2 along(const std::vector<Vec2>& route, float d) {
 	}
 	return route.back();
 }
+// along() for distances that only grow: it keeps the segment it reached, so a sweep over the whole route visits each
+// segment about once instead of walking from the first one for every point (AUD-783e8d2). `visits` counts segment
+// lengths measured.
+struct RouteWalk {
+	const std::vector<Vec2>& route;
+	size_t i = 1;
+	double start = 0.0;  // the distance where segment i begins (double: no drift over a long route)
+	int visits = 0;
+	explicit RouteWalk(const std::vector<Vec2>& r) : route(r) {}
+	Vec2 at(float d) {
+		if (route.empty()) return {};
+		float left = float(double(d) - start);
+		for (; i < route.size(); ++i) {
+			const float seg = std::sqrt(dist2(route[i - 1], route[i]));
+			++visits;
+			if (left <= seg && seg > 0.0f) {
+				const float t = left / seg;
+				return {route[i - 1].x + (route[i].x - route[i - 1].x) * t, route[i - 1].y + (route[i].y - route[i - 1].y) * t};
+			}
+			left -= seg;
+			start += double(seg);
+		}
+		return route.back();
+	}
+};
 // The first distance along the route within `reach` of `at` (the ghost's
 // action contact, _ghost_cutoff), the route's length if never.
-inline float reachCutoff(const std::vector<Vec2>& route, Vec2 at, float reach) {
+inline float reachCutoff(const std::vector<Vec2>& route, Vec2 at, float reach, int* visits = nullptr) {
 	const float l = routeLength(route);
+	RouteWalk walk(route);
+	float found = l;
 	for (float d = 0.0f; d < l; d += GhostStep * 0.5f)
-		if (dist2(along(route, d), at) <= reach * reach) return d;
-	return l;
+		if (dist2(walk.at(d), at) <= reach * reach) { found = d; break; }
+	if (visits) *visits = walk.visits;
+	return found;
 }
 // OrderMarks._ghost_ticks over the route's motion record: the unit's own MotionSpline at GHOST_BASE 0.5 from its
 // place to the route's end, with its facing. The dots follow the curve the unit walks; straight lines between the
@@ -203,17 +231,19 @@ inline std::vector<Vec2> ghostSplineDots(const nav::Spline& spline, double cutof
 // _ghost_ticks: the dots' points along the route (EI x, y), one a ghost tick
 // up to `cutoff` metres (negative: the whole route): last = ceil(length /
 // step) ticks, min(last, 2499) steps, each at last x i / steps ticks.
-inline std::vector<Vec2> ghostDots(const std::vector<Vec2>& route, float cutoff) {
+inline std::vector<Vec2> ghostDots(const std::vector<Vec2>& route, float cutoff, int* visits = nullptr) {
 	std::vector<Vec2> out;
 	if (route.empty()) return out;
 	const float l = routeLength(route);
 	float last = std::ceil(l / GhostStep);
 	if (cutoff >= 0.0f) last = std::max(0.0f, std::min(last, std::floor(cutoff / GhostStep)));
 	const int steps = std::min(int(last), MaxDots - 1);
+	RouteWalk walk(route);
 	for (int i = 0; i <= steps; ++i) {
 		const float t = steps > 0 ? last * float(i) / float(steps) : 0.0f;
-		out.push_back(along(route, std::min(l, t * GhostStep)));
+		out.push_back(walk.at(std::min(l, t * GhostStep)));
 	}
+	if (visits) *visits = walk.visits;
 	return out;
 }
 

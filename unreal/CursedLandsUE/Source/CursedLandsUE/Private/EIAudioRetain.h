@@ -11,6 +11,7 @@
 class UObject;
 class USoundWaveProcedural;
 class UEIPcmWave;
+namespace ei::audio { struct Pcm; }
 
 namespace EIAudioRetain
 {
@@ -18,6 +19,10 @@ namespace EIAudioRetain
 	USoundWaveProcedural* NewWave();
 	// The same for a decoded sample that ends by itself (EIPcmWave.h): Samples interleaved, played once or looped.
 	UEIPcmWave* NewPcmWave(const int16* Samples, int32 Num, bool bLoop);
+	// A cached decoded sample, played from its own buffer (AUD-a4293f2: no copy per playback).
+	UEIPcmWave* NewPcmWave(TSharedRef<const ei::audio::Pcm, ESPMode::ThreadSafe> Pcm, bool bLoop);
+	// Sample bytes copied into new waves since start (the copying factory), for tests.
+	int64 PcmBytesCopied();
 	// A finite sound: kept for its longest possible playing time.
 	void HoldFor(USoundWaveProcedural* Wave, float PlaySeconds);
 	// A loop or a stream: kept while Owner lives, then for the mixer's stop.

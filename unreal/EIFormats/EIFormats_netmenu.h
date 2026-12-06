@@ -17,7 +17,7 @@ constexpr int GamePort=27015,LanPort=27016,MaxPlayers=6,NameMax=24,BookMax=12,Ad
 constexpr int LanEveryMs=500,LanForgetMs=3000,NoPing=9999;
 // NetStatus.PROTOCOL's role. Unreal's wire differs from Godot's ENet RPCs, so a
 // listed game of the other engine must show "another protocol" and not connect.
-constexpr int Protocol=1040;  // 2.0.0: the stable release keeps the previews apart. 1039, experimental.14: one shared path for the panel, strips, trades, copies and talk names (CL-494 to CL-524), chat lines of 200 characters (AUD-49e999b)
+constexpr int Protocol=1041;  // 2.1.0: a guest's hero choice when joining a loaded game and each network-game player's own fog. 1040, 2.0.0: the stable release keeps the previews apart. 1039, experimental.14: one shared path for the panel, strips, trades, copies and talk names (CL-494 to CL-524), chat lines of 200 characters (AUD-49e999b)
 enum class Page:uint8_t {Modes,HostCoop,JoinCoop,HostLmp,JoinLmp,HostChess,JoinChess};
 inline bool hostPage(Page p){return p==Page::HostCoop||p==Page::HostLmp||p==Page::HostChess;}
 inline bool joinPage(Page p){return p==Page::JoinCoop||p==Page::JoinLmp||p==Page::JoinChess;}

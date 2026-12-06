@@ -6,6 +6,7 @@
 #include "../EIScript.h"
 #include "ei_test.h"
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <vector>
@@ -161,4 +162,107 @@ EI_TEST_CASE(testScriptMissingPlayerVars, "script queries: GS variables of a mis
 	auto coop = runVars(2, got, mine);
 	CHECK(coop.count("p") && coop["p"] == 4.f && coop.count("q") && coop["q"] == 5.f && !coop.count("a"));
 	CHECK(got == 0.f && mine == 0.f);
+}
+
+namespace {
+// What reaches the host: the party's builtins answer as if the party were there.
+struct AwayHost : script::Host {
+	int seats = 1;
+	std::vector<std::string> calls;
+	script::Value call(const std::string& name, const std::vector<script::Value>& args, bool& known) override {
+		(void)known;
+		calls.push_back(name == "Trace" ? "Trace " + script::VM::text(args[0]) : name);
+		if (name == "GetLeader" || name == "GetUnitOfPlayer") return script::Value::object(7);
+		if (name == "GetMoney") return script::Value::number(9.f);
+		if (name == "PlayerSee") return script::Value::groupOf({7});
+		return script::Value();
+	}
+	bool valid(int64_t id) const override { return id > 0; }
+	bool playerExists(int player) const override { return player >= 0 && player < seats; }
+};
+const char* const Away = R"q(GlobalVars ( leader : object, hero : object, money : float, seen : float )
+DeclareScript Wait(this:object)
+DeclareScript Timer(this:object)
+Script Wait
+(
+	if ( Not( IsEqual( GSGetVar( 0, "q" ), 2 ) ) )
+	then
+	(
+		KillScript()
+		Trace( "fired" )
+		QuestComplete( 0, "q1" )
+		GiveMoney( 0, 5 )
+		GiveItem( 0, "x" )
+		PlayMusic( 0, "m" )
+		GSSetVar( 0, "w", 1 )
+		leader = GetLeader()
+		hero = GetUnitOfPlayer( 0, 0 )
+		money = GetMoney( 0 )
+		seen = GroupSize( PlayerSee( 0 ) )
+		LeaveToZone( 0, "z", 0 )
+	)
+)
+Script Timer ( if ( IsEqual( 1, 1 ) ) then ( Sleep( 3 ) Trace( "slept" ) KillScript() ) )
+WorldScript ( GSSetVar( 0, "q", 2 ) Wait( NULL ) Timer( NULL ) )
+)q";
+}  // namespace
+
+EI_TEST_CASE(testScriptPartyAwayCatchUp, "script queries: with the party away a revisit's catch-up reads nothing of it") {
+	// ACC-53f4846: game.exe runs the zone script through a revisit's catch-up with the party's record out of the world
+	// (0x5957e0 before 0x57a060). Every builtin naming the player resolves none (0x594180): GSGetVar reads 0, so a
+	// check waiting on a set variable fires; the party's statements do nothing; its queries answer null, 0, none.
+	AwayHost host;
+	script::VM vm(script::Program::parse(Away), &host);
+	vm.start();
+	vm.tick(0.055f);
+	CHECK(host.calls.empty());  // q is 2: the check waits
+	host.seats = 0;             // the catch-up: no player in the world
+	vm.tick(0.055f);
+	CHECK(host.calls == std::vector<std::string>{"Trace fired"});
+	CHECK(!vm.campaign().count("w") && vm.campaign().at("q") == 2.f);  // the write was skipped, the store kept
+	CHECK(vm.globals["leader"].kind != script::Value::Obj && vm.globals["hero"].kind != script::Value::Obj);
+	CHECK(script::VM::num(vm.globals["money"]) == 0.f && script::VM::num(vm.globals["seen"]) == 0.f);
+	vm.tick(0.055f);
+	vm.tick(0.055f);
+	CHECK(host.calls.size() == 2 && host.calls.back() == "Trace slept");  // a Sleep counts the catch-up's ticks
+	// With the party there the same builtins reach the host.
+	AwayHost there;
+	script::VM present(script::Program::parse(std::string(Away).replace(std::string(Away).find("\"q\", 2 ) Wait"), 13, "\"q\", 1 ) Wait")), &there);
+	present.start();
+	present.tick(0.055f);
+	present.tick(0.055f);
+	for (const char* name : {"QuestComplete", "GiveMoney", "GiveItem", "PlayMusic", "LeaveToZone", "GetLeader", "GetMoney", "PlayerSee"})
+		CHECK(std::find(there.calls.begin(), there.calls.end(), name) != there.calls.end());
+	CHECK(present.campaign().count("w") && present.globals["leader"].obj == 7 && script::VM::num(present.globals["seen"]) == 1.f);
+
+	// The zone is saved with what the catch-up did (a revisit's state): a Sleep that ran through it resumes where it
+	// stood, ending on the tick an uninterrupted run ends it.
+	const auto sleptAt = [](const std::vector<std::string>& calls) {
+		return std::find(calls.begin(), calls.end(), "Trace slept") != calls.end();
+	};
+	AwayHost straight;
+	script::VM whole(script::Program::parse(Away), &straight);
+	whole.start();
+	int need = 0;
+	while (!sleptAt(straight.calls) && need < 20) {
+		whole.tick(0.055f);
+		++need;
+	}
+	AwayHost before;
+	script::VM first(script::Program::parse(Away), &before);
+	first.start();
+	first.tick(0.055f);
+	before.seats = 0;
+	first.tick(0.055f);
+	const script::VM::SavedState saved = first.saveState();
+	AwayHost after;
+	script::VM resumed(script::Program::parse(Away), &after);
+	CHECK(resumed.restoreState(saved) == 0);
+	int more = 0;
+	while (!sleptAt(after.calls) && more < 20) {
+		resumed.tick(0.055f);
+		++more;
+	}
+	CHECK(need > 2 && 2 + more == need);
+	CHECK(!sleptAt(before.calls));
 }

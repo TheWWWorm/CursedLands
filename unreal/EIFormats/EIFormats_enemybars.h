@@ -200,6 +200,14 @@ struct Rect { double x = 0, y = 0, w = 0, h = 0; };
 constexpr Rect FrameUv{59,119,60,5}, FillUv{64,154,100,5};
 inline double scale(double width, double height) { return std::max(0.8,0.7*std::min(width/800,height/600)); }
 inline double stackPixels(double width, double height) { return 18*scale(width,height); }
+// pad_prompts.gd _draw: the pad target's cursor, a 26 k square 4 k above the head point (k = height / 600), the
+// head of a unit lifted over its HP bar first (head.y -= stack_px) so the two share the head anchor and never
+// overlap (AUD-f04611e). nameY: the name's line, 32 k above the same point.
+struct PadMarkRect { double x = 0, y = 0, w = 0, h = 0, nameY = 0; };
+inline PadMarkRect padCursorRect(Point head, bool unit, double width, double height) {
+    const double k = height/600, y = head.y - (unit ? stackPixels(width,height) : 0), s = 26*k;
+    return {head.x - s*0.5, y - s - 4*k, s, s, y - 32*k};
+}
 struct Geometry { Rect frame, fill, source; };
 inline Geometry geometry(Point top, double hpFraction, double width, double height) {
     const double k = scale(width,height), f = std::clamp(hpFraction,0.0,1.0);

@@ -26,9 +26,9 @@ Some scenes use **HD Lands textures by Atom**.
 
 Download the package for your system from the [latest release](https://github.com/TheWWWorm/CursedLands/releases/latest).
 
-- **Windows 10/11 (x86-64):** extract the whole ZIP and run `CursedLandsUE.exe`. It needs a Direct3D 12 GPU with Shader Model 6. NVIDIA DLSS is offered on supported cards; AMD FSR and Unreal's own upscaler work everywhere. The executable is unsigned, so SmartScreen may ask: choose **More info → Run anyway**.
+- **Windows 10/11 (x86-64):** extract the whole `CursedLands-VERSION-windows-x86_64.zip` into a writable folder and run `Cursed Lands Launcher.exe` (it needs .NET Framework 4.8). The launcher starts the game, sets its graphics options to what your computer supports, installs later releases and can return to the previous version. To play without it, extract `CursedLands-VERSION-game-windows-x86_64.zip` and run `CursedLandsUE.exe`. The game needs a Direct3D 12 GPU with Shader Model 6. NVIDIA DLSS is offered on supported cards; AMD FSR and Unreal's own upscaler work everywhere. The executables are unsigned, so SmartScreen may ask: choose **More info → Run anyway**.
 - **Linux (x86-64):** extract the archive and run `./CursedLandsUE.sh`. It needs a Vulkan 1.3 driver (Mesa 23 or newer, or the NVIDIA proprietary driver).
-- **Android 10+ (ARM64, Vulkan):** install the APK and allow your browser or file manager to install apps when it asks. The package `org.cursedlands.unreal` updates the earlier 2.0 previews in place and installs beside the old Godot edition.
+- **Android 10+ (ARM64, Vulkan):** install the APK and allow your browser or file manager to install apps when it asks. The package `org.cursedlands.unreal` updates earlier 2.x versions in place and installs beside the old Godot edition.
 
 ## Getting started
 
@@ -49,7 +49,7 @@ The main menu switches between **Evil Islands** and **Lost in Astral**; each kee
 
 ## Updating
 
-Install the new package over the old one (Windows and Linux: extract into a fresh folder or replace the old files; Android: install the new APK). Saves and settings live in your user profile and are kept. All co-op players need the same version.
+On Windows, the launcher offers each new release and installs it. Otherwise install the new package over the old one (Windows and Linux: extract into a fresh folder or replace the old files; Android: install the new APK). Saves and settings live in your user profile and are kept. All co-op players need the same version.
 
 ## Reporting problems
 

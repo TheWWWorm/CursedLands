@@ -651,3 +651,34 @@ EI_TEST_CASE(testWaterByMaterial, "water level by material") {
 	CHECK(near(t.water[0], 2.0f));
 	CHECK(ei::water::levelCells(t, 7).empty());
 }
+
+EI_TEST_CASE(testWaveStampStaysInItsPool, "water wave stamps stay in their own pool") {
+	using namespace ei::water::waves;
+	// AUD-bc1ed09: two pools of one material and height, a dry column between them (x 41), and a pool 3 m higher of
+	// another material beyond z 70. A 1 m stamp at the edge of the first pool wrote into the others before.
+	std::vector<float> domain(size_t(Size) * Size * 4, 0.0f);
+	const auto wet = [&](int x, int y, float height, float material) {
+		const size_t at = (size_t(y) * Size + x) * 4;
+		domain[at] = height;
+		domain[at + 3] = material;
+	};
+	for (int y = 10; y < 70; ++y)
+		for (int x = 10; x < 70; ++x)
+			if (x != 41) wet(x, y, 0.0f, 1.0f);
+	for (int y = 70; y < 90; ++y)
+		for (int x = 10; x < 70; ++x) wet(x, y, 3.0f, 2.0f);
+	const std::vector<float> still(size_t(Size) * Size * 4, 0.0f);
+	// The source at cell (39.5, 40), 1 m (4 cells) round: cells 42 and 43 of the next pool lie in its disc.
+	const std::vector<Source> one{{(39.5f + 0.5f) * Cell, (40.0f + 0.5f) * Cell, 1.0f, 1.0f, 1.0f, 0.0f}};
+	const std::vector<float> s = solve(still, domain, one, 0.0f, 0.0f, 1, 0.0);
+	CHECK(s.size() == still.size());
+	if (s.size() != still.size()) return;
+	const auto at = [&](int x, int y, int k) { return s[(size_t(y) * Size + x) * 4 + k]; };
+	CHECK(at(39, 40, 0) < 0.0f && at(39, 40, 2) > 0.0f);  // its own pool is pushed and trails
+	CHECK(at(41, 40, 0) == 0.0f && at(41, 40, 2) == 0.0f);  // the dry gap
+	CHECK(at(42, 40, 0) == 0.0f && at(42, 40, 2) == 0.0f && at(43, 40, 2) == 0.0f);  // the next pool (before: stamped)
+	// A source at the ledge between the low pool and the high one: only the low pool's side.
+	const std::vector<Source> ledge{{(30.0f + 0.5f) * Cell, (69.0f + 0.5f) * Cell, 1.0f, 1.0f, 1.0f, 0.0f}};
+	const std::vector<float> l = solve(still, domain, ledge, 0.0f, 0.0f, 1, 0.0);
+	CHECK(l.size() == still.size() && l[(size_t(69) * Size + 30) * 4 + 2] > 0.0f && l[(size_t(71) * Size + 30) * 4 + 2] == 0.0f);
+}

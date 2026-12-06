@@ -221,6 +221,7 @@ FEISavedUnit FromUnit(const Unit& U)
 	S.PetXp.ManaPerk = U.petXp.manaPerk;
 	S.Skills = ToArray(U.skills);
 	S.TrainedPerks = WideList(U.trainedPerks);
+	S.TrainingRefundCredit = U.refundCredit;  // training_refund.gd, prepared (AUD-4ae3f87)
 	S.CampChoice = ImportWide(U.campChoice);  // the LiA clerk receipt, its lifetime-XP repair done (AUD-c4f7d0d)
 	S.Grants = ToArray(U.grants);
 	S.Build = FVector(U.build[0], U.build[1], U.build[2]);

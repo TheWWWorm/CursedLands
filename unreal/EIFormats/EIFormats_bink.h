@@ -5,7 +5,9 @@
 // (LGPL-2.1); the tables come from libavcodec/binkdata.h.
 #include "EIFormats.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -129,6 +131,16 @@ private:
 // sampled at now has every whole loop removed at once (AUD-d593d99, AUD-d98a33a: one loop was taken per tick, so a
 // stall of several loops reset the decoder and decoded the same frames again on each following tick). periods: the
 // loops folded; start: the new start; frame: the frame to show.
+// The sound track is decoded ahead of the picture, not in one piece before the first frame (AUD-be158a4: the base
+// intro's whole track, 14 MB of PCM, took about 100 ms on the game thread before anything showed). With frame `shown`
+// on screen, the audio packets of every frame up to `lead` seconds later are due (the count from frame 0), at most
+// the film's length; before the first frame (shown -1) the first `lead` seconds.
+inline int audioFramesDue(int shown, double fps, int frameCount, double lead = 2.0) {
+	if (frameCount <= 0) return 0;
+	const int ahead = fps > 0 ? int(std::ceil(fps * lead)) : frameCount;
+	return std::min(frameCount, std::max(shown, -1) + 1 + ahead);
+}
+
 struct LoopClock {
 	double start = 0;
 	int frame = 0;
