@@ -59,6 +59,10 @@ Open an [issue](https://github.com/TheWWWorm/CursedLands/issues) with your platf
 
 The Unreal project lives in [`unreal/`](unreal/). [CONTRIBUTING.md](CONTRIBUTING.md) explains how to set up Unreal Engine 5.8, build the game, run the tests and send a pull request.
 
+## Credits
+
+Special thanks to [EID3D](https://github.com/Ilufus/eid3d-public), the EID3D renderer by Ilufus: several of its features inspired ones in Cursed Lands.
+
 ## License
 
 Cursed Lands is released under the terms in [LICENSE.md](LICENSE.md). Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Evil Islands and Lost in Astral are trademarks of their respective owners; this project is not affiliated with them.
