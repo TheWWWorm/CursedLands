@@ -88,7 +88,7 @@ export function mountConstructor(host, {data,entry,version,versions=[],catalog,s
     }
     slot(0,37.5,isSpell?{...data.spells[code],kind:'spell'}:{image:version.image,kind:'item'},s.result,null,'result-slot');
     if(isSpell){
-      slot(25,37.5,{...data.spells[code],src:'./keystone-'+catalog.campaign+'-'+encodeURIComponent(code)+'.webp',kind:'spell'},s.keystone+': '+data.spells[code].title,null);
+      slot(25,37.5,{...data.spells[code],src:'/wiki/keystone-'+catalog.campaign+'-'+encodeURIComponent(code)+'.webp',kind:'spell'},s.keystone+': '+data.spells[code].title,null);
       for(let i=0;i<8;i++){
         const rune=runes[i]?data.runes[runes[i]]:null;
         slot(i<4?50:75,(i%4)*25,rune?{...rune,kind:'rune'}:null,rune?s.remove+': '+rune.title:s.emptyRuneSlot,rune?()=>{focusKey='rune-'+runes[i];runes.splice(i,1);commit();}:null);

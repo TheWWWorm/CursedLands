@@ -1,6 +1,8 @@
 {
   "en": {
     "encyclopedia": "Encyclopedia",
+    "siteTitle": "Evil Islands wiki · Cursed Lands",
+    "astralSiteTitle": "Evil Islands: Lost in Astral wiki · Cursed Lands",
     "language": "Language",
     "play": "Play the game",
     "skip": "Skip to article",
@@ -221,6 +223,8 @@
   },
   "ru": {
     "encyclopedia": "Энциклопедия",
+    "siteTitle": "Проклятые земли — вики · Cursed Lands",
+    "astralSiteTitle": "Проклятые земли: Затерянные в Астрале — вики · Cursed Lands",
     "language": "Язык",
     "play": "Играть",
     "skip": "Перейти к статье",
@@ -441,6 +445,8 @@
   },
   "de": {
     "encyclopedia": "Enzyklopädie",
+    "siteTitle": "Evil Islands Wiki · Cursed Lands",
+    "astralSiteTitle": "Evil Islands: Lost in Astral Wiki · Cursed Lands",
     "language": "Sprache",
     "play": "Spiel starten",
     "skip": "Zum Artikel springen",

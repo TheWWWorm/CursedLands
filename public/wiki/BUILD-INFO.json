@@ -26,7 +26,7 @@
       "normalized_equipment_links": 125
     }
   },
-  "translation_keys": 218,
+  "translation_keys": 220,
   "requires_game_files": false,
   "requires_game_engine": false,
   "requires_account": false,
@@ -89,7 +89,7 @@
     }
   },
   "illustrations": 4403,
-  "frontend_version": "1.34.0",
+  "frontend_version": "1.38.0",
   "files": {
     "FONT-LICENSE.txt": {
       "bytes": 5756,
@@ -108,8 +108,8 @@
       "sha256": "705903ae1382f0150f115d6f10a30f5b2f3d6ade649c474afe6366c39174fb65"
     },
     "art.mjs": {
-      "bytes": 681,
-      "sha256": "f63ad2fe5eaaeedd7ac27897d13fe36dc1f36ab8b0e0219e34bcdca40146de5b"
+      "bytes": 685,
+      "sha256": "860bb4df4cf5b7350e1f1fb0365c2e926dd97449d1c5ca9cb3fac04743baf3f5"
     },
     "camp-bag.webp": {
       "bytes": 1816,
@@ -144,8 +144,8 @@
       "sha256": "02cb0ac725a302b35dcf705ea40baf9123b9053b0597f719b45af6f95f6e5505"
     },
     "constructors.mjs": {
-      "bytes": 13122,
-      "sha256": "1f9c7f580c0de3e14697f6c4bb8d357deb6fde499ba6a9518b643455f3e9c3e7"
+      "bytes": 13126,
+      "sha256": "70a425d3b8fab776a2e4decb0bb539f6c0ed3e0536319583f0ec64c95aaa6553"
     },
     "data/de/constructors.json": {
       "bytes": 14381,
@@ -38715,13 +38715,17 @@
       "bytes": 3729,
       "sha256": "f7f75e9263ee6a856c549bc225a7e3094fcf111fcfe6a076ea927b2446dca1b3"
     },
+    "data/unlisted.json": {
+      "bytes": 48358,
+      "sha256": "0574c9da2761ffaee3fbb98b48ab65f2f17b9195138e5eacb1bf67191344ed93"
+    },
     "exit-arrow.svg": {
       "bytes": 219,
       "sha256": "a7534ab3d64d63085a89265c2ecafd5688fc240c479cbd07fe11e2c8baaf0991"
     },
     "i18n.json": {
-      "bytes": 42757,
-      "sha256": "28ba0806464cb3aa6028ac22df37446a39ad2d2681aa6043bfee29436c8a5aab"
+      "bytes": 43221,
+      "sha256": "28f061109e3d83af93ed825fec9f105e38e0d27d3424304a99ad9c5b330b3439"
     },
     "icon-allod.svg": {
       "bytes": 256,
@@ -56376,8 +56380,8 @@
       "sha256": "ec3dd544ad658f3f783382edffde2770eb21b9fc8032329ca6826a1ff8c335fd"
     },
     "index.html": {
-      "bytes": 4605,
-      "sha256": "cf0e407a24693aa6d45138647f70cb472966f89e95a6704d200e6f176538556b"
+      "bytes": 4699,
+      "sha256": "512ae81684c7ebe644146da2a8b638bca9278d837eb65e1c0dc2067cd4e0416a"
     },
     "keystone-cursed_lands-acid_column.webp": {
       "bytes": 820,
@@ -56739,6 +56743,10 @@
       "bytes": 1332,
       "sha256": "c27375aa1378b56b593b7c67122fc381c58b1199d976690a3e23e251a7a41743"
     },
+    "sitemap.xml": {
+      "bytes": 5008750,
+      "sha256": "4ac646d62ada754fc1362f40f52e40445d7d2b95feb7d7eda54605460fb0ad6f"
+    },
     "slot-quick.webp": {
       "bytes": 1816,
       "sha256": "4d0ea3a4168cc8a587cf02ce2015228b7efcc6bf5592b18bcadfc6cc545d0d81"
@@ -56752,8 +56760,8 @@
       "sha256": "5f8fffb08694e78f11a619214ec10fbfd4e53b930af0ef87eeede57ec36f53eb"
     },
     "wiki.js": {
-      "bytes": 25929,
-      "sha256": "c8bce7a953f4e5c65bbc5e7686cb82b30db766e508f93ccd411c24e970b2cf69"
+      "bytes": 27200,
+      "sha256": "a6e5bf55f0ad919eb5a64bb20917a9c4aec4b5df7706a05efcd0bfe58875e33f"
     },
     "workbench-camp.webp": {
       "bytes": 12950,
@@ -56768,5 +56776,5 @@
       "sha256": "29aec0935f5d56923fe3c1a66f35e4965ab6eda83b3eaabd8b673a828109e313"
     }
   },
-  "bytes": 206692166
+  "bytes": 211751111
 }

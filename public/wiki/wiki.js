@@ -22,25 +22,39 @@ const indexes = new Map(), pages = new Map(), plans = new Map();
 const library=createLibrary();
 let activeVersion, draft, directory;
 
+// Pages live at /wiki/<lang>/<key> and /wiki/<lang>/lost-in-astral/<key> (the
+// contents at /wiki/<lang>/ and /wiki/<lang>/lost-in-astral/). worker.js sends
+// each one rendered for search engines and first visits; this script takes it
+// over and moves between pages without reloading. Keys keep their own
+// percent-encoding (item/unique%20spear), so a path holds the key as it is.
+const ADDRESS = /^\/wiki\/(en|ru|de)\/(?:(lost-in-astral)(?:\/|$))?(.*)$/;
+const ASTRAL_PATH = 'lost-in-astral/';
+
 function route() {
-  const params = new URLSearchParams(location.search);
-  const requested = params.get('lang') || navigator.language.slice(0, 2);
+  const params = new URLSearchParams(location.search), found = ADDRESS.exec(location.pathname);
+  // The first addresses (/wiki/?lang=&page=&campaign=) still open where the worker cannot redirect them.
+  const requested = found?.[1] || params.get('lang') || navigator.language.slice(0, 2);
+  const game = found ? (found[2] ? 'lost_in_astral' : 'cursed_lands') : params.get('campaign');
   return {lang: SUPPORTED.includes(requested) ? requested : 'en',
-    campaign: CAMPAIGNS.includes(params.get('campaign')) ? params.get('campaign') : 'cursed_lands',
+    campaign: CAMPAIGNS.includes(game) ? game : 'cursed_lands',
     craft:params.get('craft')==='1',slot:EQUIPMENT_SLOTS.includes(params.get('slot'))?params.get('slot'):'',
-    key: params.get('page') || 'home', variant: params.get('version') || '',
+    key: (found ? found[3] : params.get('page')) || 'home', variant: params.get('version') || '',
     creature:params.get('creature')||'',mapFilter:(params.get('mapFilter')||'').slice(0,256),
     mapLayers:params.has('mapLayers')?params.get('mapLayers').split(',').filter(kind=>['exit','quest','inhabitant'].includes(kind)):null,
     spell:params.get('spell') || '', runes:params.has('runes') ? params.get('runes').split(';').filter(Boolean) : null};
 }
 
 function href(key, variant = '', language = lang, game = campaign) {
-  const params = new URLSearchParams({lang: language, page: key});
-  if (game !== 'cursed_lands') params.set('campaign', game);
+  const params = new URLSearchParams();
   if (variant) params.set('version', variant);
   // Put the context in the link itself so opening a new tab works too.
   if(key.startsWith('map/')&&entry?.kind==='creature'&&game===campaign)params.set('creature',entry.key);
-  return '/wiki/?' + params + (plans.has(game) ? '#build='+encode(plans.get(game)) : '');
+  const path = '/wiki/' + language + '/' + (game === 'lost_in_astral' ? ASTRAL_PATH : '') + (key === 'home' ? '' : key);
+  return path + (params.size ? '?' + params : '') + (plans.has(game) ? '#build='+encode(plans.get(game)) : '');
+}
+
+function siteTitle() {
+  return campaign === 'lost_in_astral' ? strings.astralSiteTitle : strings.siteTitle;
 }
 
 function navigate(key, variant = '', language = lang) {
@@ -64,8 +78,9 @@ async function json(url, cache) {
 
 function translate() {
   document.documentElement.lang = lang;
-  document.title = 'Cursed Lands · ' + strings.encyclopedia;
-  $('meta[name=description]').content = strings.description;
+  // The page's own description (and its title until the article is shown)
+  // came with it from the worker, as search engines read them.
+  document.title = siteTitle();
   for (const el of document.querySelectorAll('[data-text]')) el.textContent = strings[el.dataset.text];
   $('#language').value = lang;
   $('#search').placeholder = strings.searchPlaceholder;
@@ -214,20 +229,20 @@ function showVersion(id) {
     history.replaceState(null,'',url);
   }});
   let builderLink=$('#open-constructor');if(!builderLink){builderLink=document.createElement('a');builderLink.id='open-constructor';builderLink.href='#constructor';$('.article-tools').append(builderLink);}builderLink.textContent=document.body.classList.contains('workbench-mode')?strings.returnArticle:entry.kind==='spell'?strings.spellConstructor:strings.itemConstructor;builderLink.hidden=$('#constructor').hidden;builderLink.onclick=e=>{e.preventDefault();document.body.classList.toggle('workbench-mode');const target=new URL(location.href);if(document.body.classList.contains('workbench-mode'))target.searchParams.set('craft','1');else target.searchParams.delete('craft');history.replaceState(null,'',target);builderLink.textContent=document.body.classList.contains('workbench-mode')?strings.returnArticle:entry.kind==='spell'?strings.spellConstructor:strings.itemConstructor;window.scrollTo({top:0,behavior:'instant'});};
-  document.title = version.title + ' · Cursed Lands';
+  document.title = entry.key === 'home' ? siteTitle() : version.title + ' · ' + siteTitle();
 }
 
 async function load() {
   const token = ++generation, target = route();
   if(location.hash.startsWith('#build=')){const shared=decode(location.hash.slice(7));if(shared&&shared.campaign===target.campaign)plans.set(target.campaign,shared);}
-  $('#plan').hidden=true;$('#toc').replaceChildren();$('#action-status').textContent='';$('#share-fallback').hidden=true;$('#add-plan').hidden=true;
+  // The shown article (the worker's on a first visit) stays until the next one is ready.
+  $('#plan').hidden=true;$('#action-status').textContent='';$('#share-fallback').hidden=true;$('#add-plan').hidden=true;
   $('#save-creation').hidden=true;
   lang = target.lang; campaign = target.campaign; strings = translations[lang];
   translate();
   $('#notice').textContent = strings.loading;
   $('#versions').hidden = true;
   $('#spell-note').hidden = true;
-  $('#content').replaceChildren();
   $('#constructor').hidden = true;
   try {
     directory = '/wiki/data/' + (campaign === 'lost_in_astral' ? campaign + '/' : '') + lang;
@@ -245,6 +260,8 @@ async function load() {
     entry = catalog.entries.find(row => row.key === target.key);
     search(changed);
     if (!entry) {
+      $('#content').replaceChildren();$('#article-heading').replaceChildren();$('#toc').replaceChildren();
+      document.title = strings.unavailable + ' · ' + siteTitle();
       $('#notice').textContent = strings.unavailable;
       return;
     }
@@ -277,7 +294,7 @@ function currentRecipe(){
 }
 function showLibrary(){
   document.body.classList.remove('planner-mode','workbench-mode');$('#toc').hidden=true;$('.article-tools').hidden=true;$('#article-heading').replaceChildren();
-  const heading=document.createElement('h1');heading.textContent=strings.localLibrary;$('#article-heading').append(heading);document.title=strings.localLibrary+' · Cursed Lands';
+  const heading=document.createElement('h1');heading.textContent=strings.localLibrary;$('#article-heading').append(heading);document.title=strings.localLibrary+' · '+siteTitle();
   mountLibrary($('#content'),{library,strings,catalog,campaign,getPage:e=>json(directory+'/pages/'+e.file,pages),onOpen:record=>{
     if(record.type==='character'){plans.set(record.plan.campaign,structuredClone(record.plan));history.pushState(null,'',href('mechanics/planning','',lang,record.plan.campaign));load();return;}
     const row=record.plan.entries[0],url=new URL(href(row.key,row.variant,lang,record.plan.campaign),location.origin);url.searchParams.set('craft','1');if(row.spell)url.searchParams.set('spell',row.spell);url.searchParams.set('runes',row.runes.join(';'));history.pushState(null,'',url);load();
@@ -325,9 +342,9 @@ if (translations) {
     } else if (a.getAttribute('href')?.startsWith('#')) {
       const section=document.getElementById(a.getAttribute('href').slice(1));
       if(section){event.preventDefault();section.scrollIntoView({block:'start'});if(section.hasAttribute('tabindex'))section.focus({preventScroll:true});}
-    } else if (new URL(a.href).pathname === '/wiki/') {
+    } else if (!a.target && new URL(a.href).origin === location.origin && ADDRESS.test(new URL(a.href).pathname)) {
       event.preventDefault();
-      const url=new URL(a.href),targetCampaign=url.searchParams.get('campaign')||'cursed_lands';
+      const url=new URL(a.href),targetCampaign=ADDRESS.exec(url.pathname)[2]?'lost_in_astral':'cursed_lands';
       // Links already rendered in search results must not restore an older draft.
       if(plans.has(targetCampaign))url.hash='build='+encode(plans.get(targetCampaign));
       history.pushState(null, '', url); document.body.classList.remove('browse-open');$('#browse-toggle').setAttribute('aria-expanded','false');load();

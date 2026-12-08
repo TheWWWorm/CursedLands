@@ -2,7 +2,7 @@
 
 <img src="docs/branding/icon.png" alt="Cursed Lands" width="160">
 
-**[Download](https://github.com/TheWWWorm/CursedLands/releases/latest) · [Wiki](https://cursedlands.wwworm.com/wiki/) · [Trailer](https://www.youtube.com/watch?v=3zZLq5H10ic) · [Changelog](CHANGELOG.md)**
+**[Download](https://github.com/TheWWWorm/CursedLands/releases/latest) · [Wiki](https://cursedlands.wwworm.com/wiki/en/) · [Trailer](https://www.youtube.com/watch?v=3zZLq5H10ic) · [Changelog](CHANGELOG.md)**
 
 Play **Evil Islands: Curse of the Lost Soul** («Проклятые земли», Nival, 2000) and **Lost in Astral** («Затерянные в Астрале») on a modern engine for **Windows, Linux and Android**, with **online co-op** for the campaigns.
 
@@ -43,7 +43,7 @@ The main menu switches between **Evil Islands** and **Lost in Astral**; each kee
 - Both campaigns, with **online co-op**: friends join your campaign and play their own heroes. All players need the same version.
 - **Tactical, third-person and first-person views**, switchable at any time, with mouse, keyboard and gamepad controls.
 - **Trials of the Allods / Autochess:** an autobattler built from the game's creatures, alone or online against a friend.
-- **Game wiki:** an offline encyclopedia of items, materials, spells, runes and creatures built from your installed game, in the Esc menu and the main menu. The [public wiki](https://cursedlands.wwworm.com/wiki/) needs no game files.
+- **Game wiki:** an offline encyclopedia of items, materials, spells, runes and creatures built from your installed game, in the Esc menu and the main menu. The [public wiki](https://cursedlands.wwworm.com/wiki/en/) needs no game files.
 - **Mods and rules:** named profiles with their own saves, data mods and rule changes; shared rules follow the host.
 - English, Russian and German throughout, following your game's language.
 
