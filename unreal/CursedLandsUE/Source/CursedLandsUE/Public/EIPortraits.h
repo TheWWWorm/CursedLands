@@ -135,6 +135,8 @@ public:
 	int32 PanelFiguresBuilt = 0, PanelCaptures = 0, PanelPoseCopies = 0;
 	FString PanelKey, PanelClip;
 	int32 DollsBuilt = 0, DollCaptures = 0;
+	// GitHub #329: the dressing doll's idle wraps (each one picks again) and the wraps that changed the idle.
+	int32 DollIdleRepicks = 0, DollIdleChanges = 0;
 	FString DollKey;      // the shown look: template|prototype|armour|weapons|build
 	FString DollClip;     // its idle clip
 	float DollClipTime() const;  // where its idle is now (GitHub #282: it moves under a held world too)
@@ -171,7 +173,10 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEICoopPortraitViewTest;
+	friend class FEIBustFaceSkinReleasedTest;  // CursedLands.Coop.Player.BustFaceSkinReleased (PAR-d822105)
 	friend class FEIDollContinuityTest;
+	friend class FEIDollTurnsWithoutDriftTest;  // CursedLands.Camp.DollTurnsWithoutDrift (GitHub #328)
+	friend class FEIDollCyclesIdlesTest;  // CursedLands.Camp.DollCyclesIdles (GitHub #329)
 	friend class FEIDollKeyTest;  // CursedLands.Camp.DollKeyFollowsTheLook (AUD-5e584f1)
 	friend class FEIItemViewOneSidedTest;  // CursedLands.Camp.ItemViewOneSided
 	friend class FEIPathTracedDollTest;  // CursedLands.Camp.PathTracedDoll (CL-59)
@@ -261,11 +266,11 @@ private:
 		FVector Pivot = FVector::ZeroVector;
 		bool bPivot = false;
 		FString PivotClip;
-		// CL-570: where the figure's origin (its feet) stands on the stage and the turn it was placed at; it stays
-		// while the doll stands, and a turn moves it round the torso as it stands then.
+		// GitHub #329: the idle's clip time at the last placement, -1 when none; a smaller time is a wrap.
+		float IdleTime = -1.0f;
+		// CL-570: where the figure's origin (its feet) stands on the stage: the pedestal's point less the turned
+		// Pivot, so it stays while the doll stands and goes round the pivot with a turn (GitHub #328).
 		FVector Feet = FVector::ZeroVector;
-		FQuat Placed = FQuat::Identity;
-		bool bPlaced = false;
 		// FrameBoard's camera: what it looks at and how far off, 0 until fitted.
 		FVector FrameCentre = FVector::ZeroVector, FrameSize = FVector::ZeroVector;
 		double FrameDistance = 0;
@@ -301,9 +306,13 @@ private:
 		FIntPoint Pixels = FIntPoint::ZeroValue;
 		FLinearColor Glow = FLinearColor::Transparent;
 		UMaterialInstanceDynamic* FaceSkin = nullptr;
+		// The bust face's own skins (SlotSkin with bFace makes one per material, uncached): kept while the view is
+		// and let go with it (PAR-d822105: before, every rebuild left them in Keep for the world's life).
+		TArray<UMaterialInstanceDynamic*> FaceSkins;
 	};
 	TMap<FString, FSlotView> SlotViews;
 	bool BuildSlot(FSlotView& V, AEIUnit* Look, bool bBust);
+	void ReleaseSlot(FSlotView& V);
 	// M_EIFigureSlot with the part's texture, sharpening and tint, under the slot's own light.
 	UMaterialInterface* SlotSkin(UMaterialInterface* Lit, bool bBust, bool bFace);
 	TMap<UMaterialInterface*, TObjectPtr<UMaterialInstanceDynamic>> SlotSkins, BustSkins;
@@ -316,6 +325,7 @@ private:
     TSharedPtr<struct FEICharacterView> CampCharacterSubject;
 	void ReleaseView(FDollView& V);
 	void PlaceDoll();
+	void CycleDollIdle(FDollView& V);
 	UMaterialInstanceDynamic* CapturePanelFigure(const FString& Key, const UEIFigureComponent* From,
 		const ei::unitview::Record* View, float Info, float Altitude, float K, float Shade, TFunctionRef<bool()> Build);
 	void PlacePanelFigureValues(float Info,float Altitude);

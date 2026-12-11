@@ -77,14 +77,14 @@ Bytes frame(const Bytes& audio, const std::vector<int>& yTypes, const std::vecto
 	return out;
 }
 
-Bytes movie(const std::vector<Bytes>& frames) {
+Bytes movie(const std::vector<Bytes>& frames, int w = 16, int h = 16) {
 	Bytes f{'B', 'I', 'K', 'i'};
 	put32(f, 0);  // file size - 8, below
 	put32(f, uint32_t(frames.size()));
 	put32(f, 0);
 	put32(f, 0);
-	put32(f, 16);  // width
-	put32(f, 16);  // height
+	put32(f, uint32_t(w));  // width
+	put32(f, uint32_t(h));  // height
 	put32(f, 15);  // fps 15 / 1
 	put32(f, 1);
 	put32(f, 0);  // flags
@@ -263,4 +263,30 @@ EI_TEST_CASE(binkIdctAndBundles, "bink idct and bundle lengths") {
 	CHECK(r == 255 && g == 255 && b == 255);
 	bink::yuvToRgb(81, 90, 240, r, g, b);  // BT.601 red
 	CHECK(r > 240 && g < 10 && b < 10);
+}
+
+EI_TEST_CASE(binkEndedBundleStaysInBuffer, "PAR-121e2b6: a bundle ended for the plane is not read past its buffer") {
+	// 296x64 Y: 37x8 raw blocks (type 9 takes 64 colours each), the colour count 0 in row 0. Row 7 starts at colour
+	// 37*7*64 = 16576 > BUNDLE_CAP (16512); that row still ends inside the 16512+64*39 buffer, so the unfixed decoder
+	// reads nothing out of bounds here, but one more row would.
+	const int bw = 37;
+	const auto len = bink::bundleBits(296, bw);
+	BitWriter w;
+	w.put(0, 32);  // 'i': chroma offset
+	for (int b = 0; b < bink::NB_SRC; ++b) {
+		if (b == bink::B_COLORS) for (int i = 0; i < 16; ++i) w.put(0, 4);
+		if (b != bink::B_INTRA_DC && b != bink::B_INTER_DC) w.put(0, 4);
+	}
+	w.put(uint32_t(bw * 8), len[bink::B_TYPES]);  // every type in row 0, filled
+	w.put(1, 1);
+	w.put(9, 4);
+	for (int b = bink::B_SUB; b < bink::NB_SRC; ++b) w.put(0, len[b]);  // colours and the rest: ended
+	w.align32();
+	Bytes pkt;
+	put32(pkt, 0);  // no audio
+	pkt.insert(pkt.end(), w.b.begin(), w.b.end());
+	bink::Movie m;
+	CHECK(m.open(movie({pkt}, 296, 64)));
+	CHECK(!m.decode(0));  // before: true, no error
+	CHECK(m.error == "bundle read past its end");
 }

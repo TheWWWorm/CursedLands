@@ -4,6 +4,8 @@
 
 #include <cmath>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 
 using namespace ei;
 
@@ -157,6 +159,8 @@ EI_TEST_CASE(testTuningFromAiReg, "ai.reg tuning drives the play rules") {
 	CHECK(near(play::difficulty(1, play::DifficultyKey::Absorption, false, true), 1));
 	CHECK(near(play::difficulty(2, play::DifficultyKey::Attack, false, false), 1));
 	CHECK(play::namedUnit(1500000000, false) && !play::namedUnit(42, false) && play::namedUnit(42, true) && !play::namedUnit(2000000000, false));
+	// PAR-7eafe02 (0x524560): a keyed unit's rate base is dex x 0.2 + 10, any other unit's 15.
+	CHECK(play::rateBase(true, 40.0f) == 18.0f && play::rateBase(true, 15.0f) == 13.0f && play::rateBase(false, 40.0f) == 15.0f);
 	CHECK(play::scaledRating(41.9f, 0.66f) == 27 && play::scaledRating(41.9f, 1) == 41);
 	// Follow: stop within 2 m, set off past 4 m of the goal, else hold.
 	CHECK(play::followStep(1.5f, 1.5f) == play::FollowStep::Stop && play::followStep(3.0f, 3.0f) == play::FollowStep::Hold);
@@ -186,4 +190,32 @@ EI_TEST_CASE(testTuningFromAiReg, "ai.reg tuning drives the play rules") {
 	CHECK(!play::autosaveDue(1, true, true) && !play::autosaveDue(1, false, false));
 	// GameData::open loads the file's tuning (here: none, the defaults).
 	CHECK(near(play::tuningFrom(reg::File{}).rangedAttackDist, 7));
+}
+
+EI_TEST_CASE(testModAiRegTuning, "PAR-764bf87: a mounted ai.reg reaches the play tuning; a copy's does not") {
+	namespace fs = std::filesystem;
+	const play::Tuning before = play::tuning();
+	const fs::path dir = fs::temp_directory_path() / "ei_par764bf87";
+	fs::remove_all(dir);
+	fs::create_directories(dir / "game" / "config");
+	const auto write = [](const fs::path& p, const Bytes& b) {
+		std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(b.data()), std::streamsize(b.size()));
+	};
+	write(dir / "game" / "config" / "ai.reg", floatReg({{"RPG", {{"BackstabAdd", 7}}}}));
+	write(dir / "mod.reg", floatReg({{"RPG", {{"BackstabAdd", 5}}}}));
+	GameData g;
+	g.root = (dir / "game").string();
+	const auto mod = std::make_shared<const std::map<std::string, std::string>>(
+		std::map<std::string, std::string>{{"config/ai.reg", (dir / "mod.reg").string()}});
+	play::setTuning(play::Tuning());
+	g.setLooseOverrides(mod, false);
+	CHECK(near(float(reg::value(g.ai, "RPG", "BackstabAdd", 0)), 5.0f));  // the game's ai is the mod's
+	CHECK(near(play::tuning().backstabAdd, 3.0f));                        // a copy (MountCopy) leaves the tuning
+	g.setLooseOverrides(nullptr, false);
+	g.setLooseOverrides(mod, true);
+	CHECK(near(play::tuning().backstabAdd, 5.0f));  // before: 3, the mod never reached play
+	g.setLooseOverrides(nullptr, true);
+	CHECK(near(play::tuning().backstabAdd, 7.0f));  // unmounted: the game's own
+	play::setTuning(before);
+	fs::remove_all(dir);
 }

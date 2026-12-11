@@ -28,31 +28,18 @@ AEIPlayGameState::AEIPlayGameState()
 
 void AEIPlayGameState::Smile(const AEIUnit* Unit)
 {
-	if (Unit && Unit->bPlayerUnit && Unit->IsAlive() && EIOptions::Get("smile_faces") != 0)
-	{
-		if (AEIPortraits* Faces = AEIPortraits::Find(GetWorld()))
-		{
-			Faces->Acknowledge(Unit, ei::smiles::Code);
-			++SmileUnits;
-		}
-	}
+	// SmileFaces.unit: the host decides who smiles; every seat shows it with its own faces and option (PAR-b83b28f:
+	// before, only the host's faces smiled).
+	if (!Unit || !Unit->bPlayerUnit || !Unit->IsAlive()) return;
+	++SmileUnits;
+	if (auto* Session = UEICoopSessionSubsystem::Get(this)) Session->SmileAll(GetWorld(), Unit);
 }
 
-void AEIPlayGameState::SmileParty()
+void AEIPlayGameState::SmileParty(int64 Player)
 {
-	const AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
-	if (!Mode || EIOptions::Get("smile_faces") == 0)
-	{
-		return;
-	}
+	// SmileFaces.party: the party of Player (-1 every player's) on every seat.
 	++SmileParties;
-	for (const AEIUnit* U : Mode->Units)
-	{
-		if (U && U->bPlayerUnit)
-		{
-			Smile(U);
-		}
-	}
+	if (auto* Session = UEICoopSessionSubsystem::Get(this)) Session->SmileAll(GetWorld(), nullptr, Player);
 }
 
 void AEIPlayGameState::Tick(float DeltaSeconds)
@@ -380,6 +367,15 @@ void AEIPlayGameState::AddMessage(const FString& Text, const FLinearColor& Color
 	AddSeatMessage(Text, Color);
 }
 
+void AEIPlayGameState::AddOwnerMessage(const FString& Text, const FLinearColor& Color)
+{
+	if (auto* Session = UEICoopSessionSubsystem::Get(this); Session && Session->RouteGuestMessage(Text, true))
+	{
+		return;
+	}
+	AddSeatMessage(Text, Color);
+}
+
 void AEIPlayGameState::AddSeatMessage(const FString& Text, const FLinearColor& Color)
 {
 	// GameHUD.log_msg: a running conversation shows the line too, in white.
@@ -436,7 +432,7 @@ void AEIPlayGameState::RestoreLog(const TArray<FString>& Lines, const TArray<FLi
 	Messages.Reset();
 	for (int32 I = 0; I < Lines.Num(); ++I)
 	{
-		AddFieldMessage(Lines[I], Colors.IsValidIndex(I) ? Colors[I] : FLinearColor::White);
+		AddFieldMessage(Lines[I], Colors.IsValidIndex(I) ? Colors[I] : EIFieldLogColor());
 	}
 	TrophyIds.Reset();
 	TrophyCounts.Reset();

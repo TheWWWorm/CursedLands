@@ -301,9 +301,9 @@ AEIUnit* AEIUnitAI::PartyTarget()
 		{
 			continue;
 		}
-		const AEIUnitAI* EAI = Cast<AEIUnitAI>(E->GetController());
-		const float Senses = FMath::Max(EAI ? EAI->SightRadius() * E->SightFactor() : E->Stats.Sight, E->Stats.LifeSense * 100.0f);
-		if (FVector::Dist2D(EILogicAt(U), EILogicAt(E)) <= 1.1f * Senses)
+		// PAR-d4b9c4d: the enemy's own senses with its buffs (before: its base life sense, so a Detect Life NPC past its
+		// sight was not taken on).
+		if (FVector::Dist2D(EILogicAt(U), EILogicAt(E)) <= 1.1f * SensesCm(*E))
 		{
 			Candidates.AddUnique(E);
 		}

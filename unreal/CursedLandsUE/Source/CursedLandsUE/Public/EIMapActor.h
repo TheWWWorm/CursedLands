@@ -85,6 +85,7 @@ struct FEIUnitSpawn
 	UPROPERTY(BlueprintReadOnly) FVector Complexion = FVector::ZeroVector;  // EI order
 	bool bUsePrototypeFace = false;  // Campaign protagonists keep their authored face as their body changes.
 	int32 Skin = -1;  // ei::gear::Unit::skin: -1 the prototype's, ei::gear::PlainSkin a story NPC's plain face (GitHub #311)
+	FString LookRace;  // ei::gear::Unit::race: an Autochess rank's look race (CL-548); empty: the prototype's base race
 	UPROPERTY(BlueprintReadOnly) TArray<FString> Parts;
 	// UNIT_ARMORS / UNIT_WEAPONS; without them the prototype's wears and weapon.
 	UPROPERTY(BlueprintReadOnly) bool bHasArmors = false;
@@ -97,6 +98,9 @@ struct FEIUnitSpawn
 	// The .mob record's own stats block when it applies (Combat.mob_imports,
 	// EIFormats_mobimport.h): laid over the prototype, and its HP / stamina.
 	UPROPERTY(BlueprintReadOnly) TArray<int32> ImportStats;
+	// CL-638: an importing record casts its own spells (UNIT_SPELLS), not the prototype's.
+	UPROPERTY(BlueprintReadOnly) bool bImportSpells = false;
+	UPROPERTY(BlueprintReadOnly) TArray<FString> ImportSpells;
 	UPROPERTY(BlueprintReadOnly) FVector Location = FVector::ZeroVector;    // ground point, UE
 	float ScriptPlacementZ = 0.0f;  // original UNIT record's relative Z, metres
 	UPROPERTY(BlueprintReadOnly) float Yaw = 0.0f;                          // degrees, UE
@@ -120,6 +124,10 @@ class CURSEDLANDSUE_API AEIMapActor : public AActor
 
 public:
 	AEIMapActor();
+
+	// LDP-e42b6a8 (owner, Q-92): prepare a zone's terrain atlas on a worker (the new campaign's start zone while the
+	// intro film plays); its LoadMap takes it. Nothing of the world exists or runs until the level opens.
+	static void PrefetchStartAtlas(const UObject* Context, const FString& MapName);
 
 	bool LoadMap(const FString& GameRoot, const FString& MapName, const FString& MobName, bool bUnits, bool bLightShadows,
 		FString& OutError, const AEIMapActor* ArenaAtlasSource = nullptr);
@@ -175,6 +183,9 @@ public:
 	// CameraFade (cam_see_through): the eye and the heroes' feet (Unreal cm), a
 	// frame of fading; Clear drops every fade at once. EIMapSeeThrough.inl.
 	void SeeThroughUpdate(const FVector& EyeCm, const TArray<FVector>& FeetCm, float Dt);
+	// PAR-8b51549: the scenery objects within Range metres of the EI point (X, Y), each as (x, y, footprint radius,
+	// top) in EI metres, for the Original camera's clamp (ei::camera::eyeAboveObjects); objects over 100 skipped.
+	void CameraObstacles(float X, float Y, float Range, TArray<FVector4f>& Out);
 	void SeeThroughClear();
 	// Smoke: a spot on the ground with a tall object between it and this eye.
 	bool SeeThroughFootBehind(const FVector& EyeCm, FVector& OutFootCm, bool bLeverOnly = false);
@@ -208,6 +219,10 @@ public:
 	// effects turns them off (GitHub #236: the Original preset left water and lava still).
 	bool bVertexWaves = false;
 	bool bNoTorches = false;
+	// Set before LoadMap: reference scenery for the wiki's location scene (CL-653, WikiScenePreview), built in a world
+	// of its own. It moves no loading cover, keeps no map for reuse, merges no side quest and adds no water mirror or
+	// ground volume: nothing outside its own world sees it.
+	bool bReferenceOnly = false;
 	// Objects of these templates (lower case) are not built: their records
 	// stay in SkippedObjects for an animated copy (the main menu's signpost).
 	TSet<FString> SkipTemplates;

@@ -276,6 +276,8 @@ void UEICampSubsystem::Close()
 	if (AEIPlayGameMode* StartViewMode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>()) StartViewMode->bStartViewPending = true;
 	Screen->SetShown(false);
 	ShopId = 0;
+	// ui_camp.cpp Rejoin: leaving a trader's camp rejoins the zone, so its pending briefing plays (PAR-dffd762).
+	if (UEIBriefingSubsystem* Talk = UEIBriefingSubsystem::Get(this)) Talk->PartyJoined();
 	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
 	{
 		if (AEIHUD* Hud = Cast<AEIHUD>(PC->GetHUD()))
@@ -386,6 +388,18 @@ TArray<AEIUnit*> UEICampSubsystem::Roster() const
 		}
 	}
 	return Out;
+}
+
+bool UEICampSubsystem::SelectWeapon(int32 Cell)
+{
+    CharacterFrame=MAX_uint64;
+    ON_SCOPE_EXIT { CharacterFrame=MAX_uint64; };
+    const FEICharacterView* View=Character();
+    if(!View || !ei::camp::weaponCellSelects(Cell,View->Equipment.Weapons.Num()))return false;
+    Sound(UTF8_TO_TCHAR(ei::camp::WeaponSelectSound));
+    const bool bDone=EIEquipmentView::SelectIn(EICoopGuest::Guest(this),View->Equipment,View->Equipment,Cell);
+    WeaponSelects+=bDone?1:0;
+    return bDone;
 }
 
 int64 UEICampSubsystem::CharacterForOrder() const
@@ -872,9 +886,9 @@ ei::spells::Limits UEICampSubsystem::PartyLimits(const FString& Spell) const
 	}
 	const ei::Database& Db = *Data->Game().db;
 	const std::string Sub = ei::spells::parse(Db, EIUnreal::Utf8(Spell)).subtype;
-	std::vector<std::pair<double, float>> Party;
+	std::vector<ei::spells::PartyHero> Party;
     for (const FEICharacterView& Character : PartyCharacters(true))
-        Party.push_back({ei::spells::knowledge(Db,Character.Training,Character.Stats.Intel,Sub),Character.Stats.MaxMana});
+        Party.push_back({ei::spells::knowledge(Db,Character.Training,Character.Stats.Intel,Sub),Character.Stats.MaxMana,float(Character.Stats.Intel)});
 	return ei::spells::partyLimits(Party);
 }
 
@@ -1060,17 +1074,19 @@ bool UEICampSubsystem::RepairAll(const TArray<FString>* Quoted)
 			U->ArmorWear[I] = ei::camp::wearOf(Armors[size_t(I)]);
 		}
 	}
-	U->RefreshEquipment();
+	// AUD-6cf7b87: only the wear changed; the stats and load follow, the figure that shows the same pieces stays (the
+	// figure has no wear in it). Before: a whole new rig on every Repair All.
+	U->RefreshEquipment(true);
 	++Repairs;
 	return true;
 }
 
 static float ScriptVar(const UObject* Context, const TCHAR* Name)
 {
+	// PAR-5c6eddb: one key read on either seat (Var reads the host's table or a guest's copy), not a copy of the
+	// whole table each time; camp_view.gd's get_var reads the key the same way.
 	const UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(Context);
-	const TMap<FString, float> Vars = Script ? Script->Vars() : TMap<FString, float>();
-	const float* V = Vars.Find(Name);
-	return V ? *V : 0.0f;
+	return Script ? Script->Var(TCHAR_TO_UTF8(Name)) : 0.0f;
 }
 
 bool UEICampSubsystem::ItemGroup() const

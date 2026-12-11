@@ -157,6 +157,15 @@ EI_TEST_CASE(testEnemyBarPartyEngagement, "enemy bars party hostility, reciproca
     CHECK(!engaged(20,-1,{{1,-1,false,false}},20));  // a healthy friendly under the crosshair is insufficient
     CHECK(!engaged(20,-1,{{1,-1,true,false}}));
     CHECK(engaged(20,2,{{1,-1,false,false},{2,-1,true,false}}));  // every local party member, not only the leader
+    // CL-651: fighting(engaged without the aim, aimed, hostileToParty) is engaged with the aim, so a guest that gets the
+    // host's two facts and picks its own aim decides as the host does.
+    const std::vector<std::vector<PartyLink>> parties{{}, {{1,-1,false,false}}, {{1,-1,true,false}}, {{1,-1,false,true}},
+        {{1,20,false,false}}, {{1,20,true,false}}, {{1,-1,false,false},{2,-1,false,true}}};
+    for (const auto& party : parties)
+        for (const Id target : {Id(-1), Id(1), Id(2)})
+            for (const Id aimed : {Id(-1), Id(20), Id(21)})
+                CHECK(fighting(engaged(20,target,party), aimed == 20, hostileToParty(party)) == engaged(20,target,party,aimed));
+    CHECK(fighting(false, true, true) && !fighting(false, true, false) && !fighting(false, false, true));
     CHECK(!engaged(20,3,{{1,-1,true,false},{2,-1,true,false}}));
     CHECK(!engaged(-1,-1,{{1,-1,true,false}}));
     Aim aim; aim.direct = true; aim.usable = true;

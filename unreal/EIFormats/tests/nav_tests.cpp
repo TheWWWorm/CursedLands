@@ -205,7 +205,13 @@ EI_TEST_CASE(testNavRounding, "nav rounding, stamps and movement bytes") {
 	CHECK(nav::headingIndex(0.0) == 7);
 	CHECK(nav::headingIndex(3.14159265358979) == 3);
 	CHECK(nav::turnEndCost({1.0f, 0.0f}) == 2048);
-	CHECK(nav::turnEndCost({1.25f, 0.0f}) == 0);
+	CHECK(nav::turnEndCost({1.25f, 0.25f}) == 0);  // a quarter cell off both edges
+	// PAR-10f8d59: the smaller of the two axes' offsets counts (min(2a, 2b)). A goal on a horizontal cell edge pays
+	// the whole 2048 whatever its x (before: 0 here, from x alone).
+	CHECK(nav::turnEndCost({1.25f, 1.0f}) == 2048);
+	CHECK(nav::turnEndCost({1.0f, 1.25f}) == 2048);
+	CHECK(nav::turnEndCost({1.25f, 1.25f}) == 0);
+	CHECK(nav::turnEndCost({1.125f, 1.2f}) == int(std::nearbyint((1.0f - 0.5f) * 2048.0f)));  // a 0.25, b 0.4
 }
 
 EI_TEST_CASE(testNavClassShapes, "nav class dilation shapes, border and dry closures") {
@@ -250,8 +256,10 @@ EI_TEST_CASE(testNavSlopes, "nav slope closures per class and speed factors") {
 	CHECK(grid.layer(3).land[size_t(20 * w + 30)] == 1);
 	CHECK(grid.layer(3).land[size_t(20 * w + 29)] == 0);
 	CHECK(grid.layer(0).land[size_t(20 * w + 30)] == 0);
-	CHECK(grid.layer(5).land[size_t(20 * w + 29)] == 1);
-	CHECK(grid.layer(5).land[size_t(20 * w + 28)] == 0);
+	// PAR-a549e05: each 40-60 degree cell takes the one two to +x from class 5, so 30 and 31 take 32 and 33.
+	CHECK(grid.layer(5).land[size_t(20 * w + 29)] == 0);
+	CHECK(grid.layer(5).land[size_t(20 * w + 32)] == 1 && grid.layer(5).land[size_t(20 * w + 33)] == 1);
+	CHECK(grid.layer(5).land[size_t(20 * w + 34)] == 0);
 	CHECK(grid.layer(7).land[size_t(20 * w + 28)] == 1);
 	CHECK(grid.layer(7).land[size_t(20 * w + 27)] == 0);
 	// Class 3 cannot cross; class 0 can.
@@ -1523,6 +1531,207 @@ EI_TEST_CASE(testNavPrepareEdgeLanes, "nav static preparation's block edges in l
 	CHECK(compared > 20);
 }
 
+EI_TEST_CASE(testNavLargeSteepOriginal, "nav: the original's one-cell steep closing for classes 5 and 6") {
+	// PAR-a549e05: game.exe LimitSteepCells takes levels 5 and 6 from one cell per steep cell. A 45 degree step
+	// (testNavSlopes' ramp: steep cells at x 30 and 31) closes the cell two to +x under the original, which a grid
+	// follows unless told otherwise; Godot closes the four neighbours.
+	nav::CellSource s = NavFlat(32);
+	NavStep(s, 16, 1.0f);
+	Grid standard, original;
+	standard.useOriginalSteepClosing(false);
+	CHECK(standard.build(s, {}) && original.build(s, {}));
+	const int w = standard.width();
+	CHECK(original.steep()[size_t(20 * w + 30)] == 1 && original.steep()[size_t(20 * w + 31)] == 1);
+	CHECK(original.originalSteepClosed(20 * w + 30) == 20 * w + 32);
+	CHECK(standard.layer(5).land[size_t(20 * w + 29)] == 1);   // Godot: the -x neighbour too
+	CHECK(original.layer(5).land[size_t(20 * w + 29)] == 0);   // the original leaves it
+	CHECK(original.layer(5).land[size_t(20 * w + 32)] == 1);   // and takes the cell two to +x
+	CHECK(original.layer(5).land[size_t(20 * w + 30)] == 1);   // the steep cells stay closed
+	CHECK(original.layer(6).land[size_t(20 * w + 29)] == 0);   // class 6 is the same group
+	CHECK(original.layer(3).land == standard.layer(3).land);    // other classes are untouched
+	CHECK(original.layer(7).land == standard.layer(7).land);
+	// A large unit's order onto the cell the original leaves open is carried out there; Godot's rule moves the goal.
+	const PathResult onto = original.findPath(NavQuery(NavAt(20, 20), NavAt(29, 20), 5));
+	CHECK(!onto.empty() && nav::cellOf(onto.end) == (CellPos{29, 20}));
+	const PathResult moved = standard.findPath(NavQuery(NavAt(20, 20), NavAt(29, 20), 5));
+	CHECK(moved.empty() || nav::cellOf(moved.end).x < 29);
+	// A map edit beside the slope recomputes those cells by the same rule (closedAt agrees with fixedSet).
+	const auto sameAfterEdit = [](Grid& g, int at) {
+		const std::vector<uint8_t> five = g.layer(5).land, six = g.layer(6).land;
+		g.updateRegion({at - 6, 16, 14, 10});
+		return g.layer(5).land == five && g.layer(6).land == six;
+	};
+	CHECK(sameAfterEdit(original, 30));
+	// Over 60 degrees: the first neighbour past the climb, in the scan's order (+x first).
+	nav::CellSource cliff = NavFlat(32);
+	NavStep(cliff, 16, 6.0f);
+	Grid c;
+	CHECK(c.build(cliff, {}));
+	const int cw = c.width();
+	int over = -1;
+	for (int x = 0; x < cw && over < 0; ++x)
+		if (c.steep()[size_t(20 * cw + x)] == 2) over = x;
+	CHECK(over > 0);
+	CHECK(c.originalSteepClosed(20 * cw + over) == 20 * cw + over + 1);
+	CHECK(sameAfterEdit(c, over));
+}
+
+// PAR-a549e05, owner Q-175: the measurement before the change. EI_NAV_STEEP_MEASURE=map,map,... (with EI_GAME) prints,
+// per map and for class 5, the cells each rule closes that the other leaves open, how many of the newly opened ones
+// touch a cliff (a cell over 60 degrees), the cells cut off from the largest open area, and the map's units whose cell
+// changes. Without the variable it does nothing.
+EI_TEST_CASE(testNavLargeSteepMeasure, "nav: measure the original's steep closing on shipped maps (EI_NAV_STEEP_MEASURE)") {
+	const char* maps = std::getenv("EI_NAV_STEEP_MEASURE");
+	const char* env = std::getenv("EI_GAME");
+	if (!maps || !*maps) return;
+	ei::GameData game;
+	if (!game.open(env ? env : "")) {
+		std::printf("  SKIP no game data\n");
+		return;
+	}
+	std::string list = maps;
+	size_t at = 0;
+	while (at <= list.size()) {
+		const size_t end = std::min(list.find(',', at), list.size());
+		const std::string map = list.substr(at, end - at);
+		at = end + 1;
+		if (map.empty()) continue;
+		const auto archive = ResArchive::open(game.findFile("maps/" + map + ".mpr"));
+		const auto terrain = archive ? Terrain::load(*archive, map, false) : nullptr;
+		if (!terrain) {
+			std::printf("  %s: no terrain\n", map.c_str());
+			continue;
+		}
+		const Bytes mobFile = game.readFile("maps/" + map + ".mob");
+		const Mob mob = Mob::load(mobFile);
+		const auto objects = nav::mapObjects(mob, [&game](const std::string& templ) {
+			return std::make_shared<const FigModel>(game.model(templ));
+		}, &mobFile);
+		Grid standard, original;
+		standard.useOriginalSteepClosing(false);
+		if (!standard.build(nav::cellSource(*terrain, game.tiledesc), objects) || !original.build(nav::cellSource(*terrain, game.tiledesc), objects)) continue;
+		const int w = standard.width(), h = standard.height();
+		const auto& a = standard.layer(5).land;
+		const auto& b = original.layer(5).land;
+		long opened = 0, closed = 0, cliffSide = 0, steepCells = 0;
+		for (int i = 0; i < w * h; ++i) {
+			steepCells += standard.steep()[size_t(i)] != 0;
+			if (a[size_t(i)] && !b[size_t(i)]) {
+				++opened;
+				const int x = i % w, y = i / w;
+				bool cliff = false;
+				for (const auto& d : std::vector<std::pair<int, int>>{{1, 0}, {-1, 0}, {0, 1}, {0, -1}})
+					if (x + d.first >= 0 && y + d.second >= 0 && x + d.first < w && y + d.second < h && standard.steep()[size_t((y + d.second) * w + x + d.first)] == 2) cliff = true;
+				cliffSide += cliff;
+			}
+			if (!a[size_t(i)] && b[size_t(i)]) ++closed;
+		}
+		// The largest 8-connected open area under each rule, and the cells open under both that fall out of it.
+		const auto largest = [w, h](const std::vector<uint8_t>& land) {
+			std::vector<int> comp(land.size(), -1), sizes;
+			std::vector<int> stack;
+			for (int s0 = 0; s0 < w * h; ++s0) {
+				if (land[size_t(s0)] || comp[size_t(s0)] >= 0) continue;
+				const int id = int(sizes.size());
+				int n = 0;
+				stack.assign(1, s0);
+				comp[size_t(s0)] = id;
+				while (!stack.empty()) {
+					const int c = stack.back();
+					stack.pop_back();
+					++n;
+					const int cx = c % w, cy = c / w;
+					for (int dy = -1; dy <= 1; ++dy)
+						for (int dx = -1; dx <= 1; ++dx) {
+							const int qx = cx + dx, qy = cy + dy;
+							if ((dx || dy) && qx >= 0 && qy >= 0 && qx < w && qy < h) {
+								const int q = qy * w + qx;
+								if (!land[size_t(q)] && comp[size_t(q)] < 0) { comp[size_t(q)] = id; stack.push_back(q); }
+							}
+						}
+				}
+				sizes.push_back(n);
+			}
+			const int best = sizes.empty() ? -1 : int(std::max_element(sizes.begin(), sizes.end()) - sizes.begin());
+			std::vector<uint8_t> in(land.size(), 0);
+			for (size_t i = 0; i < land.size(); ++i) in[i] = comp[i] == best;
+			return in;
+		};
+		const auto mainA = largest(a), mainB = largest(b);
+		long lost = 0, joined = 0;
+		for (int i = 0; i < w * h; ++i) {
+			lost += mainA[size_t(i)] && !b[size_t(i)] && !mainB[size_t(i)] ? 1 : 0;
+			joined += !mainA[size_t(i)] && mainB[size_t(i)] ? 1 : 0;
+		}
+		long units = 0, unitsShut = 0, unitsFreed = 0;
+		for (const MobObject& o : mob.objects) {
+			if (o.kind != "UNIT") continue;
+			++units;
+			const CellPos cell = nav::cellOf({o.position.x, o.position.y});
+			if (!standard.in(cell)) continue;
+			const size_t i = size_t(standard.indexOf(cell));
+			unitsShut += !a[i] && b[i];
+			unitsFreed += a[i] && !b[i];
+		}
+		std::printf("  MEASURE %s cells=%d steep=%ld opened=%ld (beside a cliff %ld) closed=%ld main_lost=%ld main_joined=%ld units=%ld shut=%ld freed=%ld\n",
+			map.c_str(), w * h, steepCells, opened, cliffSide, closed, lost, joined, units, unitsShut, unitsFreed);
+		// EI_NAV_STEEP_IMAGE=DIR: a picture per map (one pixel per cell) and a line per large unit (classes 5 and 6).
+		if (const char* dir = std::getenv("EI_NAV_STEEP_IMAGE"); dir && *dir && game.db) {
+			std::vector<uint8_t> rgb(size_t(w) * size_t(h) * 3);
+			for (int i = 0; i < w * h; ++i) {
+				const int x = i % w, y = i / w;
+				const uint8_t st = standard.steep()[size_t(i)];
+				bool cliff = false;
+				for (const auto& d : std::vector<std::pair<int, int>>{{1, 0}, {-1, 0}, {0, 1}, {0, -1}})
+					if (x + d.first >= 0 && y + d.second >= 0 && x + d.first < w && y + d.second < h && standard.steep()[size_t((y + d.second) * w + x + d.first)] == 2) cliff = true;
+				uint8_t r = 200, g = 210, bl = 190;                                   // open to both
+				if (st == 2) { r = 60; g = 40; bl = 30; }                             // cliff (over 60 degrees)
+				else if (st) { r = 140; g = 100; bl = 70; }                           // 40-60 degrees
+				else if (a[size_t(i)] && b[size_t(i)]) { r = 90; g = 90; bl = 90; }  // closed to both
+				else if (a[size_t(i)] && !b[size_t(i)]) { r = cliff ? 230 : 250; g = cliff ? 30 : 160; bl = cliff ? 30 : 40; }  // opened by the original
+				else if (!a[size_t(i)] && b[size_t(i)]) { r = 40; g = 80; bl = 230; }  // closed by the original
+				const size_t o = size_t((h - 1 - y) * w + x) * 3;
+				rgb[o] = r; rgb[o + 1] = g; rgb[o + 2] = bl;
+			}
+			int large = 0, largeShut = 0, largeFreed = 0, largeLeftMain = 0, largeJoinedMain = 0;
+			for (const MobObject& o : mob.objects) {
+				if (o.kind != "UNIT") continue;
+				const CellPos cell = nav::cellOf({o.position.x, o.position.y});
+				if (!standard.in(cell)) continue;
+				const FigModel model = game.model(o.templ);
+				const UnitRig rig = buildUnitRig(game, model, o.templ, o.complexion, o.parts);
+				const play::UnitStats stats = play::unitStats(*game.db, o.prototype);
+				const int cls = play::postureClasses(model, rig, o.complexion, stats, o.templ)[2];
+				if (cls != 5 && cls != 6) continue;
+				++large;
+				const size_t i = size_t(standard.indexOf(cell));
+				const bool openA = !a[i], openB = !b[i];
+				largeShut += openA && !openB;
+				largeFreed += !openA && openB;
+				largeLeftMain += mainA[i] && !mainB[i];
+				largeJoinedMain += !mainA[i] && mainB[i];
+				std::printf("  LARGE %s %s (%s) nid=%u pos=%.1f,%.1f class=%d cell=%d,%d open=%d->%d main=%d->%d\n", map.c_str(), o.name.c_str(), o.prototype.c_str(), o.nid, o.position.x, o.position.y, cls,
+					cell.x, cell.y, int(openA), int(openB), int(mainA[i]), int(mainB[i]));
+				const bool same = openA == openB && mainA[i] == mainB[i];
+				const uint8_t mr = same ? 255 : 255, mg = same ? 230 : 0, mb = same ? 0 : 255;
+				for (int dy = -2; dy <= 2; ++dy)
+					for (int dx = -2; dx <= 2; ++dx) {
+						const int px = cell.x + dx, py = cell.y + dy;
+						if (px < 0 || py < 0 || px >= w || py >= h || (std::abs(dx) < 2 && std::abs(dy) < 2)) continue;
+						const size_t q = size_t((h - 1 - py) * w + px) * 3;
+						rgb[q] = mr; rgb[q + 1] = mg; rgb[q + 2] = mb;
+					}
+			}
+			std::printf("  LARGEMAP %s large=%d shut=%d freed=%d left_main=%d joined_main=%d\n", map.c_str(), large, largeShut, largeFreed, largeLeftMain, largeJoinedMain);
+			if (FILE* f = std::fopen((std::string(dir) + "/" + map + ".ppm").c_str(), "wb")) {
+				std::fprintf(f, "P6\n%d %d\n255\n", w, h);
+				std::fwrite(rgb.data(), 1, rgb.size(), f);
+				std::fclose(f);
+			}
+		}
+	}
+}
+
 EI_TEST_CASE(testNavGolden, "nav golden comparison with godot when present") {
 	// Skips when absent: the goldens derive from original game data.
 	const char* envGoldens = std::getenv("EI_NAV_GOLDENS");
@@ -1622,4 +1831,116 @@ EI_TEST_CASE(testNavTiledBoards, "tiled boards keep each copy's cells and object
 	nav::CellSource full = board;
 	for (int g = 0; g < 32; ++g) NavSetQuad(full, g % 16, g / 16, g);
 	CHECK(!nav::tiledSources(full, objects, 2, 2, cells, placed));
+}
+
+// PAR-c087c61: a lever with Levers.ldb use spots is used only from a reachable spot, so a spot the grid closes would
+// refuse every use of that gate or door. Every stock lever with spots, in both campaigns, on its zone's real grid.
+EI_TEST_CASE(testStockLeverSpotsOpen, "every stock lever keeps a use: an open spot or the reach fallback (PAR-c087c61)") {
+	struct Root { const char* env; const char* fallback; };
+	int levers = 0, spots = 0, closed = 0, roots = 0, fallbacks = 0;
+	for (const Root& r : {Root{"EI_GAME", "C:/projects/local/runtime/reference/evil-islands-en-native"},
+	                      Root{"EI_GAME_LIA", "C:/projects/local/runtime/reference/lia-1.02-native"}}) {
+		const char* env = std::getenv(r.env);
+		const std::string root = env && *env ? env : r.fallback;
+		GameData game;
+		if (!game.open(root) || !game.db) {
+			std::printf("  SKIP game data absent at %s\n", root.c_str());
+			continue;
+		}
+		++roots;
+		const auto campaign = daylight::parseCampaign(game.text("map.txt"));
+		std::vector<std::string> seen;
+		for (const daylight::Zone& zone : campaign.zones) {
+			if (zone.mob.empty() || std::find(seen.begin(), seen.end(), zone.mob) != seen.end()) continue;
+			seen.push_back(zone.mob);
+			const Bytes mobFile = game.readFile("maps/" + zone.mob + ".mob");
+			if (mobFile.empty()) continue;
+			const Mob mob = Mob::load(mobFile);
+			std::vector<std::pair<const MobObject*, play::LeverRow>> withSpots;
+			for (const MobObject& o : mob.objects)
+				if (o.kind == "LEVER") {
+					play::LeverRow row = play::leverRow(game.db.get(), o.templ);
+					if (row.spotCount > 0) withSpots.push_back({&o, row});
+				}
+			if (withSpots.empty()) continue;
+			auto mpr = ResArchive::open(game.findFile("maps/" + zone.mpr + ".mpr"));
+			auto terrain = mpr ? Terrain::load(*mpr, zone.mpr, false) : nullptr;
+			if (!terrain) continue;
+			std::map<std::string, std::shared_ptr<const FigModel>> models;
+			const auto objects = nav::mapObjects(mob, [&](const std::string& t) {
+				auto& m = models[t];
+				if (!m) m = std::make_shared<FigModel>(game.model(t));
+				return m;
+			}, &mobFile);
+			nav::Grid grid;
+			if (!grid.build(nav::cellSource(*terrain, game.tiledesc), objects)) continue;
+			for (const auto& [o, row] : withSpots) {
+				++levers;
+				const Vec3 at{o->position.x, o->position.y, 0};
+				const auto all = play::leverUseSpots(row, at, o->rotation, o->complexion.z, 0.55f);
+				int openHere = 0;
+				for (const Vec3& s : all) openHere += grid.walkable({s.x, s.y}, nav::WalkClass) ? 1 : 0;
+				if (play::useSpotsFallBack(int(all.size()), openHere)) ++fallbacks;
+				for (const Vec3& s : all) {
+					++spots;
+					const bool open = grid.walkable({s.x, s.y}, nav::WalkClass);
+					if (!open) ++closed;
+					std::printf("  %s %s %s#%u phase %.2f spot (%.2f, %.2f)%s\n", root.c_str() + root.size() - 10,
+						zone.id.c_str(), o->templ.c_str(), unsigned(o->nid), o->complexion.z, s.x, s.y, open ? "" : " CLOSED");
+				}
+			}
+		}
+	}
+	if (roots == 0) return;
+	std::printf("  %d levers with spots, %d spots, %d closed, %d levers on the reach fallback\n", levers, spots, closed,
+		fallbacks);
+	// The data was read; every lever keeps a use (an open spot, or the fallback for the few the grid closes). More
+	// fallbacks than the 7 known means the grid or the spot rule moved: look at the CLOSED lines.
+	CHECK(levers > 500 && spots > levers);
+	CHECK(fallbacks <= 7);
+}
+
+// PAR-e2b513d: the ground level of every cell follows game.exe's float arithmetic (ei-rebuild ai_map_load.cpp:185-198,
+// 218-231, 256): vertex = altitude x maxZ x 32769 / 2^31, cell = own x 0.5 + beside x 0.25, level =
+// RoundEven(height x 511 / maxZ). Before, the port took 1 / 65535 in double and rounded half away from zero, so cells
+// near a rounding boundary stood one level off.
+EI_TEST_CASE(testNavGroundLevelsOriginal, "every cell's ground level is game.exe's float rule (PAR-e2b513d)") {
+	struct Root { const char* env; const char* fallback; const char* map; };
+	int roots = 0;
+	for (const Root& r : {Root{"EI_GAME", "C:/projects/local/runtime/reference/evil-islands-en-native", "zone1"},
+	                      Root{"EI_GAME_LIA", "C:/projects/local/runtime/reference/lia-1.02-native", "zone3"}}) {
+		const char* env = std::getenv(r.env);
+		GameData game;
+		if (!game.open(env ? env : r.fallback)) continue;
+		const auto archive = ResArchive::open(game.findFile(std::string("maps/") + r.map + ".mpr"));
+		const auto terrain = archive ? Terrain::load(*archive, r.map, false) : nullptr;
+		if (!terrain || terrain->heightSamples.size() != terrain->heights.size()) continue;
+		++roots;
+		const nav::CellSource s = nav::cellSource(*terrain, game.tiledesc);
+		Grid grid;
+		CHECK(grid.build(s, {}));
+		const float maxZ = float(terrain->maxAltitude);
+		const int gw = s.vertexWidth;
+		std::vector<float> v(terrain->heightSamples.size());
+		for (size_t i = 0; i < v.size(); ++i) v[i] = nav::navVertexHeight(terrain->heightSamples[i], maxZ);
+		long long cells = 0, wrong = 0, oldDiffers = 0;
+		const double oldScale = double(terrain->maxAltitude) / 65535.0, oldLevels = 511.0 / double(terrain->maxAltitude);
+		for (int cy = 0; cy < grid.height(); ++cy)
+			for (int cx = 0; cx < grid.width(); ++cx) {
+				const int qx = cx >> 1, qy = cy >> 1, nx = cx & 1, ny = (cy & 1) ? gw : 0;
+				const size_t vi = size_t(qy) * gw + qx;
+				const size_t a = vi + ny + nx, b1 = vi + ny + 1 - nx, b2 = vi + gw - ny + nx;
+				const int want = nav::navHeightUnits(nav::navCellHeight(v[a], v[b1], v[b2]), maxZ);
+				const double have = grid.quantizedCellHeight({(float(cx) + 0.5f) * 0.5f, (float(cy) + 0.5f) * 0.5f}) * oldLevels;
+				wrong += std::llround(have) != want ? 1 : 0;
+				// The old rule, for the count of cells this changes.
+				const auto h = [&](size_t k) { return double(terrain->heightSamples[k]) * oldScale; };
+				const double gz = double(float(h(a))) * 0.5 + (double(float(h(b1))) + double(float(h(b2)))) * 0.25;
+				oldDiffers += int(std::round(gz * oldLevels)) != want ? 1 : 0;
+				++cells;
+			}
+		std::printf("  %s %s: %lld cells, %lld off the original's level (the old rule: %lld)\n", r.env, r.map, cells, wrong, oldDiffers);
+		CHECK(cells > 10000 && wrong == 0);
+	}
+	if (!roots) std::printf("  SKIP game data absent\n");
 }

@@ -40,7 +40,7 @@ bool FEIMeleeImpactBlockerTest::RunTest(const FString& Parameters)
         GEngine->DestroyWorldContext(World);
     };
 
-    enum class ECase { MovingOff, MovingOn, Stationary, IncomingBearing, LongMelee, Unaligned, Ranged };
+    enum class ECase { MovingOff, MovingOn, Stationary, IncomingBearing, LongMelee, Unaligned, Ranged, StationaryLong };
     double Lane = 0.0;
     const auto Check = [&](ECase Case, const TCHAR* Label, bool bExpected)
     {
@@ -102,8 +102,14 @@ bool FEIMeleeImpactBlockerTest::RunTest(const FString& Parameters)
             Blocker->GetCharacterMovement()->Velocity = FVector(0.0, 55.0, 0.0) / ei::play::LogicTick;
         }
         AI->Fight(Target);
-        AI->bLogicFrame = true;
-        AI->FightTick(ei::play::LogicTick);
+        const int32 Ticks = Case == ECase::StationaryLong ? 60 : 1;
+        for (int32 I = 0; I < Ticks && !AI->bBlowCommitted; ++I)
+        {
+            AI->bLogicFrame = true;
+            AI->FightTick(ei::play::LogicTick);
+        }
+        if (Case == ECase::StationaryLong)
+            TestTrue(FString::Printf(TEXT("the line stays shut for more than two seconds (%.2f)"), AI->LineBlockedFor), AI->LineBlockedFor > 2.0f);
         TestEqual(Label, AI->bBlowCommitted, bExpected);
         if (AI->bBlowCommitted)
         {
@@ -116,6 +122,8 @@ bool FEIMeleeImpactBlockerTest::RunTest(const FString& Parameters)
     Check(ECase::MovingOff, TEXT("aligned melee commits while the blocker moves away"), true);
     Check(ECase::MovingOn, TEXT("aligned melee waits for the blocker entering at impact"), false);
     Check(ECase::Stationary, TEXT("stationary blocker still prevents the strike"), false);
+    // ACC-4c45a95: a line shut for two seconds was struck through.
+    Check(ECase::StationaryLong, TEXT("and goes on preventing it"), false);
     Check(ECase::IncomingBearing, TEXT("incoming target uses the line to its predicted bearing"), false);
     Check(ECase::LongMelee, TEXT("three-metre natural or weapon range skips predicted blockers"), true);
     Check(ECase::Unaligned, TEXT("unaligned melee still checks current positions"), false);

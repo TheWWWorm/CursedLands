@@ -27,6 +27,9 @@
 #include "EIMenuGameMode.h"
 #include "EIModPanel.h"
 #include "EIMods.h"
+#include "EICredits.h"
+#include "EILightning.h"
+#include "EILmp.h"
 #include "EIMovieSubsystem.h"
 #include "EIParticles.h"
 #include "EIPlayGameMode.h"
@@ -640,6 +643,87 @@ void ModDriverReport(FModDriverState& D, const FString& What)
 		Row->SetNumberField(TEXT("width"), bOpen ? Movie.width : 0);
 		R->SetObjectField(TEXT("movie ") + Rest, Row);
 	}
+	else if (Word == TEXT("ground") && Data && Data->IsOpen())
+	{
+		// GH-308: a ground type's step sound and path cost as the game reads them (aiinfo.res tiledesc.reg).
+		const int32 Type = FCString::Atoi(*Rest);
+		const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+		Row->SetNumberField(TEXT("step_sound"), ei::play::stepSound(Data->Game().tiledesc, Type));
+		Row->SetNumberField(TEXT("cost_mul"), ei::play::groundCostMul(Data->Game().tiledesc, Type));
+		R->SetObjectField(TEXT("ground ") + Rest, Row);
+	}
+	else if (Word == TEXT("lightning") && World)
+	{
+		// GH-308: the lightning noise tables the bolts use (gfx.res lightning.dat, a mod's overlay).
+		const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+		if (const AEILightning* L = AEILightning::Get(World))
+		{
+			Row->SetBoolField(TEXT("tables"), L->bTables);
+			TArray<TSharedPtr<FJsonValue>> First;
+			for (int32 I = 0; I < 4; ++I) First.Add(MakeShared<FJsonValueNumber>(L->LoadedTables()[0][I]));
+			Row->SetArrayField(TEXT("first"), First);
+			Row->SetNumberField(TEXT("last"), L->LoadedTables()[ei::lightning::TableCount - 1][ei::lightning::TableSize - 1]);
+		}
+		R->SetObjectField(TEXT("lightning"), Row);
+	}
+	else if (Word == TEXT("films") && Data && Data->IsOpen())
+	{
+		// GH-308: the films config/movie.ini lists for a sequence (a mod's movie.ini through the loose overrides).
+		TArray<TSharedPtr<FJsonValue>> Films;
+		for (const FString& Film : EICreditsMovies(World, TCHAR_TO_UTF8(*Rest))) Films.Add(MakeShared<FJsonValueString>(Film));
+		R->SetArrayField(TEXT("films ") + Rest, Films);
+	}
+	else if (Word == TEXT("credits") && Data && Data->IsOpen())
+	{
+		// GH-308: the credits scroll's text and speed as the panel fills them (res/outro.res, a mod's overlay).
+		const TSharedRef<SEICredits> Panel = SNew(SEICredits);
+		const bool bFilled = EIFillCredits(World, *Panel);
+		const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+		TArray<TSharedPtr<FJsonValue>> Lines;
+		for (const SEICredits::FLine& Line : Panel->Lines) Lines.Add(MakeShared<FJsonValueString>(Line.Text));
+		Row->SetBoolField(TEXT("filled"), bFilled);
+		Row->SetNumberField(TEXT("speed"), Panel->Speed);
+		Row->SetArrayField(TEXT("lines"), Lines);
+		R->SetObjectField(TEXT("credits"), Row);
+	}
+	else if (Word == TEXT("keys"))
+	{
+		// GH-308: an action's default keys in the Classic layout and the WASD one, as the options and bindings take
+		// them (config/keyboard.ini, a mod's copy once mounted).
+		const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+		for (const bool bClassic : {true, false})
+		{
+			TArray<TSharedPtr<FJsonValue>> Keys;
+			for (const FKey& Key : AEIPlayerController::DefaultOptionKeysIn(Rest, bClassic)) Keys.Add(MakeShared<FJsonValueString>(Key.GetFName().ToString()));
+			Row->SetArrayField(bClassic ? TEXT("classic") : TEXT("wasd"), Keys);
+		}
+		R->SetObjectField(TEXT("keys ") + Rest, Row);
+	}
+	else if (Word == TEXT("lmpdata") && Data && Data->IsOpen())
+	{
+		// GH-308: what a network game on the original's multiplayer maps reads: a field's sum over a database table
+		// (databaselmp.res) and the digest of a textslmp.res entry, beside the game's own database; table|field|entry.
+		TArray<FString> Parts;
+		Rest.ParseIntoArray(Parts, TEXT("|"));
+		const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+		UEILmpSubsystem* Lmp = World && World->GetGameInstance() ? World->GetGameInstance()->GetSubsystem<UEILmpSubsystem>() : nullptr;
+		if (Lmp && Parts.Num() == 3 && Data->Game().db)
+		{
+			const std::string Table = EIMods::ToUtf8(Parts[0]), Field = EIMods::ToUtf8(Parts[1]);
+			double Main = 0, Sum = 0;
+			for (const ei::DbRow& Each : Data->Game().db->table(Table)) Main += ei::Database::number(Each, Field);
+			Row->SetNumberField(TEXT("main_sum"), Main);
+			Row->SetNumberField(TEXT("main_rows"), Data->Game().db->table(Table).size());
+			FString Error;
+			ei::Bytes Read;
+			const bool bOn = Lmp->ReadNetworkData(Table, Field, EIMods::ToUtf8(Parts[2]), Sum, Read, Error);
+			Row->SetBoolField(TEXT("on"), bOn);
+			Row->SetStringField(TEXT("error"), Error);
+			Row->SetNumberField(TEXT("lmp_sum"), Sum);
+			Row->SetStringField(TEXT("text_sha"), EIMods::ToF(ei::codec::sha256Hex(Read.data(), Read.size())));
+		}
+		R->SetObjectField(TEXT("lmpdata ") + Rest, Row);
+	}
 	else if (Word == TEXT("db") && Data && Data->IsOpen())
 	{
 		TArray<FString> Parts;
@@ -667,7 +751,7 @@ void ModDriverReport(FModDriverState& D, const FString& What)
 	{
 		TArray<FString> Parts;
 		Rest.ParseIntoArray(Parts, TEXT("|"));
-		const ei::ResArchive* Archive = Parts.Num() == 2 && Parts[0] == TEXT("textures") ? Data->Game().textures.get() : Parts.Num() == 2 && Parts[0] == TEXT("menus") ? Data->Game().menus.get() : Parts.Num() == 2 && Parts[0] == TEXT("redress") ? Data->Game().redress.get() : nullptr;
+		const ei::ResArchive* Archive = Parts.Num() == 2 && Parts[0] == TEXT("textures") ? Data->Game().textures.get() : Parts.Num() == 2 && Parts[0] == TEXT("menus") ? Data->Game().menus.get() : Parts.Num() == 2 && Parts[0] == TEXT("redress") ? Data->Game().redress.get() : Parts.Num() == 2 && Parts[0] == TEXT("database") ? Data->Game().database.get() : nullptr;
 		const ei::Bytes Read = Archive ? Archive->read(EIMods::ToUtf8(Parts[1])) : ei::Bytes();
 		R->SetStringField(TEXT("archive ") + Rest, EIMods::ToF(ei::codec::sha256Hex(Read.data(), Read.size())));
 	}

@@ -7,8 +7,11 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Input/HittestGrid.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Rendering/DrawElements.h"
+#include "Widgets/SWindow.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGuideScrollTest, "CursedLands.Tutorial.GuideKeepsChosenRowInView",
 	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -62,6 +65,23 @@ bool FEIGuideScrollTest::RunTest(const FString& Parameters)
 	Fresh->Arrange(Size);
 	TestEqual(TEXT("the late topic is chosen"), Fresh->Current, Late);
 	TestTrue(TEXT("and shown (before: the list opened at the top)"), Fresh->EntryShown(Fresh->Entries.Num() - 1));
+	// AUD-3b9ca73: in a 360 x 800 window the article had a negative width, and one word to a line.
+	if (FSlateApplication::IsInitialized())
+	{
+		TSharedRef<SEIGuide> Narrow = SNew(SEIGuide);
+		Narrow->Setup(World);
+		ON_SCOPE_EXIT { Narrow->Close(); };
+		Narrow->Open(TEXT("guide/") + Late);
+		const FVector2f Small(360.0f, 800.0f);
+		const TSharedRef<SWindow> Window = SNew(SWindow).ClientSize(FVector2D(Small)).CreateTitleBar(false);
+		FHittestGrid Grid;
+		FSlateWindowElementList List(Window);
+		const FPaintArgs Args(nullptr, Grid, FVector2f::ZeroVector, FSlateApplication::Get().GetCurrentTime(), 0.0f);
+		Narrow->Paint(Args, FGeometry::MakeRoot(Small, FSlateLayoutTransform()), FSlateRect(0, 0, Small.X, Small.Y), List, 0, FWidgetStyle(), true);
+		int32 Wide = 0;
+		for (int32 I = 1; I < Narrow->ArticleLines.Num(); ++I) Wide += Narrow->ArticleLines[I].TrimStartAndEnd().Contains(TEXT(" ")) ? 1 : 0;
+		TestTrue(FString::Printf(TEXT("the narrow article has several words to a line (%d of %d lines)"), Wide, Narrow->ArticleLines.Num()), Wide > 0);
+	}
 	return !HasAnyErrors();
 }
 #endif

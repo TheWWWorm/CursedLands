@@ -14,6 +14,7 @@
 #include "EICamp.h"
 #include "EIDaylightSubsystem.h"
 #include "EICampaignSubsystem.h"
+#include "EIPlayGameModeInternal.h"
 #include "EICoopFrontend.h"
 #include "Kismet/GameplayStatics.h"
 #include "EICoopGuest.h"
@@ -52,6 +53,7 @@
 #include "EIPlayerController.h"
 #include "EIScriptSubsystem.h"
 #include "EIText.h"
+#include "EITextKeyed.h"
 #include "EITravelMap.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
@@ -64,6 +66,7 @@
 #include "Engine/World.h"
 #include "Misc/Crc.h"
 #include "Misc/Guid.h"
+#include "EISavedEffects.h"
 #include <limits>
 
 using ei::coopguest::Order;
@@ -100,6 +103,23 @@ int32 LivingCampaignHeroes(const FEICoopSessionAuthority& A, const AEIPlayGameMo
 			&& Game.Peers.Contains(Peer->Handle.value) && Game.Core
 			&& Game.Core->currentPeer(Peer->Handle.value, Peer->Owner.value))
 			Living += LivingHero(Game.Entities.FindRef(Game.OwnerEntity.FindRef(Peer->Owner.value)).Get());
+	// PAR-994eeb8 (owner Q-171 / Q-176): a connected guest alive at the base on its own trip (GH-314) keeps the
+	// party alive; its hero stands in its held context. The party is split, not reduced: no game over while that
+	// guest lives, the fallen revived when it walks back or respawned as the settings allow. One rule for every seat
+	// (the host's authority decides the death). Not under LMP, whose players' zones are their own games.
+	if (A.LmpOwners.split() && A.World.IsValid() && !EILmp::Active(A.World.Get()))
+	{
+		const std::string HostZone = A.LmpOwners.zoneOf(0);
+		for (const auto& Peer : A.Peers)
+		{
+			const int64 Owner = Peer ? Peer->Owner.value : 0;
+			if (!Peer || !Peer->Admitted || Peer->Closing || Owner <= 0 || !A.LmpOwners.has(Owner)) continue;
+			const std::string Zone = A.LmpOwners.zoneOf(Owner);
+			if (Zone == HostZone) continue;
+			if (const auto Away = A.HeldGameplay.FindRef(UTF8_TO_TCHAR(Zone.c_str())); Away.IsValid() && Away != A.Gameplay)
+				Living += LivingHero(Away->Entities.FindRef(Away->OwnerEntity.FindRef(Owner)).Get());
+		}
+	}
 	return Living;
 }
 
@@ -247,6 +267,7 @@ void RestoreCheckpointHero(FEICoopSessionAuthority& A, int64 Owner, const FEISav
 {
 	if (!Row.bHero) return;
 	A.CarriedHeroes.Add(Owner, Row.Hero);
+	A.ArrivingHeroes.Remove(Owner);
 	if (HasCheckpointBody(Row)) A.CheckpointBodies.Add(Owner, Row.Hero);
 }
 
@@ -576,20 +597,25 @@ void UEICoopSessionSubsystem::ShareFound(int64 Finder, int64 FoundIn, const TArr
 		{
 			// The host's own seat presents it as a guest does (CL-217).
 			if (auto* Seat = Cast<AEICampaignViewController>(GetGameInstance()->GetFirstLocalPlayerController(GetWorld())))
+			{
 				Seat->FieldSeatMessage(CopyText(this, Event));
+				Seat->FieldSeatSmileCopy();  // SmileFaces.copy (PAR-b83b28f)
+			}
 		}
 		else BroadcastGuests(Event, Player);
 	}
 	++A.LootCopies;
 }
-bool UEICoopSessionSubsystem::RouteGuestMessage(const FString& Text)
+bool UEICoopSessionSubsystem::RouteGuestMessage(const FString& Text, bool bOwnerOnly)
 {
 	if (!Authority || Authority->MessageOwner <= 0) return false;
 	FEICoopGuestEvent Event;
 	Event.Kind = EEICoopGuestEvent::Message;
 	Event.A = Text;
 	BroadcastGuests(Event, Authority->MessageOwner);
-	return false;  // A story line during a guest's order: the host's log keeps it too.
+	// A story line during a guest's order: the host's log keeps it too. A line about the guest's own things (its
+	// broken gear, PAR-158e7c3: the owner player's text window only, ei-rebuild player.cpp:166-167) does not.
+	return bOwnerOnly;
 }
 bool UEICoopSessionSubsystem::RouteGuestReceived(const TArray<FString>& Ids, const TArray<int32>& Counts, int32 Money)
 {
@@ -645,14 +671,23 @@ int32 UEICoopSessionSubsystem::FixGuestItems()
 void UEICoopSessionSubsystem::RechargeGuestBags(int32 Steps)
 {
 	// _recharge_items: a present player's own bag; the one standing in the game state was stepped already
-	// (AUD-6b2e8c1).
+	// (AUD-6b2e8c1). Present in any world: the session's, or a held one while the player is away on its own trip
+	// (PAR-c495fb8: a held zone's game mode steps no guest bag, and its context is installed only inside its tick).
 	if (!Authority || !Authority->Gameplay || Steps <= 0) return;
 	auto* Data = UEIGameDataSubsystem::Get(this);
 	if (!Data || !Data->IsOpen() || !Data->Game().db) return;
 	auto& A = *Authority;
+	const auto Present = [&A](int64 Owner)
+	{
+		if (A.Gameplay->OwnerEntity.Contains(Owner)) return true;
+		for (const auto& Held : A.HeldGameplay)
+			if (Held.Value && Held.Value != A.Gameplay && Held.Value->OwnerEntity.Contains(Owner)) return true;
+		return false;
+	};
 	for (auto& Pair : A.Guests)
 	{
-		if (!Pair.Value.bOwnPurse || A.ActivePurse == Pair.Key || !A.Gameplay->OwnerEntity.Contains(Pair.Key)) continue;
+		if (!Pair.Value.bOwnPurse || A.ActivePurse == Pair.Key || !Present(Pair.Key)) continue;
+		A.GuestBagSteps += Steps;
 		for (int32 I = 0; I < Steps; ++I) A.GuestRecharges += AEIPlayGameState::RechargeItems(*Data->Game().db, Pair.Value.Bag);
 	}
 }
@@ -731,7 +766,9 @@ void PublishPanelDetails(FEICoopSessionAuthority& Authority, const FEICoopSessio
 	if (Now >= Delivery->NextPanelSample)
 	{
 		Delivery->NextPanelSample = Now + 0.25;
-		FEICoopPanelDetails Sample = EIBuildPanelDetails(*Unit, Unit->bPlayerUnit);
+		// The requesting guest's first own unit: its hero (the guest's own-unit list starts with it).
+		const AEIUnit* Viewer = Authority.Gameplay->Entities.FindRef(Authority.Gameplay->OwnerEntity.FindRef(Peer.Owner.value)).Get();
+		FEICoopPanelDetails Sample = EIBuildPanelDetails(*Unit, Unit->bPlayerUnit, Viewer);
 		Sample.Entity = Request.entity;
 		Sample.Epoch = Request.epoch;
 		Sample.Baseline = Request.baseline;
@@ -764,7 +801,7 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 	auto& G = A.Guests.FindOrAdd(Owner);
 	if (G.ViewWindow.epoch() != A.Epoch) G.ViewProducer.Reset();
 	if (!G.ViewWindow.begin(A.Epoch) || !G.ViewWindow.canPublish(bForce)) return;
-	FEICoopGuestView V=A.WorldViewProducer.Capture(A.Epoch,GFrameCounter,bForce,[&](FEICoopGuestView& V) {
+	FEICoopGuestView V=A.WorldViewProducer.Capture(A.Epoch,GFrameCounter,bForce,&Game,[&](FEICoopGuestView& V) {
 		V.bVillage = UEIBriefingSubsystem::IsVillage(Mode);
 		if (const auto* Script = UEIScriptSubsystem::Get(Mode)) V.LastQuest = Script->LastQuest;
 		for (int32 Key : EICampaignLeverQuestIds(Mode)) V.LeverQuestIds.AddUnique(Key);  // CL-393: the host's answer
@@ -776,6 +813,7 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 		V.bRevive = UEIGameplaySettings::FieldReviveAllowed(Mode);
 		// The dials and the Esc menu: Session's clock and permissions.
 		V.bLmp = EILmp::Active(Mode);
+		V.bSplit = !AwayAtBase().IsEmpty();  // the host's own QuickSave refusal (PAR-7727972)
 		// CL-355: the host's own answers, not a copy of its rule: its clock gate for the pause (ClockAllowed: the
 		// shared-clock switch, a village, a film's hold), which a guest's request asks with the sector's place rule, and
 		// its shown dial.
@@ -786,8 +824,7 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 		}
 		const auto* Fog = UEIUnitFogSubsystem::Get(Mode);
 		V.bFog = Fog && Fog->IsActive();
-		if (Fog) {V.bSightFogging = Fog->Fogging();Fog->SightCirclesFor(Owner, V.SightCircles);}
-		if (const UEIMusicSubsystem* Music = Mode->GetWorld()->GetSubsystem<UEIMusicSubsystem>()) V.MusicCombat = uint8(FMath::Clamp(Music->CombatFlag, 0, 2));
+		if (Fog) V.bSightFogging = Fog->Fogging();
 		if (const AEIQuestLights* Lights = AEIQuestLights::Find(Mode))
 		{
 			TArray<const AEIUnit*> Carriers;
@@ -825,6 +862,18 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 		}
 	});
 	V.Permissions=PermissionMask(Owner);
+	// PAR-3b115c9: this player's own combat flag (game_sound.gd sends one per player), not the host's.
+	if (const UEIMusicSubsystem* Music = Mode->GetWorld()->GetSubsystem<UEIMusicSubsystem>()) V.MusicCombat = uint8(FMath::Clamp(Music->CombatFlagFor(Owner), 0, 2));
+	// AUD-142d01a: under LMP each player sees by its own units, so its sight circles are its own, not the shared part's.
+	if (const auto* Fog = UEIUnitFogSubsystem::Get(Mode)) Fog->SightCirclesFor(Owner, V.SightCircles);
+	// GitHub #314 stage 2: the exits this player's own hero leads out of (GuestLeadsExit), its stars' and clicks' answer.
+	V.LeadExits.Reset();
+	if (const auto* Day = UEIDaylightSubsystem::Get(Mode))
+	{
+		const AEIUnit* Hero = Game.Entities.FindRef(Game.OwnerEntity.FindRef(Owner)).Get();
+		for (int32 Index = 0; Index < int32(Day->Zone.exits.size()); ++Index)
+			if (GuestLeadsExit(*Mode, Day->Zone, Owner, Hero, Index)) V.LeadExits.Add(Index);
+	}
 	// CL-179: this player's talk white (AEIQuestLights::ScanTalk, Briefings.pending_for(player)), not the host's:
 	// a companion the guest hired is white on the guest's seat only.
 	V.TalkLit.Reset();
@@ -934,21 +983,21 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 			const bool bOwnHostile = AI && AI->IsHostile(U);
 			if (bOwnHostile) V.Hostile.Add(Id);
 			EICoopGuest::AddPartyHostile(CursorParty, U, Id, V.PartyHostile);
-			const bool bVisibleEnemy = Own->IsAlive() && AEIPlayerController::IsVisibleEnemy(*U, *Own);
-			if (bVisibleEnemy) V.QuickCastEnemies.Add(Id);
+			EICoopGuest::AddQuickCastEnemy(CursorParty, U, Id, V.QuickCastEnemies);  // per caster (PAR-23c899b)
 			AddMinimapEnemy(U, Id);
 			// The host's bar hostility towards this seat's lead, its first living unit as the host's Party[0] (CL-516).
 			bool bOut = false, bIn = false;
 			AEIHUD::EnemyBarHostility(*U, BarLead, bOut, bIn);
 			if (bOut) V.EnemyBarOutgoing.Add(Id);
 			if (bIn) V.EnemyBarIncoming.Add(Id);
-			if (V.EnemyBarBaseline && Own->IsAlive() && U != Own && !U->bPlayerUnit
-				&& !U->IsHidden() && !U->bScriptHidden && !UEIUnitFogSubsystem::FoggedForPlayer(U, Owner)
-				&& AEIHUD::EnemyBarFighting(*const_cast<AEIUnit*>(U), BarParty, nullptr))
-			{
-				V.EnemyBarEngaged.AddUnique(Id);
-			}
+			if (V.EnemyBarBaseline && EICoopGuest::EnemyBarEngaged(*U, BarParty, Owner)) V.EnemyBarEngaged.AddUnique(Id);
+			if (V.EnemyBarBaseline && EICoopGuest::EnemyBarAimable(*U, BarParty, Owner)) V.EnemyBarPartyHostile.AddUnique(Id);
 		}
+		// CL-651: this player's units in an attack or cast action (the host's SeatDirectCombatAction for a guest).
+		for (const AEIUnit* P : BarParty)
+			if (const AEIUnitAI* PAI = P ? Cast<AEIUnitAI>(P->GetController()) : nullptr; PAI && PAI->UICombatAction())
+				if (const int64 PId = EntityOf(P)) V.EnemyBarActing.AddUnique(PId);
+		V.EnemyBarPartyHostile.Sort();
 		V.TutorialOpponents.Sort();
 		V.EnemyBarEngaged.Sort();
 	}
@@ -972,6 +1021,64 @@ void AddPartyHostile(const TArray<TPair<const AEIUnit*, int64>>& Party, const AE
 	// world.is_enemy(member, u) for each unit of this player: its cursor asks the list of its first selected one.
 	for (const auto& Member : Party)
 		if (Member.Value && AEICampaignViewController::FieldEnemyOf(Member.Key, U)) Out.FindOrAdd(Member.Value).Ids.Add(Id);
+}
+void PackTravelOptions(const TArray<FEITravelOption>& Options, FEICoopGuestEvent& Event)
+{
+	for (const FEITravelOption& O : Options)
+	{
+		Event.Names.Add(O.Zone);
+		Event.Values.Add(O.Title);
+		Event.Numbers.Add(O.Entrance);
+		Event.Hours.Add(O.Hours);
+		Event.Slots.Add((O.bRevisit ? 1 : 0) | (O.bCross ? 2 : 0));
+	}
+	for (const FEITravelOption& O : Options) Event.Values.Add(O.ReturnAllod);
+}
+
+TArray<FEITravelOption> UnpackTravelOptions(const FEICoopGuestEvent& Event)
+{
+	TArray<FEITravelOption> Options;
+	const int32 N = Event.Names.Num();
+	for (int32 I = 0; I < N; ++I)
+	{
+		FEITravelOption O;
+		O.Zone = Event.Names[I];
+		O.Title = Event.Values.IsValidIndex(I) ? Event.Values[I] : FString();
+		O.ReturnAllod = Event.Values.IsValidIndex(N + I) ? Event.Values[N + I] : FString();
+		O.Entrance = Event.Numbers.IsValidIndex(I) ? Event.Numbers[I] : 1;
+		O.Hours = Event.Hours.IsValidIndex(I) ? Event.Hours[I] : 0.0f;
+		const int32 Flags = Event.Slots.IsValidIndex(I) ? Event.Slots[I] : 0;
+		O.bRevisit = (Flags & 1) != 0;
+		O.bCross = (Flags & 2) != 0;
+		Options.Add(O);
+	}
+	return Options;
+}
+
+static bool EnemyBarShownFoe(const AEIUnit& U, const TArray<AEIUnit*>& Party, int64 Owner)
+{
+	// The gates of both facts below: some living unit of this player, a shown non-player unit not of its party.
+	return !Party.IsEmpty() && !U.bPlayerUnit && !Party.Contains(&U) && !U.IsHidden() && !U.bScriptHidden
+		&& !UEIUnitFogSubsystem::FoggedForPlayer(&U, Owner);
+}
+bool EnemyBarEngaged(const AEIUnit& U, const TArray<AEIUnit*>& Party, int64 Owner)
+{
+	// enemy_bars.gd fighting over game.my_units(): any living unit of this player, not only its hero (PAR-d4bc273:
+	// the list went empty while the hero was down). Party holds the living ones.
+	return EnemyBarShownFoe(U, Party, Owner) && AEIHUD::EnemyBarFighting(const_cast<AEIUnit&>(U), Party, nullptr);
+}
+bool EnemyBarAimable(const AEIUnit& U, const TArray<AEIUnit*>& Party, int64 Owner)
+{
+	// CL-651: the party hostile to the unit either way, the half of fighting a guest's own aim needs.
+	return EnemyBarShownFoe(U, Party, Owner) && AEIHUD::EnemyBarHostileToParty(U, Party);
+}
+void AddQuickCastEnemy(const TArray<TPair<const AEIUnit*, int64>>& Party, const AEIUnit* U, int64 Id, TMap<int64, FEICoopEntityList>& Out)
+{
+	// AEIPlayerController::NearestEnemy(Caster)'s candidates for whichever living unit of this player casts or uses.
+	if (!U) return;
+	for (const auto& Member : Party)
+		if (Member.Key && Member.Value && Member.Key->IsAlive() && AEIPlayerController::IsVisibleEnemy(*U, *Member.Key))
+			Out.FindOrAdd(Member.Value).Ids.Add(Id);
 }
 }
 void UEICoopSessionSubsystem::GuestViewAcknowledged(AEICoopSessionPlayerController* Controller,int64 Epoch,int64 Serial)
@@ -1022,12 +1129,20 @@ bool UEICoopSessionSubsystem::SendGuestVars(FEICoopSessionAuthority::FPeer& Peer
 }
 void UEICoopSessionSubsystem::GuestOrder(AEICoopSessionPlayerController* Controller, const FEICoopGuestOrder& In)
 {
-	if (!GameplayReady() || !EICoopSessionIdentity::MenuSession() || In.A.Len() > 256 || In.B.Len() > 256 || In.C.Len() > 256 || In.List1.Num() > 64 || In.List2.Num() > 64 || In.Selection.Num() > 64) return;
+	if (!Authority || !EICoopSessionIdentity::MenuSession()) return;
 	auto& A = *Authority;
 	FEICoopSessionAuthority::FPeer* Peer = nullptr;
 	for (auto& P : A.Peers) if (P->Controller.Get() == Controller) Peer = P.Get();
 	int64 Owner = -1;
 	if (!Peer || Peer->Closing || !ReadOwner(Controller, Owner) || Owner != Peer->Owner.value || Owner <= 0) return;
+	if (!GameplayReady() || In.A.Len() > 256 || In.B.Len() > 256 || In.C.Len() > 256 || In.List1.Num() > 64 || In.List2.Num() > 64 || In.Selection.Num() > 64)
+	{
+		// PAR-c5d33d8: a gameplay order the host refuses is still read: its sequence is acknowledged, or every later view
+		// (older than the guest's last order) would be dropped until the guest's next accepted order.
+		if (Order(In.Kind) != Order::InspectPanel)
+			if (auto* Refused = A.Guests.Find(Owner)) Refused->LastOrder = FMath::Max(Refused->LastOrder, In.Sequence);
+		return;
+	}
 	// An order is for the world the guest's party is in (AUD-039769e).
 	FEICoopGameplayScope Scope(A, EICoopOwnerContext(A, Owner));
 	if (Order(In.Kind) == Order::InspectPanel)
@@ -1489,7 +1604,7 @@ bool UEICoopSessionSubsystem::SanitizeBrought(FEICoopGuestBring& B, const FStrin
 	H.bGear = H.bItems = H.bSpells = true;
 	H.bRoster = H.bPending = H.bPetRecord = H.bTravelWaiting = H.bDismissedMerc = false;
 	H.Location = FVector::ZeroVector;
-	H.Effects.Reset();
+	EISavedEffects::Drop(H);
 	H.Loot.Reset();
 	H.Pockets.Reset();
 	H.PartFractions.Reset();
@@ -1719,6 +1834,7 @@ void UEICoopSessionSubsystem::ApplyBring(FEICoopSessionAuthority::FPeer& Peer, i
 		++Authority->GuestsSharedResumes;
 	}
 	Authority->CarriedHeroes.Add(Owner, Bring.Hero);
+	Authority->ArrivingHeroes.Remove(Owner);
 	Peer.CharacterPrototype = Bring.Hero.Prototype;
 	if (auto* Frontend = GetGameInstance()->GetSubsystem<UEICoopFrontend>()) Frontend->Notice(EIText::T(TEXT("%s brings their own hero.")).Replace(TEXT("%s"), *PlayerName));
 }
@@ -1753,6 +1869,127 @@ bool UEICoopSessionSubsystem::DefeatHasSurvivor(const AEIPlayGameMode& Mode) con
 {
 	return EICoopSessionIdentity::MenuSession() && !EILmp::Active(&Mode) && GameplayReady()
 		&& Authority->Gameplay->Mode.Get() == &Mode && LivingCampaignHeroes(*Authority, Mode) > 0;
+}
+
+const AEIUnit* UEICoopSessionSubsystem::FallenHoldsTrip(const AEIPlayGameMode& Mode) const
+{
+	if (!Authority || !Authority->Gameplay || !UEIGameplaySettings::FieldReviveAllowed(&Mode)) return nullptr;
+	for (const AEIUnit* U : Mode.Party)
+		if (U && RisesForTrip(*U)) return U;
+	const auto& Game = *Authority->Gameplay;
+	for (const auto& Pair : Game.OwnerEntity)
+		if (Pair.Key > 0)
+			if (const AEIUnit* U = Game.Entities.FindRef(Pair.Value).Get(); U && RisesForTrip(*U)) return U;
+	return nullptr;
+}
+
+ei::coopguest::SoloTrip UEICoopSessionSubsystem::SoloTripAt(const AEIPlayGameMode& Mode, int64 Owner, const AEIUnit* Hero,
+	const FString& ExitTarget, bool bExitOpen) const
+{
+	const auto* WorldMode = Authority && Authority->World.IsValid() ? Cast<AEIPlayGameMode>(Authority->World->GetAuthGameMode()) : nullptr;
+	if (!WorldMode || Owner <= 0) return ei::coopguest::SoloTrip::None;
+	const auto& A = *Authority;
+	// The zone the player's party is in: the session's world's unless it was placed elsewhere.
+	const FString Here = A.LmpOwners.has(Owner) ? FString(UTF8_TO_TCHAR(A.LmpOwners.zoneOf(Owner).c_str())) : WorldMode->CurrentZone.ToLower();
+	// The allod's base: a village ("brief" zone), the one the player is in or the one the exit leads to.
+	const auto IsBase = [&Mode](const FString& Zone) { return !Zone.IsEmpty() && TravelZoneRecord(&Mode, Zone).type == "brief"; };
+	const FString Base = IsBase(Here) ? Here : IsBase(ExitTarget.ToLower()) ? ExitTarget.ToLower() : FString();
+	const auto* Campaign = UEICampaignSubsystem::Get(const_cast<AEIPlayGameMode*>(WorldMode));
+	ei::coopguest::SoloTripCase C;
+	C.guest = true;
+	C.lmp = EILmp::Active(&Mode);
+	C.heroAlive = Hero && Hero->IsAlive();
+	C.exitOpen = bExitOpen;
+	C.baseStored = !Base.IsEmpty() && Campaign && Campaign->HasZone(Base);
+	C.playerZone = TCHAR_TO_UTF8(*Here);
+	C.hostZone = TCHAR_TO_UTF8(*WorldMode->CurrentZone.ToLower());
+	C.exitTarget = TCHAR_TO_UTF8(*ExitTarget.ToLower());
+	C.base = TCHAR_TO_UTF8(*Base);
+	return ei::coopguest::soloTrip(C);
+}
+
+bool UEICoopSessionSubsystem::GuestLeadsExit(const AEIPlayGameMode& Mode, int64 Owner, const AEIUnit* Hero,
+	const FString& ExitTarget, bool bExitOpen) const
+{
+	if (EILmp::Active(&Mode)) return bExitOpen;
+	return SoloTripAt(Mode, Owner, Hero, ExitTarget, bExitOpen) != ei::coopguest::SoloTrip::None;
+}
+
+bool UEICoopSessionSubsystem::GuestLeadsExit(const AEIPlayGameMode& Mode, const ei::daylight::Zone& Zone, int64 Owner,
+	const AEIUnit* Hero, int32 Exit) const
+{
+	if (Exit < 0 || Exit >= int32(Zone.exits.size())) return false;
+	return GuestLeadsExit(Mode, Owner, Hero, UTF8_TO_TCHAR(Zone.exits[size_t(Exit)].to.c_str()), EILmp::ExitOpen(&Mode, Zone, Exit));
+}
+
+FString UEICoopSessionSubsystem::SoloTripNote(const AEIPlayGameMode& Mode, int64 Owner, const AEIUnit* Hero,
+	const FString& ExitTarget, bool bExitOpen) const
+{
+	if (SoloTripAt(Mode, Owner, Hero, ExitTarget, bExitOpen) != ei::coopguest::SoloTrip::ToBase || FollowersOf(Owner).IsEmpty())
+		return FString();
+	return EIText::Keyed(TEXT("Your companions wait with the party until you come back."));
+}
+
+bool UEICoopSessionSubsystem::HeldHeroFell(AEIPlayGameMode& Mode, AEIUnit* Unit)
+{
+	if (!Authority || !Unit || Unit->IsAlive() || Unit->MercNumber >= 0 || Unit->bPet || EILmp::Active(&Mode)) return false;
+	auto& A = *Authority;
+	for (const auto& Held : A.HeldGameplay)
+	{
+		if (!Held.Value || Held.Value->Mode.Get() != &Mode) continue;
+		const int64* Entity = Held.Value->EntityForUnit.Find(Unit);
+		for (const auto& Pair : Held.Value->OwnerEntity)
+			if (Entity && Pair.Key > 0 && Pair.Value == *Entity)
+			{
+				UE_LOG(LogTemp, Display, TEXT("GH-314: player %lld fell at %s, carried back to the party"), Pair.Key, *Held.Key);
+				A.FallenReturns.Add(Pair.Key, FPlatformTime::Seconds() + FallenReturnDelay);
+				return true;
+			}
+	}
+	return false;
+}
+
+void UEICoopSessionSubsystem::ReturnFallenGuests(double Now)
+{
+	if (!Authority) return;
+	auto& A = *Authority;
+	auto* WorldMode = A.World.IsValid() ? Cast<AEIPlayGameMode>(A.World->GetAuthGameMode()) : nullptr;
+	for (auto It = A.FallenReturns.CreateIterator(); It; ++It)
+	{
+		if (Now < It.Value()) continue;
+		const int64 Owner = It.Key();
+		It.RemoveCurrent();
+		const FString Zone = A.LmpOwners.has(Owner) ? FString(UTF8_TO_TCHAR(A.LmpOwners.zoneOf(Owner).c_str())) : FString();
+		const auto Context = A.HeldGameplay.FindRef(Zone);
+		AEIPlayGameMode* HeldMode = Context ? Context->Mode.Get() : nullptr;
+		AEIUnit* Hero = Context ? Context->Entities.FindRef(Context->OwnerEntity.FindRef(Owner)).Get() : nullptr;
+		// Raised in the meantime (nothing does now; the base has no one else): it walks back itself.
+		if (!WorldMode || !HeldMode || !Hero || Hero->IsAlive()) continue;
+		const auto* G = A.Guests.Find(Owner);
+		bool bBack = false;
+		{
+			FEICoopGameplayScope Scope(A, Context);
+			bBack = DepartIndependent(*HeldMode, Owner, *Hero, WorldMode->CurrentZone, FMath::Max(1, G ? G->SoloTripEntrance : 1));
+		}
+		if (bBack)
+			NoticeAll(EIText::Keyed(TEXT("%s fell at the base and was carried back to the party."), OwnerLabelOf(Owner)), Owner);
+	}
+}
+
+FString UEICoopSessionSubsystem::AwayAtBase() const
+{
+	if (!Authority || !Authority->LmpOwners.split() || !Authority->World.IsValid() || EILmp::Active(Authority->World.Get())) return FString();
+	// Connected players only: a guest that dropped out at the base holds nothing (its record waits there, and a
+	// whole-session move gathers it with the base's other parties).
+	const std::string Host = Authority->LmpOwners.zoneOf(0);
+	for (const int64 Owner : ConnectedGuestOwners())
+		if (Authority->LmpOwners.has(Owner) && Authority->LmpOwners.zoneOf(Owner) != Host)
+		{
+			// Never "" while split: an unnamed player still holds the party (its number stands for its name).
+			const FString Label = OwnerLabelOf(Owner);
+			return Label.IsEmpty() ? FString::Printf(TEXT("%lld"), Owner) : Label;
+		}
+	return FString();
 }
 
 void UEICoopSessionSubsystem::GuestViewPurse(int64 Owner, int32& Money, TMap<FString, int32>& Bag) const
@@ -1843,13 +2080,7 @@ void UEICoopSessionSubsystem::GuestTravelOpened(const FString& Edge, const TArra
 	FEICoopGuestEvent Event;
 	Event.Kind = EEICoopGuestEvent::Travel;
 	Event.A = Edge;
-	for (const FEITravelOption& O : Options)
-	{
-		Event.Names.Add(O.Zone);
-		Event.Values.Add(O.Title);
-		Event.Numbers.Add(O.Entrance);
-		Event.Hours.Add(O.Hours);
-	}
+	EICoopGuest::PackTravelOptions(Options, Event);
 	Event.Names2 = StartZones;
 	// Session.leave_zone's "zone_states": the regions this edge revealed (OpenTravelMap) reach each guest
 	// before its map is built from them. Both calls are reliable on one controller, so they arrive in order.
@@ -2036,6 +2267,7 @@ void UEICoopSessionSubsystem::TickGuests(AEIPlayGameMode& Mode)
 		A.Respawns.RemoveAt(I);
 		if (U) RespawnHero(Mode, *U);
 	}
+	ReturnFallenGuests(Now);
 	if (Now < A.NextGuestTick) return;
 	A.NextGuestTick = Now + 0.25;
 	auto& Game = *A.Gameplay;
@@ -2069,13 +2301,38 @@ void UEICoopSessionSubsystem::TickGuests(AEIPlayGameMode& Mode)
 }
 void UEICoopSessionSubsystem::GuestLeaveExit(AEIPlayGameMode& Mode, int64 Owner, AEIUnit& Hero, int32 Exit)
 {
+	const auto* Day = UEIDaylightSubsystem::Get(&Mode);
+	if (!Day || Exit < 0 || Exit >= int32(Day->Zone.exits.size())) return;
+	const FString Who = OwnerLabelOf(Owner);
+	// PAR-102335a: every departure line goes to every seat (NoticeAll), the traveller's copy after its next baseline,
+	// as the campaign base trip's always did; the LMP lines were the host's alone.
+	const auto Announce = [this, &Who, Owner](const TCHAR* Line) { NoticeAll(EIText::Keyed(Line, Who), Owner); };
+	const TArray<const AEIUnit*> Party = {&Hero};
+	// GitHub #314 stage 2 (owner, Q-86/Q-93): outside LMP a guest goes alone to the allod's base and comes back, the
+	// host staying. To the base by an open exit its hero stands in (the host's PartyExit); back by any exit of the
+	// base, whatever its story lock says (never stranded), to the entrance of the host's zone it left by.
+	if (!EILmp::Active(&Mode))
+	{
+		const ei::daylight::ZoneExit& E = Day->Zone.exits[size_t(Exit)];
+		const auto Trip = SoloTripAt(Mode, Owner, &Hero, UTF8_TO_TCHAR(E.to.c_str()), EILmp::ExitOpen(&Mode, Day->Zone, Exit));
+		if (Trip != ei::coopguest::SoloTrip::None)
+		{
+			const bool bToBase = Trip == ei::coopguest::SoloTrip::ToBase;
+			if (bToBase && EILmp::PartyExit(&Mode, Day->Zone, Party) != Exit) return;
+			auto& G = Authority->Guests.FindOrAdd(Owner);
+			const auto* WorldMode = Authority->World.IsValid() ? Cast<AEIPlayGameMode>(Authority->World->GetAuthGameMode()) : nullptr;
+			const FString To = bToBase ? FString(UTF8_TO_TCHAR(E.to.c_str())) : WorldMode ? WorldMode->CurrentZone : FString();
+			if (!DepartIndependent(Mode, Owner, Hero, To, bToBase ? E.toExit : FMath::Max(1, G.SoloTripEntrance))) return;
+			if (bToBase) G.SoloTripEntrance = Exit + 1;
+			Announce(bToBase ? TEXT("%s goes back to the base.") : TEXT("%s comes back to the party."));
+			++Authority->LmpExitsTaken;
+			return;
+		}
+	}
 	// Session "leave_exit": the host's own rule (EILmp::LeaveExitAllowed, CL-316/CL-391), an open exit its living party
 	// still occupies; a fallen party may finish the confirmation it received before death.
-	const auto* Day = UEIDaylightSubsystem::Get(&Mode);
-	const TArray<const AEIUnit*> Party = {&Hero};
-	if (!Day || !EILmp::LeaveExitAllowed(Mode, Day->Zone, Exit, Owner, Party)) return;
+	if (!EILmp::LeaveExitAllowed(Mode, Day->Zone, Exit, Owner, Party)) return;
 	const ei::daylight::ZoneExit& E = Day->Zone.exits[size_t(Exit)];
-	const FString Who = OwnerLabelOf(Owner);
 	// A party in a held zone moves on its own, back into the base with the host (AUD-039769e); it never
 	// starts the session's travel, which is the session's world's.
 	if (!Authority->Gameplay->HeldZone.IsEmpty())
@@ -2084,8 +2341,7 @@ void UEICoopSessionSubsystem::GuestLeaveExit(AEIPlayGameMode& Mode, int64 Owner,
 		const FString To = Lmp ? Lmp->Route(UTF8_TO_TCHAR(E.to.c_str())) : FString();
 		if (!Lmp || !DepartIndependent(Mode, Owner, Hero, To, E.toExit)) return;
 		const bool bBase = To.Equals(UTF8_TO_TCHAR(Lmp->Cycle.base.c_str()), ESearchCase::IgnoreCase);
-		if (auto* Frontend = GetGameInstance()->GetSubsystem<UEICoopFrontend>())
-			Frontend->Notice(EIText::T(bBase ? TEXT("%s goes back to the base.") : TEXT("%s goes to the quest.")).Replace(TEXT("%s"), *Who));
+		Announce(bBase ? TEXT("%s goes back to the base.") : TEXT("%s goes to the quest."));
 		++Authority->LmpExitsTaken;
 		return;
 	}
@@ -2093,7 +2349,7 @@ void UEICoopSessionSubsystem::GuestLeaveExit(AEIPlayGameMode& Mode, int64 Owner,
 	if (auto* Lmp = UEILmpSubsystem::Get(&Mode); Lmp && Lmp->GuestReturnsToBase(Mode, UTF8_TO_TCHAR(E.to.c_str())))
 	{
 		if (!Lmp->GuestDeparts(Mode, Owner, Hero)) return;
-		if (auto* Frontend = GetGameInstance()->GetSubsystem<UEICoopFrontend>()) Frontend->Notice(EIText::T(TEXT("%s goes back to the base.")).Replace(TEXT("%s"), *Who));
+		Announce(TEXT("%s goes back to the base."));
 		++Authority->LmpExitsTaken;
 		return;
 	}
@@ -2101,7 +2357,7 @@ void UEICoopSessionSubsystem::GuestLeaveExit(AEIPlayGameMode& Mode, int64 Owner,
 	if (auto* Lmp = UEILmpSubsystem::Get(&Mode); Lmp && Lmp->GuestGoesAlone(Mode, UTF8_TO_TCHAR(E.to.c_str())))
 	{
 		if (!DepartIndependent(Mode, Owner, Hero, Lmp->Route(UTF8_TO_TCHAR(E.to.c_str())), E.toExit)) return;
-		if (auto* Frontend = GetGameInstance()->GetSubsystem<UEICoopFrontend>()) Frontend->Notice(EIText::T(TEXT("%s goes to the quest.")).Replace(TEXT("%s"), *Who));
+		Announce(TEXT("%s goes to the quest."));
 		++Authority->LmpExitsTaken;
 		return;
 	}
@@ -2121,12 +2377,17 @@ void UEICoopSessionSubsystem::ArmGuestExit(int64 Owner, const ei::coop::Command&
 	// steering renewals and refused/replayed input must not mutate this state.
 	if(Command.action!=ei::coop::Action::Move)return;
 	auto* Mode = Authority->Gameplay->Mode.Get();
-	const auto* Day = Mode && EILmp::Active(Mode) ? UEIDaylightSubsystem::Get(Mode) : nullptr;
+	const auto* Day = Mode ? UEIDaylightSubsystem::Get(Mode) : nullptr;
 	const auto* Script = Mode ? UEIScriptSubsystem::Get(Mode) : nullptr;
 	if (!Day || !Script) return;
 	const int32 Exit = ei::controls::exitAt(Day->Zone, float(Command.x), float(Command.y));
-	const bool bOpen = EILmp::ExitOpen(Mode,Day->Zone,Exit)
-		&& (EIOptions::Get("auto_exit")==1 || Command.aim==Exit);
+	// Outside LMP a guest's own exit is only its trip to the base and back (GitHub #314 stage 2); the party's exits
+	// are the host's.
+	const auto& Game = *Authority->Gameplay;
+	const AEIUnit* Hero = Game.Entities.FindRef(Game.OwnerEntity.FindRef(Owner)).Get();
+	const bool bLeads = GuestLeadsExit(*Mode, Day->Zone, Owner, Hero, Exit);
+	if (!EILmp::Active(Mode) && !bLeads) return;
+	const bool bOpen = bLeads && (EIOptions::Get("auto_exit")==1 || Command.aim==Exit);
 	ei::lmp::armExit(Authority->Guests.FindOrAdd(Owner).LmpExit, Exit, bOpen, true);
 }
 void UEICoopSessionSubsystem::CheckLmpExits(AEIPlayGameMode& Mode)
@@ -2152,26 +2413,39 @@ void UEICoopSessionSubsystem::CheckLmpExits(AEIPlayGameMode& Mode)
 		if (Unit && Unit->IsAlive())
 		{
 			Exit = ei::controls::exitAt(Zone, float(Unit->GetActorLocation().X) / 100.0f, -float(Unit->GetActorLocation().Y) / 100.0f);
-			if (!EILmp::ExitOpen(&Mode, Zone, Exit)) Exit = -1;  // CL-316: the host's rule
+			// CL-316: the host's rule. GitHub #314: a guest alone in the campaign's base leaves by any of its exits.
+			if (!GuestLeadsExit(Mode, Zone, Owner, Unit, Exit)) Exit = -1;
 		}
-		auto& G = Authority->Guests.FindOrAdd(Owner);
-		// LmpTravel.check_exits' `automatic`, the host's own rule: the option, or in a village a hero the player steers.
-		switch (ei::lmp::exitStep(G.LmpExit, Exit, ei::lmp::exitAutomatic(bAuto, Zone.type == "brief", G.bWalkingToExit), Zone.type == "brief", bBusy))
-		{
-		case ei::lmp::ExitStep::Leave:
-			if (Unit) GuestLeaveExit(Mode, Owner, *Unit, Exit);
-			return;
-		case ei::lmp::ExitStep::Box:
-		{
-			FEICoopGuestEvent Event;
-			Event.Kind = EEICoopGuestEvent::LeaveBox;
-			Event.Number = Exit;
-			BroadcastGuests(Event, Owner);
-			break;
-		}
-		default: break;
-		}
+		if (StepGuestExit(Mode, Owner, Unit, Exit, bAuto, bBusy)) return;
 	}
+}
+bool UEICoopSessionSubsystem::StepGuestExit(AEIPlayGameMode& Mode, int64 Owner, AEIUnit* Unit, int32 Exit, bool bAuto, bool bBusy)
+{
+	// LmpTravel.check_exits for one player, by its own hero: true once it left (its context changed).
+	const auto* Day = UEIDaylightSubsystem::Get(&Mode);
+	if (!Day) return false;
+	const ei::daylight::Zone& Zone = Day->Zone;
+	auto& G = Authority->Guests.FindOrAdd(Owner);
+	// LmpTravel.check_exits' `automatic`, the host's own rule: the option, or in a village a hero the player steers.
+	switch (ei::lmp::exitStep(G.LmpExit, Exit, ei::lmp::exitAutomatic(bAuto, Zone.type == "brief", G.bWalkingToExit), Zone.type == "brief", bBusy))
+	{
+	case ei::lmp::ExitStep::Leave:
+		if (Unit) GuestLeaveExit(Mode, Owner, *Unit, Exit);
+		return true;
+	case ei::lmp::ExitStep::Box:
+	{
+		FEICoopGuestEvent Event;
+		Event.Kind = EEICoopGuestEvent::LeaveBox;
+		Event.Number = Exit;
+		// GitHub #314 stage 2 (owner Q-97): before a guest leaves for the base alone, that its companions stay.
+		if (Exit >= 0 && Exit < int32(Zone.exits.size()))
+			Event.A = SoloTripNote(Mode, Owner, Unit, UTF8_TO_TCHAR(Zone.exits[size_t(Exit)].to.c_str()), EILmp::ExitOpen(&Mode, Zone, Exit));
+		BroadcastGuests(Event, Owner);
+		break;
+	}
+	default: break;
+	}
+	return false;
 }
 void UEICoopSessionSubsystem::CheckAloneExits(AEIPlayGameMode& Mode)
 {
@@ -2193,19 +2467,28 @@ void UEICoopSessionSubsystem::CheckAloneExits(AEIPlayGameMode& Mode)
 	for (const AEIUnit* U : Mode.Party) HostParty.Add(U);
 	const int32 Leader = EILmp::PartyExit(&Mode, Zone, HostParty);
 	auto& Game = *Authority->Gameplay;
+	const bool bAuto = EIOptions::Get("auto_exit") == 1;
+	const auto* Talk = UEIBriefingSubsystem::Get(&Mode);
+	const bool bBusy = Talk && Talk->IsActive();
 	for (const auto& Peer : Authority->Peers)
 	{
 		if (!Peer->Admitted || Peer->Closing) continue;
 		const int64 Owner = Peer->Owner.value;
-		const AEIUnit* Unit = Game.Entities.FindRef(Game.OwnerEntity.FindRef(Owner)).Get();
+		AEIUnit* Unit = Game.Entities.FindRef(Game.OwnerEntity.FindRef(Owner)).Get();
 		std::vector<int> Exits;
 		bool bOpen = false;
+		int32 Solo = -1;
 		if (Unit && Unit->IsAlive())
 		{
 			const int32 E = ExitOf(Unit);
 			Exits.push_back(E);
 			bOpen = EILmp::ExitOpen(&Mode, Zone, E);
+			// GitHub #314 stage 2: an open exit straight to the allod's stored base is this guest's own way there.
+			if (GuestLeadsExit(Mode, Zone, Owner, Unit, E)) Solo = E;
 		}
+		// Its own exit asks it (or leaves) as the LMP exits do; the party's exits keep the no_way line.
+		if (StepGuestExit(Mode, Owner, Unit, Solo, bAuto, bBusy)) return;
+		if (Solo >= 0) continue;
 		auto& G = Authority->Guests.FindOrAdd(Owner);
 		if (ei::coopguest::aloneExit(Exits, bOpen, Leader, G.ToldExit) >= 0)
 		{
@@ -2380,19 +2663,27 @@ void UEICoopSessionSubsystem::CreditGuests(AEIPlayGameMode& Mode)
 			auto& G = Pair.Value;
 			if (!G.bOwnPurse || !G.Joiner.active) continue;
 			const float* Mine = G.Vars.Find(Key);
-			float QuestMine = 0.0f;
+			float QuestMine = 0.0f, HostQuest = 0.0f;
+			FString QuestKey;
 			bool bReached = false;
 			TArray<FString> Parts;
 			Key.ParseIntoArray(Parts, TEXT("."), false);
 			if (Parts.Num() >= 3 && Parts[0] == TEXT("q"))
 			{
-				const float* Q = G.Vars.Find(FString::Printf(TEXT("q.%s.%s"), *Parts[1], *Parts[2]));
+				QuestKey = FString::Printf(TEXT("q.%s.%s"), *Parts[1], *Parts[2]);
+				const float* Q = G.Vars.Find(QuestKey);
 				QuestMine = Q ? *Q : 0.0f;
+				HostQuest = Script->Var(TCHAR_TO_UTF8(*QuestKey));
 				const float* Z = G.Vars.Find(TEXT("z.") + Parts[1]);
 				bReached = ei::coopguest::reachedZone(G.Visited.Contains(Parts[1]), Z ? *Z : 0.0f);
 			}
-			switch (ei::coopguest::creditVar(V.first, Old, V.second, Mine ? *Mine : 0.0f, QuestMine, G.Joiner, bReached))
+			switch (ei::coopguest::creditVar(V.first, Old, V.second, Mine ? *Mine : 0.0f, QuestMine, G.Joiner, bReached, HostQuest))
 			{
+			case ei::coopguest::Credit::GiveWithQuest:
+				// coop_progress.gd _credit_var: the host had the objective's quest already; the joiner gets it too (PAR-48a629c).
+				G.Vars.Add(QuestKey, HostQuest);
+				G.Credits.Add(QuestKey, HostQuest);
+				[[fallthrough]];
 			case ei::coopguest::Credit::Give:
 				G.Vars.Add(Key, V.second);
 				G.Credits.Add(Key, V.second);
@@ -2417,7 +2708,7 @@ void UEICoopSessionSubsystem::CreditGuests(AEIPlayGameMode& Mode)
 		for (auto& Pair : A.Guests)
 		{
 			auto& G = Pair.Value;
-			if (!G.bOwnPurse || !ei::coopguest::creditQuestItem(G.Joiner.inSync, G.QuestItems.FindRef(N) > 0, bHad, bHas)) continue;
+			if (!G.bOwnPurse || !ei::coopguest::creditQuestItem(G.Joiner, G.QuestItems.FindRef(N) > 0, bHad, bHas)) continue;
 			if (bHas) G.QuestItems.Add(N, Count);
 			else G.QuestItems.Remove(N);
 			G.CreditedQuestItems.Add(N, Count);
@@ -2467,7 +2758,14 @@ void UEICoopSessionSubsystem::SendGuestProgress(FEICoopSessionAuthority::FPeer& 
 	if (!PC || PC->bDurableDeparting || !Peer.Admitted || Peer.Closing || (!GameplayReady() && !SourceTravelActive()) || !Data || !Data->IsOpen()) return;
 	auto& A = *Authority;
 	auto* G = A.Guests.Find(Peer.Owner.value);
-	if (!G || !(G->RoleParty.IsEmpty() ? G->bOwnPurse : G->bNormalOwnPurse)) return;
+	const UObject* LmpContext = A.Gameplay && A.Gameplay->Mode.IsValid() ? static_cast<const UObject*>(A.Gameplay->Mode.Get()) : this;
+	const UEILmpSubsystem* Lmp = UEILmpSubsystem::Get(LmpContext);
+	if (!G || !TakesProgressPackages(*G, Lmp && Lmp->Active())) return;
+	// PAR-dabe42e: the guest's hero, and its purse, in the world its party is in, as PublishGuest reads them
+	// (AUD-039769e): a guest away on its own base trip (GitHub #314) is in the held base, not the session world, and
+	// its packages (and the final one at the host's exit) were skipped, losing what it did there.
+	FEICoopGameplayScope Scope(A, EICoopOwnerContext(A, Peer.Owner.value));
+	if (!A.Gameplay) return;
 	auto& Game = *A.Gameplay;
 	const AEIUnit* Unit = Game.Entities.FindRef(Game.OwnerEntity.FindRef(Peer.Owner.value)).Get();
 	if (!Unit) return;
@@ -2479,7 +2777,7 @@ void UEICoopSessionSubsystem::SendGuestProgress(FEICoopSessionAuthority::FPeer& 
 	if (G->RoleParty.IsEmpty()) EICoopSessionCharacter::Snapshot(*Unit, P.Hero);
 	else P.Hero = G->NormalHero;
 	P.Hero.Location = FVector::ZeroVector;
-	P.Hero.Effects.Reset();
+	EISavedEffects::Drop(P.Hero);
 	P.Hero.HP = FMath::RoundToFloat(P.Hero.HP);
 	P.Hero.Mana = FMath::RoundToFloat(P.Hero.Mana);
 	P.Money = !G->RoleParty.IsEmpty() ? G->NormalMoney : A.ActivePurse == Peer.Owner.value ? GuestGS(A)->Money : G->Money;
@@ -2588,7 +2886,7 @@ void UEICoopSessionSubsystem::SaveGuestCheckpoints(UEISaveGame& Save) const
 		if (!G.RoleParty.IsEmpty()) {Row.Hero = G.NormalHero;Row.bHero = true;}
 		else if (Unit) {EICoopSessionCharacter::Snapshot(*Unit, Row.Hero);Row.bHero = true;}
 		else if (Carried) {Row.Hero = *Carried;Row.bHero = true;}
-		Row.Hero.Effects.Reset();
+		EISavedEffects::Drop(Row.Hero);
 		if (bClassHero) {Row.bCampaignPurse = true;continue;}
 		const bool bLive = G.RoleParty.IsEmpty() && A.ActivePurse == Owner && GS;
 		Row.Money = !G.RoleParty.IsEmpty() ? G.NormalMoney : bLive ? GS->Money : G.Money;
@@ -2638,7 +2936,13 @@ void UEICoopSessionSubsystem::RestoreGuestCheckpoints(const UEISaveGame& Save)
 		{
 			auto& Guest = Pair.Value;
 			const bool bOwn = Guest.RoleParty.IsEmpty() ? Guest.bOwnPurse : Guest.bNormalOwnPurse;
-			if (GuestKey(Guest.Name) != Row.Key || bOwn == Row.bCampaignPurse) continue;
+			if (GuestKey(Guest.Name) != Row.Key) continue;
+			// Owner Q-97: a load restores the save exactly. The hero a connected player carried out of the abandoned
+			// timeline (CarryGuestHeroes, with its experience, gear and purchases) goes for every row of its key, not
+			// only the matched one: the row's own hero comes back below, or the saved-hero offer decides (GH-316). A
+			// story role keeps its unit; a player the save does not know keeps what it has.
+			if (Guest.RoleParty.IsEmpty()) A.CarriedHeroes.Remove(Pair.Key), A.ArrivingHeroes.Remove(Pair.Key);
+			if (bOwn == Row.bCampaignPurse) continue;
 			if (Row.bCampaignPurse)
 			{
 				// An explicit load replaces travel progress. A temporary story role parks the normal hero.
@@ -2700,7 +3004,7 @@ FString UEICoopSessionSubsystem::CopyText(const UObject* Context, const FEICoopG
 			Seen.Add(Id);
 			int32 Count = 0;
 			for (const FString& Other : Event.Names) Count += Other == Id ? 1 : 0;
-			Parts.Add(Count > 1 ? FString::Printf(TEXT("%s x%d"), *Data->ItemLogText(Id), Count) : Data->ItemLogText(Id));
+			Parts.Add(Data->ItemLogText(Id, Count));  // PAR-c7239fd: format_item2 for a stack, as the pick-up lines
 		}
 		if (Event.Number > 0)
 		{

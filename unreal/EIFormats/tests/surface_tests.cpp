@@ -7,8 +7,11 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -100,6 +103,131 @@ EI_TEST_CASE(testSurfaceCliffs, "surface cliffs") {
 	const auto flat = cliffPlanes({0.0f, 1.0f, 0.0f}, 1.0f, 10.0f);
 	CHECK(near(flat[1], 0.0f) && near(cliffPlanes({1.0f, 0.0f, 0.0f}, 1.0f, 140.0f)[1], 0.0f));
 	CHECK(near(CliffMinSpan, 3.0f) && near(CliffMaxOffset, 0.6f) && near(CliffSnowOffset, 0.3f) && CliffSubdiv == 4);
+}
+
+// CL-620: a texture pack's 2048 px land atlases took 3 to 4 s of every load here. The same picture, several times faster.
+namespace reliefReference {
+using namespace ei;
+using namespace ei::surface;
+using namespace ei::surface::relief;
+float unit(float v) { return std::clamp(v, 0.0f, 1.0f); }
+namespace {
+struct Sampler {
+	const Image& image;
+	int stride;  // slot side in pixels
+	// Bilinear RGBA (0..1, still sRGB encoded) of mip `level` at q (level-0 pixels).
+	std::array<float, 4> at(float qx, float qy, int level) const {
+		const int w = std::max(1, image.width >> level), h = std::max(1, image.height >> level);
+		const std::vector<uint8_t>& m = image.mips[size_t(std::min<int>(level, int(image.mips.size()) - 1))];
+		const float x = qx / float(image.width) * float(w) - 0.5f, y = qy / float(image.height) * float(h) - 0.5f;
+		const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
+		const float fx = x - float(x0), fy = y - float(y0);
+		std::array<float, 4> r{};
+		for (int j = 0; j < 2; ++j)
+			for (int i = 0; i < 2; ++i) {
+				const int px = std::clamp(x0 + i, 0, w - 1), py = std::clamp(y0 + j, 0, h - 1);
+				const float k = (i ? fx : 1.0f - fx) * (j ? fy : 1.0f - fy);
+				const uint8_t* t = &m[(size_t(py) * w + px) * 4];
+				for (int c = 0; c < 4; ++c) r[size_t(c)] += k * float(t[c]) / 255.0f;
+			}
+		return r;
+	}
+	static float decode(float c) { return c < 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+	static float brightness(const std::array<float, 4>& c) {
+		return std::sqrt(std::max(0.2126f * decode(c[0]) + 0.7152f * decode(c[1]) + 0.0722f * decode(c[2]), 0.0f));
+	}
+};
+}  // namespace
+
+void referenceRows(const Image& packed, int perRow, const std::vector<int32_t>& tileTypes, std::vector<uint8_t>& out,
+	int y0, int y1, bool materialHeights) {
+	if (!packed.valid() || perRow <= 0) return;
+	const Sampler S{packed, packed.width / perRow};
+	const float stride = float(S.stride), texel = 1.0f;  // the original atlas: one source texel a pixel
+	const int lod = int(std::lround(std::log2(BroadTexels * texel)));
+	const float margin = std::exp2(float(lod));
+	for (int py = std::max(y0, 0); py < std::min(y1, packed.height); ++py)
+		for (int px = 0; px < packed.width; ++px) {
+			const float qx = float(px) + 0.5f, qy = float(py) + 0.5f;
+			const int sx = int(std::floor(qx / stride)), sy = int(std::floor(qy / stride));
+			const float lx = float(sx) * stride + 0.5f, hx = float(sx + 1) * stride - 0.5f;
+			const float ly = float(sy) * stride + 0.5f, hy = float(sy + 1) * stride - 0.5f;
+			auto fine = [&](float x, float y) { return Sampler::brightness(S.at(std::clamp(x, lx, hx), std::clamp(y, ly, hy), 0)); };
+			auto broad = [&](float x, float y) {
+				return Sampler::brightness(S.at(std::clamp(x, lx + margin, hx - margin), std::clamp(y, ly + margin, hy - margin), lod));
+			};
+			auto height = [&](float x, float y) { return fine(x, y) - broad(x, y); };
+			auto slopeHeight = [&](float x, float y) {
+				if (materialHeights) {
+					const auto texel = S.at(std::clamp(x, lx, hx), std::clamp(y, ly, hy), 0);
+					if (texel[3] < 0.9f) return texel[3] / ReliefGain;
+				}
+				return height(x, y);
+			};
+			const float step = 1.5f * texel;
+			const float slopeX = slopeHeight(qx + step, qy) - slopeHeight(qx - step, qy);
+			const float slopeY = slopeHeight(qx, qy + step) - slopeHeight(qx, qy - step);
+			// The atlas of this slot row, and its tile (rows counted from the bottom).
+			const int atlas = sy / perRow, row = sy % perRow;
+			const int index = atlas * perRow * perRow + (perRow - 1 - row) * perRow + sx;
+			const int type = index >= 0 && size_t(index) < tileTypes.size() ? int(tileTypes[size_t(index)]) : 0;
+			const Traits t = tileTraits(type);
+			const float sand = type == ground::Sand ? 1.0f : 0.0f;
+			float rough = baseRoughness(t);
+			const float local = height(qx, qy);
+			const float cavity = unit(-local * 6.0f), crest = unit(local * 6.0f);
+			rough += 0.05f * cavity * (1.0f - t.ice);
+			rough -= crest * (0.10f * t.stone + 0.03f * (1.0f - t.stone - t.soft - t.grass - t.ice));
+			// Bright sand grains are slightly smoother than the shaded hollows.
+			const float grain = fine(qx, qy) - 0.25f * (fine(qx + texel, qy) + fine(qx - texel, qy) + fine(qx, qy + texel) + fine(qx, qy - texel));
+			rough -= 0.06f * sand * unit(grain * 10.0f);
+			uint8_t* o = &out[(size_t(py) * packed.width + px) * 4];
+			auto unorm = [](float v) { return uint8_t(std::lround(unit(v) * 255.0f)); };
+			o[0] = unorm(0.5f + slopeX / (2.0f * SlopeRange));
+			o[1] = unorm(0.5f + slopeY / (2.0f * SlopeRange));
+			o[2] = unorm(std::clamp(rough, 0.08f, 1.0f));
+			o[3] = unorm(sand);
+		}
+}
+}  // namespace reliefReference
+
+EI_TEST_CASE(testSurfaceReliefSpeed, "surface relief speed") {
+	ei::Image packed;
+	packed.width = 512;
+	packed.height = 1024;
+	packed.mips.emplace_back(size_t(512) * 1024 * 4);
+	uint32_t seed = 620;
+	for (uint8_t& v : packed.mips[0]) {
+		seed = seed * 1664525u + 1013904223u;
+		v = uint8_t(seed >> 24);
+	}
+	ei::mmp::generateMips(packed);
+	std::vector<int32_t> types(128);
+	for (size_t i = 0; i < types.size(); ++i) types[i] = int32_t(i % 14);
+	for (const bool heights : {false, true}) {
+		std::vector<uint8_t> was(packed.mips[0].size()), now(was.size());
+		const auto seconds = [](const auto& f) {
+			double best = 1e9;
+			for (int i = 0; i < 2; ++i) {
+				const auto start = std::chrono::steady_clock::now();
+				f();
+				best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+			}
+			return best;
+		};
+		const double before = seconds([&] { reliefReference::referenceRows(packed, 8, types, was, 0, packed.height, heights); });
+		const double after = seconds([&] { ei::surface::relief::buildRows(packed, 8, types, now, 0, packed.height, heights); });
+		int worst = 0;
+		size_t differ = 0;
+		for (size_t i = 0; i < was.size(); ++i) {
+			const int d = std::abs(int(was[i]) - int(now[i]));
+			worst = std::max(worst, d);
+			differ += d ? 1 : 0;
+		}
+		std::printf("relief: %.0f ms before, %.0f ms now; %zu of %zu bytes differ, by %d at most\n", before * 1e3, after * 1e3, differ, was.size(), worst);
+		CHECK(worst <= 1 && differ < was.size() / 1000);
+		CHECK(after * 2.0 < before);
+	}
 }
 
 EI_TEST_CASE(testSurfaceTileMeans, "surface tile means") {

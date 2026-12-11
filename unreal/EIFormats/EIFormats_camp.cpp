@@ -443,7 +443,9 @@ ConstrView constrView(const Database& db, const ConstrPile& c, int held) {
 	v.bp = c.bp;
 	v.spell = c.spell;
 	v.matUnit = c.mat.empty() ? std::string() : "material." + c.mat;
-	v.mats = !c.bp.empty() ? shops::components(db, c.bp) : (c.mat.empty() ? 0 : 1);
+	// GitHub #326: a blueprint with no material yet fills no cell (before: its component count, so the needed
+	// cells were drawn after them, over the cells the blueprint does not use).
+	v.mats = c.mat.empty() ? 0 : (!c.bp.empty() ? shops::components(db, c.bp) : 1);
 	if (held >= 0 && !c.bp.empty()) v.mats = std::min(v.mats, c.mat.empty() ? 0 : held);
 	if (!c.bp.empty()) v.needed = std::max(0, std::min(shops::components(db, c.bp), ConstrMatCells) - (c.mat.empty() ? 0 : v.mats));
 	return v;
@@ -473,6 +475,20 @@ bool constrAccepts(const Database& db, const ConstrPile& c, const std::string& i
 	if (k == "blueprint" || shops::canDeconstruct(db, id)) return empty;
 	if (k == "material") return !c.bp.empty() && c.mat.empty() && shops::materialFits(db, c.bp, lower(id).substr(9));
 	return false;
+}
+
+ConstrCell constrCellState(const ConstrView& v, int i) {
+	if (i < 0 || i >= ConstrMatCells) return ConstrCell::Plain;
+	if (i < v.mats) return ConstrCell::Filled;
+	if (v.bp.empty()) return ConstrCell::Plain;
+	return i < v.mats + v.needed ? ConstrCell::Needed : ConstrCell::Unused;
+}
+
+ConstrPulse constrPulse(double t) {
+	ConstrPulse c;
+	c.p = float((std::cos(std::fmod(t, 2.0 * 3.14159265358979323846 / 5.0) * 5.0) + 1.0) * 0.5);
+	c.alpha = (130.0f * (1.0f - c.p) + 240.0f * c.p) / 255.0f;
+	return c;
 }
 
 bool constrMaterialRefused(const Database& db, const ConstrPile& c, const std::string& id) {
@@ -982,7 +998,8 @@ std::vector<HeroRow> attributeRows(const HeroInfo& h, const std::function<std::s
 	return out;
 }
 
-SkillsView skillsView(training::Perks& perks, const play::Training& t, float exp, bool atCamp, bool mine, int knownScroll, int availScroll) {
+SkillsView skillsView(training::Perks& perks, const play::Training& t, float exp, bool atCamp, bool mine, int knownScroll, int availScroll,
+		const std::array<float, 3>* attributes) {
 	SkillsView v;
 	static const float Ys[play::SkillCount] = {35, 50, 65, 95, 110, 125};
 	for (int k = 0; k < play::SkillCount; ++k) {
@@ -1035,7 +1052,7 @@ SkillsView skillsView(training::Perks& perks, const play::Training& t, float exp
 	}
 	// Available abilities: the families not begun (their first ranks).
 	std::vector<std::string> avail;
-	for (const std::string& code : perks.available(t))
+	for (const std::string& code : perks.available(t, attributes))
 		if (!code.empty() && code.back() == '1') avail.push_back(code);
 	v.availCount = int(avail.size());
 	v.availScroll = std::clamp(availScroll, 0, std::max(0, v.availCount - 23));

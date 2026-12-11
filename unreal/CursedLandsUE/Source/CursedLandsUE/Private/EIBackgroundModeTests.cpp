@@ -75,6 +75,21 @@ bool FEIBackgroundModeTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("the front limit is kept"), GEngine->GetMaxFPS(), 20.0f);
 	GEngine->SetMaxFPS(0.0f);
 
+	// A limit set while behind another window (the options' fps_limit applied during an alt-tab, the graphics test
+	// giving its limit back) is the front one when the window returns. Before: the limit saved on leaving came back.
+	Background->ApplyTo(World, PC, false);
+	GEngine->SetMaxFPS(60.0f);
+	Background->ApplyTo(World, PC, true);
+	TestEqual(TEXT("a limit set behind is kept in front"), GEngine->GetMaxFPS(), 60.0f);
+	GEngine->SetMaxFPS(0.0f);
+	Background->ApplyTo(World, PC, false);
+	GEngine->SetMaxFPS(60.0f);
+	Background->ApplyTo(World, PC, false);  // Slate reports the state again: capped under the new front limit
+	TestEqual(TEXT("capped again under the limit set behind"), GEngine->GetMaxFPS(), 30.0f);
+	Background->ApplyTo(World, PC, true);
+	TestEqual(TEXT("and that limit in front"), GEngine->GetMaxFPS(), 60.0f);
+	GEngine->SetMaxFPS(0.0f);
+
 	// Pause: the campaign stops behind another window and runs again in front.
 	EIOptions::Set("background_mode", 4);
 	Background->ApplyTo(World, PC, false);

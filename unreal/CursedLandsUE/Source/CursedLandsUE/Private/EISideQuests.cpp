@@ -207,6 +207,19 @@ FString GroundZone(const UObject* Context, const FString& Archive)
 	return It == Zones.end() ? FString() : EIUnreal::Wide(It->second);
 }
 
+void ObjectiveReward(const UObject* Context, const FString& Id, float& Exp, float& Money)
+{
+	const ei::sidequests::Quest* Side = Find(Context, Id);
+	Exp = Side ? Side->objectiveExp : 0.0f;
+	Money = Side ? Side->objectiveMoney : 0.0f;
+	const ei::Database* Db = UEIGameDataSubsystem::Db(Context);
+	if (const ei::DbRow* Row = Db ? Db->find("quests", EIUnreal::Utf8(Id.ToLower())) : nullptr)
+	{
+		Exp = ei::Database::number(*Row, "experience", 0.0f);
+		Money = ei::Database::number(*Row, "money", 0.0f);
+	}
+}
+
 const ei::sidequests::Quest* Find(const UObject* Context, const FString& Id)
 {
 	const std::string Want = EIUnreal::Utf8(Id.ToLower());

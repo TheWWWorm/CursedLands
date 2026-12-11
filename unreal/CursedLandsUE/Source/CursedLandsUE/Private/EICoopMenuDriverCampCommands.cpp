@@ -9,10 +9,14 @@
 #include "EIOptions.h"
 #include "EILmpWorlds.h"
 #include "EILmp.h"
+#include "EICampaignSubsystem.h"
+#include "EIPlayGameState.h"
+#include "EIText.h"
 #include "EIUnitFog.h"
 #include "EIBriefings.h"
 #include "EIGridNav.h"
 #include "EICoopPlayerController.h"
+#include "EICoopSessionPlayerController.h"
 #include "EIFormats_unit_view.h"
 #include "Misc/App.h"
 #include <algorithm>
@@ -271,6 +275,71 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 			}
 		}
 	}
+	else if (Cmd == TEXT("storezone") && Mode)
+	{
+		// GitHub #314: "storezone ZONE", a test's history: ZONE as the party would leave it (held, stored, let go).
+		auto* Campaign = UEICampaignSubsystem::Get(World);
+		FString Error;
+		UWorld* Held = Campaign && !Rest.IsEmpty() ? EILmpWorlds::Create(*Instance, Rest.ToLower(), Error) : nullptr;
+		if (!Held || !EILmpWorlds::Persist(*Held)) Result = TEXT("not stored: ") + Error;
+		EILmpWorlds::Release(Held);
+	}
+	else if (Cmd == TEXT("splitreport"))
+	{
+		// GitHub #314: "splitreport TAG [BASE]" on either seat: the split's lines in this seat's field log; on the host
+		// also who is away, the party's trip held, the base held, frozen and stored, and a quick save (refused while split).
+		const auto* GS = World->GetGameState<AEIPlayGameState>();
+		FString Tag, Base;
+		if (!Rest.Split(TEXT(" "), &Tag, &Base)) Tag = Rest;
+		const auto Lines = [GS](const FString& Text)
+		{
+			// The words around the player's name: what follows it when the line starts with it, else what leads up to it.
+			const int32 Name = Text.Find(TEXT("%s"));
+			const FString Key = Name < 0 ? Text : Name == 0 ? Text.Mid(2) : Text.Left(Name);
+			return GS ? GS->Messages.FilterByPredicate([&](const FEIMessage& M) { return M.Text.Contains(Key); }).Num() : 0;
+		};
+		D.Report->SetNumberField(Tag + TEXT("_went_lines"), Lines(EIText::T(TEXT("%s goes back to the base."))));
+		D.Report->SetNumberField(Tag + TEXT("_back_lines"), Lines(EIText::T(TEXT("%s comes back to the party."))));
+		D.Report->SetNumberField(Tag + TEXT("_hold_lines"), Lines(EIText::T(TEXT("The party cannot leave while %s is at the base."))));
+		D.Report->SetNumberField(Tag + TEXT("_save_lines"), Lines(EIText::T(TEXT("The game cannot be saved while a player is away at the base."))));
+		// On a guest: the exits the host says its own hero leads out of (GuestLeadsExit) and whether each shows white.
+		if (const auto* Seat = Cast<AEICoopSessionPlayerController>(World->GetFirstPlayerController()))
+		{
+			const TArray<int32>& Leads = Seat->GuestRecord().LeadExits;
+			D.Report->SetNumberField(Tag + TEXT("_lead_exits"), Leads.Num());
+			D.Report->SetBoolField(Tag + TEXT("_lead_white"), Leads.Num() > 0 && Leads.FilterByPredicate([Seat](int32 E) { return Seat->FieldExitShown(E) == 0; }).Num() == Leads.Num());
+		}
+		if (Mode)
+		{
+			auto* Session = UEICoopSessionSubsystem::Get(World);
+			const auto* Lmp = UEILmpSubsystem::Get(World);
+			const auto* Campaign = UEICampaignSubsystem::Get(World);
+			const FString Away = Session ? Session->AwayAtBase() : FString();
+			AEIPlayGameMode* Held = Lmp && !Base.IsEmpty() ? EILmpWorlds::ModeOf(Lmp->HeldWorld(Base)) : nullptr;
+			const auto* Script = Held ? UEIScriptSubsystem::Get(Held) : nullptr;
+			D.Report->SetStringField(Tag + TEXT("_away"), Away);
+			D.Report->SetBoolField(Tag + TEXT("_trip_held"), EILmp::TripHeld(*Mode, false));
+			D.Report->SetBoolField(Tag + TEXT("_held"), Held != nullptr);
+			D.Report->SetBoolField(Tag + TEXT("_frozen"), Script && Script->StoryFrozen());
+			D.Report->SetBoolField(Tag + TEXT("_stored"), Campaign && !Base.IsEmpty() && Campaign->HasZone(Base.ToLower()));
+			D.Report->SetNumberField(Tag + TEXT("_guest_heroes_there"), Session && !Base.IsEmpty() ? Session->GuestHeroes(Base.ToLower()).Num() : 0);
+			// The first guest's hero in this world: where it stands, the exit under it and what the trip rule says there.
+			const TArray<AEIUnit*> Here = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
+			const auto* Day = UEIDaylightSubsystem::Get(World);
+			if (!Here.IsEmpty() && Here[0] && Day)
+			{
+				const FVector At = Here[0]->GetActorLocation();
+				const int32 Exit = ei::controls::exitAt(Day->Zone, float(At.X) / 100.0f, -float(At.Y) / 100.0f);
+				D.Report->SetStringField(Tag + TEXT("_guest_at"), FString::Printf(TEXT("%.1f,%.1f"), At.X / 100.0, -At.Y / 100.0));
+				D.Report->SetNumberField(Tag + TEXT("_guest_exit"), Exit);
+				if (Exit >= 0)
+					D.Report->SetNumberField(Tag + TEXT("_guest_trip"), int32(Session->SoloTripAt(*Mode, Session->HeroOwner(Here[0]), Here[0],
+						UTF8_TO_TCHAR(Day->Zone.exits[size_t(Exit)].to.c_str()), EILmp::ExitOpen(Mode, Day->Zone, Exit))));
+			}
+			// Only while split: elsewhere this would write the test profile's quick save.
+			if (!Away.IsEmpty()) D.Report->SetBoolField(Tag + TEXT("_saved"), Mode->QuickSave());
+		}
+	}
 	else if (Cmd == TEXT("openexits") && Mode)
 	{
 		// The story's locks off the zone's exits (a test's shortcut: z.<to> to 0).
@@ -285,16 +354,23 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 		auto* Session = UEICoopSessionSubsystem::Get(World);
 		TArray<AEIUnit*> Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
 		AEIPlayGameMode* Where = Mode;
+		// "to ZONE": into the exit that leads to ZONE. "base ZONE [away]": the guest's party alone in the campaign's
+		// base ZONE held beside this world (GitHub #314), as "held [away]" for the LMP quest.
+		TArray<FString> Words;
+		Rest.ParseIntoArrayWS(Words);
+		const FString ExitTo = Words.Num() == 2 && Words[0] == TEXT("to") ? Words[1].ToLower() : FString();
+		const bool bBase = Words.Num() >= 2 && Words[0] == TEXT("base");
+		const bool bAway = Rest == TEXT("held away") || (bBase && Words.Num() == 3 && Words[2] == TEXT("away"));
 		// "held": the guest's party alone in the quest held beside this world (AUD-039769e); no host hero is there.
-		if (Rest == TEXT("held") || Rest == TEXT("held away"))
+		if (Rest == TEXT("held") || Rest == TEXT("held away") || bBase)
 		{
 			const auto* Lmp = UEILmpSubsystem::Get(World);
-			const FString Quest = Lmp ? FString(UTF8_TO_TCHAR(Lmp->Cycle.quest.c_str())) : FString();
+			const FString Quest = bBase ? Words[1].ToLower() : Lmp ? FString(UTF8_TO_TCHAR(Lmp->Cycle.quest.c_str())) : FString();
 			Where = Lmp ? EILmpWorlds::ModeOf(Lmp->HeldWorld(Quest)) : nullptr;
 			Day = Where ? UEIDaylightSubsystem::Get(Where) : nullptr;
 			Guests = Session && !Quest.IsEmpty() ? Session->GuestHeroes(Quest) : TArray<AEIUnit*>();
 			// "held away": out of the exit it arrived in, so walking back into one is a new entry.
-			if (Rest == TEXT("held away") && Where && Where->Map && !Guests.IsEmpty())
+			if (bAway && Where && Where->Map && !Guests.IsEmpty())
 			{
 				const FVector2D Mid = Where->Map->SizeEI() * 0.5;
 				if (const auto* AI = Cast<AEIUnitAI>(Guests[0]->GetController())) const_cast<AEIUnitAI*>(AI)->ScriptStop();
@@ -306,7 +382,7 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 		}
 		bool bDone = false;
 		FString At, AtY;
-		if (Rest.Split(TEXT(" "), &At, &AtY) && !Guests.IsEmpty() && Where && Where->Map)
+		if (ExitTo.IsEmpty() && !bBase && Rest.Split(TEXT(" "), &At, &AtY) && !Guests.IsEmpty() && Where && Where->Map)
 		{
 			const float X = FCString::Atof(*At), Y = FCString::Atof(*AtY);
 			if (const auto* AI = Cast<AEIUnitAI>(Guests[0]->GetController())) const_cast<AEIUnitAI*>(AI)->ScriptStop();
@@ -318,7 +394,7 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 		{
 			for (const ei::daylight::ZoneExit& E : Day->Zone.exits)
 			{
-				if (E.to == "none") continue;
+				if (E.to == "none" || (!ExitTo.IsEmpty() && FString(UTF8_TO_TCHAR(E.to.c_str())) != ExitTo)) continue;
 				const float X = E.hasRemove ? (E.removeRect[0] + E.removeRect[2]) * 0.5f : (E.x0 + E.x1) * 0.5f, Y = E.hasRemove ? (E.removeRect[1] + E.removeRect[3]) * 0.5f : (E.y0 + E.y1) * 0.5f;
 				if (const auto* AI = Cast<AEIUnitAI>(Guests[0]->GetController())) const_cast<AEIUnitAI*>(AI)->ScriptStop();
 				Guests[0]->SetActorLocation(FVector(X * 100.0f, -Y * 100.0f, Where->Map->HeightAtEI(X, Y) * 100.0f + 100.0f), false, nullptr, ETeleportType::TeleportPhysics);
@@ -376,10 +452,13 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 	}
 	else if (Cmd == TEXT("givexp") && Mode)
 	{
-		// A test's experience to spend (shortcut), through the unit's own gain.
+		// A test's experience to spend (shortcut), through the unit's own gain. "givexp N ZONE": the guest's hero in that
+		// zone held beside this world (a guest's own base trip, GitHub #314).
 		auto* Session = UEICoopSessionSubsystem::Get(World);
-		const TArray<AEIUnit*> Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
-		if (Guests.IsEmpty()) Result = TEXT("no guest");else Guests[0]->GainExperience(FCString::Atof(*Rest));
+		FString Amount = Rest, Zone;
+		Rest.Split(TEXT(" "), &Amount, &Zone);
+		const TArray<AEIUnit*> Guests = !Session ? TArray<AEIUnit*>() : Zone.IsEmpty() ? Session->GuestHeroes() : Session->GuestHeroes(Zone.ToLower());
+		if (Guests.IsEmpty()) Result = TEXT("no guest");else Guests[0]->GainExperience(FCString::Atof(*Amount));
 	}
 	else if (Cmd == TEXT("weaponauthority") && Mode)
 	{
@@ -680,5 +759,96 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 	}
 	else return false;
 	return true;
+}
+
+// CL-630: a fight in sight for a real-input run on either seat.
+bool RunFoeStageCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld* World, AEIPlayGameMode* Mode,
+	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result)
+{
+	if (Cmd == TEXT("bringfoe") && Mode)
+	{
+		// CL-630 (host): "bringfoe host|guest M" puts the nearest living foe of that seat's hero M metres from it, made
+		// sturdy (10000 HP), so a real-input run has a fight in sight on that seat; the foe's entity goes to the report.
+		TArray<FString> Args;
+		Rest.ParseIntoArrayWS(Args);
+		auto* Session = UEICoopSessionSubsystem::Get(World);
+		// "bringfoe back" puts the last one where it came from.
+		static TWeakObjectPtr<AEIUnit> Brought;
+		static FVector BroughtFrom;
+		if (Args.Num() > 0 && Args[0] == TEXT("back"))
+		{
+			AEIUnit* U = Brought.Get();
+			if (!U) { Result = TEXT("no foe was brought"); return true; }
+			U->SetActorLocation(BroughtFrom, false, nullptr, ETeleportType::TeleportPhysics);
+			U->SetLogicSpot(BroughtFrom);
+			U->NoteLogicDrawn(BroughtFrom);
+			return true;
+		}
+		AEIUnit* Hero = nullptr;
+		if (Args.Num() > 0 && Args[0] == TEXT("guest")) { if (Session && !Session->GuestHeroes().IsEmpty()) Hero = Session->GuestHeroes()[0]; }
+		else if (!Mode->Party.IsEmpty()) Hero = Mode->Party[0];
+		auto* AI = Hero ? Cast<AEIUnitAI>(Hero->GetController()) : nullptr;
+		if (!AI || !Mode->Map) { Result = TEXT("no hero"); return true; }
+		AEIUnit* Foe = nullptr;
+		double Best = 1e30;
+		for (AEIUnit* U : Mode->Units)
+		{
+			if (!U || !U->IsAlive() || U->bPlayerUnit || U->MercNumber >= 0 || U->HP >= 10000.0f || !AI->IsHostile(U)) continue;
+			const double Dist = FVector::DistSquared2D(U->GetActorLocation(), Hero->GetActorLocation());
+			if (Dist < Best) { Best = Dist; Foe = U; }
+		}
+		if (!Foe) { Result = TEXT("no foe"); return true; }
+		const double Metres = Args.Num() > 1 ? FCString::Atod(*Args[1]) : 5.0;
+		FVector At = Hero->GetActorLocation() + Hero->GetActorForwardVector().GetSafeNormal2D() * Metres * 100.0;
+		At.Z = Mode->Map->HeightAtEI(At.X / 100.0, -At.Y / 100.0) * 100.0 + Foe->GetSimpleCollisionHalfHeight();
+		Brought = Foe;
+		BroughtFrom = Foe->GetActorLocation();
+		Foe->HP = Foe->Stats.MaxHP = 10000.0f;
+		Foe->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+		Foe->SetLogicSpot(At);
+		Foe->NoteLogicDrawn(At);
+		Foe->SetScriptHidden(false);
+		Record(D, (Args.IsEmpty() ? FString(TEXT("host")) : Args[0]) + TEXT("_foe"), Session ? double(Session->EntityOf(Foe)) : 0.0);
+		return true;
+	}
+	if (Cmd == TEXT("foescreen"))
+	{
+		// CL-630: "foescreen TAG": where this seat draws its nearest living foe (the report's TAG_x, TAG_y in viewport
+		// pixels), so a real-input run can end a drag box on it.
+		APlayerController* Local = Instance ? Instance->GetFirstLocalPlayerController(World) : nullptr;
+		const AActor* Hero = nullptr;
+		const AActor* Foe = nullptr;
+		double Best = 1e30;
+		if (PC)
+		{
+			Hero = PC->HUDSubject(OwnHeroEntity(PC));
+			for (const int64 Id : PC->HUDSubjects())
+			{
+				const auto* V = PC->HUDView(Id);
+				const AActor* A = PC->HUDSubject(Id);
+				if (!V || !A || !Hero || V->party || !V->alive || !ei::unitview::canInspect(*V, PC->HUDContext().epoch)) continue;
+				const double Dist = FVector::DistSquared(A->GetActorLocation(), Hero->GetActorLocation());
+				if (Dist < Best) { Best = Dist; Foe = A; }
+			}
+		}
+		else if (Mode && !Mode->Party.IsEmpty() && Mode->Party[0])
+		{
+			const AEIUnit* H = Mode->Party[0];
+			Hero = H;
+			const auto* AI = Cast<AEIUnitAI>(H->GetController());
+			for (AEIUnit* U : Mode->Units)
+			{
+				if (!U || !U->IsAlive() || U->bPlayerUnit || !AI || !AI->IsHostile(U)) continue;
+				const double Dist = FVector::DistSquared(U->GetActorLocation(), H->GetActorLocation());
+				if (Dist < Best) { Best = Dist; Foe = U; }
+			}
+		}
+		FVector2D Pixel;
+		if (!Local || !Foe || !Local->ProjectWorldLocationToScreen(Foe->GetActorLocation(), Pixel)) { Result = TEXT("no foe on screen"); return true; }
+		Record(D, Rest + TEXT("_x"), Pixel.X);
+		Record(D, Rest + TEXT("_y"), Pixel.Y);
+		return true;
+	}
+	return false;
 }
 }  // namespace EICoopMenuDriver

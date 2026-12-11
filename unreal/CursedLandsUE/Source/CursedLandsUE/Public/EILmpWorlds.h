@@ -6,6 +6,7 @@
 #include "CoreMinimal.h"
 
 class AEIPlayGameMode;
+class UEISaveGame;
 class UGameInstance;
 class UWorld;
 
@@ -14,6 +15,13 @@ namespace EILmpWorlds
 // Builds Zone (a map.txt id) in a new world of Game's: its map, its units and its script; nullptr and Error when
 // it cannot. The player's world, trip, saves, rules and screen are left as they were.
 UWorld* Create(UGameInstance& Game, const FString& Zone, FString& Error);
+// GitHub #314 stage 2: Zone rebuilt from its stored state (UEICampaignSubsystem::StoredZone), as a revisit restores
+// it: the saved layout, residents, scenery, script threads and quests, on the session's campaign variables and clock.
+// bFrozen holds its story still (UEIScriptSubsystem::SetStoryFrozen). nullptr and Error when the restore fails.
+UWorld* CreateStored(UGameInstance& Game, const FString& Zone, UEISaveGame& Stored, bool bFrozen, FString& Error);
+// Stores a held world's zone in the campaign (UEICampaignSubsystem::StoreZone), as leaving it does: a later visit
+// or the party's own trip finds it as it was left (Godot lmp_travel.gd _drop_world keeps the zone's state).
+bool Persist(UWorld& World);
 // One logic step of a held world (the engine does not tick it).
 void Step(UWorld& World, float DeltaSeconds);
 // Ends play, destroys the world and its context. World is cleared.

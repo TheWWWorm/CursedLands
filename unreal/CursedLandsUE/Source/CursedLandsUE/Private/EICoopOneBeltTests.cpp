@@ -1,6 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
-#if WITH_EDITOR
 #include "EIBeltCast.h"
+#include "EICoopTestSeat.h"
 #include "EICoopHudState.h"
 #include "EICoopReplica.h"
 #include "EICoopSessionPlayerController.h"
@@ -57,16 +57,16 @@ bool FEICoopOneBeltTest::RunTest(const FString& Parameters)
 
     const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
         .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
-    UWorld* World = UWorld::CreateWorld(EWorldType::PIE, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
     if (!TestNotNull(TEXT("isolated two-seat world"), World)) return false;
-    GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     World->SetGameInstance(GI);
     ON_SCOPE_EXIT {World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
 
     constexpr int64 Entity = 41, Epoch = 3;
     int64 Serial = 0;
     // The host seat: its controller and its unit (the guest's hero, granted to player 1).
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     FActorSpawnParameters Spawn;Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto* Unit = World->SpawnActor<AEIUnit>(FVector(1200, -2300, 100), FRotator::ZeroRotator, Spawn);
     auto* Host = World->SpawnActor<AEIPlayerController>();
@@ -81,7 +81,7 @@ bool FEICoopOneBeltTest::RunTest(const FString& Parameters)
     const uint64 HostId = uint64(Unit->GetUniqueID());
 
     // The guest seat: its controller and the replica the host's rows feed.
-    World->SetPlayInEditorInitialNetMode(NM_Client);
+    EICoopTestSeat::Set(World, NM_Client);
     auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
     auto* Map = World->SpawnActor<AEIMapActor>();
     auto* Replica = World->SpawnActor<AEICoopReplica>();
@@ -109,9 +109,9 @@ bool FEICoopOneBeltTest::RunTest(const FString& Parameters)
     auto Meta = EICoopViewWire::Capture(*Unit, Entity, 1);
     Meta.Version = 1;Meta.Owner = 1;Meta.Party = true;Meta.MaxHealth = 30;Meta.MaxStamina = 12;
     Meta.Look.Prototype = TEXT("Human Hero");Meta.Look.Template = Stats.Figure;Meta.Look.Complexion = Stats.Complexion;
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     const auto First = Wire(EICoopViewWire::CaptureMotion(*Unit, Entity, Meta.Version));
-    World->SetPlayInEditorInitialNetMode(NM_Client);
+    EICoopTestSeat::Set(World, NM_Client);
     if (!TestTrue(TEXT("the guest's replica takes the host's first row"),
         Replica->InitializeReadView(EICoopViewWire::Decode(Meta, Epoch), First, ++Serial))) return false;
     Guest->Replicas.Add(Entity, Replica);
@@ -120,10 +120,10 @@ bool FEICoopOneBeltTest::RunTest(const FString& Parameters)
     // The host's unit changed: its row's facts (the action bits) go out in a new metadata version.
     const auto Republish = [&]()
     {
-        World->SetPlayInEditorInitialNetMode(NM_Standalone);
+        EICoopTestSeat::Set(World, NM_Standalone);
         Meta.EnabledActions = EICoopViewWire::Capture(*Unit, Entity, 1).EnabledActions;
         ++Meta.Version;
-        World->SetPlayInEditorInitialNetMode(NM_Client);
+        EICoopTestSeat::Set(World, NM_Client);
         return TestTrue(TEXT("the changed row arrives"), Replica->ApplyViewMetadata(Epoch, Meta) == ei::coopview::Decision::Accepted);
     };
     // What the guest's Read gives with a gameplay baseline (the first selected own unit; the isolated world has none).
@@ -298,12 +298,11 @@ bool FEICoopOneBeltTest::RunTest(const FString& Parameters)
     }
 
     // A dead holder has no belt on either seat.
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     Unit->Kill();
-    World->SetPlayInEditorInitialNetMode(NM_Client);
+    EICoopTestSeat::Set(World, NM_Client);
     TestFalse(TEXT("a dead holder's belt is no host cell"), Host->FieldBeltItem(0, HostItem, HostHolder));
     TestFalse(TEXT("nor an aim"), HostAims(Potion));
     return true;
 }
-#endif
 #endif

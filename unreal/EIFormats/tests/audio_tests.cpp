@@ -1,5 +1,7 @@
 // Sound data (ei/ei_audio.gd) and the acknowledgement voices (ei/acks.gd).
 #include "../EIFormats_audio.h"
+#include "../EIFormats_audio_sectors.h"
+#include "../EIFormats_mp3.h"
 #include "ei_test.h"
 
 #include <cstring>
@@ -221,6 +223,18 @@ EI_TEST_CASE(testUnitSounds, "unit sounds from adb records") {
 		"steps" "\x5c" "grass" "\x5c" "deep" "\x5c" "1.wav", "steps" "\x5c" "grassy" "\x5c" "1.wav"}));
 	CHECK(sfx && audio::dirCount(*sfx, "steps" "\x5c" "grass") == 2 && audio::dirCount(*sfx, "STEPS/GRASS/") == 2);
 	CHECK(sfx && audio::dirCount(*sfx, "steps" "\x5c" "sand") == 0 && audio::dirCount(*sfx, "") == 0);
+	// GH-308: a mod's added step files are more variants; a replaced one is not counted twice, a deeper one not at all.
+	auto modded = ResArchive::fromBytes(sfxRes({"Steps" "\x5c" "Grass" "\x5c" "1.wav", "steps" "\x5c" "grass" "\x5c" "2.wav",
+		"steps" "\x5c" "grass" "\x5c" "deep" "\x5c" "1.wav", "steps" "\x5c" "grassy" "\x5c" "1.wav"}));
+	CHECK(sfx && modded);
+	if (sfx && modded) {
+		modded->overrides = std::make_shared<std::map<std::string, std::string>>(std::map<std::string, std::string>{
+			{"steps/grass/3.wav", "m/3.wav"}, {"steps/grass/1.wav", "m/1.wav"}, {"steps/grass/deep/2.wav", "m/d2.wav"},
+			{"steps/sand/1.wav", "m/s1.wav"}});
+		CHECK(audio::dirCount(*modded, "steps" "\x5c" "grass") == 3);
+		CHECK(audio::dirCount(*modded, "steps/sand") == 1);
+		CHECK(audio::dirCount(*sfx, "steps" "\x5c" "grass") == 2);  // the game's own archive is unchanged
+	}
 }
 
 EI_TEST_CASE(testAmbient, "ground ambience vote") {
@@ -378,6 +392,9 @@ EI_TEST_CASE(testOrderRefusals, "gait, run, big attack and reach acknowledgement
 	CHECK(acks::codeField(acks::BIG_ATTACK) == std::make_pair(1, 36) && acks::codeField(acks::TOO_HIGH) == std::make_pair(1, 33));
 	// BigAttack: more than 5 levels above.
 	CHECK(acks::bigAttack(7, 1) && !acks::bigAttack(6, 1) && !acks::bigAttack(1, 7));
+	// PAR-7d9c4ba: a level 9 monster is "too strong" for a fresh hero (level 1) and not once the hero has 10000 (level 8).
+	CHECK(acks::bigAttack(9, play::unitLevel(271)) && !acks::bigAttack(9, play::unitLevel(10000)));
+	CHECK(!acks::bigAttack(9, std::numeric_limits<int>::min()));
 	// cannot_reach_high: a flier at 1.5 m or more, unless a bow or crossbow is held.
 	CHECK(play::cannotReachHigh(0, 1.5f, -1) && play::cannotReachHigh(0, 3.0f, 1) && !play::cannotReachHigh(0, 1.4f, -1));
 	CHECK(!play::cannotReachHigh(0, 3.0f, 5) && !play::cannotReachHigh(0, 3.0f, 6) && !play::cannotReachHigh(3, 3.0f, -1));
@@ -410,4 +427,119 @@ EI_TEST_CASE(testStepsOffTerrain, "AUD-0d7f95e: a unit steps on stone more than 
 	CHECK(stepsOffTerrain(12.0f, 3.0f));   // a bridge
 	CHECK(!stepsOffTerrain(3.004f, 3.0f)); // the terrain itself
 	CHECK(!stepsOffTerrain(3.0f, 3.0f));
+}
+
+EI_TEST_CASE(testAmbientSectorCache, "the ambient vote counts each sector once per terrain and votes as before") {
+	// AUD-7f154e5: before, every 55 ms vote rescanned the nine sectors' 32 x 32 cells. A path across a 4 x 4 sector
+	// map with a lake and sector boundaries gets the same votes from the cache, which counts each sector once.
+	using namespace ei::ambient;
+	Terrain t;
+	t.sectorsX = 4;
+	t.sectorsY = 4;
+	const int w = 4 * 32;
+	t.ground.assign(size_t(w * w), 0);
+	t.liquidGround.assign(size_t(w * w), 255);
+	for (int y = 0; y < w; ++y)
+		for (int x = 0; x < w; ++x) {
+			t.ground[size_t(y * w + x)] = uint8_t((x / 20 + y / 27) % 4 == 0 ? 4 : (x * 7 + y * 3) % 5 == 0 ? 2 : 0);
+			if ((x - 64) * (x - 64) + (y - 60) * (y - 60) < 400) t.liquidGround[size_t(y * w + x)] = 6;
+		}
+	SectorCountCache cache;
+	int direct = 0;
+	const auto ground = [](float x, float y) { return 0.01f * x - 0.02f * y; };
+	bool same = true;
+	for (int step = 0; step <= 60; ++step) {
+		const float x = 4.0f + step * 1.95f, y = 10.0f + step * 1.65f;  // diagonal over the map, through the lake
+		const Vote a = vote(x, y, 1.0f, [&](int sx, int sy) { ++direct; return sectorCounts(t, sx, sy); }, ground);
+		const Vote b = vote(x, y, 1.0f, [&](int sx, int sy) { return cache(t, sx, sy); }, ground);
+		same = same && a.top.size() == b.top.size() && a.cells.size() == b.cells.size();
+		for (size_t i = 0; same && i < a.top.size(); ++i)
+			same = a.top[i].type == b.top[i].type && a.top[i].vol == b.top[i].vol && a.top[i].dir.x == b.top[i].dir.x && a.top[i].dir.y == b.top[i].dir.y;
+		for (size_t i = 0; same && i < a.cells.size(); ++i)
+			same = a.cells[i].type == b.cells[i].type && a.cells[i].vol == b.cells[i].vol;
+	}
+	CHECK(same);
+	CHECK(direct == 61 * 9);
+	// The 16 sectors and the off-map ones round the edge, each once.
+	CHECK(cache.scans > 0 && cache.scans <= 36);
+	// Another terrain (a new zone) is counted afresh.
+	t.prefix = "zone1";
+	Terrain other = t;
+	other.ground.assign(size_t(w * w), 2);
+	const int before = cache.scans;
+	CHECK(cache(other, 1, 1).size() == 16 && near(cache(other, 1, 1)[2], 256.0f) && cache.scans == before + 1);
+	// A zone loaded where the last one was freed (same memory, another map) is counted afresh too.
+	cache(t, 1, 1);
+	const int reused = cache.scans;
+	t.prefix = "zone2";
+	for (auto& g : t.ground) g = 2;
+	CHECK(near(cache(t, 1, 1)[2], 256.0f) && cache.scans == reused + 1);
+}
+
+EI_TEST_CASE(testMp3HeaderLength, "an mp3's length from its frame headers, without decoding") {
+	// AUD-cabb7c9: a voiced line's length is known at once (every speech.res line gives the decoder's own sample
+	// count) while its samples decode on a worker.
+	Bytes b = {'I', 'D', '3', 3, 0, 0, 0, 0, 0, 5, 1, 2, 3, 4, 5};  // an ID3v2 tag of 5 bytes
+	const auto frame = [&](uint8_t b1, uint8_t b2, uint8_t b3, int bytes) {
+		const size_t at = b.size();
+		b.resize(at + size_t(bytes), 0);
+		b[at] = 0xFF;
+		b[at + 1] = b1;
+		b[at + 2] = b2;
+		b[at + 3] = b3;
+	};
+	// MPEG-2 layer III, 32 kbps, 22050 Hz, mono: 72 x 32000 / 22050 = 104 bytes, 576 samples.
+	frame(0xF3, 0x40, 0xC0, 104);
+	b.push_back(0x00);  // a stray byte: passed over
+	frame(0xF3, 0x40, 0xC0, 104);
+	frame(0xF3, 0x42, 0xC0, 105);  // padded
+	ei::mp3::Length l;
+	CHECK(ei::mp3::length(b.data(), b.size(), l));
+	CHECK(l.frames == 3 && l.samples == 3 * 576 && l.rate == 22050 && l.channels == 1);
+	CHECK(near(float(l.seconds()), 1728.0f / 22050.0f));
+	// MPEG-1 layer III, 128 kbps, 44100 Hz, stereo: 417 bytes, 1152 samples.
+	b.clear();
+	frame(0xFB, 0x90, 0x00, 417);
+	CHECK(ei::mp3::length(b.data(), b.size(), l) && l.frames == 1 && l.samples == 1152 && l.rate == 44100 && l.channels == 2);
+	// A truncated last frame is not counted; free format and no frames at all are not lengths.
+	b.resize(b.size() + 10, 0);
+	b[417] = 0xFF;
+	b[418] = 0xFB;
+	b[419] = 0x90;
+	CHECK(ei::mp3::length(b.data(), b.size(), l) && l.frames == 1);
+	Bytes free = {0xFF, 0xFB, 0x00, 0x00, 0, 0, 0, 0};
+	CHECK(!ei::mp3::length(free.data(), free.size(), l));
+	Bytes none = {1, 2, 3, 4, 5};
+	CHECK(!ei::mp3::length(none.data(), none.size(), l));
+}
+
+// PAR-dcfa2e9, game.exe 0x5aea80: of a group raising the same remark together, one speaks; its allies stay muted
+// while it is active (20 steps), a higher remark still speaks, and the highest raised since the last step is said.
+EI_TEST_CASE(testRemarkOneSpeaksForAllies, "an NPC's remark speaks for its nearby allies") {
+	using namespace ei::acks;
+	Remarks a, b;
+	const auto spread = [](const Remarks& from, Remarks& to) { if (from.active && from.active > to.level) to.level = from.active; };
+	raiseRemark(a, remarkLevel(NPC_SUSPICION));
+	raiseRemark(a, remarkLevel(NPC_AGGRESSION));
+	raiseRemark(b, remarkLevel(NPC_AGGRESSION));
+	CHECK(stepRemarks(a) == NPC_AGGRESSION);  // the highest raised
+	spread(a, b);
+	CHECK(stepRemarks(b) == 0);               // muted: the same remark (before: every unit said it)
+	spread(b, a);
+	int laterSaid = 0, steps = 0;
+	for (; steps < 30 && !laterSaid; ++steps) {
+		raiseRemark(b, remarkLevel(NPC_AGGRESSION));
+		stepRemarks(a);
+		spread(a, b);
+		laterSaid = stepRemarks(b);
+	}
+	CHECK(laterSaid == NPC_AGGRESSION);
+	CHECK(steps == 19);                       // muted for the rest of the 20 steps
+	Remarks c, d;
+	raiseRemark(c, remarkLevel(NPC_AGGRESSION));
+	CHECK(stepRemarks(c) == NPC_AGGRESSION);
+	spread(c, d);
+	raiseRemark(d, remarkLevel(NPC_KILL));
+	CHECK(stepRemarks(d) == NPC_KILL);        // a higher remark still speaks
+	CHECK(remarkAck(remarkLevel(NPC_REST)) == NPC_REST && remarkAck(4) == 0);
 }

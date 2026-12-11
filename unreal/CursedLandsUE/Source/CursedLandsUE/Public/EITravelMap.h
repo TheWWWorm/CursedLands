@@ -95,6 +95,10 @@ public:
 	FString Allod, Here;
 	float Angle = 0.0f;
 	int32 Turn = 0;
+	// The map's keys while it has the keyboard (PAR-9f7fc04): the field action a key is bound to (tutorial_script,
+	// quicksave, quickload), or empty; Key hands it to the seat's FieldTravelKey.
+	static FString KeyAction(const FKey& Key);
+	bool Key(const FKey& Key);
 	bool bNoCamp = false;
 	int32 HoverIndex = -1;
 	bool bHoverBrief = false;
@@ -129,6 +133,8 @@ public:
 	bool PressExtra(int32 Option);
 	bool HoverExtra(int32 Option);
 	int32 ExtraButtons = 0;
+	// Frames a read-only (guest) map drew "The party leader chooses the destination." (PAR-8b25809).
+	int32 LeaderNotes = 0;
 	FString ExtraLabels;
 	int32 PieceAt(float X800, float Y800) const;
 	// TravelMap.pad_targets: the brief figures and the explored pieces at their centres (800-space points, a piece

@@ -1,6 +1,7 @@
 #include "EIPadLight.h"
 
 #include "Async/Async.h"
+#include "GenericPlatform/GenericPlatformInputDeviceMapper.h"
 #include <atomic>
 #include "HAL/CriticalSection.h"
 #include "Misc/ScopeLock.h"
@@ -93,12 +94,36 @@ void PadLightPump()
 		AsyncTask(ENamedThreads::GameThread, [] { PadLightPump(); });
 	});
 }
+
+// AUD-58c68a1: a pad that connects (a second one, or the owner plugged in again) has its own light, not the colour
+// sent before it was there. Only a change was sent, so at a steady health it kept the wrong light until the health
+// changed. pad_input.gd light() keys its "already sent" on the device as well as the colour; a connection here
+// sends the wanted colour again.
+void PadLightConnection(EInputDeviceConnectionState NewState, FPlatformUserId, FInputDeviceId)
+{
+	if (NewState != EInputDeviceConnectionState::Connected) return;
+	{
+		FScopeLock Lock(&PadLightLock);
+		if (PadLightWanted.r < 0.0f) return;  // nothing asked for yet (the option off, no leader read)
+		PadLightSent = ei::padlight::Rgb{-1.0f, -1.0f, -1.0f};
+	}
+	PadLightPump();
+}
+
+void WatchPadConnections()
+{
+	static bool bWatching = false;
+	if (bWatching) return;
+	bWatching = true;
+	IPlatformInputDeviceMapper::Get().GetOnInputDeviceConnectionChange().AddStatic(&PadLightConnection);
+}
 }
 
 namespace EIPadLight
 {
 void Set(const ei::padlight::Rgb& Colour)
 {
+	WatchPadConnections();
 	{
 		FScopeLock Lock(&PadLightLock);
 		if (Colour == PadLightWanted) return;  // only a change is sent

@@ -83,6 +83,10 @@ public:
 	// Smoke counters.
 	int32 Requested = 0, Played = 0, Finished = 0, Skipped = 0, Unplayed = 0, Queued = 0;
 	int32 FramesDecoded = 0, FramesShown = 0, FramesCut = 0, DecodeErrors = 0, TravelHeld = 0, WorldPauses = 0, Shots = 0;
+	// LDP-e42b6a8: frames a late tick never showed and the longest gap between two ticks, over the process's films.
+	int32 FramesLate = 0;
+	float TickGapMaxMs = 0.0f;
+	double LastTickAt = 0.0;
 	int32 Width = 0, Height = 0, FrameCount = 0, AudioSamples = 0, AudioRate = 0, AudioChannels = 0;
 	// The sound track's packets decoded so far, and those decoded before the first frame (AUD-be158a4).
 	int32 AudioFrames = 0, AudioStartFrames = 0;

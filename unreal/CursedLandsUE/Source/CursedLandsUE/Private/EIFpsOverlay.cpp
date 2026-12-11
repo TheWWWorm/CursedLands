@@ -19,21 +19,33 @@
 #include "Rendering/SlateRenderer.h"
 #include "Widgets/SLeafWidget.h"
 
-namespace
+// The counter's lines for a rendered rate and, while a generator runs (Generator 1 DLSS, 2 FSR), its presented rate
+// (negative: no sample yet) over PresentedFrames frames a rendered one. UPS-e35ef7d: Streamline's DLSS-G rate is the
+// average rendered rate times the frames presented per rendered frame (StreamlineDLSSG.cpp GetDLSSGFrameTiming), not
+// a count of presents, so it is shown as an estimate ("≈"); FSR's comes from the presented frame times it measures.
+TArray<FString> EIFpsOverlayLines(float RenderedFps, int32 Generator, float Presented, int32 PresentedFrames)
 {
-TArray<FString> FpsLines(float RenderedFps)
-{
-	const bool bDlss = EIDlssFG::Generating();
-	if (!bDlss && !EIFsr::Generating()) return {FString::Printf(TEXT("%d FPS"), FMath::RoundToInt(RenderedFps))};
-	int32 PresentedFrames = 0;
-	const float Presented = bDlss ? EIDlssFG::PresentedFps(&PresentedFrames) : EIFsr::PresentedFps();
+	if (Generator == 0) return {FString::Printf(TEXT("%d FPS"), FMath::RoundToInt(RenderedFps))};
+	const bool bDlss = Generator == 1;
 	if (bDlss && Presented > 0.0f && PresentedFrames > 1)
 	{
 		// Use the same sampling window as Streamline's reported presentation rate.
 		RenderedFps = Presented / PresentedFrames;
 	}
+	const TCHAR* PresentedKey = bDlss ? TEXT("≈%d FPS presented") : TEXT("%d FPS presented");
 	return {EIText::T(TEXT("%d FPS rendered")).Replace(TEXT("%d"), *FString::FromInt(FMath::RoundToInt(RenderedFps))),
-		Presented >= 0 ? EIText::T(TEXT("%d FPS presented")).Replace(TEXT("%d"), *FString::FromInt(FMath::RoundToInt(Presented))) : EIText::T(TEXT("Presented FPS: …"))};
+		Presented >= 0 ? EIText::T(PresentedKey).Replace(TEXT("%d"), *FString::FromInt(FMath::RoundToInt(Presented))) : EIText::T(TEXT("Presented FPS: …"))};
+}
+
+namespace
+{
+TArray<FString> FpsLines(float RenderedFps)
+{
+	const bool bDlss = EIDlssFG::Generating();
+	if (!bDlss && !EIFsr::Generating()) return EIFpsOverlayLines(RenderedFps, 0, -1.0f, 0);
+	int32 PresentedFrames = 0;
+	const float Presented = bDlss ? EIDlssFG::PresentedFps(&PresentedFrames) : EIFsr::PresentedFps();
+	return EIFpsOverlayLines(RenderedFps, bDlss ? 1 : 2, Presented, PresentedFrames);
 }
 
 class SEIFpsOverlay : public SLeafWidget

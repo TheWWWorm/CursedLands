@@ -2,6 +2,8 @@
 #include "EIWikiConstructor.h"
 #include "EIWikiCampaign.h"
 #include "EIWikiLibraryJson.h"
+#include "EIWikiLibraryText.h"
+#include "EIText.h"
 #include "EIWikiReference.h"
 #include "EISideQuests.h"
 #include "EIGameData.h"
@@ -121,6 +123,28 @@ bool FEIWikiConstructorSavedSpellsTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("the same construction cost"), Got.construction, Want.construction);
     const auto Shown = Constructor->SpellBox->GetSelectedItem();
     TestTrue(TEXT("the selector keeps showing the saved recipe"), Shown.IsValid() && Shown->Title.EndsWith(Name));
+
+    // PAR-8f3f23f: the recipe's label "Saved creations" read the planner's table, which has no such row, so it stayed
+    // English under RU / DE. It is the library's row (RemakeText's), translated.
+    const FString WasLanguage = EIText::Language();
+    ON_SCOPE_EXIT { EIText::SetLanguage(WasLanguage); };
+    for (const TCHAR* Lang : {TEXT("ru"), TEXT("de")})
+    {
+        EIText::SetLanguage(Lang);
+        TSharedRef<SEIWikiConstructor> Local = SNew(SEIWikiConstructor);
+        ON_SCOPE_EXIT { Local->ReleaseControls(); };
+        if (!TestTrue(TEXT("the constructor opens in the language"), Local->Setup(World, Pages, UTF8_TO_TCHAR(ItemKey.c_str()), UTF8_TO_TCHAR(Variant.c_str())))) continue;
+        bool bFound = false;
+        for (const auto& Choice : Local->SpellChoices)
+        {
+            if (!Choice->Title.EndsWith(Name)) continue;
+            bFound = true;
+            TestEqual(FString::Printf(TEXT("%s: the saved recipe's label is translated"), Lang), Choice->Title,
+                EIWikiLibraryText::T(TEXT("Saved creations")) + TEXT(" \u00B7 ") + Name);
+            TestFalse(FString::Printf(TEXT("%s: not left in English (before)"), Lang), Choice->Title.StartsWith(TEXT("Saved creations")));
+        }
+        TestTrue(FString::Printf(TEXT("%s: the recipe is still listed"), Lang), bFound);
+    }
     return true;
 }
 #endif

@@ -1,4 +1,5 @@
 #include "EIText.h"
+#include "EITextKeyed.h"
 
 namespace
 {
@@ -300,8 +301,11 @@ const FEntry Entries[] = {
 	 TEXT("Original: Erfahrung wird gleichmäßig auf berechtigte Gruppenmitglieder verteilt. Volle EP für alle: Jeder erhält die gesamte Belohnung. Volle EP für den Haupthelden: Zak erhält die gesamte Belohnung, Begleiter ihren normalen Anteil. Wiederbelebungsfähige Begleiter zählen weiterhin mit.")},
 	// Remake options "revive" (Revive, ReviveOverlay) and "character_buff_icons" (UnitPanel).
 	{TEXT("Companions can revive the hero"), TEXT("Спутники могут поднять героя"), TEXT("Gefährten können den Helden wiederbeleben")},
-	{TEXT("Select a living hero or companion and click a fallen party member (your hero, another player's hero or a hired companion): they walk to the body and tend it for 5 seconds, and it gets up with 1 health. Another order stops it; there is no other limit, but it is slow in a fight. Party bodies stay where they fell. Co-op: fallen heroes wait for help instead of rising after 5 seconds; changing the area still brings them back. Off: as the original, the dead stay dead."), TEXT("Выберите живого героя или спутника и щёлкните по павшему члену отряда (своему герою, герою другого игрока или наёмнику): он подойдёт к телу и 5 секунд будет приводить его в чувство, после чего павший встанет с 1 единицей здоровья. Другой приказ прерывает это; других ограничений нет, но в бою это долго. Тела членов отряда остаются там, где они пали. Совместная игра: павшие герои ждут помощи, а не встают через 5 секунд; при смене местности они всё равно возвращаются. Выкл.: как в оригинале, мёртвые остаются мёртвыми."), TEXT("Wähle einen lebenden Helden oder Gefährten und klicke auf ein gefallenes Gruppenmitglied (deinen Helden, den Helden eines anderen Spielers oder einen angeheuerten Gefährten): Er geht zum Körper und kümmert sich 5 Sekunden darum, dann steht der Gefallene mit 1 Lebenspunkt auf. Ein anderer Befehl bricht es ab; sonst gibt es keine Einschränkung, doch im Kampf dauert es lange. Die Körper der Gruppe bleiben liegen, wo sie gefallen sind. Koop: Gefallene Helden warten auf Hilfe, statt nach 5 Sekunden aufzustehen; ein Gebietswechsel bringt sie weiterhin zurück. Aus: wie im Original, Tote bleiben tot.")},
+	{TEXT("Select a living hero or companion and click a fallen party member (your hero, another player's hero or a hired companion): they walk to the body and tend it for 5 seconds, and it gets up with 1 health. Another order stops it; there is no other limit, but it is slow in a fight. Party bodies stay where they fell. Co-op: fallen heroes wait for help instead of rising after 5 seconds, and the party cannot leave the area until they are helped up. Off: as the original, the dead stay dead."), TEXT("Выберите живого героя или спутника и щёлкните по павшему члену отряда (своему герою, герою другого игрока или наёмнику): он подойдёт к телу и 5 секунд будет приводить его в чувство, после чего павший встанет с 1 единицей здоровья. Другой приказ прерывает это; других ограничений нет, но в бою это долго. Тела членов отряда остаются там, где они пали. Совместная игра: павшие герои ждут помощи, а не встают через 5 секунд, и отряд не может покинуть местность, пока их не поднимут. Выкл.: как в оригинале, мёртвые остаются мёртвыми."), TEXT("Wähle einen lebenden Helden oder Gefährten und klicke auf ein gefallenes Gruppenmitglied (deinen Helden, den Helden eines anderen Spielers oder einen angeheuerten Gefährten): Er geht zum Körper und kümmert sich 5 Sekunden darum, dann steht der Gefallene mit 1 Lebenspunkt auf. Ein anderer Befehl bricht es ab; sonst gibt es keine Einschränkung, doch im Kampf dauert es lange. Die Körper der Gruppe bleiben liegen, wo sie gefallen sind. Koop: Gefallene Helden warten auf Hilfe, statt nach 5 Sekunden aufzustehen, und die Gruppe kann das Gebiet erst verlassen, wenn ihnen aufgeholfen wurde. Aus: wie im Original, Tote bleiben tot.")},
 	{TEXT("Help %s up"), TEXT("Помочь подняться: %s"), TEXT("%s aufhelfen")},
+	{TEXT("A fallen hero must be helped up before the party can leave."), TEXT("Павшего героя нужно поднять, прежде чем отряд сможет уйти."), TEXT("Einem gefallenen Helden muss aufgeholfen werden, bevor die Gruppe aufbrechen kann.")},
+	// GitHub #314 stage 2: no save while a guest is away at the base on its own (AEIPlayGameMode::QuickSave).
+	{TEXT("The game cannot be saved while a player is away at the base."), TEXT("Игру нельзя сохранить, пока игрок находится на базе."), TEXT("Das Spiel kann nicht gespeichert werden, solange ein Spieler in der Basis ist.")},
 	{TEXT("Character buff icons"), TEXT("Значки эффектов персонажа"), TEXT("Effektsymbole der Figur")},
 	{TEXT("Show active effect icons with remaining seconds in a vertical stack at the top right of the character's general view."), TEXT("Показывать значки действующих эффектов с оставшимся временем в секундах вертикально в правом верхнем углу общего вида персонажа."), TEXT("Zeigt aktive Effekte als Symbole mit verbleibenden Sekunden senkrecht oben rechts in der allgemeinen Figurenansicht.")},
 	{TEXT("On"), TEXT("Вкл."), TEXT("An")},
@@ -388,6 +392,8 @@ const FEntry Entries[] = {
 	{TEXT("Start game"), TEXT("Начать игру"), TEXT("Spiel starten")},
 	// The Load screen's allod line without a record (SaveInfo.allod_text).
 	{TEXT("Unknown"), TEXT("Неизвестно"), TEXT("Unbekannt")},
+	// The Load screen's name for an unreadable save without a stored name (save_info.gd, PAR-661bec6).
+	{TEXT("Error Save"), TEXT("Ошибка сохранения"), TEXT("Fehlerhafter Spielstand")},
 	// The travel map's remake-only button (TravelMap._build_extra).
 	{TEXT("Stay here"), TEXT("Остаться здесь"), TEXT("Hier bleiben")},
 	// Remake options smile_faces, free_run and stamina_regen (GameData.REMAKE_OPTIONS).
@@ -406,6 +412,7 @@ const FEntry Entries[] = {
 	{TEXT("The area where the campaign begins (the ruins where Zak wakes up) becomes a place on the travel map once you have left it, so the party can go back. You arrive at its path from the village; what was killed or taken there stays so, and the opening scenes do not play again. Co-op: the host's setting counts. Off: as the original, where its piece only leads to the village."), TEXT("Местность, где начинается кампания (руины, где просыпается Зак), после ухода из неё становится местом на карте, и отряд может туда вернуться. Вы приходите на тропу со стороны деревни; убитые там враги и взятые вещи не возвращаются, а вступительные сцены не повторяются. Совместная игра: действует настройка хоста. Выкл.: как в оригинале, где эта область на карте ведёт только в деревню."), TEXT("Das Gebiet, in dem der Feldzug beginnt (die Ruinen, in denen Zak erwacht), wird nach dem Verlassen ein Ort auf der Reisekarte, sodass die Gruppe zurückkehren kann. Ihr kommt am Weg vom Dorf her an; was dort getötet oder genommen wurde, bleibt es, und die Anfangsszenen spielen nicht erneut. Koop: die Einstellung des Hosts gilt. Aus: wie im Original, wo sein Kartenteil nur ins Dorf führt.")},
 	// The travel map's trips to other islands (ui/travel_map.gd _build_extra).
 	{TEXT("Other islands"), TEXT("Другие аллоды"), TEXT("Andere Allods")},
+	{TEXT("The party leader chooses the destination."), TEXT("Цель перехода выбирает лидер команды."), TEXT("Der Anführer der Gruppe wählt das Ziel.")},
 	{TEXT("Return to %s"), TEXT("Вернуться: %s"), TEXT("Zurück nach %s")},
 	{TEXT("Travel to %s. Your progress is kept."), TEXT("Отправиться: %s. Ваш прогресс сохранится."), TEXT("Reise nach %s. Dein Fortschritt bleibt erhalten.")},
 	// The tutorial hints (TutorialGuide.TOPICS, prompts and tips; TutorialPanel's buttons).
@@ -724,5 +731,23 @@ int32 MissingTranslations()
 		Missing += (!E.Ru || !*E.Ru) + (!E.De || !*E.De);
 	}
 	return Missing;
+}
+}
+
+namespace EIText
+{
+static constexpr TCHAR KeyedMark = TCHAR(0x1B), KeyedArg = TCHAR(0x1F);
+
+FString Keyed(const TCHAR* English, const FString& Arg)
+{
+	return FString::Printf(TEXT("%c%s%c%s"), KeyedMark, English, KeyedArg, *Arg);
+}
+
+FString Shown(const FString& Line)
+{
+	if (Line.IsEmpty() || Line[0] != KeyedMark) return Line;
+	FString Key, Arg;
+	if (!Line.Mid(1).Split(FString(1, &KeyedArg), &Key, &Arg)) Key = Line.Mid(1);
+	return T(*Key).Replace(TEXT("%s"), *Arg);
 }
 }

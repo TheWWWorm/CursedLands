@@ -171,11 +171,18 @@ int64 AEICoopPlayerController::HUDUnderCursor() const
     float X=0,Y=0;if(!HUDPointer(X,Y))return 0;
     return HUDUnitAt(X,Y,int64(FieldPointerPickSkip()));
 }
+namespace
+{
+// Each guest controller's pick this frame: the same memo as the host's UnitAtScreen (AUD-ad01898).
+TMap<FObjectKey, TEIPickMemo<int64>> GGuestPicks;
+}
 int64 AEICoopPlayerController::HUDUnitAt(float X,float Y,int64 Skip) const
 {
     // game.pick_unit(p, exclude) (game.gd:1759-1807): Skip is the caller's (CL-459).
     FEIFigurePick Pick(*this, FVector2D(X, Y), false);
+    TEIPickMemo<int64>& Memo = GGuestPicks.FindOrAdd(FObjectKey(this));
     int64 Result = 0;
+    if (Memo.Find(Pick, uint64(Skip), Result)) return Result;
     const auto Context = HUDContext();
     for (const int64 Id : HUDSubjects())
     {
@@ -187,6 +194,7 @@ int64 AEICoopPlayerController::HUDUnitAt(float X,float Y,int64 Skip) const
         const auto* Figure = Subject->FindComponentByClass<UEIFigureComponent>();
         if (Figure && Pick.Consider(*Figure, Subject->GetActorLocation(), View->alive)) Result = Id;
     }
+    Memo.Store(Pick, uint64(Skip), Result);
     return Result;
 }
 bool AEICoopPlayerController::HUDGround(FVector& Point) const
@@ -283,7 +291,6 @@ void AEICoopPlayerController::HUDLeftRelease()
     const auto Released=CoopHUD->FieldGesture.release(X,Y,EIFieldFrameThreshold(GuestDirect.Entity != 0),HUDContext().epoch,
         bAimWheelClick || !HasPointer || !ei::coophud::valid(HUDContext()) || FieldClickRefused());  // CL-465
     if(!Released.valid)return;
-    ON_SCOPE_EXIT {FinishHUDGesture();};
     // Game._click, every seat's (FieldWorldClick, CL-494).
     FieldWorldClick(FVector2D(Released.x,Released.y),FVector2D(Released.toX,Released.toY),Released.frame,
         IsInputKeyDown(EKeys::LeftShift)||IsInputKeyDown(EKeys::RightShift));
@@ -400,8 +407,11 @@ bool AEICoopPlayerController::SeatCastNow(uint64 Caster, const FString& Spell, b
     // The host resolves the nearest visible enemy again when it applies the order.
     const int64 Target = bOffensive ? HUDQuickCastTarget(*View) : int64(Caster);
     if (Target <= 0 || !HUDView(Target) || !ArmHUDSpell(Spell)) return false;
-    HUDCastAt(Target, nullptr);
-    return true;
+    // The host's SeatCastNow: a cast its request refuses (out of reach, no target) drops the spell it armed and
+    // counts as no cast. Before (PAR-fe79266) the guest kept the spell picked and reported it cast.
+    if (HUDCastAt(Target, nullptr)) return true;
+    CancelHUDTarget();
+    return false;
 }
 FString AEICoopPlayerController::SeatArmedSpell() const
 {
@@ -461,7 +471,7 @@ bool AEICoopPlayerController::HUDSelectionBox(FVector2D& A,FVector2D& B) const
     return EIFieldSelectionBox(CoopHUD->FieldGesture, GuestDirect.Entity != 0, A, B,
         [this](float& X, float& Y) { return !HUDFieldBlocked() && HUDPointer(X, Y); });
 }
-void AEICoopPlayerController::HUDBoxSelect(const FVector2D& A,const FVector2D& B,bool Add)
+uint64 AEICoopPlayerController::HUDBoxSelect(const FVector2D& A,const FVector2D& B,bool Add)
 {
     RefreshHUD();
     // AUD-51d6be1: Game.my_units' order, as the host's: the units this seat's face strip shows, in its order
@@ -478,6 +488,7 @@ void AEICoopPlayerController::HUDBoxSelect(const FVector2D& A,const FVector2D& B
                 Visit(uint64_t(Entity), HUDSubject(Entity));
     });
     CoopHUD->Selection.selectFrame(Inside,Add,[this](uint64_t Entity){return HUDView(int64(Entity));});
+    return Inside.empty() ? 0 : uint64(Inside.front());
 }
 
 int32 AEICoopPlayerController::HUDExitAim(const FVector& Goal) const
@@ -488,5 +499,7 @@ int32 AEICoopPlayerController::HUDExitAim(const FVector& Goal) const
     const auto* Day=UEIDaylightSubsystem::Get(this);
     if(!Session || !Day)return -1;
     const int32 Exit=ei::controls::exitAt(Day->Zone,float(Goal.X/100.),float(-Goal.Y/100.));
-    return Exit>=0 && Session->GuestRecord().OpenExits.Contains(Exit)?Exit:-1;
+    // GitHub #314 stage 2: and the guest's own way back from the base, whatever the base's lock.
+    const auto& R=Session->GuestRecord();
+    return Exit>=0 && (R.OpenExits.Contains(Exit) || R.LeadExits.Contains(Exit))?Exit:-1;
 }

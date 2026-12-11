@@ -151,7 +151,7 @@ namespace acks {
 enum Code : int {
 	SELECTED = 0, MOVE = 1, ATTACK = 2, CAST = 3, LOOT = 4, USE_OBJECT = 5, STEAL = 6, FOLLOW = 7,
 	CHANGE_POSITION = 9, BIG_ATTACK = 0xa, NO_WAY_TO_ATTACK = 0xb, TOO_HIGH = 0xc, CANT_CHANGE_POSITION = 0xd,
-	NO_PATH = 0xe, CANT_CAST = 0xf, SCIENCE_FAILED = 0x11, NO_TARGET = 0x12, OVERLOAD = 0x14, INJURED = 0x15,
+	NO_PATH = 0xe, CANT_CAST = 0xf, CANT_TELEPORT = 0x10, SCIENCE_FAILED = 0x11, NO_TARGET = 0x12, SPELL_TOO_COMPLEX = 0x13, OVERLOAD = 0x14, INJURED = 0x15,
 	DECIDE_TO_ATTACK = 0x1c, OUT_OF_STAMINA = 0x1d, STEAL_EMPTY = 0x22,
 	ARM_CRIPPLED = 0x1e, LEG_CRIPPLED = 0x1f, ATTACKED_IN_DEFENCE = 0x20, WAIT_FOLLOW = 0x21,
 	ARMOR_BROKEN = 0x23, WEAPON_BROKEN = 0x24, SHOP_YES = 0x27, SHOP_NO = 0x28, BORED = 0x29,
@@ -166,6 +166,49 @@ inline bool usesAttackChannel(int code) { return code == ATTACK || code == DECID
 // ai.gd chatter: once per 55 ms AI tick a calm NPC says its rest line (0x31)
 // and a fighting one its aggression line (0x32) when rand % 1001 == 1.
 inline bool chatterRoll(int random) { return random % 1001 == 1; }
+// PAR-dcfa2e9, game.exe 0x5aea80 (the AI voice step, every unit tick) and 0x5aea60 (raise): one NPC speaks for its
+// nearby allies. The level is a priority, low to high: 1 rest (0x31), 2 in-aggression (0x32), 3 / 4 back from
+// Suspicion / Aggression (silent), 5 Suspicion (0x2f), 6 Aggression (0x2e), 7 / 8 the alarm (silent), 9 kill (0x30).
+// A said remark stays active 20 steps; each of them raises the level of every allied unit in the speaker's nearby
+// list to it, and a unit speaks only when its pending remark is above its level. Server-side only.
+struct Remarks { int level = 0, pending = 0, active = 0, timer = 0; };
+inline int remarkLevel(int ack) {
+	switch (ack) {
+	case NPC_REST: return 1;
+	case NPC_IN_AGGRESSION: return 2;
+	case NPC_SUSPICION: return 5;
+	case NPC_AGGRESSION: return 6;
+	case NPC_KILL: return 9;
+	default: return 0;
+	}
+}
+inline int remarkAck(int level) {
+	switch (level) {
+	case 1: return NPC_REST;
+	case 2: return NPC_IN_AGGRESSION;
+	case 5: return NPC_SUSPICION;
+	case 6: return NPC_AGGRESSION;
+	case 9: return NPC_KILL;
+	default: return 0;  // the silent levels
+	}
+}
+inline void raiseRemark(Remarks& r, int level) { if (level > r.pending) r.pending = level; }
+// The step: the remark it says (its ack code, 0 for none or a silent level). After it, while r.active is set, the
+// caller raises each nearby ally's level to max(theirs, r.active).
+inline int stepRemarks(Remarks& r) {
+	int said = 0;
+	if (r.pending != 0) {
+		if (r.level < r.pending) {
+			r.active = r.pending;
+			r.timer = 20;
+			said = remarkAck(r.pending);
+		}
+		r.pending = 0;
+	}
+	r.level = 0;
+	if (r.active != 0 && --r.timer < 1) r.active = 0;
+	return said;
+}
 // ACC-9bf084d: which line a roll may say. In game.exe the roll lives only in the Execute of the Guard, Patrol and
 // Sentry motivations (0x5d0be0, 0x5d1700, 0x5d1b70: the rest line) and of Aggression (0x5d2580: the aggression
 // line). Follow (0x5d1e10), Suspicion, Fear, Player, Tamed and a unit with no motivation never chatter. By the
@@ -187,7 +230,8 @@ int runRefusalAck(int runRefusal);
 // Game.submit: an attack order makes each selected unit whose target is more
 // than 5 levels above it say "BigAttack" (0xa). Game.unit_level: a hero's
 // campaign level (1), else the prototype's base_level.
-inline bool bigAttack(int targetLevel, int ownLevel) { return targetLevel - ownLevel > 5; }
+// CBattleScreen::AttackUnit 0x637150: the target more than 5 levels above, by the 32-bit difference (ei::play::levelGap).
+inline bool bigAttack(int targetLevel, int ownLevel) { return int(uint32_t(targetLevel) - uint32_t(ownLevel)) > 5; }
 
 struct Line {
 	std::string wav;   // sfx.res path ("zak\\...wav")

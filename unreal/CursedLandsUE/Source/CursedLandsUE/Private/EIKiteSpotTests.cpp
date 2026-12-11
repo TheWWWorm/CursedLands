@@ -35,10 +35,14 @@ bool FEIKiteSpotTest::RunTest(const FString& Parameters)
 	AEIUnit* U = Archer->GetPawn<AEIUnit>();
 	AEIUnit* Foe = FoeAI->GetPawn<AEIUnit>();
 	U->Stats.bRanged = true;
-	U->Stats.Reach = 1000.0f;
+	U->Stats.Range = U->Stats.Reach = 1000.0f;  // a 10 m bow, as EIFormats derives an archer (reach = max(1 m, range))
+	// PAR-38858e1: the reach is both body radii plus the range (ActionDistance), so the limit lies that far out.
+	const float Limit = Archer->Reach(Foe);
+	TestEqual(TEXT("the reach is both radii plus the range"), Limit, U->BodyRadius() + Foe->BodyRadius() + 1000.0f, 0.01f);
 	TestTrue(TEXT("a spot 8 m from the foe: usable"), Archer->KiteSpotUsable(Foe, FVector(200, 0, 200)));
 	TestFalse(TEXT("a spot 14 m from the foe: out of reach (before: taken)"), Archer->KiteSpotUsable(Foe, FVector(800, 0, 200)));
-	TestTrue(TEXT("the reach is the limit"), Archer->KiteSpotUsable(Foe, FVector(399, 0, 200)));
+	TestTrue(TEXT("the reach is the limit"), Archer->KiteSpotUsable(Foe, FVector(-600.0 + Limit - 1.0, 0, 200)));
+	TestFalse(TEXT("and just past it is out"), Archer->KiteSpotUsable(Foe, FVector(-600.0 + Limit + 1.0, 0, 200)));
 	return !HasAnyErrors();
 }
 #endif

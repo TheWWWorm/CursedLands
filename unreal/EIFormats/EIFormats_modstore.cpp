@@ -125,21 +125,26 @@ bool figureEntry(const std::string& entry) {
 
 bool databaseEntry(const std::string& entry) {
 	const std::string e = ModLower(entry);
-	for (const char* ext : {".udb", ".idb", ".pdb", ".sdb", ".qdb", ".ldb", ".db"})
+	// GH-308: .adb, a model's animation table (its clips' timing and the height scale), read when a figure loads.
+	for (const char* ext : {".udb", ".idb", ".pdb", ".sdb", ".qdb", ".ldb", ".db", ".adb"})
 		if (ModEndsWith(e, ext)) return true;
 	return false;
 }
 
 bool looseFolder(const std::string& archive) {
-	return archive == "maps" || archive == "config" || archive == "camera";
+	return archive == "maps" || archive == "config" || archive == "camera" || archive == "stream" || archive == "res";
 }
 
 bool looseEntry(const std::string& archive, const std::string& entry) {
 	const std::string e = ModLower(entry);
 	if (e.find('/') != std::string::npos || e.find('\\') != std::string::npos) return false;  // the folder's own files
 	if (archive == "maps") return ModEndsWith(e, ".mob") || ModEndsWith(e, ".mpr") || ModEndsWith(e, ".mq");
-	if (archive == "config") return (e.rfind("lights", 0) == 0 && ModEndsWith(e, ".ini")) || e == "ai.reg";
+	if (archive == "config") return (e.rfind("lights", 0) == 0 && ModEndsWith(e, ".ini")) || e == "ai.reg" || e == "movie.ini"  // movie.ini: the films of each sequence (start, credits, titles), read when it plays
+			|| e == "keyboard.ini";  // keyboard.ini: the Classic key layout's defaults (and the WASD one derived from it)
 	if (archive == "camera") return ModEndsWith(e, ".cam");  // the zones' and the main menu's camera paths
+	if (archive == "stream") return ModEndsWith(e, ".mp3");  // the music tracks music.reg names (stream/<track>.mp3)
+	// The res folder's music table (which track plays where) and its stream markers; its archives have their own entries.
+	if (archive == "res") return e == "music.reg" || e == "streamsn.reg";
 	return false;
 }
 
@@ -167,7 +172,7 @@ bool gameplay(const Json& m) {
 	if (const Json* overrides = m.get("overrides"); overrides && overrides->isArray())
 		for (const Json& a : overrides->array)
 			if (const Json* archive = a.isObject() ? a.get("archive") : nullptr; archive && archive->isString()
-				&& (archive->string == "database.res" || archive->string == "maps"
+				&& (archive->string == "database.res" || archive->string == "databaselmp.res" || archive->string == "maps" || archive->string == "aiinfo.res"
 					|| (archive->string == "config" && a.get("entry") && a.get("entry")->isString() && ModLower(a.get("entry")->string) == "ai.reg")))
 				database = true;
 	return m.has("script") || filled("options") || filled("patches") || database;
@@ -265,6 +270,9 @@ Msg manifestError(const Json& m) {
 	const Json* overrides = m.get("overrides");
 	if (overrides && (!overrides->isArray() || overrides->array.size() > 4096)) return "Invalid archive overrides.";
 	const double apiNumber = api->number;
+	// PAR-76d3444: each archive entry and each database field once. resolve puts a package's writes in one map, so
+	// a repeated one was refused as a conflict of the mod with itself whenever a profile enabled it.
+	std::set<std::string> writes;
 	if (overrides) {
 		for (const Json& a : overrides->array) {
 			const Json* file = a.get("file");
@@ -272,23 +280,40 @@ Msg manifestError(const Json& m) {
 			if (!a.isObject() || !file || !entry || !file->isString() || !entry->isString() || !archives::safePath(file->string) || !archives::safePath(entry->string)) return "Invalid override path.";
 			const Json* archive = a.get("archive");
 			const std::string name = archive && archive->isString() ? archive->string : std::string();
-			if (!ModContains(ModResourceArchives, name) && name != "figures.res" && !textArchive(name) && name != "database.res" && name != "sfx.res" && name != "speech.res" && name != "movies" && !looseFolder(name)) return "Mods can replace and add files in textures.res, redress.res, menus.res, figures.res, texts.res, textslmp.res, database.res, sfx.res, speech.res, movies, maps, config and camera.";
+			if (!ModContains(ModResourceArchives, name) && name != "figures.res" && !textArchive(name) && name != "database.res" && name != "databaselmp.res" && name != "sfx.res" && name != "speech.res" && name != "outro.res" && name != "gfx.res" && name != "aiinfo.res" && name != "movies" && !looseFolder(name)) return "Mods can replace and add files in textures.res, redress.res, menus.res, figures.res, texts.res, textslmp.res, database.res, databaselmp.res, sfx.res, speech.res, outro.res, gfx.res, aiinfo.res, movies, maps, config, camera, stream and res.";
 			// GH-308: the maps folder takes MOB, MPR and MQ files, the config folder the lighting files.
 			if (name == "maps" && !looseEntry(name, entry->string)) return "Map overrides must be MOB, MPR or MQ files in the maps folder.";
-			if (name == "config" && !looseEntry(name, entry->string)) return "Config overrides must be the lighting files (lights*.ini) or ai.reg.";
+			if (name == "config" && !looseEntry(name, entry->string)) return "Config overrides must be the lighting files (lights*.ini), ai.reg, movie.ini or keyboard.ini.";
 			if (name == "camera" && !looseEntry(name, entry->string)) return "Camera overrides must be CAM files.";
+			if (name == "stream" && !looseEntry(name, entry->string)) return "Music overrides must be MP3 files.";
+			if (name == "res" && !looseEntry(name, entry->string)) return "Overrides in the res folder must be music.reg or streamsn.reg.";
+			// GH-308: outro.res, the credits: its script (credits.scr, the speed and the text file it names) and the text.
+			if (name == "outro.res" && !ModEndsWith(ModLower(entry->string), ".scr") && !ModEndsWith(ModLower(entry->string), ".rtf")) return "Credits overrides must be SCR or RTF files.";
+			// GH-308: aiinfo.res, the ground types (tiledesc.reg: each type's step sound and path cost); the port reads
+			// nothing else of it. A package that replaces it is a gameplay package (the path costs change the walks).
+			if (name == "aiinfo.res" && ModLower(entry->string) != "tiledesc.reg") return "Ground type overrides must be tiledesc.reg in aiinfo.res.";
+			// GH-308: gfx.res holds the lightning bolts' noise tables (lightning.dat) only.
+			if (name == "gfx.res" && ModLower(entry->string) != "lightning.dat") return "Lightning overrides must be lightning.dat in gfx.res.";
 			// GH-308: database.res takes the game's database files; the database is built again from them at the mount.
-			if (name == "database.res" && !databaseEntry(entry->string)) return "Database overrides must be the game's database files (UDB, IDB, PDB, SDB, QDB, LDB or DB).";
+			// databaselmp.res, the original's multiplayer database, takes the same files (read when a network game
+			// on the original's multiplayer maps starts).
+			if ((name == "database.res" || name == "databaselmp.res") && !databaseEntry(entry->string)) return "Database overrides must be the game's database files (UDB, IDB, PDB, SDB, QDB, LDB, DB or ADB).";
 			// GH-308: map.txt is read when the game data opens, before mods are mounted (campaign and Astral detection).
 			if (textArchive(name) && (ModLower(entry->string) == "map.txt" || ModLower(entry->string) == "map-lmp.txt")) return "The campaign's map list (map.txt) cannot be replaced by a mod.";
 			// GH-308: a model file of figures.res, replaced or new.
 			if (name == "figures.res" && !figureEntry(entry->string)) return "Figure overrides must be MOD, FIG, BON or ANM files.";
-			if (ModContains(ModResourceArchives, name) && !ModEndsWith(entry->string, ".mmp")) return "Texture overrides must be MMP files.";
+			// GH-308: menus.res also holds the main menu's layout (menus.reg: its boards' rectangles) and the signposts'
+			// models (unmoco1, unmoco2), read when the menu is built.
+			if (name == "menus.res" && !ModEndsWith(entry->string, ".mmp") && ModLower(entry->string) != "menus.reg" && !figureEntry(entry->string))
+				return "Menu overrides must be MMP files, menus.reg or model files (MOD, FIG, BON, ANM).";
+			if (ModContains(ModResourceArchives, name) && name != "menus.res" && !ModEndsWith(entry->string, ".mmp")) return "Texture overrides must be MMP files.";
 			// CL-205: a texture may be marked as authored upside down (or the whole package, as its default).
 			if (const Json* flip = a.get("flip_vertical"); flip && (!flip->isBool() || !ModContains(ModResourceArchives, name))) return "Invalid archive overrides.";
 			// GitHub #141: the Movies folder's films (intro, loading, cinematics), by their file name.
 			if (name == "movies" && !ModEndsWith(ModLower(entry->string), ".bik")) return "Movie overrides must be BIK files.";
 			if (apiNumber == 2 && !resourceEntry(name, entry->string)) return "Package API 2 currently supports texture packs only.";
+			const std::string target = name + "/" + ModLower(entry->string);
+			if (!writes.insert("asset:" + target).second) return Msg("Duplicate archive override: %s", {target});
 		}
 	}
 	if (const Json* flip = m.get("flip_vertical"); flip && !flip->isBool()) return "Invalid archive overrides.";
@@ -315,6 +340,9 @@ Msg manifestError(const Json& m) {
 			const Json* value = p.get("value");
 			if (!value || !value->isNumber() || value->number < 0 || value->number > 1000000) return "Invalid database value.";
 			if (const Json* database = p.get("database"); database && (!database->isString() || (database->string != "campaign" && database->string != "multiplayer"))) return "Invalid database target.";
+			const Json* database = p.get("database");
+			const std::string target = (database ? database->string : std::string("campaign")) + "/" + table->string + "/" + ModLower(record->string) + "/" + field->string;
+			if (!writes.insert("db:" + target).second) return Msg("Duplicate database patch: %s", {target});
 		}
 	}
 	if (apiNumber == 2 && gameplay(m)) return "Package API 2 currently supports texture packs only.";
@@ -473,7 +501,38 @@ Inspection inspectPackage(const fs::path& base, const Json& manifest, const std:
 	return result;
 }
 
-Staged stagePackage(const fs::path& zip, const fs::path& staging, const fs::path& installed, const std::atomic<bool>* cancel) {
+Msg packInstalled(const fs::path& folder, Bytes& out) {
+	out.clear();
+	std::error_code ec;
+	if (!fs::is_directory(folder, ec)) return "The package is not installed.";
+	std::string text;
+	Json manifest;
+	if (!ModReadFile(folder / "mod.json", MaxManifest, text) || !modjson::parse(text, manifest) || manifestError(manifest))
+		return "The package cannot be sent.";
+	std::vector<std::pair<std::string, Bytes>> files;
+	files.emplace_back("mod.json", Bytes(text.begin(), text.end()));
+	uint64_t total = text.size();
+	// PAR-d00fb05: mod.json and the declared files the folder holds, what stagePackage reads back. A readme or a
+	// .git there is not sent (the guest refused it as undeclared), nor an override's absent file (CL-208).
+	for (const std::string& name : assetFiles(manifest)) {
+		const fs::path path = folder / archives::fromUtf8(name);
+		if (!fs::exists(path, ec)) continue;
+		if (fs::is_symlink(path, ec) || !fs::is_regular_file(path, ec)) return "The package cannot be sent.";
+		total += uint64_t(fs::file_size(path, ec));
+		if (ec || files.size() >= 4096 || total > MaxPackage) return "The package is too large to send.";
+		Bytes data;
+		std::ifstream file(path, std::ios::binary);
+		data.assign(std::istreambuf_iterator<char>(file), {});
+		if (!file.good() && !file.eof()) return "The package cannot be sent.";
+		files.emplace_back(name, std::move(data));
+	}
+	std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+	out = archives::zipStore(files);
+	return {};
+}
+
+Staged stagePackage(const fs::path& zip, const fs::path& staging, const fs::path& installed, const std::atomic<bool>* cancel,
+	bool tolerateMissingOverrides) {
 	Staged result;
 	const archives::ZipIndex index = archives::zipInspect(zip, MaxExtendedPackage, MaxPackage);
 	if (!index.error.empty()) {
@@ -520,11 +579,22 @@ Staged stagePackage(const fs::path& zip, const fs::path& staging, const fs::path
 			return result;
 		}
 	}
-	for (const std::string& name : allowed) {
-		if (!index.files.count(name)) {
-			result.error = Msg("Missing asset: %s", {name});
-			return result;
+	// A host's package sent to a guest (PAR-d00fb05) may lack a file only an override names, as its installed
+	// folder may (inspectPackage skips that override, CL-208); the host's digest is checked after.
+	std::set<std::string> required = {"mod.json"};
+	required.insert(emptyAllowed.begin(), emptyAllowed.end());
+	for (const std::string& name : FormulaFiles(m)) required.insert(name);
+	for (auto it = allowed.begin(); it != allowed.end();) {
+		if (index.files.count(*it)) {
+			++it;
+			continue;
 		}
+		if (tolerateMissingOverrides && !required.count(*it)) {
+			it = allowed.erase(it);
+			continue;
+		}
+		result.error = Msg("Missing asset: %s", {*it});
+		return result;
 	}
 	uint64_t scriptBytes = 0;
 	for (const std::string& name : FormulaFiles(m)) {
@@ -995,6 +1065,23 @@ Json snapshot(const Catalog& catalog, const std::vector<std::string>& order, con
 	config.object["api"] = Json::makeNumber(Api);
 	config.object["campaign"] = Json::makeString(campaign);
 	config.object["profile"] = Json::makeString(profile);
+	// GH-307: what a gameplay package requires, directly or through another, is needed to play together, cosmetic or
+	// not ("needed"; the saves' content signature still reads only the gameplay flag).
+	std::map<std::string, const Package*> byId;
+	for (const std::string& key : order) byId[catalog.at(key).id] = &catalog.at(key);
+	std::set<std::string> needed;
+	std::vector<const Package*> todo;
+	for (const auto& [id, p] : byId) if (gameplay(p->manifest)) todo.push_back(p);
+	while (!todo.empty()) {
+		const Package* p = todo.back();
+		todo.pop_back();
+		if (const Json* needs = p->manifest.get("requires"); needs && needs->isArray()) {
+			for (const Json& id : needs->array) {
+				const auto found = id.isString() ? byId.find(id.string) : byId.end();
+				if (found != byId.end() && needed.insert(found->first).second) todo.push_back(found->second);
+			}
+		}
+	}
 	Json packages = Json::makeArray();
 	for (const std::string& key : order) {
 		const Package& p = catalog.at(key);
@@ -1002,7 +1089,9 @@ Json snapshot(const Catalog& catalog, const std::vector<std::string>& order, con
 		row.object["id"] = Json::makeString(p.id);
 		row.object["version"] = Json::makeString(p.version);
 		row.object["digest"] = Json::makeString(p.digest);
-		row.object["gameplay"] = Json::makeBool(gameplay(p.manifest));
+		const bool rules = gameplay(p.manifest);
+		row.object["gameplay"] = Json::makeBool(rules);
+		if (!rules && needed.count(p.id)) row.object["needed"] = Json::makeBool(true);
 		packages.array.push_back(std::move(row));
 	}
 	config.object["packages"] = std::move(packages);
@@ -1028,6 +1117,145 @@ std::string contentSignature(const Json& config) {
 	whole.object["campaign"] = campaign ? *campaign : Json();
 	whole.object["packages"] = std::move(required);
 	return digest(whole);
+}
+
+std::string progressSignature(const Json& config) {
+	Json whole = Json::makeObject();
+	whole.object["content"] = Json::makeString(contentSignature(config));
+	const Json* values = config.get("values");
+	whole.object["values"] = values ? *values : Json::makeObject();
+	return digest(whole);
+}
+
+namespace {
+// A cosmetic package a gameplay package needs (snapshot's "needed").
+bool neededRow(const Json& p) {
+	const Json* needed = p.get("needed");
+	return needed && needed->isBool() && needed->boolean;
+}
+
+// GH-307: what multiplayer matches: the gameplay packages, the packages they need, and the gameplay packages' own
+// options. Any other cosmetic package and every cosmetic option are each seat's own choice (owner, Q-123).
+Json gameplayPart(const Json& config) {
+	Json out = config;
+	std::set<std::string> ids;
+	Json packages = Json::makeArray();
+	if (const Json* list = config.get("packages"); list && list->isArray()) {
+		for (const Json& p : list->array) {
+			const Json* flag = p.get("gameplay");
+			if (flag && flag->isBool() && !flag->boolean) {
+				// Needed by a gameplay package: its version and content must match too (as a required row); its options
+				// stay each seat's own.
+				if (!neededRow(p)) continue;
+				Json row = p;
+				row.object.erase("needed");
+				row.object["gameplay"] = Json::makeBool(true);
+				packages.array.push_back(std::move(row));
+				continue;
+			}
+			if (const Json* id = p.get("id"); id && id->isString()) ids.insert(id->string);
+			packages.array.push_back(p);
+		}
+	}
+	out.object["packages"] = std::move(packages);
+	Json values = Json::makeObject();
+	if (const Json* all = config.get("values"); all && all->isObject()) {
+		for (const auto& [key, value] : all->object) {
+			if (ids.count(key.substr(0, key.find(':')))) values.object[key] = value;
+		}
+	}
+	out.object["values"] = std::move(values);
+	return out;
+}
+}
+
+JoinPlan planJoin(const std::string& host, const Catalog& installed, const std::vector<CatalogEntry>& entries) {
+	JoinPlan plan;
+	Json config;
+	const Json* packages = nullptr;
+	if (host.empty() || host.size() > MaxManifest || !modjson::parse(host, config) || !(packages = config.get("packages")) || !packages->isArray()) {
+		plan.error = "Invalid mod configuration.";
+		return plan;
+	}
+	std::set<std::string> ids;
+	for (const Json& p : packages->array) {
+		const Json* flag = p.get("gameplay");
+		const bool cosmetic = flag && flag->isBool() && !flag->boolean;
+		if (cosmetic && !neededRow(p)) continue;
+		const Json* id = p.get("id");
+		const Json* version = p.get("version");
+		const Json* hash = p.get("digest");
+		if (!identifier(id) || !identifier(version) || !hash || !hash->isString()) {
+			plan = {};
+			plan.error = "Invalid required package.";
+			return plan;
+		}
+		const std::string key = id->string + "@" + version->string;
+		if (!cosmetic) ids.insert(id->string);  // a needed cosmetic package's options stay this seat's own
+		plan.keys.push_back(key);
+		plan.digests[key] = hash->string;
+		if (const auto it = installed.find(key); it != installed.end()) {
+			(it->second.digest == hash->string ? plan.installed : plan.differ).push_back(key);
+		} else if (const CatalogEntry* entry = findCatalogEntry(entries, id->string); entry && entry->version == version->string) {
+			plan.catalog.push_back(key);
+		} else {
+			plan.missing.push_back(key);
+		}
+	}
+	if (const Json* values = config.get("values"); values && values->isObject()) {
+		for (const auto& [key, value] : values->object) {
+			if (value.isNumber() && ids.count(key.substr(0, key.find(':')))) plan.values[key] = value.number;
+		}
+	}
+	return plan;
+}
+
+bool joinRequired(const Json& config, const std::string& key) {
+	const Json part = gameplayPart(config);
+	for (const Json& p : part.get("packages")->array) {
+		const Json* id = p.get("id");
+		const Json* version = p.get("version");
+		if (id && version && id->isString() && version->isString() && id->string + "@" + version->string == key) return true;
+	}
+	return false;
+}
+
+std::vector<std::string> adoptedPackages(const JoinPlan& plan, const Catalog& installed, const std::vector<std::string>& current) {
+	std::vector<std::string> out = plan.keys;
+	for (const std::string& key : current) {
+		const auto it = installed.find(key);
+		if (it == installed.end() || gameplay(it->second.manifest)) continue;
+		if (std::find(out.begin(), out.end(), key) == out.end()) out.push_back(key);
+	}
+	return out;
+}
+
+std::string multiplayerSignature(const Json& config) {
+	return progressSignature(gameplayPart(config));
+}
+
+Msg joinError(const std::string& host, const std::string& guest, const std::vector<OptionDef>& definitions) {
+	Json mine, theirs;
+	if (guest.empty() || guest.size() > MaxManifest || !modjson::parse(guest, mine) || !mine.isObject()) return "Invalid mod configuration.";
+	if (host.empty() || host.size() > MaxManifest || !modjson::parse(host, theirs) || !theirs.isObject()) return "Invalid mod configuration.";
+	const Json hostPart = gameplayPart(theirs), guestPart = gameplayPart(mine);
+	// The gameplay packages' options; a cosmetic package they need keeps its own (gameplayPart left its values out).
+	std::set<std::string> ids;
+	if (const Json* packages = mine.get("packages"); packages && packages->isArray()) {
+		for (const Json& p : packages->array) {
+			const Json* flag = p.get("gameplay");
+			if (flag && flag->isBool() && !flag->boolean) continue;
+			if (const Json* id = p.get("id"); id && id->isString()) ids.insert(id->string);
+		}
+	}
+	std::vector<OptionDef> gameplayOptions;
+	for (const OptionDef& d : definitions) {
+		if (ids.count(d.modId)) gameplayOptions.push_back(d);
+	}
+	// The host's record read as a save's against this setup: its fingerprints, its campaign, its required packages.
+	if (Msg error = savedError(modjson::canonical(hostPart), guestPart, gameplayOptions)) return error;
+	if (progressSignature(hostPart) != progressSignature(guestPart)) return "Mod option values differ. Match the host's mod options before joining.";
+	return {};
 }
 
 std::string requiredSummary(const Json& config) {
@@ -1512,7 +1740,7 @@ DownloadResult downloadAndPrepare(const CatalogEntry& item, const fs::path& work
 		result.error = "Unsupported download format.";
 		return result;
 	}
-	status.set("Verifying installed textures…", 1.0f);
+	status.set(item.format == "eimod" ? "Verifying the package…" : "Verifying installed textures…", 1.0f);
 	result.inspected = inspectPackage(stage, result.manifest, &status.cancel);
 	result.error = result.inspected.error;
 	result.staged = stage;

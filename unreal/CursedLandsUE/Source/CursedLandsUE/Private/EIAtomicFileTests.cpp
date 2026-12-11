@@ -149,6 +149,46 @@ bool FEISavePanelKeepsFailedAttempt::RunTest(const FString& Parameters)
 	return true;
 }
 
+// LDP-260985c: the free space check sized the save by building and serialising the whole save (MakeSaveGame,
+// SaveGameToMemory), and the write built it again, so every Save click built the save twice. With room far beyond any
+// save the check is decided without the estimate; near a full drive the estimate still decides.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEISavePanelSizesOnlyNearFull, "CursedLands.Development.Saves.SizeOnlyNearAFullDrive",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+bool FEISavePanelSizesOnlyNearFull::RunTest(const FString& Parameters)
+{
+	uint64 Total = 0, Free = 0;
+	IFileManager::Get().MakeDirectory(*EISaves::Directory(), true);
+	if (!TestTrue(TEXT("the save drive reports its space"), FPlatformMisc::GetDiskTotalAndFreeSpace(EISaves::Directory(), Total, Free) && Free > 0))
+		return false;
+	AddInfo(FString::Printf(TEXT("free %.1f GB"), double(Free) / 1e9));
+	// Near a full drive the estimate decides, as before (DiskRoom with the free space given).
+	int32 Asked = 0;
+	const auto Need = [&Asked](int64 Bytes) { return [&Asked, Bytes]() -> int64 { ++Asked; return Bytes; }; };
+	TestTrue(TEXT("a roomy drive asks nothing"), EISaves::DiskRoom(1000000ull + EISaves::RoomyBytes, Need(400000000)) && Asked == 0);
+	TestTrue(TEXT("near full, a save that fits"), EISaves::DiskRoom(6000000ull, Need(4000000)) && Asked == 1);
+	TestFalse(TEXT("near full, a save that does not"), EISaves::DiskRoom(6000000ull, Need(5500000)));
+	TestEqual(TEXT("each near-full check measured"), Asked, 2);
+	// The screen's own check on this machine's drive: only where the drive is roomy (no estimate expected).
+	if (Free <= 1000000ull + EISaves::RoomyBytes)
+	{
+		AddWarning(TEXT("the save drive is nearly full: the screen's no-estimate case is not run here"));
+		return true;
+	}
+	const TSharedRef<SEISaveLoad> Panel = SNew(SEISaveLoad);
+	FEISaveEntry Fresh;
+	Fresh.Slot = TEXT("save-new");
+	Fresh.bFresh = true;
+	Panel->Open(true, nullptr, false, &Fresh);
+	int32 Estimates = 0, Saves = 0;
+	Panel->BytesNeeded = [&Estimates]() -> int64 { ++Estimates; return 4000000; };
+	Panel->OnSave = [&Saves](const FString&, const FString&, const FEIFrozenFrame*) { ++Saves; return true; };
+	Panel->Accept();
+	TestEqual(TEXT("the save is written"), Saves, 1);
+	// Before: 1 (a whole save built and serialised only to measure it, then built again by the write).
+	TestEqual(TEXT("with room to spare the save is not built to measure it"), Estimates, 0);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEISavePanelDispatchesBeforeClose, "CursedLands.Development.Saves.PanelDispatchesBeforeClose",
 	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
 bool FEISavePanelDispatchesBeforeClose::RunTest(const FString& Parameters)
@@ -267,7 +307,7 @@ private:
 };
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIFrozenCaptureNoStall, "CursedLands.Development.Saves.FrozenCaptureNoStall",
-	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
 bool FEIFrozenCaptureNoStall::RunTest(const FString& Parameters)
 {
 	if (!TestTrue(TEXT("running with a game viewport"), GEngine && GEngine->GameViewport && GEngine->GameViewport->Viewport && !GUsingNullRHI))
@@ -282,7 +322,7 @@ bool FEIFrozenCaptureNoStall::RunTest(const FString& Parameters)
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIFrozenCaptureIndependent, "CursedLands.Development.Saves.FrozenCaptureIndependent",
-	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
 bool FEIFrozenCaptureIndependent::RunTest(const FString& Parameters)
 {
 	if (!TestTrue(TEXT("running with a game viewport"), GEngine && GEngine->GameViewport && GEngine->GameViewport->Viewport))
@@ -349,7 +389,7 @@ private:
 };
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIModalCaptureSharedHook, "CursedLands.Development.Saves.ModalCaptureSharedHook",
-	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
 bool FEIModalCaptureSharedHook::RunTest(const FString& Parameters)
 {
 	if (!TestTrue(TEXT("running with a game viewport"), GEngine && GEngine->GameViewport && GEngine->GameViewport->Viewport && !GUsingNullRHI))
@@ -489,5 +529,50 @@ bool FEISaveLockedSidecars::RunTest(const FString& Parameters)
 	TestFalse(TEXT("the info's mark is gone"), IFileManager::Get().FileExists(*(Info + TEXT(".stale"))));
 	TestTrue(TEXT("the old picture goes now"), EISaves::DropSidecar(Slot, TEXT("shot.png")));
 	return true;
+}
+// LDP-783ef41: a manual save's picture resized the whole frame again on the game thread, although Prepare had already
+// made the same-size picture on a worker. ShotPng now encodes that prepared picture: blacking the full frame out after
+// it was filled leaves the picture as it was (the old ShotPng resized the black frame).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEISaveShotUsesPreparedPicture, "CursedLands.Development.Saves.ShotUsesPreparedPicture",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+bool FEISaveShotUsesPreparedPicture::RunTest(const FString& Parameters)
+{
+	constexpr int32 W = 2048, H = 1536;
+	TArray<FColor> Colors;
+	Colors.SetNumUninitialized(W * H);
+	for (int32 Y = 0; Y < H; ++Y)
+		for (int32 X = 0; X < W; ++X) Colors[Y * W + X] = FColor(uint8(X / 8), uint8(Y / 6), uint8((X + Y) / 14), 255);
+	FEIFrozenFrame Frame;
+	Frame.Fill(W, H, Colors);
+	TestEqual(TEXT("the prepared picture is the save's size"), FIntPoint(Frame.ShotW, Frame.ShotH), FIntPoint(1024, 768));
+	TestEqual(TEXT("the prepared picture keeps its pixels"), Frame.ShotPixels.Num(), 1024 * 768);
+	TArray64<uint8> Png;
+	if (!TestTrue(TEXT("the picture encodes"), Frame.ShotPng(Png))) return false;
+	for (FColor& C : Frame.Pixels) C = FColor::Black;
+	TArray64<uint8> Again;
+	if (!TestTrue(TEXT("the picture encodes again"), Frame.ShotPng(Again))) return false;
+	TestTrue(TEXT("the picture is the prepared one, not a new resize of the frame"), Again == Png);
+	return true;
+}
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIErrorSaveNameTest, "CursedLands.Saves.ErrorSaveTranslated",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+// PAR-661bec6: an unreadable save without a stored name was listed as "Error Save" in every language.
+bool FEIErrorSaveNameTest::RunTest(const FString& Parameters)
+{
+	const FString Was = EIText::Language();
+	ON_SCOPE_EXIT { EIText::SetLanguage(Was); };
+	FEISaveEntry E;
+	E.Slot = TEXT("save7");
+	E.bError = true;
+	const TPair<const TCHAR*, const TCHAR*> Expected[] = {{TEXT("en"), TEXT("Error Save")},
+		{TEXT("ru"), TEXT("Ошибка сохранения")}, {TEXT("de"), TEXT("Fehlerhafter Spielstand")}};
+	for (const auto& Row : Expected)
+	{
+		EIText::SetLanguage(Row.Key);
+		TestEqual(FString::Printf(TEXT("the error save's name in %s (before: English)"), Row.Key),
+			EISaves::DisplayName(nullptr, E), FString(Row.Value));
+	}
+	return !HasAnyErrors();
 }
 #endif

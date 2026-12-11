@@ -259,6 +259,29 @@ ZipIndex zipInspect(const std::filesystem::path& path, uint64_t limit, uint64_t 
 	return index;
 }
 
+Bytes zipStore(const std::vector<std::pair<std::string, Bytes>>& files) {
+	Bytes out, directory;
+	const auto put16 = [](Bytes& b, uint32_t v) { b.push_back(uint8_t(v)); b.push_back(uint8_t(v >> 8)); };
+	const auto put32 = [](Bytes& b, uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(uint8_t(v >> (i * 8))); };
+	for (const auto& [name, data] : files) {
+		const uint32_t offset = uint32_t(out.size()), crc = codec::crc32(data), size = uint32_t(data.size());
+		put32(out, 0x04034b50); put16(out, 20); put16(out, 0); put16(out, 0); put16(out, 0); put16(out, 0x21);
+		put32(out, crc); put32(out, size); put32(out, size); put16(out, uint32_t(name.size())); put16(out, 0);
+		out.insert(out.end(), name.begin(), name.end());
+		out.insert(out.end(), data.begin(), data.end());
+		put32(directory, 0x02014b50); put16(directory, 20); put16(directory, 20); put16(directory, 0); put16(directory, 0);
+		put16(directory, 0); put16(directory, 0x21); put32(directory, crc); put32(directory, size); put32(directory, size);
+		put16(directory, uint32_t(name.size())); put16(directory, 0); put16(directory, 0); put16(directory, 0); put16(directory, 0);
+		put32(directory, 0); put32(directory, offset);
+		directory.insert(directory.end(), name.begin(), name.end());
+	}
+	const uint32_t start = uint32_t(out.size());
+	out.insert(out.end(), directory.begin(), directory.end());
+	put32(out, 0x06054b50); put16(out, 0); put16(out, 0); put16(out, uint32_t(files.size())); put16(out, uint32_t(files.size()));
+	put32(out, uint32_t(directory.size())); put32(out, start); put16(out, 0);
+	return out;
+}
+
 std::string zipRead(FileSource& source, const ZipMember& member, Bytes& out) {
 	const std::string damaged = "Damaged or empty package member: %s";
 	out.clear();
@@ -574,9 +597,14 @@ bool szReadStreams(SzReader& r, SzStreams& s, const SevenZipLimits& limits, std:
 	if (id == SzSubStreams) {
 		id = r.number();
 		if (id == SzUnpackStream) {
+			// The files of all folders together, as the file list's own cap: the tables below hold one entry per file
+			// (PAR-18eb5d0: before, each folder alone, so 4096 folders could size tables of 81.9 M files).
+			uint64_t total = 0;
 			for (auto& count : s.substreamCounts) {
 				count = r.number();
 				if (count > limits.files) { error = SzDamaged; return false; }
+				total += count;
+				if (total > limits.files) { error = "The archive has too many files."; return false; }
 			}
 			id = r.number();
 		}

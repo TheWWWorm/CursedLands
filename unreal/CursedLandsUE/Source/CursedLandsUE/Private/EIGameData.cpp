@@ -333,15 +333,17 @@ bool UEIGameDataSubsystem::EnsureOpen(const FString& Root, FString& OutError, bo
 	{
 		Cache = MakeShared<FEIGameDataCache>();
 		++Generation;
-		Meshes.Reset();
-		Textures.Reset();
-		FigureMaterials.Reset();
-		LayeredMaterials.Reset();
-		Wounds.Reset();
+		// PAR-a0d3e0b: every texture cache, the mouth composites and texture sources too. They are keyed by unique ids
+		// the engine reuses, so a new figure atlas could find the old data's mouth (before: only five were reset).
+		ClearTextureCaches();
 	}
 	std::string Error;
+	const double OpenStart = FPlatformTime::Seconds();
 	Cache->bOpen = Cache->Game.open(TCHAR_TO_UTF8(*Root), &Error);
 	Cache->Root = Root;
+	// LDP-cf62fef: what a campaign switch pays for its game data (a fresh cache decodes everything again).
+	UE_LOG(LogTemp, Display, TEXT("EI data open %s: %.0f ms (generation %d) at %.3f s"), *Root,
+		(FPlatformTime::Seconds() - OpenStart) * 1000.0, int32(Generation), FPlatformTime::Seconds());
 	if (!Cache->bOpen)
 	{
 		OutError = UTF8_TO_TCHAR(Error.c_str());
@@ -937,9 +939,14 @@ FEIUnitStats UEIGameDataSubsystem::UnitStats(const FString& Prototype, bool bHer
 	Out.MaxHP = S.hp;
 	Out.MaxMana = S.mana;
 	const bool bRecord = bHero && S.found;
-	Out.Str = bRecord ? S.str : S.hp / 3.0f;
-	Out.Dex = bRecord ? S.dex : S.mana / 3.0f;
-	Out.Intel = bRecord ? S.intel : 25.0f;
+	// BuildFromPrototype 0x5136d0: a prototype with an npcs row takes the row's attributes, any other HP / 3, mana / 3
+	// and 25 (CL-650: before, only the row's dexterity reached a map unit).
+	Out.bNpcRow = S.npcRow;
+	Out.Str = bRecord ? S.str : S.npcRow ? S.npcStr : S.hp / 3.0f;
+	// BuildFromPrototype (rebuild objects/map_object_manager.cpp:374-389): a prototype with an npcs row takes its
+	// attributes, any other its mana / 3 (PAR-7eafe02: a keyed map unit's rate reads this dexterity).
+	Out.Dex = bRecord ? S.dex : S.npcRow ? S.npcDex : S.mana / 3.0f;
+	Out.Intel = bRecord ? S.intel : S.npcRow ? S.npcIntel : 25.0f;
 	Out.KillExperience = S.killExperience;
 	Out.BaseLevel = S.baseLevel;
 	Out.Altitude = S.altitude;
@@ -992,6 +999,7 @@ FEIUnitStats UEIGameDataSubsystem::UnitStats(const FString& Prototype, bool bHer
 	Out.TuningMove = S.tuningMove;
 	Out.bStanceSpeeds = S.stanceSpeeds;
 	Out.StealValue = ei::play::stealValue(S, bHero);
+	Out.UnkeyedStealValue = ei::play::stealValue(S, bHero, false);
 	Out.TameSkills = S.tameSkills;
 	Out.HealthRegen = S.healthRegen;
 	for (const std::string& P : S.perks)
@@ -1039,8 +1047,7 @@ TArray<FString> UEIGameDataSubsystem::RollLoot(const FString& Prototype, const T
 		return V;
 	};
 	const ei::play::UnitStats S = ei::play::unitStats(*Game().db, TCHAR_TO_UTF8(*Prototype));
-	for (const std::string& Item : ei::play::rollLoot(S, Utf8(QuickItems), Utf8(QuestItems),
-		[] { return FMath::FRand(); }, [](int32 A, int32 B) { return FMath::RandRange(A, B); }))
+	for (const std::string& Item : ei::play::rollLoot(S, Utf8(QuickItems), Utf8(QuestItems), [] { return FMath::FRand(); }))
 	{
 		Out.Add(CanonicalItem(UTF8_TO_TCHAR(Item.c_str())));  // AUD-e8c6166: "rune.e1" is the rune piece
 	}

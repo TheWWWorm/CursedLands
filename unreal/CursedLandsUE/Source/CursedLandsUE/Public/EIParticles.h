@@ -104,11 +104,26 @@ public:
 	float ExitShown(int32 Exit) const;
 	int32 SpawnZoneExit(const ei::Vec3& AtEI, float HalfX, float HalfY, int32 ExitIndex);
 	int32 DeployGuideParticles(int32 Id) const;
-	bool SpawnWall(const ei::Vec3& AtEI, float Size, float K118, const ei::Vec3& HalfEI, int32 LifeTicks);
+	// AgeTicks: a loaded wall's ticks already run (GitHub #327; SpawnAged).
+	bool SpawnWall(const ei::Vec3& AtEI, float Size, float K118, const ei::Vec3& HalfEI, int32 LifeTicks, int32 AgeTicks = 0);
 	// ParticleFx.spawn with a spell's options (particle_system.gd spell_cast):
 	// K118 its strength (0 keeps the type's), LifeTicks > 0 its "secs" or a
-	// one-shot's life.
-	bool SpawnSpell(int32 Type, const ei::Vec3& AtEI, float Size, float K118, int32 LifeTicks);
+	// one-shot's life. AgeTicks: a loaded spell's ticks already run (GitHub #327; SpawnAged).
+	bool SpawnSpell(int32 Type, const ei::Vec3& AtEI, float Size, float K118, int32 LifeTicks, int32 AgeTicks = 0);
+	// A fireball's impact blast (0x2002). game.exe 0x681b70 spawns it through 0x67f220 with k118 = 1.0, so it scorches
+	// the ground at strength 0.6 with the type's own k11c half size (PAR-fd9274d: k118 0 drew no scorch).
+	bool SpawnFireBlast(const ei::Vec3& AtEI, float Size);
+	// GitHub #327: a loaded effect at its saved age: its AgeTicks replayed now on the zone's ground, born that many
+	// ticks ago, and drawn at once while paused. A load showed a fresh, empty emitter that played its opening again
+	// (the original keeps an effect's playback position over a load). Its id, 0 if none or already over.
+	int32 SpawnAged(const FEIFxRecipe& R, int32 AgeTicks);
+	// GitHub #327: a lasting map effect (a TORCH's fire, a PARTICL record), made with LastingPrewarmTicks updates so it
+	// burns from its first frame; ShowIfPaused then draws the made ones in a paused load. Before, a paused load showed
+	// the map's fires put out until the game ran. Its id, 0 for a type not ported.
+	int32 SpawnLasting(int32 Type, const ei::Vec3& AtEI, float Size);
+	static constexpr int32 LastingPrewarmTicks = 30;  // the original remakes a loaded effect with 30 prewarm updates
+	// While the world is paused no tick draws: effects made now show at once.
+	void ShowIfPaused();
 	// The same, AgeTicks already run (particle_system.gd spawn's "age": a replayed spell's emitter at its saved age;
 	// LifeTicks is what is left of its life). Its id, 0 if none.
 	int32 SpawnSpellAged(int32 Type, const ei::Vec3& AtEI, float Size, float K118, int32 LifeTicks, int32 AgeTicks);
@@ -200,6 +215,7 @@ private:
     friend class FEIFogSpellFxTest;
     friend class FEIOneFxRecipeTest;
     friend class FEIGuestCarrierGeometryTest;  // CursedLands.Coop.Replica.CarriedFxFitTheBody (CL-554)
+    friend class FEIFireBurnTest;  // CursedLands.Campaign.Particles.FireBurnsGrass (PAR-fd9274d: the blast's scorch)
 #endif
 	struct FEffect
 	{
@@ -241,8 +257,9 @@ private:
 	bool FogHides(const FEffect& F) const;
 	// Made: the recipe the effect was built from (SpawnRecipe), for what its spawn decided after Add.
 	bool Add(FEffect&& F, int32 Type, float Size, const FEIFxRecipe* Made = nullptr);
-	// A spawn's prewarm ticks with this world's ground (GitHub #320).
-	void Prewarm(FEffect& Made, int32 Steps);
+	// A spawn's prewarm ticks with this world's ground (GitHub #320), drawn at once while paused unless bShow is
+	// false (a caller that makes several shows them once).
+	void Prewarm(FEffect& Made, int32 Steps, bool bShow = true);
 	void Draw(float T);
 	void UpdateSpellLights(float T, const FVector& Eye);
 

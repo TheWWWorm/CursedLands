@@ -82,6 +82,10 @@ std::string buyerSelection(const std::vector<talk::Topic>& topics, const Buyer& 
 bool guestMayTake(const talk::Topic& topic, const Buyer& buyer);
 // The rows a seat may take: all of them for the host and outside the co-op campaign (`guestOfCampaign` false),
 // guestMayTake's for a guest in it. Both the guest's list and the host's check of its pick read this.
-std::vector<talk::Topic> seatTopics(const std::vector<talk::Topic>& topics, const Buyer& buyer, bool guestOfCampaign);
+std::vector<talk::Topic> seatTopics(const std::vector<talk::Topic>& topics, const Buyer& buyer, bool guestOfCampaign,
+	bool storyFrozen = false);
+// GitHub #314 stage 2 (owner Q-93): in a base whose story scripts are frozen (a guest there alone) only the trader's
+// rows (constr*) play; a hire, a paid offer or a story row ends in a script handler that would not run (Q-97 default).
+bool frozenBaseMayTake(const talk::Topic& topic);
 
 }  // namespace ei::talkoffers

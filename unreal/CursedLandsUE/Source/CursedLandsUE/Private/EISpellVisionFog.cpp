@@ -15,57 +15,63 @@
 #include "EICoopBroadcast.h"
 #include "EICoopSessionSubsystem.h"
 
-void UEISpellSubsystem::EndVisionFog()
+void UEISpellSubsystem::EndVisionFog(int64 Seat)
 {
-	if (!VisionFog.bOn)
+	FVisionFogState* Fog = VisionFogs.Find(Seat);
+	if (!Fog)
 	{
 		return;
 	}
-	if (AActor* Old = VisionFog.Actor.Get())
+	if (AActor* Old = Fog->Actor.Get())
 	{
 		Old->Destroy();
 	}
-	if (VisionFog.GuestOwner > 0)
+	if (Fog->GuestOwner > 0)
 	{
-		EICoopBroadcast::VisionFog(this, VisionFog.GuestOwner, false, nullptr, FVector::ZeroVector);
+		EICoopBroadcast::VisionFog(this, Fog->GuestOwner, false, nullptr, FVector::ZeroVector);
 	}
-	VisionFog = FVisionFogState();
-	VisionFogCells = 0;
+	VisionFogs.Remove(Seat);
+	if (Seat == 0)
+	{
+		VisionFogCells = 0;
+	}
 	++VisionFogsEnded;
 }
 
 void UEISpellSubsystem::StartVisionFog(AEIUnit* Caster, AEIUnit* Target, float Seconds)
 {
-	EndVisionFog();
 	// game.gd's effect recipient: a guest's cast is shown on that guest's screen, not the host's (AUD-bba1c6f).
 	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
 	const int64 GuestOwner = Session && Caster ? Session->GuestOwnerOf(Caster) : -1;
-	if (GuestOwner > 0)
+	StartVisionFogFor(GuestOwner > 0 ? GuestOwner : 0, Caster, Target, Seconds);
+}
+
+void UEISpellSubsystem::StartVisionFogFor(int64 Seat, AEIUnit* Caster, AEIUnit* Target, float Seconds)
+{
+	// PAR-1f034e1: a new cast replaces its own player's overlay only; another player's stays.
+	EndVisionFog(Seat);
+	FVisionFogState Fog;
+	Fog.Target = Target;
+	Fog.Caster = Caster;
+	Fog.GuestOwner = Seat > 0 ? Seat : -1;
+	Fog.Until = FMath::Max(Seconds, 0.0f) + float(ei::progression::VisionFogExtraTicks) * ei::play::LogicTick;
+	Fog.bOn = true;
+	if (Seat <= 0)
 	{
-		VisionFog.Target = Target;
-		VisionFog.Caster = Caster;
-		VisionFog.GuestOwner = GuestOwner;
-		VisionFog.Until = FMath::Max(Seconds, 0.0f) + float(ei::progression::VisionFogExtraTicks) * ei::play::LogicTick;
-		VisionFog.bOn = true;
-		++VisionFogsStarted;
-		VisionFogTick(0.0f);
-		return;
+		// The host draws its own on its map; a guest draws its own from the parameters the tick sends.
+		UWorld* World = GetWorld();
+		AActor* Actor = nullptr;
+		UProceduralMeshComponent* Mesh = World ? SpawnVisionMesh(*World, nullptr, Actor) : nullptr;
+		if (!Mesh)
+		{
+			return;
+		}
+		Fog.Actor = Actor;
+		Fog.Mesh = Mesh;
 	}
-	UWorld* World = GetWorld();
-	AActor* Actor = nullptr;
-	UProceduralMeshComponent* Mesh = World ? SpawnVisionMesh(*World, nullptr, Actor) : nullptr;
-	if (!Mesh)
-	{
-		return;
-	}
-	VisionFog.Target = Target;
-	VisionFog.Caster = Caster;
-	VisionFog.Actor = Actor;
-	VisionFog.Mesh = Mesh;
-	VisionFog.Until = FMath::Max(Seconds, 0.0f) + float(ei::progression::VisionFogExtraTicks) * ei::play::LogicTick;
-	VisionFog.bOn = true;
+	VisionFogs.Add(Seat, Fog);
 	++VisionFogsStarted;
-	VisionFogTick(0.0f);
+	TickVisionFog(Seat, 0.0f);
 }
 
 UProceduralMeshComponent* UEISpellSubsystem::SpawnVisionMesh(UWorld& World, AActor* Owner, AActor*& OutActor)
@@ -93,17 +99,29 @@ UProceduralMeshComponent* UEISpellSubsystem::SpawnVisionMesh(UWorld& World, AAct
 
 void UEISpellSubsystem::VisionFogTick(float DeltaTime)
 {
-	if (!VisionFog.bOn)
+	TArray<int64> Seats;
+	VisionFogs.GetKeys(Seats);
+	for (const int64 Seat : Seats)
+	{
+		TickVisionFog(Seat, DeltaTime);
+	}
+}
+
+void UEISpellSubsystem::TickVisionFog(int64 Seat, float DeltaTime)
+{
+	FVisionFogState* Fog = VisionFogs.Find(Seat);
+	if (!Fog)
 	{
 		return;
 	}
+	FVisionFogState& VisionFog = *Fog;
 	VisionFog.Elapsed += DeltaTime;
 	AEIUnit* T = VisionFog.Target.Get();
 	AEIUnit* C = VisionFog.Caster.Get();
 	UProceduralMeshComponent* Mesh = VisionFog.Mesh.Get();
 	if (VisionFog.Elapsed >= VisionFog.Until || !T || !T->IsAlive() || !C || (!Mesh && VisionFog.GuestOwner <= 0))
 	{
-		EndVisionFog();
+		EndVisionFog(Seat);
 		return;
 	}
 	if (VisionFog.Elapsed < VisionFog.Next)

@@ -11,7 +11,7 @@ class FJsonObject;
 struct CURSEDLANDSUE_API FEIArenaStateDeleter { void operator()(FEIArenaState* Pointer) const; };
 struct FEIArenaBoard;
 namespace ei { namespace arena { class Run; class ContentRules; struct Point; struct Value; struct Entry; struct CompanyOps; } }
-namespace ei { struct Vec3; namespace arena { namespace online { struct FightEvent; } } }
+namespace ei { struct Vec3; namespace arena { namespace online { struct FightEvent; struct Member; } } }
 struct FEIFxRecipe;
 
 // A separate ephemeral world lifecycle. Play is the native unit/spell registry
@@ -53,6 +53,8 @@ public:
 	void CameraInput(float Zoom,float Orbit,float Tilt);
 	// arena_online_screen.gd _process: the clock runs at the battle speed only while this seat's room fights (every seat).
 	void ApplyBattleSpeed();
+	// This seat's own board would take one more creature there (PlacementError, as the ghost and the click ask).
+	bool PlacementTakes(const ei::arena::Point& Point) const;
 	// A round's fight begins on this seat: resets, speed, the watched board, a seat that is out follows a living one
 	// (arena_tournament_battles.gd _first_watchable). The host's StartRound and a guest's state arrival both call it.
 	void RoundFightBegins();
@@ -63,13 +65,20 @@ public:
 	// (arena_online_view.gd), so both seats show and ask the same value (ONE-sale).
 	int32 SaleValue(const ei::arena::Entry& E) const;
 	void PresentCompanyChange(const TMap<int32, int32>& OldRanks, int32 OldLevel, int32 OldTraining, bool bTrainAsked);
+	// ArenaPveScreen._round_finished and _sync_defeat_sound on every seat (PAR-f2edecc): the host's FinishBoard and a
+	// guest's board frame report a battle's end; the host's refresh and a guest's arrived state report a defeat.
+	void PresentBoardEnd(int32 Board, int32 Winner);
+	void PresentDefeat();
 	void RefreshScreen();
 	bool SaveRun();
 	// Online autochess (EIArenaOnlineMode.cpp).
 	bool OnlineSession() const;
 	bool OnlineGuest() const;
-	bool OnlineGuestCombat() const;  // a guest whose room is fighting, also after its elimination
+	bool OnlineGuestCombat() const;
+	bool CanUndo() const;  // the menu's Undo on every seat: a guest's from the host's flag (PAR-2787960)  // a guest whose room is fighting, also after its elimination
 	void OnlineClosed(const FString& Reason);
+	bool OnlineLost() const;  // the online game's connection is gone: only the main menu remains (PAR-bf91c63)
+	void OnlineSeatRoom(const std::vector<ei::arena::online::Member>& Humans);  // the host's room, at its speed
 	void OnlineNotice(const FString& Error);
 	void OnlineSeatGone(int32 Seat);
 	void OnlineCommand(int32 Seat, const FString& Action, const std::vector<ei::arena::Value>& Args);
@@ -126,6 +135,9 @@ public:
 private:
 	friend class FEIArenaAIPolicyTest;
 	friend class FEIArenaFinishIdleTest;  // CL-580
+	friend class FEIArenaOnlineRoomSpeedTest;  // PAR-dbdb73e
+	friend class FEIArenaOnlineLostTest;  // PAR-bf91c63
+	friend class FEIArenaResultSettleTest;  // PAR-529d868
 	friend void EIArenaShotsTick(AEIArenaGameMode*);  // CL-482: its real-mouse move picks a place the rules take
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEICoopCombatTargetScopeTest;

@@ -61,6 +61,33 @@ bool FEIMuzzlePartTest::RunTest(const FString& Parameters)
         Unit->Destroy();
     }
 
+    // CL-546: the deer (Lost in Astral's undead stag, its Autochess caster) cast from its body's pivot on its back. Its
+    // spells start at the top of its head, its antlers; and the table finds an expansion figure under its prefixed
+    // template too.
+    TestEqual(TEXT("an expansion figure's rig name drops its asset prefix"), EIUnitView::RigName(TEXT("arena-lia/UnAnWiDe")), FString(TEXT("unanwide")));
+    TestEqual(TEXT("a base figure's rig name is its template"), EIUnitView::RigName(TEXT("UnMoDr")), FString(TEXT("unmodr")));
+    if (auto* Deer = World->SpawnActor<AEIUnit>(FVector(0.0, 0.0, 100.0), FRotator::ZeroRotator))
+    {
+        Deer->Prototype = TEXT("Human Hero");
+        Deer->ApplyStats(Stats);
+        FEIUnitSpawn Look;
+        Look.Prototype = Deer->Prototype;
+        Look.Template = TEXT("unanwide");
+        if (TestTrue(TEXT("the deer's figure loads"), Deer->SetupGear(Look) && Deer->Figure && Deer->Figure->Template().Equals(TEXT("unanwide"), ESearchCase::IgnoreCase)))
+        {
+            FVector Cast, Antlers, Head, Body;
+            TestTrue(TEXT("the deer has a cast point"), EIUnitView::CastPoint(Deer, Cast));
+            TestTrue(TEXT("the top of its head"), Deer->Figure->PartBoxPoint(TEXT("hd"), FVector(0, 0, 1), Antlers));
+            Deer->Figure->PartBoxPoint(TEXT("hd"), FVector::ZeroVector, Head);
+            Deer->Figure->PartBoxPoint(TEXT("bd"), FVector::ZeroVector, Body);
+            AddInfo(FString::Printf(TEXT("deer cast %s, head top %s, head %s, body %s"), *Cast.ToString(), *Antlers.ToString(), *Head.ToString(), *Body.ToString()));
+            TestTrue(TEXT("the deer casts from its antlers (before: its body's pivot)"), Cast.Equals(Antlers, 0.5));
+            TestTrue(TEXT("above its head"), Cast.Z > Head.Z && Cast.Z > Body.Z);
+            TestTrue(TEXT("and ahead of its body"), Cast.X > Body.X);
+        }
+        Deer->Destroy();
+    }
+
     // The physical shot asks for the same part.
     FString Source;
     if (FFileHelper::LoadFileToString(Source, *FPaths::Combine(FPaths::GameSourceDir(), TEXT("CursedLandsUE/Private/EIUnitAI.cpp"))))

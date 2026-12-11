@@ -23,6 +23,9 @@ float sightFactor(float darkness, float nightSight, float weather);
 // The perception reach: max(sight x factor, life sense) m (the original's 0x5ca5a0; not the server's send
 // radius 2 x that + 5, which UnitFog.range_of used).
 float range(float sight, float factor, float lifeSense);
+// OutOfSightRange (CanActFrom, PAR-93ec8fc): a non-player unit attacks no target beyond 1.05 x its current
+// sight range (range above, m), compared on the ground plane.
+bool outOfSightRange(float distance, float sightRange);
 // 0x5ca5a0 per target: the sight reach (sight x factor) x the target's visibility (0.5 crawling, 0.75 kneeling,
 // x 1.5 casting) x its sight detectability, or the life sense.
 float reach(float sightReach, float targetVisibility, float targetDetect, float lifeSense);

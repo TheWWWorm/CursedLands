@@ -20,6 +20,30 @@ EI_TEST_CASE(netmenuAddress, "netmenu address forms as Session.parse_address") {
     CHECK(!parseAddress("host?listen").valid);
     CHECK(!parseAddress("[::1]x").valid);
 }
+EI_TEST_CASE(netmenuListTop, "netmenu lists scroll no further than their last full page (PAR-8c65a74)") {
+	using ei::netmenu::listTop;
+	// Seven entries, five rows: ten notches down stop at 2 (before: 10), and the first notch up moves at once.
+	int top = 0;
+	for (int i = 0; i < 10; ++i) top = listTop(top, 1, 7, 5);
+	CHECK(top == 2);
+	CHECK(listTop(top, -1, 7, 5) == 1);
+	CHECK(listTop(0, -1, 7, 5) == 0);
+	CHECK(listTop(0, 1, 4, 5) == 0);  // a list that fits does not scroll
+	CHECK(listTop(9, -1, 7, 7) == 0);  // a stale top past a shrunk list comes back in one notch
+}
+
+EI_TEST_CASE(upnpRefusalReason, "upnp names a router's refusal from its SOAP fault, as upnp_port.gd _why (PAR-ae97eb8)") {
+	using namespace ei::upnp;
+	const std::string fault = "<s:Envelope><s:Body><s:Fault><detail><UPnPError><errorCode>718</errorCode>"
+		"<errorDescription>ConflictInMappingEntry</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>";
+	CHECK(soapErrorCode(fault) == 718);
+	CHECK(std::string(refusalKey(718)) == "the port is mapped to another computer");
+	CHECK(std::string(refusalKey(606)) == "not authorised");
+	CHECK(refusalKey(402) == nullptr);  // shown as "error %d"
+	CHECK(soapErrorCode("<html>Internal error</html>") == 0);
+	CHECK(soapErrorCode("<errorCode>7x</errorCode>") == 0);
+}
+
 EI_TEST_CASE(netmenuNames, "netmenu names lose control characters and stop at 24") {
     CHECK(cleanName("  Guest\x01 ") == "Guest");
     CHECK(cleanName("") == "");

@@ -138,19 +138,46 @@ void OverlayFrom(const ModsNs::Mounted& Mounted, const char* Archive, ei::ResArc
 // GH-308: database.res read through the mounted overrides; when a mod replaces any of its files, the database is built
 // again from them, before the field patches (which then patch the mod's tables).
 // GH-308: the loose files (maps, lighting) the mounted mods replace or add, for GameData::findFile and readFile.
-void MountLoose(const ModsNs::Mounted& Mounted, ei::GameData& Game)
+void MountLoose(const ModsNs::Mounted& Mounted, ei::GameData& Game, bool bProcessTuning)
 {
 	std::map<std::string, std::string> Loose = ModsNs::looseOverrides(Mounted.overrides);
-	Game.setLooseOverrides(Loose.empty() ? nullptr : std::make_shared<const std::map<std::string, std::string>>(std::move(Loose)));
+	Game.setLooseOverrides(Loose.empty() ? nullptr : std::make_shared<const std::map<std::string, std::string>>(std::move(Loose)), bProcessTuning);
+	// GH-308: aiinfo.res tiledesc.reg (the ground types) is read when the game data opens, before the mods mount; read
+	// it again through the mounted overlay, so a mod's table holds and an unmounted one goes.
+	if (const std::unique_ptr<ei::ResArchive> AiInfo = ei::ResArchive::open(Game.findFile("res/aiinfo.res")))
+	{
+		OverlayFrom(Mounted, "aiinfo.res", *AiInfo);
+		Game.tiledesc = AiInfo->has("tiledesc.reg") ? ei::reg::parse(AiInfo->read("tiledesc.reg")) : ei::reg::File();
+	}
 }
 
 void MountDatabase(const ModsNs::Mounted& Mounted, ei::GameData& Game)
 {
 	if (!Game.database) return;
-	const bool bHad = Game.database->overrides != nullptr;
+	const bool bHad = Game.database->overrides != nullptr || Game.multiplayerDatabaseOverrides != nullptr;
 	OverlayFrom(Mounted, "database.res", *Game.database);
-	if (bHad || Game.database->overrides) Game.loadDatabase();
+	// The multiplayer quests' items the campaign takes from databaselmp.res follow a mod's copy of it too.
+	const auto Lmp = Mounted.overrides.find("databaselmp.res");
+	Game.multiplayerDatabaseOverrides = Lmp == Mounted.overrides.end() ? nullptr : std::make_shared<const std::map<std::string, std::string>>(Lmp->second);
+	if (bHad || Game.database->overrides || Game.multiplayerDatabaseOverrides) Game.loadDatabase();
 }
+}
+
+ModsNs::Msg PatchDatabase(const ModsNs::Mounted& Mounted, ei::Database& Db, bool bMultiplayer)
+{
+	for (const ModsNs::Patch& Patch : Mounted.patches)
+	{
+		if (Patch.multiplayer != bMultiplayer) continue;
+		const ei::DbRow* Row = Db.find(Patch.table, Patch.record);
+		const auto Column = Row ? Row->find(Patch.field) : ei::DbRow::const_iterator();
+		if (!Row || Column == Row->end() || Column->second.kind != ei::DbValue::Kind::Number)
+			return ModsNs::Msg("Cannot patch %s: %s", {Patch.package, Patch.table + "/" + Patch.record + "/" + Patch.field});
+		if (ModsNs::patchFieldWhole(Patch.table, Patch.field) && Patch.value != std::floor(Patch.value))
+			return ModsNs::Msg("This database field requires a whole number: %s", {Patch.field});
+	}
+	for (const ModsNs::Patch& Patch : Mounted.patches)
+		if (Patch.multiplayer == bMultiplayer) Db.patchNumber(Patch.table, Patch.record, Patch.field, Patch.value);
+	return {};
 }
 
 void Mount(const FString& Campaign, ei::GameData& Game)
@@ -188,36 +215,19 @@ void Mount(const FString& Campaign, ei::GameData& Game)
 	// ModStore.patch_database: every patch checked before any is applied.
 	if (Game.db)
 	{
-		for (const ModsNs::Patch& Patch : Mounted.patches)
+		if (const ModsNs::Msg Error = PatchDatabase(Mounted, *Game.db, false))
 		{
-			if (Patch.multiplayer) continue;
-			const ei::DbRow* Row = Game.db->find(Patch.table, Patch.record);
-			const auto Column = Row ? Row->find(Patch.field) : ei::DbRow::const_iterator();
-			if (!Row || Column == Row->end() || Column->second.kind != ei::DbValue::Kind::Number)
-			{
-				S.StartupError = Text(ModsNs::Msg("Cannot patch %s: %s", {Patch.package, Patch.table + "/" + Patch.record + "/" + Patch.field}));
-				S.Current = ModsNs::Mounted{};
-				MountDatabase(S.Current, Game);  // the game's own database again
-				return;
-			}
-			if (ModsNs::patchFieldWhole(Patch.table, Patch.field) && Patch.value != std::floor(Patch.value))
-			{
-				S.StartupError = Text(ModsNs::Msg("This database field requires a whole number: %s", {Patch.field}));
-				S.Current = ModsNs::Mounted{};
-				MountDatabase(S.Current, Game);
-				return;
-			}
-		}
-		for (const ModsNs::Patch& Patch : Mounted.patches)
-		{
-			if (!Patch.multiplayer) Game.db->patchNumber(Patch.table, Patch.record, Patch.field, Patch.value);
+			S.StartupError = Text(Error);
+			S.Current = ModsNs::Mounted{};
+			MountDatabase(S.Current, Game);  // the game's own database again
+			return;
 		}
 	}
 	S.Current = MoveTemp(Mounted);
 	// GH-308: every archive the mods lay their files over (ModsNs::overlaidArchives), and the loose files.
 	for (const std::string& Name : ModsNs::overlaidArchives())
 		if (ei::ResArchive* Target = GameArchive(Game, Name)) Overlay(Name.c_str(), *Target);
-	MountLoose(S.Current, Game);
+	MountLoose(S.Current, Game, true);
 }
 
 namespace
@@ -243,22 +253,10 @@ bool MountCopy(const FString& Campaign, ei::GameData& Game)
 	if (Mounted.error) return false;
 	MountDatabase(Mounted, Game);
 	// ModStore.patch_database: every patch checked before any is applied, as Mount.
-	if (Game.db)
-	{
-		for (const ModsNs::Patch& Patch : Mounted.patches)
-		{
-			if (Patch.multiplayer) continue;
-			const ei::DbRow* Row = Game.db->find(Patch.table, Patch.record);
-			const auto Column = Row ? Row->find(Patch.field) : ei::DbRow::const_iterator();
-			if (!Row || Column == Row->end() || Column->second.kind != ei::DbValue::Kind::Number) return false;
-			if (ModsNs::patchFieldWhole(Patch.table, Patch.field) && Patch.value != std::floor(Patch.value)) return false;
-		}
-		for (const ModsNs::Patch& Patch : Mounted.patches)
-			if (!Patch.multiplayer) Game.db->patchNumber(Patch.table, Patch.record, Patch.field, Patch.value);
-	}
+	if (Game.db && PatchDatabase(Mounted, *Game.db, false)) return false;
 	for (const std::string& Name : ModsNs::overlaidArchives())
 		if (ei::ResArchive* Target = GameArchive(Game, Name)) OverlayFrom(Mounted, Name.c_str(), *Target);
-	MountLoose(Mounted, Game);
+	MountLoose(Mounted, Game, false);  // a wiki copy keeps the open game's play tuning (AUD-8046d1d)
 	return true;
 }
 
@@ -267,16 +265,10 @@ void ApplyMounted(ei::GameData& Game)
 	++MountRevisionValue();
 	MountDatabase(ModsState().Current, Game);
 	// Checked when they were mounted (Mount): a patch that does not fit stopped the mount.
-	if (Game.db)
-	{
-		for (const ModsNs::Patch& Patch : ModsState().Current.patches)
-		{
-			if (!Patch.multiplayer) Game.db->patchNumber(Patch.table, Patch.record, Patch.field, Patch.value);
-		}
-	}
+	if (Game.db) PatchDatabase(ModsState().Current, *Game.db, false);
 	for (const std::string& Name : ModsNs::overlaidArchives())
 		if (ei::ResArchive* Target = GameArchive(Game, Name)) Overlay(Name.c_str(), *Target);
-	MountLoose(ModsState().Current, Game);
+	MountLoose(ModsState().Current, Game, true);
 }
 
 const ModsNs::Mounted& Current() { return ModsState().Current; }
@@ -459,16 +451,213 @@ FString ModeError(const char* Mode)
 	return Problem ? Text(Problem) : FString();
 }
 
-bool AllowsMultiplayer(bool bOriginalMultiplayer)
+namespace
 {
-	if (!EIRulesProfiles::Ready()) return false;
-	if (EIRulesProfiles::IsDefaultProfile()) return true;
+// AllowsMultiplayer's three answers: the profile is refused, a mod is (its reason), or it may play.
+enum class EMultiplayer { Refused, ModRefused, Allowed };
+EMultiplayer MultiplayerVerdict(bool bOriginalMultiplayer, FString* Problem)
+{
+	if (!EIRulesProfiles::Ready()) return EMultiplayer::Refused;
+	if (EIRulesProfiles::IsDefaultProfile()) return EMultiplayer::Allowed;
 	const auto& Profiles = EIRulesProfiles::Document().profiles;
 	const auto Selected = Profiles.find(ToUtf8(EIRulesProfiles::SelectedId()));
+	if (Selected == Profiles.end() || !Selected->second.unsupported.empty() || Selected->second.sandbox.on) return EMultiplayer::Refused;
 	const FModsState& Mods = ModsState();
-	return Selected != Profiles.end() && Selected->second.unsupported.empty() && !Selected->second.sandbox.on &&
-		Mods.StartupError.IsEmpty() && ModsNs::allowsCosmeticMultiplayer(Store().catalog(), Mods.Current.order,
-			bOriginalMultiplayer ? "original_multiplayer" : "campaign_coop");
+	if (!Mods.StartupError.IsEmpty())
+	{
+		if (Problem) *Problem = Mods.StartupError;
+		return EMultiplayer::ModRefused;
+	}
+	// GH-307 (owner, Q-123): gameplay packages play together too, when each supports the mode (session.gd
+	// mode_error); the join then matches the seats' packages and options (JoinRefusal). Before, only cosmetic ones.
+	if (const ModsNs::Msg Wrong = ModsNs::modeError(Store().catalog(), Mods.Current.order,
+		bOriginalMultiplayer ? "original_multiplayer" : "campaign_coop"))
+	{
+		if (Problem) *Problem = Text(Wrong);
+		return EMultiplayer::ModRefused;
+	}
+	return EMultiplayer::Allowed;
+}
+}
+
+bool AllowsMultiplayer(bool bOriginalMultiplayer)
+{
+	return MultiplayerVerdict(bOriginalMultiplayer, nullptr) == EMultiplayer::Allowed;
+}
+
+FString MultiplayerProblem(bool bOriginalMultiplayer)
+{
+	FString Problem;
+	return MultiplayerVerdict(bOriginalMultiplayer, &Problem) == EMultiplayer::ModRefused ? Problem : FString();
+}
+
+// A download's host as the question names it ("disk.yandex.ru", "127.0.0.1:8080").
+static FString UrlHost(const FString& Url)
+{
+	int32 Start = Url.Find(TEXT("://"));
+	Start = Start == INDEX_NONE ? 0 : Start + 3;
+	int32 End = Url.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromStart, Start);
+	return Url.Mid(Start, End == INDEX_NONE ? MAX_int32 : End - Start);
+}
+
+FString HostSetupQuestion(const FString& HostConfig, bool* bDownloads)
+{
+	const ModsNs::JoinPlan Plan = ModsNs::planJoin(ToUtf8(HostConfig), Store().catalog(), CatalogEntries());
+	if (bDownloads) *bDownloads = Plan.obtainable();
+	if (Plan.obtainable())
+	{
+		FString Names;
+		for (const std::string& Key : Plan.missing)
+		{
+			if (!Names.IsEmpty()) Names += TEXT(", ");
+			Names += FString::Printf(TEXT("%s %s %s"), *ToF(Key.substr(0, Key.find('@'))), *ToF(Key.substr(Key.find('@') + 1)), *EIText::T(TEXT("(from the host)")));
+		}
+		for (const std::string& Key : Plan.catalog)
+		{
+			const ModsNs::CatalogEntry* Entry = ModsNs::findCatalogEntry(CatalogEntries(), Key.substr(0, Key.find('@')));
+			const FString Host = UrlHost(ToF(Entry->primary.url));
+			if (!Names.IsEmpty()) Names += TEXT(", ");
+			const bool bSmall = Entry->bytes < 1048576;
+			const FString Amount = bSmall ? FString::FromInt(int32(FMath::Max<uint64>(1, (Entry->bytes + 1023) / 1024)))
+				: FString::SanitizeFloat(FMath::RoundToDouble(double(Entry->bytes) / 104857.6) / 10.0);
+			const FString Size = EIText::T(bSmall ? TEXT("%s KB") : TEXT("%s MB")).Replace(TEXT("%s"), *Amount);
+			Names += FString::Printf(TEXT("%s %s (%s, %s)"), *ToF(Entry->title), *ToF(Entry->version), *Size, *Host);
+		}
+		return EIText::T(TEXT("The host plays with mods that are not installed here: %s. Mods are made by other players, and each download is checked against the host's copy before it is used. Download them, use the host's mods and restart the game?"))
+			.Replace(TEXT("%s"), *Names);
+	}
+	if (!Plan.ready()) return FString();
+	FString Names;
+	for (const std::string& Key : Plan.keys)
+	{
+		const ModsNs::Package& Package = Store().catalog().at(Key);
+		if (!Names.IsEmpty()) Names += TEXT(", ");
+		Names += ToF(Package.title()) + TEXT(" ") + ToF(Package.version);
+	}
+	return EIText::T(TEXT("The host plays with these mods, installed here too: %s. Use the host's mods and restart the game? Join again after the restart."))
+		.Replace(TEXT("%s"), *Names);
+}
+
+FString StartHostSetupDownloads(const FString& HostConfig, bool& bStarted)
+{
+	bStarted = false;
+	const ModsNs::JoinPlan Plan = ModsNs::planJoin(ToUtf8(HostConfig), Store().catalog(), CatalogEntries());
+	if (!Plan.obtainable()) return EIText::T(TEXT("The host's mods are not all installed here."));
+	if (Plan.catalog.empty()) return FString();
+	bStarted = true;
+	TArray<FString> Ids, Digests;
+	for (const std::string& Key : Plan.catalog)
+	{
+		Ids.Add(ToF(Key.substr(0, Key.find('@'))));
+		Digests.Add(ToF(Plan.digests.at(Key)));
+	}
+	return PackageJobs().StartJoinDownloads(MoveTemp(Ids), MoveTemp(Digests));
+}
+
+void HostTransferKeys(const FString& HostConfig, TArray<FString>& Keys, TArray<FString>& Digests)
+{
+	Keys.Reset();
+	Digests.Reset();
+	const ModsNs::JoinPlan Plan = ModsNs::planJoin(ToUtf8(HostConfig), Store().catalog(), CatalogEntries());
+	if (Plan.error || !Plan.differ.empty() || !Plan.catalog.empty()) return;
+	for (const std::string& Key : Plan.missing)
+	{
+		Keys.Add(ToF(Key));
+		Digests.Add(ToF(Plan.digests.at(Key)));
+	}
+}
+
+FString HostTransferProgress(int32 Package, int32 Count, float Fraction, bool bAskToStop)
+{
+	FString Line = FText::Format(FText::FromString(EIText::T(TEXT("Receiving the host's mods, {0} of {1}: {2}"))), FMath::Clamp(Package + 1, 1, FMath::Max(Count, 1)),
+		FMath::Max(Count, 1), FText::FromString(FString::Printf(TEXT("%d%%"), FMath::RoundToInt(FMath::Clamp(Fraction, 0.0f, 1.0f) * 100.0f)))).ToString();
+	if (bAskToStop) Line += TEXT(" ") + EIText::T(TEXT("Stop the download?"));
+	return Line;
+}
+
+namespace
+{
+ModsNs::Json ModsCurrentConfig();
+}
+
+FString PackForGuest(const FString& Key, TArray<uint8>& Out)
+{
+	Out.Reset();
+	const std::string Wanted = ToUtf8(Key);
+	const std::vector<std::string>& Order = Current().order;
+	const auto Found = Store().catalog().find(Wanted);
+	if (std::find(Order.begin(), Order.end(), Wanted) == Order.end() || Found == Store().catalog().end() ||
+		!ModsNs::joinRequired(ModsCurrentConfig(), Wanted))
+		return EIText::T(TEXT("The package cannot be sent."));
+	ei::codec::Bytes Packed;
+	if (const ModsNs::Msg Problem = ModsNs::packInstalled(Found->second.root, Packed)) return Text(Problem);
+	Out.Append(Packed.data(), int32(Packed.size()));
+	return FString();
+}
+
+FString HostSetupDownloadProgress(bool bAskToStop)
+{
+	const FPackageJobs& Jobs = PackageJobs();
+	FString Step = Jobs.Status();
+	if (const TOptional<float> Done = Jobs.Progress(); Done.IsSet()) Step += FString::Printf(TEXT(" %d%%"), FMath::RoundToInt(Done.GetValue() * 100.0f));
+	FString Line = FText::Format(FText::FromString(EIText::T(TEXT("Downloading the host's mods, {0} of {1}: {2}"))),
+		FMath::Min(Jobs.JoinStep() + 1, FMath::Max(Jobs.JoinSteps(), 1)), FMath::Max(Jobs.JoinSteps(), 1), FText::FromString(Step)).ToString();
+	if (bAskToStop) Line += TEXT(" ") + EIText::T(TEXT("Stop the download?"));
+	return Line;
+}
+
+bool AdoptHostSetup(const FString& HostConfig, FString& Error)
+{
+	Error.Reset();
+	const ModsNs::JoinPlan Plan = ModsNs::planJoin(ToUtf8(HostConfig), Store().catalog(), CatalogEntries());
+	if (Plan.error)
+	{
+		Error = Text(Plan.error);
+		return false;
+	}
+	if (!Plan.ready())
+	{
+		Error = EIText::T(TEXT("The host's mods are not all installed here."));
+		return false;
+	}
+	const FModsState& S = ModsState();
+	const std::vector<std::string> Order = ModsNs::adoptedPackages(Plan, Store().catalog(), S.Current.order);
+	const ModsNs::Resolved Checked = ModsNs::resolve(Store().catalog(), Order, ToUtf8(S.Campaign));
+	if (Checked.error)
+	{
+		Error = Text(Checked.error);
+		return false;
+	}
+	// The values are checked against the new order's options before anything is written (ApplyValues reads the
+	// mounted ones, which a restart changes).
+	if (const ModsNs::Msg Problem = ModsNs::valuesError(ModsNs::optionDefinitions(Store().catalog(), Checked.order, "en"), Plan.values))
+	{
+		Error = Text(Problem);
+		return false;
+	}
+	// A profile of this seat's own is left as it is: the host's setup gets a new one, from Current defaults.
+	if (ModsActiveProfile(S.Campaign) != TEXT("default") && !EIRulesProfiles::Select(TEXT("default"), Error)) return false;
+	TArray<FString> Keys;
+	for (const std::string& Key : Order) Keys.Add(ToF(Key));
+	if (!ApplyPackages(Keys, Error)) return false;
+	const std::string Profile = ToUtf8(ModsActiveProfile(S.Campaign));
+	ModsNs::Settings Next = Settings().data();
+	ModsNs::ProfileMods& Mods = Next.profiles[Profile];
+	for (const auto& [Key, Value] : Plan.values) Mods.values[Key] = Value;
+	if (const ModsNs::Msg Problem = Settings().commit(MoveTemp(Next), uint64(FDateTime::UtcNow().ToUnixTimestamp())))
+	{
+		Error = Text(Problem);
+		return false;
+	}
+	return true;
+}
+
+FString JoinRefusal(const FString& HostConfig, const FString& GuestConfig)
+{
+	const FModsState& S = ModsState();
+	const ModsNs::Msg Problem = ModsNs::joinError(ToUtf8(HostConfig), ToUtf8(GuestConfig),
+		ModsNs::optionDefinitions(Store().catalog(), S.Current.order, "en"));
+	return Problem ? Text(Problem) : FString();
 }
 
 FString ConfigForNewProfile(const FString& ProfileId)
@@ -632,6 +821,11 @@ FString CaptureConfig()
 	return ToF(ei::modjson::canonical(ModsCurrentConfig()));
 }
 
+FString MultiplayerSignature()
+{
+	return ToF(ModsNs::multiplayerSignature(ModsCurrentConfig()));
+}
+
 FString SavedError(const FString& Config)
 {
 	const FModsState& S = ModsState();
@@ -698,7 +892,7 @@ FString CopyDefaultSave(const FString& Slot)
 	const bool bAstral = Campaign == TEXT("lost_in_astral");
 	const FString Source = bAstral ? FPaths::Combine(TEXT("lost_in_astral"), Slot) : Slot;
 	UEISaveGame* Save = Cast<UEISaveGame>(UGameplayStatics::LoadGameFromSlot(Source, 0));
-	if (!Save || Save->Version != UEISaveGame::CurrentVersion) return EIText::T(TEXT("The source save cannot be read."));
+	if (!Save || !UEISaveGame::Readable(Save->Version)) return EIText::T(TEXT("The source save cannot be read."));
 	// Only an unmodded save: its record names no gameplay package (GH-306: Current defaults may run cosmetic ones).
 	ei::modjson::Value Config;
 	if (!Save->ModConfig.IsEmpty())
@@ -807,6 +1001,120 @@ void FPackageJobs::Shutdown()
 FString FPackageJobs::StartDownload(const FString& Id)
 {
 	if (Busy()) return EIText::T(TEXT("A package installation is already running."));
+	ExpectedDigest.Reset();
+	const FString Error = BeginDownload(Id);
+	if (Error.IsEmpty()) StartTicker();
+	return Error;
+}
+
+FString FPackageJobs::StartJoinDownloads(TArray<FString> Ids, TArray<FString> Digests)
+{
+	if (Busy()) return EIText::T(TEXT("A package installation is already running."));
+	if (Ids.IsEmpty() || Ids.Num() != Digests.Num()) return EIText::T(TEXT("Unknown download."));
+	JoinIds = MoveTemp(Ids);
+	JoinDigests = MoveTemp(Digests);
+	JoinIndex = 0;
+	JoinError.Reset();
+	bJoinDone = false;
+	JoinFiles.Reset();
+	const FString Error = BeginJoinStep();
+	if (!Error.IsEmpty())
+	{
+		JoinIds.Reset();
+		JoinDigests.Reset();
+		ExpectedDigest.Reset();
+		return Error;
+	}
+	StartTicker();
+	return FString();
+}
+
+FString FPackageJobs::StartJoinImports(TArray<FString> Files, TArray<FString> Keys, TArray<FString> Digests)
+{
+	if (Busy()) return EIText::T(TEXT("A package installation is already running."));
+	if (Files.IsEmpty() || Files.Num() != Keys.Num() || Keys.Num() != Digests.Num()) return EIText::T(TEXT("Unknown download."));
+	JoinFiles = MoveTemp(Files);
+	JoinIds = MoveTemp(Keys);
+	JoinDigests = MoveTemp(Digests);
+	JoinIndex = 0;
+	JoinError.Reset();
+	bJoinDone = false;
+	const FString Error = BeginJoinStep();
+	if (!Error.IsEmpty())
+	{
+		JoinIds.Reset();
+		JoinDigests.Reset();
+		JoinFiles.Reset();
+		ExpectedDigest.Reset();
+		return Error;
+	}
+	StartTicker();
+	return FString();
+}
+
+FString FPackageJobs::BeginJoinStep()
+{
+	ExpectedDigest = JoinDigests[JoinIndex];
+	return JoinFiles.IsEmpty() ? BeginDownload(JoinIds[JoinIndex]) : BeginJoinFile(JoinFiles[JoinIndex], JoinIds[JoinIndex]);
+}
+
+FString FPackageJobs::BeginJoinFile(const FString& File, const FString& Key)
+{
+	if (EIRulesProfiles::Running()) return EIText::T(TEXT("Return to the main menu to import mods."));
+	// The archive must hold the package the host named: Tick compares its manifest with Item, as for a catalog entry.
+	Item = ModsNs::CatalogEntry();
+	FString Id, Version;
+	if (!Key.Split(TEXT("@"), &Id, &Version)) return EIText::T(TEXT("Unknown download."));
+	Item.id = ToUtf8(Id);
+	Item.version = ToUtf8(Version);
+	Item.title = Item.id;
+	const FString Root = RootFolder();
+	Work = FPaths::Combine(Root, TEXT(".import-") + FGuid::NewGuid().ToString(EGuidFormats::Digits));
+	const std::filesystem::path Zip = ModsPath(File);
+	const std::filesystem::path Staging(*Work), Installed(*Root);
+	Worker = MakeShared<FWorker>();
+	const TSharedPtr<FWorker> Job = Worker;
+	Job->Future = Async(EAsyncExecution::Thread, [Job, Zip, Staging, Installed]
+	{
+		ModsNs::DownloadResult& Result = Job->Result;
+		// The host's package: an override's file its folder lacks is not required (PAR-d00fb05); its digest is checked.
+		ModsNs::Staged Stage = ModsNs::stagePackage(Zip, Staging, Installed, &Job->Status.cancel, true);
+		Result.error = std::move(Stage.error);
+		if (Result.error) return;
+		Result.manifest = std::move(Stage.manifest);
+		Result.staged = Staging;
+		Result.inspected = ModsNs::inspectPackage(Staging, Result.manifest, &Job->Status.cancel);
+	});
+	return FString();
+}
+
+void FPackageJobs::FinishJoinStep(const FString& Error)
+{
+	FString Problem = Error;
+	if (Problem.IsEmpty() && ++JoinIndex < JoinIds.Num())
+	{
+		Problem = BeginJoinStep();  // the running ticker goes on with it
+		if (Problem.IsEmpty()) return;
+	}
+	JoinError = Problem;
+	bJoinDone = true;
+	JoinIds.Reset();
+	JoinDigests.Reset();
+	JoinFiles.Reset();
+	ExpectedDigest.Reset();
+}
+
+bool FPackageJobs::TakeJoinResult(FString& Error)
+{
+	if (!bJoinDone) return false;
+	bJoinDone = false;
+	Error = MoveTemp(JoinError);
+	JoinError.Reset();
+	return true;
+}
+
+FString FPackageJobs::BeginDownload(const FString& Id)
+{
 	if (EIRulesProfiles::Running()) return EIText::T(TEXT("Return to the main menu to import mods."));
 	const ModsNs::CatalogEntry* Found = ModsNs::findCatalogEntry(CatalogEntries(), ToUtf8(Id));
 	if (!Found) return EIText::T(TEXT("Unknown download."));
@@ -834,7 +1142,6 @@ FString FPackageJobs::StartDownload(const FString& Id)
 	{
 		Job->Result = ModsNs::downloadAndPrepare(Copy, WorkPath, Installed, Fetch, Job->Status);
 	});
-	StartTicker();
 	return FString();
 }
 
@@ -891,9 +1198,11 @@ void FPackageJobs::Tick()
 	if (bCancelled) Error = EIText::T(Importing() ? TEXT("Import cancelled.") : TEXT("Download cancelled."));
 	else if (Result.error) Error = Text(Result.error);
 	else if (!Importing() && (Result.manifest.get("id")->string != Item.id || Result.manifest.get("version")->string != Item.version)) Error = EIText::T(TEXT("The package does not match this catalog entry."));
+	else if (!ExpectedDigest.IsEmpty() && ToF(Result.inspected.package.digest) != ExpectedDigest) Error = EIText::T(TEXT("The downloaded package differs from the host's copy."));
 	else if (const ModsNs::Msg Problem = Store().publish(Result.staged, Result.manifest, &Result.inspected)) Error = Text(Problem);
 	ClearWorker();
 	if (Importing()) FinishImport(Error, bCancelled);
+	else if (Joining()) FinishJoinStep(Error);
 	else Completion = Error.IsEmpty() ? EIText::T(TEXT("Installed. Turn the mod on, then apply and restart.")) : Error;
 }
 

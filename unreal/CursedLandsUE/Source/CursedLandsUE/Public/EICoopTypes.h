@@ -11,6 +11,11 @@ struct FEICoopManifest
     UPROPERTY() FString Campaign;
     UPROPERTY() FString Content;
     UPROPERTY() FString Rules;
+    // GH-307: the seat's mod setup (EIMods::CaptureConfig, ModStore.snapshot); the join matches its gameplay
+    // packages and their options' values (EIMods::JoinRefusal), not the profile's name or cosmetic packages.
+    UPROPERTY() FString Mods;
+    // PAR-fc398c1: what the host runs, session.gd's lobby event: "lmp:<base>" or "coop". Not part of the edition.
+    UPROPERTY() FString Lobby;
 };
 USTRUCT()
 struct FEICoopLook
@@ -79,6 +84,8 @@ struct FEICoopViewMetadata
     UPROPERTY() uint8 EnabledActions = 0;
     UPROPERTY() uint8 TargetTraits = 0;
     UPROPERTY() int64 BodyOwner = -1;  // an LMP body's player (AUD-2f31b03)
+    UPROPERTY() int32 Level = 0;       // Game.unit_level (PAR-740417a)
+    UPROPERTY() float Sight = 0;       // a party unit's sight reach, metres (CL-660)
     UPROPERTY() float WeaponRange = 0;
     UPROPERTY() float WeaponReach = 0;
     UPROPERTY() bool Ranged = false;

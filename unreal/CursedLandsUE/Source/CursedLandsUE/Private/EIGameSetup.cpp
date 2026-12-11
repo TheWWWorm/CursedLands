@@ -76,6 +76,25 @@ void SEIGameSetup::SetTextures(UTexture2D* Saveload, UTexture2D* Campinfo)
 	CampinfoBrush.SetResourceObject(Campinfo);
 }
 
+void SEIGameSetup::RulesApplied(const ei::ruleprofiles::Rules& Rules)
+{
+	if (!bNewGame)
+	{
+		FString Error;
+		const bool bStored = StoreRules ? StoreRules(Rules, Error) : EIRulesProfiles::StoreRules(Rules, Error);
+		if (!bStored)
+		{
+			RulesError = Error;
+			RefreshProfile();
+			return;
+		}
+	}
+	RulesError.Reset();
+	Draft = Rules;
+	if (const auto Found = Rules.find("difficulty"); Found != Rules.end()) Level = Found->second;
+	RefreshProfile();
+}
+
 void SEIGameSetup::Open(bool bInNewGame, int32 CurrentLevel)
 {
 	Draft = EIRulesProfiles::PreferenceRules();  // the player's settings (Q-4)

@@ -4,6 +4,7 @@
 #include "EIAtomicFile.h"
 #include "Misc/ScopeExit.h"
 #include "EIMods.h"
+#include "EIMessageBox.h"
 #include "EIArenaOnline.h"
 #include "EILmp.h"
 #include "EICoopGuest.h"
@@ -27,6 +28,7 @@
 #include "EIFormats_coopguest.h"
 #include "EIUnitView.h"
 #include "EIText.h"
+#include "EITextKeyed.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
@@ -650,13 +652,21 @@ void UEICoopFrontend::MenuEntered(AEIMenuGameMode* Menu)
 		if (Panel.IsValid()) Panel->ShowPage(Previous);
 		Status = Reason;
 		FrameDelay = 1.0f;
+		if (!PendingHostMods.IsEmpty()) OfferHostMods();
+		if (HostModsStep == EHostMods::Fetch) FinishHostMods(Status);
 	}
+	PendingHostMods.Reset();
 }
 // Use the manifest's profile policy before leaving the front end (issue 164).
 FString UEICoopFrontend::SessionRefusal() const
 {
 	if (!EIMods::AllowsMultiplayer(ei::netmenu::lmpPage(Page)))
-		return EIText::T(TEXT("Multiplayer uses the original rules. Choose Current defaults under Mods and rules, then try again."));
+	{
+		// GH-307: a mod's own reason when a mod refuses (a package that does not support the mode).
+		const FString Problem = EIMods::MultiplayerProblem(ei::netmenu::lmpPage(Page));
+		return !Problem.IsEmpty() ? Problem :
+			EIText::T(TEXT("Multiplayer uses the original rules. Choose Current defaults under Mods and rules, then try again."));
+	}
 	return FString();
 }
 void UEICoopFrontend::StartHosting()
@@ -745,10 +755,23 @@ void UEICoopFrontend::StartGame()
 	}
 	WorldStatus(uint8(EEICoopSessionWorldPhase::Loading));
 }
+FString UEICoopFrontend::HostRunsText(const UObject* Context, const FString& Lobby)
+{
+	// PAR-fc398c1: from the host's mode, not the joiner's own page.
+	if (Lobby.StartsWith(TEXT("lmp:")))
+	{
+		const auto* Lmp = UEILmpSubsystem::Get(Context);
+		const FString Base = Lobby.Mid(4);
+		return EIText::T(TEXT("The host runs: multiplayer game, base %s.")).Replace(TEXT("%s"), *(Lmp ? Lmp->BaseTitle(Base) : Base));
+	}
+	return Lobby.IsEmpty() ? FString() : EIText::T(TEXT("The host runs: co-op campaign."));
+}
+
 void UEICoopFrontend::Join()
 {
 	UWorld* World = CurrentWorld(GetGameInstance());
 	if (!World || bJoining) return;
+	HostLobby.Reset();
 	const std::string Clean = ei::netmenu::cleanName(TCHAR_TO_UTF8(*PlayerName));
 	if (Clean.empty()) {Status = EIText::T(TEXT("Type your name first."));return;}
 	if (const FString Why = SessionRefusal(); !Why.IsEmpty()) {Status = Why;return;}
@@ -812,7 +835,41 @@ void UEICoopFrontend::Leave()
 void UEICoopFrontend::BeginAwayBase()
 {
 	AwayStep = EAwayStep::LocalBase;
-	Leave();
+	// LDP-7c071dd: a joined guest goes from the session's world straight to its base's lobby. The menu world it
+	// passed through was built only to be left (its island, about 0.3 s, and a settle wait). What the way through the
+	// menu ended is ended here, in the same calls: the session's state (MenuEntered) and the run (the menu's
+	// StartPlay). A host keeps the way through the menu (its guests' departure, RequestHostLeave), as does a failure
+	// to host, which lands at the menu as before.
+	UWorld* World = CurrentWorld(GetGameInstance());
+	if (!bJoining || bHosting || bReturningToHost || !World)
+	{
+		Leave();
+		return;
+	}
+	EndSessionState();
+	AEIMenuGameMode::EndRunState();
+	AwayStep = EAwayStep::None;
+	StartLocalBase();
+	if (!bHosting)
+	{
+		AwayStep = EAwayStep::LocalBase;
+		Leave();
+	}
+	else
+	{
+		++DirectAwayTrips;
+	}
+}
+void UEICoopFrontend::StartLocalBase()
+{
+	Page = ei::netmenu::Page::HostLmp;
+	bLocalOnly = bAutoStart = true;
+	StartHosting();
+	if (!bHosting)
+	{
+		bLocalOnly = bAutoStart = false;
+		if (auto* Lmp = GetGameInstance()->GetSubsystem<UEILmpSubsystem>()) Lmp->Leave();
+	}
 }
 void UEICoopFrontend::BeginRejoin(const FString& HostAddress, const FString& Password)
 {
@@ -842,14 +899,7 @@ void UEICoopFrontend::TickAway()
 		AwayStep = EAwayStep::None;
 		if (Step == EAwayStep::LocalBase)
 		{
-			Page = ei::netmenu::Page::HostLmp;
-			bLocalOnly = bAutoStart = true;
-			StartHosting();
-			if (!bHosting)
-			{
-				bLocalOnly = bAutoStart = false;
-				if (auto* Lmp = GetGameInstance()->GetSubsystem<UEILmpSubsystem>()) Lmp->Leave();
-			}
+			StartLocalBase();
 		}
 		else
 		{
@@ -930,6 +980,144 @@ void UEICoopFrontend::SessionRefused(const FString& Reason)
 	RecoverPrivateBase();
 	bReturnToScreen = true;
 }
+void UEICoopFrontend::ModsRefused(const FString& Reason, const FString& HostMods)
+{
+	SessionRefused(Reason);
+	PendingHostMods = HostMods;
+}
+void UEICoopFrontend::OfferHostMods()
+{
+	const FString HostMods = MoveTemp(PendingHostMods);
+	PendingHostMods.Reset();
+	bool bDownloads = false;
+	const FString Question = EIMods::HostSetupQuestion(HostMods, &bDownloads);
+	UGameViewportClient* Viewport = GetGameInstance() ? GetGameInstance()->GetGameViewportClient() : nullptr;
+	UWorld* World = GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr;
+	if (Question.IsEmpty() || !Viewport || !World) return;
+	if (!Saveload) Saveload = EIInterfaceTexture(World, "saveload");
+	// A new box on every return to the screen: the menu's travel took the last one off the viewport.
+	if (ModsBox.IsValid()) Viewport->RemoveViewportWidgetContent(ModsBox.ToSharedRef());
+	ModsBox = SNew(SEIMessageBox);
+	ModsBox->SetTexture(Saveload);
+	Viewport->AddViewportWidgetContent(ModsBox.ToSharedRef(), 1002);
+	TWeakObjectPtr<UEICoopFrontend> Self(this);
+	ModsBox->Ask(EIText::T(TEXT("Mods")), Question, false, [Self, HostMods, bDownloads](bool bYes)
+	{
+		UEICoopFrontend* Frontend = Self.Get();
+		if (!bYes || !Frontend) return;
+		FString Error;
+		if (!bDownloads)
+		{
+			if (EIMods::AdoptHostSetup(HostMods, Error)) EIMods::Restart();
+			else Frontend->Status = Error;
+			return;
+		}
+		// The catalog's copies first, then the host's for the rest; the box shows the progress and its check stops it.
+		bool bStarted = false;
+		Error = EIMods::StartHostSetupDownloads(HostMods, bStarted);
+		if (!Error.IsEmpty())
+		{
+			Frontend->Status = Error;
+			return;
+		}
+		Frontend->DownloadingHostMods = HostMods;
+		Frontend->HostModsStep = bStarted ? EHostMods::Catalog : EHostMods::Fetch;
+		Frontend->ModsBox->Ask(EIText::T(TEXT("Mods")), EIMods::HostSetupDownloadProgress(true), false, [Self](bool bStop)
+		{
+			UEICoopFrontend* Stopping = Self.Get();
+			if (!bStop || !Stopping) return;
+			if (Stopping->HostModsStep == EHostMods::Fetch) Stopping->bFetchStop = true;
+			else EIMods::PackageJobs().Cancel();
+		});
+		if (!bStarted) Frontend->FetchFromHost();
+	});
+}
+const TArray<FString>& UEICoopFrontend::HostFetchKeys() const
+{
+	static const TArray<FString> None;
+	return HostModsStep == EHostMods::Fetch && bJoining ? FetchKeys : None;
+}
+// GH-307: what the catalog does not offer, the host sends: this seat connects again and asks for it instead of its hello.
+void UEICoopFrontend::FetchFromHost()
+{
+	EIMods::HostTransferKeys(DownloadingHostMods, FetchKeys, FetchDigests);
+	if (FetchKeys.IsEmpty())
+	{
+		FinishHostMods(FString());
+		return;
+	}
+	HostModsStep = EHostMods::Fetch;
+	bFetchStop = false;
+	FetchProgress = EIMods::HostTransferProgress(0, FetchKeys.Num(), 0.0f, false);
+	Status.Reset();
+	Join();
+	if (!bJoining) FinishHostMods(Status);
+}
+void UEICoopFrontend::HostModsFetchProgress(int32 Package, int32 Count, float Fraction)
+{
+	FetchProgress = EIMods::HostTransferProgress(Package, Count, Fraction, false);
+}
+void UEICoopFrontend::HostModsFetched(const TArray<FString>& Files, const FString& Folder)
+{
+	if (HostModsStep != EHostMods::Fetch) return;
+	FetchFolder = Folder;
+	HostModsStep = EHostMods::Install;
+	if (const FString Error = EIMods::PackageJobs().StartJoinImports(Files, FetchKeys, FetchDigests); !Error.IsEmpty()) FinishHostMods(Error);
+}
+void UEICoopFrontend::HostModsFetchFailed(const FString& Reason)
+{
+	if (HostModsStep == EHostMods::Fetch) FinishHostMods(Reason);
+}
+// The end of the steps: the host's setup and a restart, or the reason on the screen; the host's archives go.
+void UEICoopFrontend::FinishHostMods(const FString& Error)
+{
+	const FString HostMods = MoveTemp(DownloadingHostMods);
+	DownloadingHostMods.Reset();
+	HostModsStep = EHostMods::None;
+	FetchKeys.Reset();
+	FetchDigests.Reset();
+	bFetchStop = false;
+	if (!FetchFolder.IsEmpty()) IFileManager::Get().DeleteDirectory(*FetchFolder, false, true);
+	FetchFolder.Reset();
+	if (ModsBox.IsValid() && ModsBox->IsUp()) ModsBox->Dismiss();
+	FString Problem = Error;
+	if (Problem.IsEmpty() && EIMods::AdoptHostSetup(HostMods, Problem)) EIMods::Restart();
+	else Status = Problem;
+}
+// GH-307: the steps' progress on the screen; each ends in the next step, or in FinishHostMods.
+void UEICoopFrontend::TickHostModsDownload()
+{
+	if (HostModsStep == EHostMods::None) return;
+	FString Line, Ask;
+	if (HostModsStep == EHostMods::Fetch)
+	{
+		Line = FetchProgress;
+		Ask = FetchProgress + TEXT(" ") + EIText::T(TEXT("Stop the download?"));
+	}
+	else
+	{
+		// The host's setup is taken in the standalone menu only (EIRulesProfiles::Create): after the host sent its
+		// packages, the fetch connection's world goes first. A shipping build installs them before that return.
+		UWorld* World = CurrentWorld(GetGameInstance());
+		const bool bMenu = !bJoining && World && World->GetNetMode() == NM_Standalone && Cast<AEIMenuGameMode>(World->GetAuthGameMode()) &&
+			World->HasBegunPlay() && World->GetRealTimeSeconds() >= AwayMenuSettleSeconds;
+		FString Error;
+		if (bMenu && EIMods::PackageJobs().TakeJoinResult(Error))
+		{
+			if (Error.IsEmpty() && HostModsStep == EHostMods::Catalog) FetchFromHost();
+			else FinishHostMods(Error);
+			return;
+		}
+		Line = HostModsStep == EHostMods::Install ? FetchProgress : EIMods::HostSetupDownloadProgress(false);
+		Ask = HostModsStep == EHostMods::Install ? FetchProgress : EIMods::HostSetupDownloadProgress(true);
+	}
+	Status = Line;
+	if (ModsBox.IsValid() && ModsBox->IsUp() && ModsBox->Message != Ask)
+	{
+		ModsBox->Message = Ask;
+		ModsBox->FrameK = 0.0f;
+	}
+}
 void UEICoopFrontend::SessionClosed(const FString& Reason)
 {
 	Status = Reason;
@@ -966,6 +1154,7 @@ bool UEICoopFrontend::Tick(float DeltaSeconds)
 	if (FrameDelay > 0 && (FrameDelay -= DeltaSeconds) <= 0 && Frame.IsValid()) FEIFrozenFrame::Request(Frame);
 	if (auto* Lmp = GetGameInstance()->GetSubsystem<UEILmpSubsystem>()) Lmp->Tick(CurrentWorld(GetGameInstance()), DeltaSeconds);
 	TickAway();
+	TickHostModsDownload();
 	EICoopMenuDriver::Tick(this, DeltaSeconds);
 	return true;
 }
@@ -1041,8 +1230,10 @@ void UEICoopFrontend::ChatReceived(int32 Seat, const FString& Name, const FStrin
 	if (OverlayWidget.IsValid()) OverlayWidget->AddChat(Seat, Name, Text);
 	EICoopMenuDriver::Chat(Name, Text);
 }
-void UEICoopFrontend::Notice(const FString& Text)
+void UEICoopFrontend::Notice(const FString& Line)
 {
+	// PAR-1f92ad9: the host's own notice and a guest's received one, each in its seat's language.
+	const FString Text = EIText::Shown(Line);
 	if (FieldNotice(GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr, Text)) return;
 	OverlayNotice(Text);
 }

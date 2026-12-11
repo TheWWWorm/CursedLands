@@ -168,6 +168,17 @@ bool FEICoopGuestSceneryTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("a switch under way"), HostMoving->IsMoving() && HostMoving->State() == 1);
     TestTrue(TEXT("the levers' signature follows the change"), EICoopGuest::LeverSignature(*Host) != LeversBefore);
     TestTrue(TEXT("the objects' signature follows the move"), EICoopGuest::ObjectSignature(*Host) != ObjectsBefore);
+    // PAR-65a6450: a switch sound alone (state and motion as sampled) changes the levers' signature, so its revision
+    // carries the sound when it plays.
+    {
+        const uint32 Sampled = EICoopGuest::LeverSignature(*Host);
+        const FString WasSound = HostLocked->SwitchSound;
+        HostLocked->SwitchSound = TEXT("fixture-switch.wav");
+        HostLocked->PlaySwitchSound();
+        HostLocked->SwitchSound = WasSound;
+        TestTrue(TEXT("a sounded switch changes the levers' signature (before: it waited for another change)"),
+            EICoopGuest::LeverSignature(*Host) != Sampled);
+    }
 
     bool bQuestApplied = false;
     const FEICoopGuestScenery First = Ship(EICoopGuest::CaptureScenery(*Host, 3, 7, 1, 1));
@@ -203,6 +214,25 @@ bool FEICoopGuestSceneryTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("a levers-only snapshot applies"), EICoopGuest::ApplyScenery(*Guest, Settled, false, bQuestApplied));
     TestTrue(TEXT("a settled lever settles at the host's pose"), GuestLocked->State() == 1 && !GuestLocked->IsMoving()
         && FMath::IsNearlyEqual(GuestLocked->FigureT(), HostLocked->FigureT()));
+
+    {
+        // CL-517: the guest sounds a switch through the host's own call (PlaySwitchSound) when the host's row counts
+        // a switch it has not seen sounded (ei::coopguest::leverSounds); a fresh snapshot and a repeated row are silent
+        // (before: the guest sounded whenever a row's state differed, a fresh join included).
+        HostMoving->SwitchSound = GuestMoving->SwitchSound = TEXT("fixture-switch.wav");
+        const int32 Played = GuestMoving->SwitchSoundsPlayed;
+        TestEqual(TEXT("the fresh snapshot sounded no switch on the guest"), Played, 0);
+        const int32 HostPlayed = HostMoving->SwitchSoundsPlayed;
+        HostMoving->SetState(0);
+        TestEqual(TEXT("the host's switch sounds"), HostMoving->SwitchSoundsPlayed, HostPlayed + 1);
+        const FEICoopGuestScenery Sounded = Ship(EICoopGuest::CaptureScenery(*Host, 3, 7, 4, -1));
+        TestTrue(TEXT("the switch's snapshot applies"), EICoopGuest::ApplyScenery(*Guest, Sounded, false, bQuestApplied));
+        TestEqual(TEXT("the guest sounds the host's switch once"), GuestMoving->SwitchSoundsPlayed, Played + 1);
+        TestEqual(TEXT("the guest has seen the host's count"), GuestMoving->SwitchSounds, HostMoving->SwitchSounds);
+        const FEICoopGuestScenery Repeated = Ship(EICoopGuest::CaptureScenery(*Host, 3, 7, 5, -1));
+        TestTrue(TEXT("the same rows again apply"), EICoopGuest::ApplyScenery(*Guest, Repeated, false, bQuestApplied));
+        TestEqual(TEXT("a row already sounded stays silent"), GuestMoving->SwitchSoundsPlayed, Played + 1);
+    }
 
     // Refusals: another world, an earlier baseline, a revision already taken, rows of an absent section.
     TestFalse(TEXT("another world's snapshot"), ei::coopguest::acceptScenery(2, 7, 3, 7, 4, -1, 3, 2, 1, 0, 0));

@@ -125,11 +125,12 @@ Sums constrSums(const Database& db, const std::string& key, const std::vector<st
 	return s;
 }
 
-Limits partyLimits(const std::vector<std::pair<double, float>>& heroes) {
+Limits partyLimits(const std::vector<PartyHero>& heroes) {
 	Limits l;
-	for (const auto& [know, stamina] : heroes) {
-		l.know = std::max(l.know, int(std::lround(know)));
-		l.stamina = std::max(l.stamina, int(stamina));
+	for (const PartyHero& h : heroes) {
+		l.know = std::max(l.know, int(std::lround(h.know)));
+		const float units = h.maxStamina / (25.0f / h.intel);  // 523cd0: 25 / Int; Int 0 leaves no stamina
+		if (std::isfinite(units) && units > 0.0f) l.stamina = std::max(l.stamina, int(units));
 	}
 	return l;
 }
@@ -327,7 +328,7 @@ double knowledge(const Database& db, const play::Training& t, float intel, const
 	return level + double(play::perkBest(db, t.perks, perk)) + double(intel) - 25.0;
 }
 
-// 0x6100a0, 0x6188a0, 0x60ffe0 and 0x617a10 compare the truncated maximum stamina with the truncated cast cost:
+// 0x6100a0, 0x6188a0 and 0x617a10 compare the truncated maximum stamina with the truncated cast cost:
 // the prototype's mana times 25 / intelligence (0x523cd0), the cost a cast takes (castCost), not the base mana
 // (GitHub #321: intelligence 24, mana 50 and a maximum of 51 is not castable; intelligence 30 lets mana 8 fit in 7).
 static int staminaNeed(const Spell& p, float intel) {
@@ -649,8 +650,11 @@ float buffActionsAdd(const Buffs& b) {
 }
 
 float buffRegenMul(const Buffs& b) {
+	// PAR-7750584: a boost applies only when positive (ei-rebuild unit_vitals.cpp:190-192 `if (boost > 0.0f)`), so a
+	// Regeneration of power 0 leaves the natural regeneration as it is (before: it stopped it).
 	float m = 1.0f;
-	for (const auto& [k, v] : b) m *= v.regenMul;
+	for (const auto& [k, v] : b)
+		if (v.regenMul > 0.0f) m *= v.regenMul;
 	return m;
 }
 
@@ -737,7 +741,8 @@ void addBuff(Buffs& b, const std::string& name, const Buff& copy) {
 	std::vector<Buff> copies = copiesInOrder(it->second);
 	if (added.ticks > 1) {
 		copies.erase(std::remove_if(copies.begin(), copies.end(), [&](const Buff& e) {
-			return e.ticks <= added.ticks && !(added.value < e.value) && std::fabs(e.strength - added.strength) < 0.001f;
+			return e.ticks <= added.ticks && e.ending == added.ending && !(added.value < e.value) &&
+				std::fabs(e.strength - added.strength) < 0.001f;
 		}), copies.end());
 	}
 	copies.push_back(added);

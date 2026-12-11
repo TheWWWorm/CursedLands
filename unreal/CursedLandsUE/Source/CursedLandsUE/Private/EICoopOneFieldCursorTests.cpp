@@ -7,6 +7,7 @@
 #include "EIHUD.h"
 #include "EIOptions.h"
 #include "EIPlayerController.h"
+#include "EITouchActions.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -159,6 +160,39 @@ bool FEICoopOneFieldCursorTest::RunTest(const FString& Parameters)
     // A guest seat with no field yet (no context, no replicas) draws the plain arrow (SeatCursorCovered).
     TestEqual(TEXT("a guest seat with no field yet: the plain arrow"), int32(Guest->FieldCursorKind(X, Y, W, H)), int32(ei::cursor::Default));
     return true;
+}
+
+// PAR-f8c713d: the touch aim popup marks the seat's armed part every frame, as touch_actions.gd set_pressed_no_signal
+// (game.touch_aim == i); before, a part was lit only by its own press, and a reopened popup marked nothing.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneTouchAimLitTest, "CursedLands.Coop.Architecture.OneTouchAimLit",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneTouchAimLitTest::RunTest(const FString& Parameters)
+{
+    UWorld* World = OneFieldCursorWorld(*this);
+    if (!World) return false;
+    ON_SCOPE_EXIT {World->DestroyWorld(false); GEngine->DestroyWorldContext(World);};
+    FActorSpawnParameters Spawn;
+    Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto* Host = World->SpawnActor<AEIPlayerController>(FVector::ZeroVector, FRotator::ZeroRotator, Spawn);
+    auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>(FVector::ZeroVector, FRotator::ZeroRotator, Spawn);
+    if (!TestTrue(TEXT("host and guest seats"), Host && Guest)) return false;
+    ON_SCOPE_EXIT {Host->WheelAim = Guest->WheelAim = -1;};
+    for (const bool bHost : {true, false})
+    {
+        const FString N = bHost ? TEXT("host") : TEXT("guest");
+        TSharedRef<SEITouchActions> Bar = bHost ? SNew(SEITouchActions).Controller(Host) : SNew(SEITouchActions).Guest(Guest);
+        int32& Armed = bHost ? Host->WheelAim : Guest->WheelAim;
+        Armed = 0;  // "Head" armed before the popup opens again
+        Bar->ToggleAim();
+        if (!TestTrue(N + TEXT(": the aim popup is open"), Bar->IsPopupOpen() && Bar->IsAimOpen())) continue;
+        TestTrue(N + TEXT(": the armed Head is lit on reopening (before: nothing)"), Bar->EntryLit(TEXT("Head")));
+        TestFalse(N + TEXT(": Body is not"), Bar->EntryLit(TEXT("Body")));
+        Armed = 4;
+        TestTrue(N + TEXT(": the light follows the armed part"), Bar->EntryLit(TEXT("L leg")) && !Bar->EntryLit(TEXT("Head")));
+        Armed = -1;
+        TestFalse(N + TEXT(": nothing armed, nothing lit"), Bar->EntryLit(TEXT("L leg")));
+    }
+    return !HasAnyErrors();
 }
 
 // CL-364: WikiPointerContext (EIWikiFlow.cpp) wrote the F7 lookup order out once for a guest and once for the host:

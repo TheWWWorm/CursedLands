@@ -14,6 +14,10 @@ bool EIBeltCast::UseNow(AEIUnit& Holder, const FString& Item, int32 Slot)
 	auto* Data = UEIGameDataSubsystem::Get(&Holder);
 	if (!Holder.IsAlive() || !AEIPlayerController::Obeys(&Holder, "use") || !Data || !Data->IsOpen() || !Data->Game().db) return false;
 	const ei::Database& Db = *Data->Game().db;
+	// PAR-d6e6748: a wand is a cast (game.exe 554f50 / 554d00: a cast order, refused for a NoCasting unit; ei-rebuild
+	// MayCast), so Feeblemind refuses it here as the aimed use does (ei::coopguest::beltCastTarget). Before, the use-now
+	// key spent the charge and cast it. A potion is no cast and stays usable.
+	if (ei::shops::isWand(Db, TCHAR_TO_UTF8(*Item)) && Holder.CannotCast()) return false;
 	const std::string Spell = ei::shops::beltSpell(Db, TCHAR_TO_UTF8(*Item));
 	AEIUnit* Target = !Spell.empty() && ei::spells::offensive(Db, Spell) ? AEIPlayerController::NearestEnemy(&Holder) : &Holder;
 	return Target && Holder.UseQuick(Item, Target, Slot);
@@ -90,7 +94,18 @@ EIBeltCast::FCast EIBeltCast::Order(AEIUnit& Holder, const FString& Requested, A
 	const bool bLiving = Clicked && Clicked->IsAlive();
 	const FAim A = Aim(&Holder, FromUnit(Holder), Requested, bLiving, bLiving ? Clicked->GetActorLocation() : FVector::ZeroVector,
 		Clicked == &Holder, Ground, bInPlace, Slot);
-	if (A.bOk && !bPreviewOnly) AI->OrderCast(A.Spell, A.bUnit ? Clicked : nullptr, A.At, A.Item, bInPlace, false, A.Slot);
+	if (A.bOk && !bPreviewOnly)
+	{
+		auto* Data = UEIGameDataSubsystem::Get(&Holder);
+		if (Data && Data->IsOpen() && Data->Game().db && ei::shops::quickKind(*Data->Game().db, TCHAR_TO_UTF8(*A.Item)) == 8)
+		{
+			// PAR-391c819: a potion is no cast. game.exe's OrderCast (554f50, and 554d00 at a point) casts a category-8
+			// item's spell and uses it up at once and returns before the unit's action is touched: no clip, no wait, no
+			// noise, and the current attack or walk goes on. Before, the potion became a full cast order.
+			Holder.UseQuick(A.Item, A.bUnit ? Clicked : &Holder, A.Slot, &A.At);
+		}
+		else AI->OrderCast(A.Spell, A.bUnit ? Clicked : nullptr, A.At, A.Item, bInPlace, false, A.Slot);
+	}
 	return A;
 }
 

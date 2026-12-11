@@ -139,6 +139,9 @@ EI_TEST_CASE(testUnitPanelAttributes, "unit panel attributes and effects") {
 	CHECK((above == std::vector<int>{0, 5}) && (below == std::vector<int>{1, 4}));
 	CHECK(hud::panelConsiderKey(4, 1) == "string consider_more3" && hud::panelConsiderKey(1, 4) == "string consider_less3");
 	CHECK(hud::panelConsiderKey(40, 1) == "string consider_more25" && hud::panelConsiderKey(1, 1) == "string consider_more0");
+	// PAR-7d9c4ba: against a hero of 100000 experience (level 13) a level 9 monster is 4 below.
+	CHECK(hud::panelConsiderKey(9, play::unitLevel(100000)) == "string consider_less4");
+	CHECK(hud::panelConsiderKey(9, std::numeric_limits<int>::min()) == "string consider_less25");
 	CHECK(hud::panelBestDamage({0, 1, 1, 0}) == 1 && hud::panelBestDamage({}) == -1);
 	CHECK(hud::panelEffectSpell("invisible") == "invisibility" && hud::panelEffectSpell("strength") == "strength");
 	CHECK(near(hud::panelEffectIcon(2).y, 98) && near(hud::panelEffectName(1).y, 65) && near(hud::panelEffectTime(0).y, 50));

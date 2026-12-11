@@ -50,7 +50,20 @@ bool FEIFireBurnTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("the grass is whole"), int32(Grass->BurnList().size()), 0);
 
 	// A fire blast: a burn round the impact, the size of its scorch.
-	if (!TestTrue(TEXT("a fire blast"), Fx->SpawnSpell(0x2002, {40.0f, 30.0f, 1.0f}, 1.0f, 0.0f, 60))) return false;
+	if (!TestTrue(TEXT("a fire blast"), Fx->SpawnFireBlast({40.0f, 30.0f, 1.0f}, 1.0f))) return false;
+	// PAR-fd9274d: the fireball's blast (0x681b70 -> 0x67f220 with k118 = 1.0) scorches the ground at strength
+	// min(k118 x 0.6, 1) = 0.6 with the type's own half size. The port spawned it with k118 0: no scorch.
+	if (TestTrue(TEXT("the blast is the last effect"), Fx->Effects.Num() > 0))
+	{
+		const ei::fx::Emitter& Blast = Fx->Effects.Last().Emitter;
+		TestEqual(TEXT("the blast's strength is 1 (before: 0)"), Blast.k118, 1.0f);
+		TestEqual(TEXT("so its scorch is drawn at 0.6"), FMath::Min(Blast.k118 * 0.6f, 1.0f), 0.6f);
+		ei::fx::Emitter Own;  // the type's k11c, scaled to the blast's size as SpawnSpell scales it
+		const bool bOwn = ei::fx::create(Own, 0x2002, 1u);
+		if (bOwn && Own.k128 != 0.0f && Own.k128 != 1.0f) ei::fx::scale(Own, 1.0f / Own.k128);
+		TestTrue(FString::Printf(TEXT("the scorch's half size is the type's k11c (%.3f, type %.3f)"), Blast.k11c, Own.k11c),
+			bOwn && Blast.k11c > 0.0f && FMath::IsNearlyEqual(Blast.k11c, Own.k11c, 1e-3f));
+	}
 	if (!TestEqual(TEXT("the blast burns the grass"), int32(Grass->BurnList().size()), 1)) return false;
 	const ei::burn::Burn B = Grass->BurnList()[0];
 	TestTrue(TEXT("round the impact"), FMath::IsNearlyEqual(B.x, 40.0f, 0.5f) && FMath::IsNearlyEqual(B.y, 30.0f, 0.5f));

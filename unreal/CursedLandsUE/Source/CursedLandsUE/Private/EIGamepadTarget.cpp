@@ -207,7 +207,8 @@ bool AEICampaignViewController::FieldPadCandidates(const FVector& GroundDir, TAr
 	for (TActorIterator<AEILever> It(World); It; ++It)
 	{
 		AEILever* L = *It;
-		if (!L->IsUsable() || L->IsHidden()) continue;
+		// PAR-2baef0c: a lever flagged 0xBBAC0007 is a target only of the Use-skill aim.
+		if (!L->IsUsable() || L->IsHidden() || (L->DirectUseBlocked() && !C.pendScience)) continue;
 		const FVector Off = (L->GetActorLocation() - From) * FVector(1, 1, 0);
 		const double S = ei::pad::leverTargetScore(C, Off.Size() / 100.0, bAnyEnemy, bDir, bDir ? FVector::DotProduct(GroundDir, Off.GetSafeNormal()) : 1.0);
 		if (S >= ei::pad::NoCandidate) continue;
@@ -387,7 +388,9 @@ bool AEIPlayerController::SeatPadUnits(uint64 Leader, FVector& LeaderAt, TArray<
 	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
 	{
 		AEIUnit* O = *It;
-		if (O == Me || !PadTargetShown(O)) continue;
+		// The leader itself too: the shared candidates score it apart (leaderTargetScore, CL-439); skipping it here
+		// left that branch unreached, so a picked friendly spell never offered the leader.
+		if (O != Me && !PadTargetShown(O)) continue;
 		FEISeatPadUnit P;
 		P.Unit = uint64(O->GetUniqueID());
 		P.Body = O;
@@ -576,6 +579,12 @@ void AEIPlayerController::SeatOwnLivingUnits(TArray<uint64>& Out) const
 	for (const TWeakObjectPtr<AEIUnit>& W : Party)
 		if (const AEIUnit* U = W.Get(); U && U->IsAlive() && !U->bScriptHidden) Out.Add(uint64(U->GetUniqueID()));
 }
+AActor* AEIPlayerController::SeatOwnBody(uint64 Unit) const
+{
+	for (const TWeakObjectPtr<AEIUnit>& W : Party)
+		if (AEIUnit* U = W.Get(); U && uint64(U->GetUniqueID()) == Unit) return U;
+	return nullptr;
+}
 
 void AEIPlayerController::SeatOwnSelectedLiving(TArray<uint64>& Out) const
 {
@@ -595,7 +604,8 @@ void AEIPlayerController::SeatSelectOnlySaid(uint64 Unit)
 bool AEIPlayerController::SeatUnitFeet(uint64 Unit, FVector& Out) const
 {
 	const AEIUnit* U = PartyUnitById(Unit);
-	if (U) Out = U->GetActorLocation();
+	// The unit's feet, as a guest's view gives (PAR-32bd440: the see-through fade reads them on both seats).
+	if (U) Out = U->GetActorLocation() - FVector(0.0, 0.0, U->GetSimpleCollisionHalfHeight());
 	return U != nullptr;
 }
 
@@ -819,40 +829,62 @@ bool AEIPlayerController::SeatPadHasTarget() const
 	return !PadSoftTarget().IsEmpty();
 }
 
-void EIGamepadRing::FieldHints(APlayerController& Owner, const UEIGamepadSubsystem& Pad, TArray<TPair<FString,FString>>& Out)
+void EIGamepadRing::FieldHints(APlayerController& Owner, const UEIGamepadSubsystem& Pad, TArray<TPair<FString,FString>>& Out, TSet<int32>* Off)
 {
 	// hints(): the field's prompt strip.
 	const auto Add = [&](const FString& Button, const TCHAR* Label) { Out.Add({Button, EIText::T(Label)}); };
 	const auto B = [&Pad](const char* Action) { return Pad.PadButton(Action); };
 	// CL-36: one strip for both seats (AEICampaignViewController::FieldPadHints).
-	if (const auto* Seat = Cast<AEICampaignViewController>(&Owner)) Seat->FieldPadHints(Pad, Out);
+	if (const auto* Seat = Cast<AEICampaignViewController>(&Owner)) Seat->FieldPadHints(Pad, Out, Off);
 }
 
-void AEICampaignViewController::FieldPadHints(const UEIGamepadSubsystem& Pad, TArray<TPair<FString,FString>>& Out) const
+void AEICampaignViewController::FieldPadHints(const UEIGamepadSubsystem& Pad, TArray<TPair<FString,FString>>& Out, TSet<int32>* Off) const
 {
-	const auto Add = [&](const FString& Button, const TCHAR* Label) { Out.Add({Button, EIText::T(Label)}); };
-	const auto B = [&Pad](const char* Action) { return Pad.PadButton(Action); };
-	if (Pad.Pointer())
+	FieldPadStrip(Pad.Pointer(), [&Pad](const char* Action) { return Pad.PadButton(Action); }, Out, Off);
+}
+
+void AEICampaignViewController::FieldPadStrip(bool bPointer, TFunctionRef<FString(const char*)> Button, TArray<TPair<FString,FString>>& Out, TSet<int32>* Off) const
+{
+	// pad_field.gd hints() on every seat. PAR-0bb11eb: a picked spell or belt item first (has_spell_target), with X's
+	// "Cast on self" for a friendly one and RS aiming in a direct view; then the direct view; then a pending Use / Steal
+	// or Follow with its verb and Cancel (before: the direct view hid the spell's hints, no X hint, and Use / Follow
+	// fell through to the target's); the greyed entries as Godot's third field.
+	const auto Put = [&](const FString& Button, const FString& Label, bool bOn) { if (!bOn && Off) Off->Add(Out.Num()); Out.Add({Button, Label}); };
+	const auto Add = [&](const FString& Button, const TCHAR* Label, bool bOn = true) { Put(Button, EIText::T(Label), bOn); };
+	const auto B = [&Button](const char* Action) { return Button(Action); };
+	if (bPointer)
 	{
 		Add(B("interact"), TEXT("Click"));
 		Add(B("cancel"), TEXT("Right click"));
 		Add(B("cursor"), TEXT("Leave pointer"));
 		return;
 	}
-	if (FieldDirectView())
+	const bool bDirect = FieldDirectView();
+	if (SeatChoiceArmed())
+	{
+		Add(B("interact"), TEXT("Cast"));
+		if (SeatPendingFriendly()) Add(B("context"), TEXT("Cast on self"), SeatSelfCastOk());  // can_cast_portrait(leader())
+		Add(TEXT("DPAD_LR"), TEXT("Target"));
+		Add(bDirect ? TEXT("RS") : TEXT("LS"), TEXT("Aim at the ground"));
+		Add(B("cancel"), TEXT("Cancel"));
+		return;
+	}
+	if (bDirect)
 	{
 		const FString Verb = FieldDirectHint().Verb;
-		Add(B("system"), TEXT("Attack / cast"));
-		Out.Add({B("interact"), Verb.IsEmpty() ? EIText::T(TEXT("Interact")) : Verb});
+		// session.command_allowed({"t": "direct_attack"}): none in a village.
+		Add(B("system"), TEXT("Attack / cast"), ei::controls::commandAllowed(SeatVillage(), ei::controls::Command::Attack));
+		Put(B("interact"), Verb.IsEmpty() ? EIText::T(TEXT("Interact")) : Verb, !Verb.IsEmpty());
 		Add(B("context"), TEXT("Aimed strike"));
 		Add(B("actions"), TEXT("Spells"));
 		Add(B("items"), TEXT("Items"));
 		Add(B("cursor"), TEXT("Pointer"));
 		return;
 	}
-	if (SeatChoiceArmed())
+	if (StripScienceOn() || StripFollowOn())
 	{
-		Add(B("interact"), TEXT("Cast"));
+		// game.pending_spell set to Use / Steal or Follow: its verb (_verb), the targets, the ground, Cancel.
+		Put(B("interact"), FieldPadVerb(), true);
 		Add(TEXT("DPAD_LR"), TEXT("Target"));
 		Add(TEXT("LS"), TEXT("Aim at the ground"));
 		Add(B("cancel"), TEXT("Cancel"));
@@ -871,7 +903,9 @@ void AEICampaignViewController::FieldPadHints(const UEIGamepadSubsystem& Pad, TA
 	Add(B("gait"), TEXT("Movement"));
 	Add(B("actions"), TEXT("Spells"));
 	Add(B("items"), TEXT("Items"));
-	Add(B("pause"), SeatFieldPaused() ? TEXT("Resume") : TEXT("Pause"));  // a guest reads the host's clock
+	// _can_change_speed: the seat's clock gate and the host's grant (FieldClock's own; a guest reads the host's clock).
+	const int32 Sector = SeatFieldPaused() ? 1 : 0;
+	Add(B("pause"), SeatFieldPaused() ? TEXT("Resume") : TEXT("Pause"), SeatClockAllowed(Sector) && SeatClockPermitted(Sector));
 }
 
 FVector AEIPlayerController::FPadSoftTarget::At() const
@@ -1040,7 +1074,7 @@ void AEICampaignViewController::FieldPadWorldLabels(TArray<FEIPadWorldLabel>& Ou
 		for (TActorIterator<AEILever> It(World); It; ++It)
 		{
 			const AEILever* L = *It;
-			if (!L->IsUsable() || L->IsHidden() || !Near(L->GetActorLocation(), bFog)) continue;
+			if (!L->IsUsable() || L->IsHidden() || L->DirectUseBlocked() || !Near(L->GetActorLocation(), bFog)) continue;
 			Out.Add({L->GetActorLocation() + FVector(0, 0, 130), EIText::T(EILeverKindOf(L->Template)), Text, int32(ei::cursor::Use)});
 		}
 	if (const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(this))

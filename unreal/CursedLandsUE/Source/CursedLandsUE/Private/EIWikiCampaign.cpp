@@ -166,3 +166,9 @@ void EIWikiCampaign::Remember(const FString& Campaign, const FString& Root)
 	}
 	FFileHelper::SaveStringArrayToFile(Lines, *RootsFile(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 }
+
+FString EIWikiCampaign::Asset(UEIGameDataSubsystem& Data, const FString& Name)
+{
+	const bool bOther = Data.IsOpen() && Selected(Data) != Data.CampaignId();
+	return bOther && !Name.IsEmpty() ? UEIGameDataSubsystem::WikiAssetPrefix + Name : Name;
+}

@@ -8,6 +8,7 @@
 #include "EIGameData.h"
 #include "EILever.h"
 #include "EIParticles.h"
+#include "EIFigurePick.h"
 #include "EIPlayerController.h"
 #include "EIQuestLights.h"
 #include "EIUnit.h"
@@ -18,6 +19,7 @@
 #include "EISpells.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
@@ -362,6 +364,85 @@ bool FEITacticalGroundPickTest::RunTest(const FString& Parameters)
     FVector Target;
     TestTrue(TEXT("tactical cursor picks the bridge deck behind the canopy"),
         Controller->GroundUnderCursor(Target) && Target.Equals(Surface, 0.1));
+    return !HasAnyErrors();
+}
+
+// AUD-ad01898: the cursor, the lever tip and the HUD each picked at the same pointer in one frame, projecting every
+// drawn figure's parts each time. A seat now keeps its pick for the rest of the frame while the pointer, the view and
+// the skipped unit stay the same; another pointer picks again.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIPickOncePerFrameTest, "CursedLands.Campaign.Navigation.PickOncePerFrame",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FEIPickOncePerFrameTest::RunTest(const FString& Parameters)
+{
+    AEIPlayerController* Controller = nullptr;
+    for (const FWorldContext& Context : GEngine->GetWorldContexts())
+    {
+        if (UWorld* World = Context.World(); World && World->IsGameWorld() && AEIMapActor::Find(World))
+        {
+            Controller = Cast<AEIPlayerController>(World->GetFirstPlayerController());
+            if (Controller && Controller->GetLocalPlayer()) break;
+        }
+    }
+    if (!TestNotNull(TEXT("local campaign controller and viewport"), Controller)) return false;
+    int32 Width = 0, Height = 0;
+    Controller->GetViewportSize(Width, Height);
+    if (!TestTrue(TEXT("the campaign camera has a viewport"), Width > 0 && Height > 0)) return false;
+    FVector2D At;
+    const AEIUnit* Shown = nullptr;
+    for (TActorIterator<AEIUnit> It(Controller->GetWorld()); It && !Shown; ++It)
+    {
+        if (!It->Figure || It->IsHidden() || It->bScriptHidden || It->bFogged) continue;
+        if (Controller->ProjectWorldLocationToScreen(It->GetActorLocation() + FVector(0, 0, 80), At, true)
+            && At.X > 0 && At.Y > 0 && At.X < Width && At.Y < Height) Shown = *It;
+    }
+    if (!TestNotNull(TEXT("a drawn unit in view"), Shown)) return false;
+    FEISeatInteractUnit Out;
+    const int32 Start = FEIFigurePick::FiguresProjected;
+    const bool bFirst = Controller->SeatInteractUnitAt(At, 0, Out);
+    const int32 First = FEIFigurePick::FiguresProjected - Start;
+    TestTrue(TEXT("the first pick projects the drawn figures"), First > 0);
+    const bool bSecond = Controller->SeatInteractUnitAt(At, 0, Out);
+    TestEqual(TEXT("the same pointer again in this frame projects nothing (before: every figure again)"),
+        FEIFigurePick::FiguresProjected - Start - First, 0);
+    TestEqual(TEXT("and picks the same"), bSecond, bFirst);
+    const int32 Before = FEIFigurePick::FiguresProjected;
+    Controller->SeatInteractUnitAt(At + FVector2D(3, 0), 0, Out);
+    TestTrue(TEXT("another pointer picks again"), FEIFigurePick::FiguresProjected > Before);
+    return !HasAnyErrors();
+}
+
+extern int32 GEIPickLeverScans;  // EIPlayerControls.cpp
+
+// AUD-28dd400: the cursor, its tooltip and the seat's field checks each scanned every lever at the same pointer in one
+// frame. The seats' one EIPickLever now keeps its pick for the frame while the pointer and the camera stay the same.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEILeverPickOncePerFrameTest, "CursedLands.Campaign.Navigation.LeverPickOncePerFrame",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
+
+bool FEILeverPickOncePerFrameTest::RunTest(const FString& Parameters)
+{
+    AEIPlayerController* Controller = nullptr;
+    for (const FWorldContext& Context : GEngine->GetWorldContexts())
+    {
+        if (UWorld* World = Context.World(); World && World->IsGameWorld() && AEIMapActor::Find(World))
+        {
+            Controller = Cast<AEIPlayerController>(World->GetFirstPlayerController());
+            if (Controller && Controller->GetLocalPlayer()) break;
+        }
+    }
+    if (!TestNotNull(TEXT("local campaign controller and viewport"), Controller)) return false;
+    int32 Width = 0, Height = 0;
+    Controller->GetViewportSize(Width, Height);
+    if (!TestTrue(TEXT("the campaign camera has a viewport"), Width > 0 && Height > 0 && Controller->PlayerCameraManager)) return false;
+    const float X = Width * 0.5f, Y = Height * 0.5f;
+    const int32 Start = GEIPickLeverScans;
+    const AEILever* First = EIPickLever(*Controller, X, Y);
+    TestEqual(TEXT("the first pick scans the levers"), GEIPickLeverScans - Start, 1);
+    const AEILever* Second = EIPickLever(*Controller, X, Y);
+    TestEqual(TEXT("the same pointer again in this frame scans nothing (before: every lever again)"), GEIPickLeverScans - Start, 1);
+    TestTrue(TEXT("and picks the same"), First == Second);
+    EIPickLever(*Controller, X + 3.0f, Y);
+    TestEqual(TEXT("another pointer scans again"), GEIPickLeverScans - Start, 2);
     return !HasAnyErrors();
 }
 

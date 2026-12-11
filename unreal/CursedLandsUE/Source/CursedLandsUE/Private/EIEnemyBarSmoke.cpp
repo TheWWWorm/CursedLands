@@ -82,6 +82,21 @@ void AEIHUD::EnemyBarSmoke(float DeltaSeconds)
 			P.Result->SetBoolField(TEXT("hero_ai_tick"),Controller->IsActorTickEnabled());
 			P.Result->SetBoolField(TEXT("hero_ai_recovering"),Controller->RecoveringFromAttack());
 			P.Result->SetBoolField(TEXT("hero_ai_has_order_target"),Controller->ActTarget() != nullptr);
+			// Where a cast order waits (CastTick): its phase and counters, the action clip, posture and stance.
+			P.Result->SetNumberField(TEXT("hero_cast_phase"),Controller->CastPhaseNow());
+			P.Result->SetNumberField(TEXT("hero_cast_orders"),Controller->CastOrders);
+			P.Result->SetNumberField(TEXT("hero_cast_ticks"),Controller->CastTicks);
+			P.Result->SetNumberField(TEXT("hero_casts_started"),Controller->CastsStarted);
+			P.Result->SetNumberField(TEXT("hero_casts_lost"),Controller->CastsLost);
+			P.Result->SetNumberField(TEXT("hero_cast_refusals"),Controller->CastRefusals);
+			P.Result->SetNumberField(TEXT("hero_cast_waits"),Controller->CastWaits);
+			P.Result->SetNumberField(TEXT("hero_cast_no_path"),Controller->CastNoPath);
+			P.Result->SetBoolField(TEXT("hero_in_action"),Unit->InAction());
+			P.Result->SetBoolField(TEXT("hero_needs_cast_posture"),Unit->NeedsCastPosture());
+			P.Result->SetBoolField(TEXT("hero_standing_cross_due"),Unit->StandingCrossDue(0.0f));
+			P.Result->SetNumberField(TEXT("hero_stance"),int32(Unit->Stance));
+			P.Result->SetNumberField(TEXT("hero_mana"),Unit->Mana);
+			P.Result->SetNumberField(TEXT("hero_yaw"),Unit->GetActorRotation().Yaw);
 			Controller->UICombatFields(*P.Result);
 		}
 		P.Result->SetArrayField(TEXT("stages"), P.Stages);
@@ -256,6 +271,12 @@ void AEIHUD::EnemyBarSmoke(float DeltaSeconds)
 	case 19: Snapshot(TEXT("direct-journal")); SetJournal(false); PC->SelectOnly(nullptr); break;
 	case 20: Snapshot(TEXT("direct-no-selection")); PC->SelectOnly(Hero); Cycle(); break;
 	case 21:
+		// The foe has to outlive this one strike for the paid cast below: a copy of the hero at full health was
+		// sometimes killed by it (a severed head or a strong hit), and the healing order on a dead target is then
+		// rightly dropped, timing the probe out at phase 24 (2 to 4 of 6 runs, 2026-12-07). A larger pool keeps
+		// every bar fraction the stages read.
+		Foe->Stats.MaxHP *= 20.0f;
+		if (!Foe->Body.empty) ei::play::setBodyMaxHp(Foe->Body,Foe->Stats.MaxHP);
 		EIOptions::Set("enemy_hp_bars",2); EnemyBarProbeHealth(Hero,1); EnemyBarProbeHealth(Foe,1);
 		Foe->SetActorLocation(Hero->GetActorLocation()+FVector(80,0,0),false,nullptr,ETeleportType::TeleportPhysics);
 		Hero->SetActorRotation(FRotator::ZeroRotator); AI->OrderAttack(Foe); AI->SetActorTickEnabled(true);
@@ -280,6 +301,17 @@ void AEIHUD::EnemyBarSmoke(float DeltaSeconds)
 		AI->SetActorTickEnabled(true);
 		break;
 	case 24:
+		if (AI->CastsStarted <= P.BeforeCasts && !AI->IsCasting() && !P.Result->HasField(TEXT("cast_dropped_foe_fogged")))
+		{
+			// The order ended without a cast: note what the party knew of the foe then (AEIUnitAI::PartyKnows).
+			P.Result->SetBoolField(TEXT("cast_dropped_foe_fogged"),Foe->bFogged);
+			P.Result->SetBoolField(TEXT("cast_dropped_foe_script_hidden"),Foe->bScriptHidden);
+			P.Result->SetBoolField(TEXT("cast_dropped_foe_hidden"),Foe->IsHidden());
+			P.Result->SetBoolField(TEXT("cast_dropped_foe_alive"),Foe->IsAlive());
+			P.Result->SetBoolField(TEXT("cast_dropped_party_knows"),AI->PartyKnows(Foe));
+			P.Result->SetNumberField(TEXT("cast_dropped_distance_cm"),FVector::Dist2D(Hero->GetActorLocation(),Foe->GetActorLocation()));
+			P.Result->SetNumberField(TEXT("cast_dropped_phase_time"),P.PhaseTime);
+		}
 		if (AI->CastsStarted <= P.BeforeCasts) return;
 		AI->SetActorTickEnabled(false); AI->ScriptStop(); P.bCast = AI->UICombatTarget() == Foe;
 		P.Result->SetBoolField(TEXT("paid_cast_relationship"),P.bCast);

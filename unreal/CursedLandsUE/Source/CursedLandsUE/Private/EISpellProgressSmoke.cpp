@@ -485,11 +485,11 @@ void UEISpellSubsystem::ProgressSmoke(float DeltaTime)
 	case 12:
 	{
 		S.Num(TEXT("progress_vision_cells"), VisionFogCells);
-		if (VisionFog.Mesh.IsValid())
+		if (const FVisionFogState* VisionFogHost = VisionFogs.Find(0); VisionFogHost && VisionFogHost->Mesh.IsValid())
 		{
-			const FBox Box = VisionFog.Mesh->Bounds.GetBox();
+			const FBox Box = VisionFogHost->Mesh->Bounds.GetBox();
 			S.Say(TEXT("progress_vision_bounds"), Box.ToString());
-			S.Say(TEXT("progress_vision_material"), VisionFog.Mesh->GetMaterial(0) ? VisionFog.Mesh->GetMaterial(0)->GetPathName() : FString());
+			S.Say(TEXT("progress_vision_material"), VisionFogHost->Mesh->GetMaterial(0) ? VisionFogHost->Mesh->GetMaterial(0)->GetPathName() : FString());
 			if (const AEIUnit* T = S.Foe.Get())
 			{
 				S.Say(TEXT("progress_vision_target_at"), T->GetActorLocation().ToString());

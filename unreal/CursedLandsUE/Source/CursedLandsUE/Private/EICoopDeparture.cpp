@@ -35,8 +35,9 @@ bool UEICoopSessionSubsystem::RequestHostLeave(UWorld* World)
     if(!Authority || !World || Authority->World.Get()!=World || !EICoopSessionIdentity::MenuSession())return false;
     // GitHub #277: a network game writes the host's character file and sends each guest its party before the leave,
     // not only on the 50-99 s resend (Session._mp_send), so what was done just before the exit is kept.
+    bool bLmp=false;
     if(auto* LeaveMode=Authority->Gameplay?Authority->Gameplay->Mode.Get():nullptr)
-        if(auto* Lmp=UEILmpSubsystem::Get(LeaveMode);Lmp && Lmp->Active())Lmp->SendParties(*LeaveMode);
+        if(auto* Lmp=UEILmpSubsystem::Get(LeaveMode);Lmp && Lmp->Active()){Lmp->SendParties(*LeaveMode);bLmp=true;}
     if(Authority->WorldLease.holdSource(EICoopWorldKey(World)))return true;
     auto* Mode=Authority->Gameplay?Authority->Gameplay->Mode.Get():nullptr;
     if(!Mode || !GameplayReady()){PrepareHostLeave(World);return false;}
@@ -45,7 +46,7 @@ bool UEICoopSessionSubsystem::RequestHostLeave(UWorld* World)
     {
         auto* PC=Peer->Controller.Get();const auto* Guest=Authority->Guests.Find(Peer->Owner.value);
         if(PC && PC->GetNetConnection() && Peer->Admitted && !Peer->Closing && Guest
-            && (Guest->RoleParty.IsEmpty()?Guest->bOwnPurse:Guest->bNormalOwnPurse))
+            && TakesProgressPackages(*Guest,bLmp))
             DeparturePeers.Add({PC,uint64(PC->GetUniqueID()),PC->ProgressOutEpoch==WorldEpoch()?PC->ProgressOutSequence:0});
     }
     if(DeparturePeers.IsEmpty()){PrepareHostLeave(World);return false;}

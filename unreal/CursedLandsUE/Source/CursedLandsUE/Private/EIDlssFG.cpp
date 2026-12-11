@@ -7,6 +7,7 @@
 #include "Engine/GameViewportClient.h"
 #include "UnrealClient.h"
 #include "HAL/IConsoleManager.h"
+#include "Misc/CommandLine.h"
 #include "Misc/CoreDelegates.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "Framework/Application/SlateApplication.h"
@@ -32,6 +33,19 @@ FIntPoint LastSize = FIntPoint::ZeroValue;
 double EnableAfter = 0.0;
 double NextWindowFix = 0.0;
 constexpr double ViewportSettleSeconds = 0.25;
+// CL-643 test switch (development builds): the watchdog sees no generated present until its first stall, so a live
+// run in a still view goes through the stall, the held state and the timed retry (test_unreal_frame_generation_toggle).
+bool PresentsHiddenForTest()
+{
+#if UE_BUILD_SHIPPING
+	return false;
+#else
+	static const bool bHide = FParse::Param(FCommandLine::Get(), TEXT("EIDlssgHidePresentsUntilStall"));
+	static bool bStalled = false;  // the count itself goes back to 0 once generation works again (CL-665)
+	bStalled |= Watchdog.stalls > 0;
+	return bHide && !bStalled;
+#endif
+}
 
 void ApplyMode(bool bOn, const FString& Why)
 {
@@ -82,6 +96,7 @@ void TickGate()
 	}
 #if EI_WITH_DLSSG
 	const bool bRequested = EIOptions::Get("rtx_frame_generation") > 0;
+	if (!bRequested && !bRuntimeError) ei::dlssg::turnedOff(Watchdog);
 	if (!bRequested && !bDlssgGenerating && !bReflexOwned) return;
 	ei::fsr::Gate Gate = EIFsr::ViewGate();
 	Gate.option = bRequested;
@@ -123,16 +138,18 @@ void TickGate()
 	}
 	LastViewport = Viewport;
 	LastSize = Size;
+	// CL-643: a still view never changes, so a held stall is also retried after a while.
+	if (ei::dlssg::retryDue(Watchdog, Now)) UE_LOG(LogTemp, Display, TEXT("EIDlssFG: retrying frame generation after a stall (%d)"), Watchdog.stalls);
 	bool bOn = bReady && !Watchdog.held && Now >= EnableAfter;
 	// Streamline also stops generating without an error, and a long hitch is one frame: ei::dlssg::observe counts
 	// rendered frames and seconds, and only repeated stalls at one size are a runtime failure.
-	if (bOn && bDlssgGenerating && ei::dlssg::observe(Watchdog, PresentedFps() > 0.0f, Now))
+	if (bOn && bDlssgGenerating && ei::dlssg::observe(Watchdog, PresentedFps() > 0.0f && !PresentsHiddenForTest(), Now))
 	{
 		bOn = false;
 		bRuntimeError = ei::dlssg::failed(Watchdog);
-		Why = bRuntimeError ? TEXT(" Streamline did not present generated frames") : TEXT(" no generated frames, retrying when the view changes");
+		Why = bRuntimeError ? TEXT(" Streamline did not present generated frames") : TEXT(" no generated frames, retrying shortly");
 	}
-	if (!bOn && Watchdog.held && Why.IsEmpty()) Why = TEXT(" held after a stall until the view changes");
+	if (!bOn && Watchdog.held && Why.IsEmpty()) Why = TEXT(" held after a stall, retrying shortly");
 	if (!bOn && Why.IsEmpty()) Why = TEXT(" viewport or Reflex settling");
 	LastBlockers = Why.TrimStart();
 	ApplyMode(bOn, Why);

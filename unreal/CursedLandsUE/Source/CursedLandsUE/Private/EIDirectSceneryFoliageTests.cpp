@@ -7,6 +7,7 @@
 #include "EIMissile.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
+#include "EIUnitView.h"
 #include "CollisionQueryParams.h"
 #include "Components/PrimitiveComponent.h"
 #include "Engine/Engine.h"
@@ -183,6 +184,41 @@ bool FEIDirectSceneryFoliageTest::RunTest(const FString& Parameters)
     };
     CheckShot(TEXT("merged crown"), Crown, true);
     CheckShot(TEXT("merged trunk"), Trunk, false);
+
+    // PAR-6b00257 / CL-655: a direct-view blow through the crown lands, as the reticle and Godot's melee_target
+    // (scene_fraction == 1) say; through the trunk it does not. The authority's strike and the shown preview are
+    // the one MeleePick. A short segment of the crown ray, within a 3 m weapon's reach.
+    {
+        FRay Short{FVector::ZeroVector, FVector::ZeroVector};
+        for (double X = -500; X <= 300 && Short.End.IsZero(); X += 20)
+        {
+            const FRay Candidate{Origin + FVector(X, Crown.Start.Y - Origin.Y, Crown.Start.Z), Origin + FVector(X + 200, Crown.Start.Y - Origin.Y, Crown.Start.Z)};
+            if (IsCrown(RawHit(Candidate))) Short = Candidate;
+        }
+        if (!TestFalse(TEXT("a 2 m segment of the crown ray meets the crown"), Short.End.IsZero())) return false;
+        const FRay ShortTrunk{Origin + FVector(-100, 0, 100), Origin + FVector(100, 0, 100)};
+        if (!TestTrue(TEXT("a 2 m trunk segment meets the trunk"), RawHit(ShortTrunk).bBlockingHit && !IsCrown(RawHit(ShortTrunk)))) return false;
+        Shooter->Stats.bRanged = false;
+        Shooter->Stats.Range = 300.0f;  // a 3 m polearm: the reach covers the 2 m
+        const auto Melee = [&](const FRay& Ray, AEIUnit*& Strike, AActor*& Preview)
+        {
+            Shooter->SetActorLocation(Shooter->GetActorLocation() + Ray.Start - EIDirectAim::Muzzle(Shooter));
+            Target->SetActorLocation(Target->GetActorLocation() + Ray.End - EIDirectAim::Muzzle(Target));
+            Strike = AI->DirectMeleeTarget(FVector::ForwardVector, 300.0f);
+            EIUnitView::Presentation Source;
+            Preview = EIUnitView::ReadPresentation(Shooter, Source) ? EIDirectAim::ShownMelee(World, Source, FVector::ForwardVector) : nullptr;
+        };
+        AEIUnit* Strike = nullptr;
+        AActor* Preview = nullptr;
+        Melee(Short, Strike, Preview);
+        TestTrue(TEXT("a blow through the crown reaches the foe (before: blocked)"), Strike == Target);
+        TestTrue(TEXT("the reticle shows the same foe"), Preview == Target);
+        Melee(ShortTrunk, Strike, Preview);
+        TestNull(TEXT("a blow through the trunk is blocked"), Strike);
+        TestNull(TEXT("and the reticle agrees"), Preview);
+        Shooter->Stats.bRanged = true;
+        Shooter->Stats.Range = 0.0f;
+    }
     TestTrue(TEXT("ordinary scenery trace still hits the crown after the direct shot"), IsCrown(RawHit(Crown)));
 
     if (!TestTrue(TEXT("script position update promotes the same stock object"),

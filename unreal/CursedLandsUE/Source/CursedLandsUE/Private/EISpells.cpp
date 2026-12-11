@@ -92,7 +92,8 @@ UEISpellSubsystem* UEISpellSubsystem::Get(const UObject* WorldContext)
 	return World ? World->GetSubsystem<UEISpellSubsystem>() : nullptr;
 }
 
-void UEISpellSubsystem::CastAfter(AEIUnit* Caster, const FString& Spell, AEIUnit* Target, const FVector& Point, float Seconds, bool bRequireTarget)
+void UEISpellSubsystem::CastAfter(AEIUnit* Caster, const FString& Spell, AEIUnit* Target, const FVector& Point, float Seconds, bool bRequireTarget,
+	float Cost, const FString& Item, int32 Slot)
 {
 	if (!EIArenaHooks::Active(Caster) || (Target ? !EIArenaHooks::Scope(Caster, Target, true) : !EIArenaHooks::PointScope(Caster, Point))) return;
 	const ei::Database* D = UEIGameDataSubsystem::Db(this);
@@ -103,6 +104,9 @@ void UEISpellSubsystem::CastAfter(AEIUnit* Caster, const FString& Spell, AEIUnit
 	P.Spell = Spell;
 	P.Point = Point;
 	P.Left = Seconds;
+	P.Cost = Cost;
+	P.Item = Item;
+	P.Slot = Slot;
 }
 
 void UEISpellSubsystem::CastNoise(AEIUnit* Caster, const FString& Spell)
@@ -115,6 +119,14 @@ void UEISpellSubsystem::CastNoise(AEIUnit* Caster, const FString& Spell)
 		++CastNoises;
 		Net->Noise(Caster, Caster->HearingDetect() * 2.0f);
 	}
+}
+
+// HideObject only sets a flag the original's cell collector (0x5c0bd0) does not read, so a script-hidden unit is
+// struck by an area and picked as a spell's target, as in Godot (world.units_near; PAR-17c534f, the traps' AUD-fe51fd4).
+// Out of the spell world: a party away on a catch-up (EIAbsence) and an arena portrait's subject (EIArenaPreviews).
+static bool OutOfSpellWorld(const AEIUnit& U)
+{
+	return U.bAbsent || U.MobName == TEXT("ArenaPortraitSubject");
 }
 
 void UEISpellSubsystem::CastUnit(AEIUnit* Caster, const FString& Spell, AEIUnit* Target, const FVector& Point)
@@ -132,6 +144,13 @@ void UEISpellSubsystem::CastUnit(AEIUnit* Caster, const FString& Spell, AEIUnit*
 		return;
 	}
 	const ei::spells::Spell P = ei::spells::parse(*D, TCHAR_TO_UTF8(*Spell));
+	// game.exe's unit cast (0x58e850) does nothing for the possession, link and charm prototypes (0x15, 0x1b, 0x24),
+	// whoever casts them; Godot's Spells.cast_unit refuses the same three. PAR-6af75ff (owner, Q-165): Charm is not a
+	// remake feature, so a unit's charm tames nothing and writes no "Can't charm", as in the original.
+	if (P.code == "possession" || P.code == "link" || P.code == "charm")
+	{
+		return;
+	}
 	if (!P.proto || ei::spells::directCast(P))
 	{
 		Apply(Caster, Spell, Target, Point);
@@ -161,7 +180,7 @@ void UEISpellSubsystem::CastUnit(AEIUnit* Caster, const FString& Spell, AEIUnit*
 	FRecipientPool Pool;
 	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
 	{
-		if (*It != Target && !It->bScriptHidden && EIArenaHooks::Scope(Caster, *It, true) && FVector::Dist2D(It->LogicLocation(), Caster->LogicLocation()) <= float(P.range) * 100.0f)
+		if (*It != Target && !OutOfSpellWorld(**It) && EIArenaHooks::Scope(Caster, *It, true) && FVector::Dist2D(It->LogicLocation(), Caster->LogicLocation()) <= float(P.range) * 100.0f)
 		{
 			Pool.Add(*It);
 		}
@@ -321,7 +340,7 @@ void UEISpellSubsystem::CastFrom(const FString& Spell, const FVector& From, AEIU
 	FRecipientPool Pool;
 	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
 	{
-		if (*It != Target && !It->bScriptHidden && FVector::Dist2D(It->LogicLocation(), From) <= float(P.range) * 100.0f)
+		if (*It != Target && !OutOfSpellWorld(**It) && FVector::Dist2D(It->LogicLocation(), From) <= float(P.range) * 100.0f)
 		{
 			Pool.Add(*It);
 		}
@@ -477,7 +496,7 @@ void UEISpellSubsystem::Apply(AEIUnit* Caster, const FString& Spell, AEIUnit* Ta
 		if (Ticks <= 0)
 		{
 			++AreasLanded;
-			AreaStruck += AreaHit(Caster, P, At);
+			AreaStruck += LandArea(Caster, P, At);
 		}
 		else
 		{
@@ -546,8 +565,26 @@ void UEISpellSubsystem::Apply(AEIUnit* Caster, const FString& Spell, AEIUnit* Ta
 		++Unported;
 		break;
 	}
+	if (bQuietCast) return;
 	CastFx(Caster, P, Target, At);
 	CastSound(Caster, P, Target, At);
+}
+
+void UEISpellSubsystem::LightMapCampfires(const AEIMapActor& Map, const ei::Mob& Mob)
+{
+	if (EIArenaHooks::IsArena(this)) return;
+	const TGuardValue<bool> Quiet(bQuietCast, true);
+	for (const ei::MobObject& O : Mob.objects)
+	{
+		if (O.kind != "TORCH" || !ei::spells::mapCampfire(O.position.z, O.torchOffset.z)) continue;
+		ei::Vec3 Fire;
+		if (!Map.TorchFlameAt(O, Fire)) continue;
+		const FVector At(Fire.x * 100.0, -Fire.y * 100.0, Fire.z * 100.0);
+		const TGuardValue<bool> HasSource(bHasSource, true);
+		const TGuardValue<FVector> SourceAt(Source, At);
+		Apply(nullptr, TEXT("campfire"), nullptr, At);
+		++MapCampfires;
+	}
 }
 
 void UEISpellSubsystem::AddDanger(const ei::Vec2& At, float Radius, float Seconds, const ei::Vec3& Span, bool bWall)
@@ -627,6 +664,23 @@ bool UEISpellSubsystem::FilterAllows(const AEIUnit* C, const ei::spells::Spell& 
 	return ei::spells::passesFilter(P.filter, C != nullptr, bHostile, U->Figure ? TCHAR_TO_UTF8(*U->Figure->Template()) : "");
 }
 
+int32 UEISpellSubsystem::LandArea(AEIUnit* Caster, const ei::spells::Spell& P, const FVector& At)
+{
+	const int32 Struck = AreaHit(Caster, P, At);
+	// PAR-2103cfa: game.exe's fireball (decompile 681b70, after its hits and end.wav) makes a noise of loudness 5 at the
+	// landing point when a unit cast it (0x5c98c0; Fireball.lua NOISE 5, NOISE_DELAY 4): the caster's enemies that hear
+	// it come to look there. Before, only the units the blast damaged reacted.
+	if (P.code == "fireball" && Caster)
+	{
+		if (UEIHostilitySubsystem* Net = UEIHostilitySubsystem::Get(this))
+		{
+			Net->NoiseAt(Caster, At, ei::play::BlastLoudness, ei::play::BlastNoiseTicks);
+			++BlastNoises;
+		}
+	}
+	return Struck;
+}
+
 int32 UEISpellSubsystem::AreaHit(AEIUnit* Caster, const ei::spells::Spell& P, const FVector& At, const FVector2D& Dir, bool bOwnerOnly)
 {
 	// is_instance_valid only: a dead caster's body keeps its filter and its credit.
@@ -636,12 +690,12 @@ int32 UEISpellSubsystem::AreaHit(AEIUnit* Caster, const ei::spells::Spell& P, co
 	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
 	{
 		AEIUnit* U = *It;
-		if (!U->IsAlive() || U->bScriptHidden || !EIArenaHooks::Scope(Caster, U, true) || FVector::Dist2D(U->GetActorLocation(), At) > Radius
+		if (!U->IsAlive() || OutOfSpellWorld(*U) || !EIArenaHooks::Scope(Caster, U, true) || FVector::Dist2D(U->LogicLocation(), At) > Radius
 			|| ei::spells::areaFlyer(U->MoveClass(), U->Stats.Altitude))
 		{
 			continue;
 		}
-		if (!Dir.IsZero() && !ei::spells::inWallStrip(float((U->GetActorLocation().X - At.X) / 100.0), float((U->GetActorLocation().Y - At.Y) / 100.0),
+		if (!Dir.IsZero() && !ei::spells::inWallStrip(float((U->LogicLocation().X - At.X) / 100.0), float((U->LogicLocation().Y - At.Y) / 100.0),
 			float(Dir.X), float(Dir.Y)))
 		{
 			continue;
@@ -930,9 +984,16 @@ void UEISpellSubsystem::ImpactTick()
 		else
 		{
 			++AreasLanded;
-			AreaStruck += AreaHit(Done.Caster.Get(), Spell, Done.Point);
+			AreaStruck += LandArea(Done.Caster.Get(), Spell, Done.Point);
 		}
 	}
+}
+
+int32 UEISpellSubsystem::DropPending(const AEIUnit* Caster)
+{
+	const int32 N = Pending.RemoveAll([Caster](const FPending& P) { return P.Caster.Get() == Caster; });
+	Dropped += N;
+	return N;
 }
 
 void UEISpellSubsystem::ReleasePending(float Seconds)
@@ -940,6 +1001,13 @@ void UEISpellSubsystem::ReleasePending(float Seconds)
 	for (int32 I = 0; I < Pending.Num();)
 	{
 		FPending& P = Pending[I];
+		// CL-652, game.exe UpdateState 0x5499f0: a Frozen (stunned) caster skips TickAction and AdvanceAnim moves
+		// its plan's times on, so the cast waits and still pays and fires once the stun ends (before: it fired).
+		if (const AEIUnit* Held = P.Caster.Get(); Held && Held->IsAlive() && Held->IsStunned())
+		{
+			++I;
+			continue;
+		}
 		if ((P.Left -= Seconds) > LogicSumSlack)
 		{
 			++I;
@@ -949,9 +1017,26 @@ void UEISpellSubsystem::ReleasePending(float Seconds)
 		Pending.RemoveAt(I);
 		AEIUnit* C = Due.Caster.Get();
 		AEIUnit* T = Due.Target.Get();
-		// A caster that can no longer cast (feeblemind) by the release loses the spell.
-		if (!C || !C->IsAlive() || C->CannotCast() || (Due.bNeedsTarget && (!T || !T->IsAlive()))
+		// A dead caster, or a target gone, never reaches the cast's end: nothing is paid (PAR-5f4ba87).
+		if (!C || !C->IsAlive() || (Due.bNeedsTarget && (!T || !T->IsAlive()))
 			|| !EIArenaHooks::Active(C) || (T ? !EIArenaHooks::Scope(C,T,true) : !EIArenaHooks::PointScope(C,Due.Point)))
+		{
+			++Dropped;
+			continue;
+		}
+		// PAR-5f4ba87: game.exe 0x54ee10 pays at the cast's fire, right before CastSpell (0x58e850): a learned spell's
+		// stamina, clamped to [0, max], or the item's charge, with no cast when the charge no longer covers it.
+		if (!Due.Item.IsEmpty() ? !C->ConsumeQuick(Due.Item, Due.Slot) : false)
+		{
+			++Dropped;
+			continue;
+		}
+		if (Due.Cost > 0.0f)
+		{
+			C->Mana = FMath::Clamp(C->Mana - Due.Cost, 0.0f, FMath::Max(C->Stats.MaxMana, 0.0f));
+		}
+		// A caster that can no longer cast (feeblemind) by the release loses the paid spell.
+		if (C->CannotCast())
 		{
 			++Dropped;
 			continue;

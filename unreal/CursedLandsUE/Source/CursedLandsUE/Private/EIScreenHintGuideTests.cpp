@@ -42,6 +42,8 @@ bool FEIScreenHintGuideTest::RunTest(const FString& Parameters)
 	L.Bottom = 580.0f;
 	Hint.Card = EITutorial::Lay(Hint.Hints, L);
 	if (!TestTrue(TEXT("the forced help shows the expanded card's Guide"), Hint.Card.bShown && Hint.Card.Guide.bIsValid)) return false;
+	const APlayerController* Seat = World->GetFirstPlayerController();
+	const bool bWasPaused = Seat->IsPaused();
 	const int32 Opens = Hud->GuideOpens;
 	TestTrue(TEXT("a click on Guide is the card's (before: it fell through to the screen)"), Hint.Click(World, Hint.Card.Guide.GetCenter()));
 	TestEqual(TEXT("the guide opens"), Hud->GuideOpens, Opens + 1);
@@ -49,6 +51,10 @@ bool FEIScreenHintGuideTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("the card closes"), Hint.Hints.visible);
 	TestTrue(TEXT("the topic is read"), ei::tutorial::has(EITutorial::Progress(), "camp_repair", "read"));
 	TestFalse(TEXT("a closed card takes no more clicks"), Hint.Click(World, Hint.Card.Guide.GetCenter()));
+	// AUD-7af7d80: a solo game stands still under the guide.
+	TestTrue(TEXT("the game is paused while the guide is up (before: running)"), Seat->IsPaused());
+	Hud->Guide->Close();
+	TestEqual(TEXT("and closing it gives back the state it found"), Seat->IsPaused(), bWasPaused);
 	return !HasAnyErrors();
 }
 #endif

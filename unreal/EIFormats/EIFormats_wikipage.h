@@ -4,6 +4,7 @@
 // (tools/tests/test_unreal_wikipage.py). The HTML is then read into blocks as WikiHtml.to_bbcode does.
 #include "EIFormats_modjson.h"
 #include "EIFormats_sidequests.h"
+#include "EIFormats_tutorial.h"
 #include "EIFormats_wiki.h"
 #include "EIFormats_wikicut.h"
 #include <map>
@@ -46,6 +47,7 @@ struct Options {
 	std::vector<std::string> recentHints;  // TutorialProgress.recent
 	std::set<std::string> metHints;        // TutorialProgress.has
 	std::string helpKey;                   // EIKeymap.key_of("tutorial_script")
+	tutorial::Device device;               // TutorialGuide.article's input device and bindings (PAR-4125143)
 	bool skillResetButton = true;          // GameData.option("skill_reset_button")
 	std::string campaign = "cursed_lands";
 	const GameData* source = nullptr;  // The installed game behind a text view: its picture archives, and WikiLore's sources before LiA's text patches

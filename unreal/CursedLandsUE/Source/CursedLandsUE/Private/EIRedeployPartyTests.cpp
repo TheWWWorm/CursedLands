@@ -89,6 +89,12 @@ bool FEIRedeployKeepsFailedRecord::RunTest(const FString& Parameters)
         }
     TestTrue(TEXT("a whole redeployment succeeds"), Mode->RedeployParty());
     TestEqual(TEXT("both are deployed"), Mode->Party.Num(), 2);
+    // PAR-add4717: the second member took the first one's spot; they stand 1.5 m apart.
+    if (Mode->Party.Num() == 2)
+    {
+        const FVector A = Mode->Party[0]->GetActorLocation(), B = Mode->Party[1]->GetActorLocation();
+        TestTrue(FString::Printf(TEXT("apart: %s and %s"), *A.ToString(), *B.ToString()), FVector::Dist2D(A, B) > 100.0);
+    }
     TestTrue(TEXT("no record is left waiting"), Mode->PendingRecords.IsEmpty());
 
     // Port audit AUD-a0aceec: CopyItems from an AddUnitToParty record that never deployed copied its empty lists
@@ -425,6 +431,90 @@ bool FEIFollowKeepsLeaderRow::RunTest(const FString& Parameters)
     FEISavedUnit Gone = Records[3];
     Gone.FollowRow = 1;
     TestNull(TEXT("an undeployed leader's row gives no Follow"), Mode->SavedFollowLeader(Gone, SavedOf));
+    return !HasAnyErrors();
+}
+// PAR-8ed5a32: an NPC's saved attack (and blow, cast bar and noticed list) named a party member by its live index, but
+// the waiting roster records are written before the mercenaries, so after the restore deployed them the index named
+// another member. The reference is now the member's saved row, which the restore maps to the live unit (as Follow).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIAttackKeepsPartyRow, "CursedLands.Campaign.Party.AttackKeepsPartyRow",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIAttackKeepsPartyRow::RunTest(const FString& Parameters)
+{
+    UGameInstance* Game = nullptr;
+    UEIGameDataSubsystem* Data = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* Open = UEIGameDataSubsystem::Get(Context.World()); Open && Open->IsOpen())
+            {
+                Game = Context.World()->GetGameInstance();
+                Data = Open;
+                break;
+            }
+    if (!TestTrue(TEXT("game instance with an open campaign"), Game && Data)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated party world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Game);
+    ON_SCOPE_EXIT
+    {
+        World->EndPlay(EEndPlayReason::Quit);
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/CursedLandsUE.EIPlayGameMode"), TRAVEL_Absolute);
+    if (!TestTrue(TEXT("campaign authority installed"), World->SetGameMode(URL))) return false;
+    World->InitializeActorsForPlay(URL);
+    auto* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+    if (!TestNotNull(TEXT("campaign authority"), Mode)) return false;
+    Mode->Map = World->SpawnActor<AEIMapActor>();
+    if (!TestNotNull(TEXT("map"), Mode->Map.Get())) return false;
+    Mode->CurrentZone = TEXT("gz1g");
+    Mode->CurrentMap = Mode->CurrentMob = TEXT("zone1");
+
+    FEIUnitSpawn Hero;
+    Hero.Prototype = TEXT("Human Hero");
+    Hero.Template = Data->UnitStats(Hero.Prototype).Figure;
+    Hero.Texture = TEXT("default0");
+    Hero.Location = FVector(1000.0, -1000.0, 0.0);
+    AEIUnit* Zak = Mode->SpawnUnit(Hero, true);
+    Hero.Location.X += 300.0;
+    AEIUnit* First = Mode->SpawnUnit(Hero, true);
+    Hero.Location.X += 300.0;
+    AEIUnit* Second = Mode->SpawnUnit(Hero, true);
+    FEIUnitSpawn Foe = Hero;
+    Foe.Side = 1;
+    Foe.Location.X += 200.0;
+    AEIUnit* Npc = Mode->SpawnUnit(Foe, false);
+    AEIUnitAI* AI = Npc ? Cast<AEIUnitAI>(Npc->GetController()) : nullptr;
+    if (!TestTrue(TEXT("the party and an NPC"), Zak && First && Second && AI)) return false;
+    First->MercNumber = 0;
+    Second->MercNumber = 1;
+    Mode->Party = {Zak, First, Second};
+    // A roster member waiting to deploy: its record goes before the mercenaries.
+    FEISavedUnit& Waiting = Mode->PendingRecords.AddDefaulted_GetRef();
+    Waiting.bPresent = true;
+    Waiting.bRoster = true;
+    Waiting.Prototype = TEXT("Human Hero");
+    Waiting.MobName = TEXT("waiting member");
+    TArray<FEISavedUnit> Records;
+    Mode->WritePartyRecords(Records);
+    if (!TestEqual(TEXT("hero, waiting member, two mercenaries"), Records.Num(), 4)) return false;
+    TestEqual(TEXT("the second mercenary's saved row"), Mode->PartySaveRow(Second), 3);
+
+    AI->OrderAttack(Second);
+    if (!TestEqual(TEXT("the NPC attacks the second mercenary"), FString(AI->OrderKind()), FString(TEXT("attack")))) return false;
+    FEISavedUnit Saved;
+    AI->SaveActionState(Saved);
+    TestEqual(TEXT("its attack names the mercenary's saved row (before: the live index 2)"), Saved.AttackParty, 3);
+
+    // The restored live party in another order: the hero, the second mercenary, the first (rows 0, 3, 2).
+    Mode->Party = {Zak, Second, First};
+    const TArray<int32> SavedOf = {0, 3, 2};
+    TestTrue(TEXT("the restore maps the row back to the second mercenary"), Mode->PartyUnitOfRow(Saved.AttackParty, SavedOf) == Second);
+    TestNull(TEXT("the waiting member's row, not deployed, names nobody"), Mode->PartyUnitOfRow(1, SavedOf));
     return !HasAnyErrors();
 }
 // Port audits AUD-2cdfc4c and AUD-d2a38ae: a travel arrival carried the party's notices of the zone left (spawn indices
@@ -772,6 +862,162 @@ bool FEIMagicFxRecastTest::RunTest(const FString& Parameters)
     Spells->MagicFx(Zak, TEXT("prot_fire"), 30.0f, 1.0f);
     TestTrue(TEXT("speed keeps running beside the protection"), Fx->HasEffect(Speed));
     TestFalse(TEXT("the second protection emitter is replaced too"), Fx->HasEffect(Second));
+    return !HasAnyErrors();
+}
+
+// PAR-54f4b75: a selected hire that leaves the party (DismissMerc, RemoveFromParty, a release, a hand-over to a guest)
+// left Selected through RemoveMember but kept its own selected flag, so the host drew it white, outlined, with the
+// selection triangle and green on the minimap for good. Leaving the party now deselects it.
+#include "EIPlayerController.h"
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEILeavingMemberDeselectedTest, "CursedLands.Campaign.Party.LeavingMemberDeselected",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEILeavingMemberDeselectedTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    if (GEngine) for (const auto& Context : GEngine->GetWorldContexts())
+        if (auto* W = Context.World(); W && W->GetGameInstance()) {GI = W->GetGameInstance(); break;}
+    if (!TestNotNull(TEXT("native game instance"), GI)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false)
+        .ShouldSimulatePhysics(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT {World->DestroyWorld(false); GEngine->DestroyWorldContext(World);};
+    FActorSpawnParameters Spawn;
+    Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto* Host = World->SpawnActor<AEIPlayerController>();
+    auto* Hero = World->SpawnActor<AEIUnit>(FVector(0, 0, 100), FRotator::ZeroRotator, Spawn);
+    auto* Hire = World->SpawnActor<AEIUnit>(FVector(300, 0, 100), FRotator::ZeroRotator, Spawn);
+    if (!TestTrue(TEXT("a seat, its hero and a hire"), Host && Hero && Hire)) return false;
+    Hero->bPlayerUnit = Hire->bPlayerUnit = true;
+    Host->AddMember(Hero);
+    Host->AddMember(Hire);
+    Host->SelectOnly(Hire);
+    if (!TestTrue(TEXT("the hire is selected"), Hire->IsSelected() && Host->Selection().Contains(Hire))) return false;
+    Host->RemoveMember(Hire);
+    TestFalse(TEXT("the hire left the selection"), Host->Selection().Contains(Hire));
+    TestFalse(TEXT("a dismissed hire is not drawn selected (before: kept its flag for good)"), Hire->IsSelected());
+    Host->RemoveMember(Hero);  // an unselected member: nothing to clear
+    return !HasAnyErrors();
+}
+
+// PAR-0a3db22 (Q-170, owner 2026-12-09): "an enemy I nearly killed must not come back at full health". Until health is
+// kept apart from the parts, a revisited resident keeps its wounds and its health. The check spawns the unit from its
+// revisit record, as the arrival does (33d7a1532 refilled the record's parts, and the spawn's health followed them).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEITravelResidentKeepsHealth, "CursedLands.Campaign.Travel.ResidentKeepsHealth",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEITravelResidentKeepsHealth::RunTest(const FString& Parameters)
+{
+    UEIGameDataSubsystem* Data = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* D = UEIGameDataSubsystem::Get(Context.World()); D && D->IsOpen() && D->CampaignId() == TEXT("cursed_lands"))
+            {
+                Data = D;
+                break;
+            }
+    if (!TestNotNull(TEXT("the base campaign's data"), Data)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Data->GetGameInstance());
+    World->InitializeActorsForPlay(FURL());
+    ON_SCOPE_EXIT
+    {
+        World->EndPlay(EEndPlayReason::Quit);
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    FEIUnitSpawn Row;
+    Row.Prototype = TEXT("Human Hero");
+    const FEIUnitStats Stats = Data->UnitStats(Row.Prototype);
+    Row.Template = Stats.Figure;
+    Row.Complexion = Stats.Complexion;
+    Row.Texture = TEXT("default0");
+    Row.Side = 3;
+    AEIUnit* Wounded = AEIPlayGameMode::SpawnUnitIn(World, Row, false);
+    if (!TestTrue(TEXT("a resident with a body"), Wounded && !Wounded->Body.empty)) return false;
+    const float Full = Wounded->HP;
+    ei::play::bodyDamage(Wounded->Body, Full * 0.8f);
+    Wounded->HP = ei::play::bodyHp(Wounded->Body);
+    const float Left = Wounded->HP;
+    if (!TestTrue(TEXT("nearly killed"), Left > 0.0f && Left < Full * 0.5f)) return false;
+    FEISavedUnit Record;
+    Wounded->SaveState(Record);
+    AEIPlayGameMode::RevisitResidentRecord(Record);
+    Row.Location.X += 500.0f;
+    AEIUnit* Back = AEIPlayGameMode::SpawnUnitIn(World, Row, false);
+    if (!TestNotNull(TEXT("the resident spawned again"), Back)) return false;
+    Back->RestoreState(Record);
+    TestEqual(TEXT("PAR-0a3db22: the revisited resident keeps its health (before: back at full health)"), Back->HP, Left, 0.01f);
+    TestTrue(TEXT("and it is not healed"), Back->HP < Full * 0.5f);
+    return !HasAnyErrors();
+}
+
+// PAR-3344b50: the Use/Steal value is split by the unit's key, not by its prototype's npcs row (session.gd steal_value
+// tests the uid range first; ei-rebuild AttributeWithItems IsTextKey). A map unit without a key is no character: it
+// takes its prototype's steal skills even where that prototype has an npcs row (before: the row's Dex - 25 + skill).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIUnkeyedStealValueTest, "CursedLands.Campaign.Party.UnkeyedStealValue",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIUnkeyedStealValueTest::RunTest(const FString& Parameters)
+{
+    UEIGameDataSubsystem* Data = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* D = UEIGameDataSubsystem::Get(Context.World()); D && D->IsOpen() && D->CampaignId() == TEXT("cursed_lands"))
+            {
+                Data = D;
+                break;
+            }
+    if (!TestNotNull(TEXT("the base campaign's data"), Data)) return false;
+    // A stock prototype with an npcs row whose two values differ.
+    FString Prototype;
+    FEIUnitStats Stats;
+    for (const ei::DbRow& Row : Data->Game().db->table("npcs"))
+    {
+        const FString Name = UTF8_TO_TCHAR(ei::Database::text(Row, "name").c_str());
+        if (Name.IsEmpty()) continue;
+        const FEIUnitStats S = Data->UnitStats(Name);
+        if (S.bFound && !S.Figure.IsEmpty() && !FMath::IsNearlyEqual(S.StealValue, S.UnkeyedStealValue))
+        {
+            Prototype = Name;
+            Stats = S;
+            break;
+        }
+    }
+    if (!TestFalse(TEXT("a stock prototype with an npcs row"), Prototype.IsEmpty())) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Data->GetGameInstance());
+    World->InitializeActorsForPlay(FURL());
+    ON_SCOPE_EXIT
+    {
+        World->EndPlay(EEndPlayReason::Quit);
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    FEIUnitSpawn Row;
+    Row.Prototype = Prototype;
+    Row.Template = Stats.Figure;
+    Row.Complexion = Stats.Complexion;
+    Row.Texture = TEXT("default0");
+    Row.Side = 3;
+    Row.Nid = 0;
+    AEIUnit* Unkeyed = AEIPlayGameMode::SpawnUnitIn(World, Row, false);
+    Row.Nid = 1000000123;
+    Row.Location.X += 500.0f;
+    AEIUnit* Keyed = AEIPlayGameMode::SpawnUnitIn(World, Row, false);
+    if (!TestTrue(TEXT("both units spawned"), Unkeyed && Keyed)) return false;
+    TestEqual(TEXT("PAR-3344b50: an unkeyed unit takes its steal skills (before: the npcs row's Dex - 25 + skill)"),
+        Unkeyed->Stats.StealValue, Stats.UnkeyedStealValue, 0.01f);
+    TestEqual(TEXT("a keyed character keeps Dex - 25 + skill"), Keyed->Stats.StealValue, Stats.StealValue, 0.01f);
+    AddInfo(FString::Printf(TEXT("%s: keyed %.1f, unkeyed %.1f"), *Prototype, Stats.StealValue, Stats.UnkeyedStealValue));
     return !HasAnyErrors();
 }
 #endif

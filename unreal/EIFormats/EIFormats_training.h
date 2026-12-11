@@ -122,19 +122,41 @@ std::array<int, 3> copiedGrants(const Database& db, const std::string& fromProto
 // first. `same`: both name one party (one bag): CopyLoot clears its items and
 // keeps its money, AddLoot doubles both, as the remake's list code does.
 void moveLoot(std::map<std::string, int>& from, int& fromMoney, std::map<std::string, int>& to, int& toMoney, bool copy, bool same);
-// The parties' quest items (CampaignState.party_quest_items / quest_party;
-// the native collect / deploy, LiA 4621b0 / 4613d0): the live quest items
-// belong to `owner`, which SetCurrentParty leaves; the snapshots by party.
+// The parties' quest items (the original's Party::items beside the player's live list): the live quest items
+// belong to `owner`, which SetCurrentParty leaves; `stored` holds each party's other quest items. An item is in
+// one place, live or stored, never both (Q-138, ACC-53f4846).
 struct QuestBags {
 	std::map<std::string, std::map<std::string, int>> stored;
 	std::string owner;
 };
-// store_party_quest_items (a travel, RedeployParty): the live items become
-// the owner's snapshot and the current party's snapshot is loaded.
-void storeQuestBags(QuestBags& bags, std::map<std::string, int>& live, const std::string& current);
-// move_loot's quest items: the target's snapshot (made when missing;
+// Leaving a zone (CWorldServer::CollectParty 0x590a40 -> StorePlayerItems 0x590160, also before RedeployParty):
+// every live item is added to the owner party's store (Party::AddItem, counts summed) and the live list empties.
+// An edge zone stores nothing (zone mode 4); storeQuestBags itself always stores.
+void storeQuestBags(QuestBags& bags, std::map<std::string, int>& live);
+bool questItemsStoredOnLeaving(const std::string& zoneType);
+// The zone a party deploys in, for RestorePlayerItems 0x590460 / TakeZoneQuestItems 0x5901e0.
+struct QuestItemZone {
+	std::string zone;          // its map.txt id ("gz3g"), compared without case to an item's zone list
+	std::string type;          // its map.txt kind: "game" (a battle zone), "brief" (a base) or "edge"
+	bool multiplayer = false;  // a network game (the original's client branch): every stored item comes back
+	std::vector<int> keyIds;   // the key ids its usable objects ask for (zoneKeyIds)
+};
+// The key ids a zone's usable objects ask for (MapObject::IsUsable / KeyId): a lever whose lock mask
+// (LEVER_SCIENCE_STATS {mask, id, level}) is set asks for its id when the mask has the by-id bit 8, else for 0.
+std::vector<int> zoneKeyIds(const std::vector<std::vector<int32_t>>& leverSciences);
+// Whether a stored quest item comes back in the zone: never in an edge zone; every item in a base, in a
+// network game or in another zone mode; in a battle zone only an item whose zone list names the zone or whose
+// quest id (items.idb script_id) one of the zone's usable objects asks for.
+bool questItemReturns(const QuestItemZone& zone, const std::vector<std::string>& itemZones, int scriptId);
+// The same for an item id, its zone list and script_id read from items.idb's quest_items.
+bool questItemReturns(const Database& db, const QuestItemZone& zone, const std::string& item);
+// Deploying (RestorePlayerItems): the current party's stored items that `returns` accepts move to the live list;
+// the rest stay stored. The live items now belong to `current`.
+void restoreQuestBags(QuestBags& bags, std::map<std::string, int>& live, const std::string& current,
+	const std::function<bool(const std::string&)>& returns);
+// move_loot's quest items: the target's store (made when missing;
 // CopyLoot clears it first, also for one party) takes the source's entries.
-// The live items do not move.
+// The live items do not move (the original's loot lists are the parties').
 void moveQuestLoot(QuestBags& bags, const std::string& from, const std::string& to, bool copy);
 // Skills.LIST index of a skill name, -1 for none.
 int skillIndex(const std::string& name);
@@ -148,14 +170,20 @@ double roundedPrice(double p);
 // "%.1fg"; a negative cost is the int32 maximum.
 std::string costText(int64_t c);
 
+// The hero's Strength, Dexterity and Intelligence as its sheet shows them (heroStats: the npcs row, the script's
+// grants and the attribute perks), which a perk's floors are checked against (PAR-8a7f111).
+std::array<float, 3> heroAttributes(const Database& db, const std::string& prototype, const play::Training& t);
+
 // Perks over the perks table (rows in table order, lower-case codes).
 class Perks {
 public:
 	explicit Perks(const Database& db);
 	const DbRow* row(const std::string& code) const;
 	// Perks.available: active rows not known whose prerequisite is "none" or
-	// known, in table order.
-	std::vector<std::string> available(const play::Training& t) const;
+	// known, in table order. With the hero's Strength, Dexterity and Intelligence (heroAttributes), also only the rows
+	// whose floors it meets (PAR-8a7f111: game.exe UnitStats::CanLearn 0x5260a0, record +0x24/+0x28/+0x2c against the
+	// unit's +0x10/+0x18/+0x20; Lost in Astral's first ranks need Str 21/30, Dex 30 or Int 30, the base game's none).
+	std::vector<std::string> available(const play::Training& t, const std::array<float, 3>* attributes = nullptr) const;
 	// Perks.total_price: the cheapest legal order of the known ranks; a rank
 	// costs (curve(its cost) - curve(its prerequisite's cost)) x Perk Power
 	// Base ^ (ranks bought before it), rounded (roundedPrice).
@@ -167,7 +195,8 @@ public:
 	// 1); 0 for a known or unknown code.
 	int64_t cost(const std::vector<std::string>& known, const std::string& code);
 	// Perks.learn: an available rank the unspent experience pays for.
-	bool learn(play::Training& t, float& exp, const std::string& code);
+	bool learn(play::Training& t, float& exp, const std::string& code,
+		const std::array<float, 3>* attributes = nullptr);
 	// CampView._perk_desc: a family's ranks from its first rank's row (up to
 	// three), with the group (that row's index / 3) and each modifier.
 	struct Rank {

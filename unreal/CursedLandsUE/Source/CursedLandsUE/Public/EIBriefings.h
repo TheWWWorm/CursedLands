@@ -37,6 +37,10 @@ class CURSEDLANDSUE_API UEIBriefingSubsystem : public UTickableWorldSubsystem
 
 public:
 	static UEIBriefingSubsystem* Get(const UObject* WorldContext);
+	// PAR-dffd762: the party joined the zone (arrival, a load, a trader's camp closing). game.exe 602c90 (ei-rebuild
+	// BriefingScreen::UnitJoined) checks the zone's b.<zone>.<id> briefings only then, so one raised later in the
+	// visit waits for the next join.
+	void PartyJoined() { bJoinPending = true; }
 
 	// Briefings.play_named: the conversation `Id` completing `VarName` (empty:
 	// the b.*.<id> variable that exists, else b.<zone>.<id>). A missing text
@@ -54,7 +58,9 @@ public:
 	bool Interact(AEIUnit* Unit);
 	// The unit's pending conversations that have a text: (variable, row title).
 	// Briefings.pending_for(player): Owner 0 is the host; a recruited companion talks to its hirer only.
-	TArray<TPair<FString, FString>> Topics(const AEIUnit* Unit, int64 Owner = 0) const;
+	// GitHub #314 stage 2: in a base whose story is frozen (a guest there alone) only the trader's rows; bStoryWithheld
+	// tells whether the unit had others (a story row, a hire, a paid offer) that wait for the whole party.
+	TArray<TPair<FString, FString>> Topics(const AEIUnit* Unit, int64 Owner = 0, bool* bStoryWithheld = nullptr) const;
 	// Game.can_talk_to: a village, a living unit ready to talk (GameUnit.village_talk_ready:
 	// standing with no order under way; own party included), and a pending topic.
 	bool CanTalkTo(const AEIUnit* Unit, int64 Owner = 0) const;
@@ -72,6 +78,7 @@ public:
 	// an open topic list (the host's own included) does not, since each player browses their own (AUD-e76070a).
 	bool InConversation() const;
 	int32 SideQuestRewards = 0;  // reward conversations started (EISideQuests::CheckRewards)
+	int32 FrozenTalkNotices = 0;  // GitHub #314: a guest told at a frozen base that its conversations wait (InteractFor)
 	// GameSound.dialogue_active: the box shows a conversation's phrases (not
 	// its topic list or the walk).
 	bool IsTalking() const;
@@ -143,6 +150,7 @@ public:
 	TArray<FString> ShotLog;  // per shot: "<#camera> <speaker> <hidden>"
 	FString LastCompleted, LastStarted;
 	FVector LastEye = FVector::ZeroVector, LastTarget = FVector::ZeroVector;
+	int32 ShotsKept = 0;  // PAR-74d614e: phrases that kept the last shot
 	int32 ShotCuts = 0;  // CL-485: shots that dropped the renderer's history
 	// CL-558 (-EICutLuma): the picture of each of the CutLumaFrames frames presented from every camera cut, as
 	// "cut.present:mean:dark" (the present counted from the cut's frame, its mean grey 0-255, and the per mille of pixels darker
@@ -185,9 +193,13 @@ private:
 	FString NamedKey(const FString& Id) const;
 	TWeakObjectPtr<AEIUnit> Actors[3];  // a, b, c
 	TMap<FString, TWeakObjectPtr<AActor>> Names;  // the #show actors present
+	// PAR-74d614e: every shown speaker's name, on both seats (the host's Names; a guest's from the Dialog event). A
+	// phrase whose speaker is none of them keeps the camera.
+	TSet<FString> ShownSpeakers;
 	TArray<FString> TopicVars;
 	TWeakObjectPtr<AEIUnit> TopicUnit;
 	float Clock = 0.0f, CheckAt = 0.0f;
+	bool bJoinPending = true;  // a new world is an arrival (PAR-dffd762)
 	TSharedPtr<SEIDialogBox> Panel;
 	bool bTexturesTried = false;
 
@@ -254,7 +266,9 @@ private:
 	friend class FEIGuestSpeakerTest;
 	friend class FEIShotMaskTest;  // AUD-334cafd
 	friend class FEITopicListGateTest;
+	friend class FEIZoneBriefingJoinTest;  // CursedLands.Campaign.Talk.ZoneBriefingWaitsForJoin (PAR-dffd762)
 	friend class FEIBriefingFlushTest;  // CursedLands.Campaign.Talk.BaseZoneBriefingFlush (ACC-2823a03)
+	friend class FEIBriefingWalkBackTest;  // CursedLands.Campaign.Talk.WalkBackKeepsUnitBusy (CL-654)
 	friend class FEIDialogueClockTest;
 	friend class FEIDialogDoneOneRuleTest;
 	friend class FEICoopTopicListOneSeatTest;  // CursedLands.Coop.Talk.TopicListOneSeat (CL-398)
@@ -289,6 +303,11 @@ private:
 		FString ShowId;  // -EIPlayTalkShow=<briefing>: its quest-item shows instead
 		// -EIPlayTalkLit (GitHub #284): the partner's white per frame from the pick on, "<mode>:<lit>" at each change.
 		FString LitTrack, LitLast;
+		// -EIPlayTalkCutVoice (AUD-7f21755): the first voiced phrase's line is stopped early; when the phrase moved on.
+		int32 CutPhrase = -1, VoicedSeen = 0;
+		double CutAt = 0.0;
+		float CutLeft = 0.0f;
+		bool bCutDone = false;
 		// -EIPlayTalkShow=third: a conversation with a third actor present; its facing before and after the walk back.
 		TWeakObjectPtr<class AEIUnit> ReturnUnit;
 		float ReturnYaw = 0.0f;

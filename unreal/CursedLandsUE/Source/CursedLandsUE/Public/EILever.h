@@ -42,10 +42,21 @@ public:
 	void WearMaterial(UMaterialInterface* Material);
 	FString Template, ObjectName;
 	ei::play::Lever Rules;
-	bool bDoor = false;
+	bool bDoor = false;  // 0xBBAC0007 (Godot's LEVER_IS_DOOR); game.exe reads it as IsDirectUseBlocked (PAR-2baef0c)
+	// game.exe lever vtable +0x9c (0x52b2d0): a flagged lever is used only through the Use-skill order (or a key);
+	// the hover shows no Use cursor and a plain click, a pad pick or a direct-control use moves instead.
+	bool DirectUseBlocked() const { return bDoor; }
 	float SwitchTicks = 10.0f;  // levers.ldb switch_time (10 without a row)
 	FString SwitchSound;  // levers.ldb switch_sound (none without a row)
+	// PAR-c087c61: the row's use spots and the lever's map pose (position, rotation, third complection value).
+	ei::play::LeverRow Row;
+	ei::Vec3 MapAt;
+	ei::Quat MapRotation;
+	float SpotPhase = 0.0f;
+	// The use spots for a user of this radius (m), in world space; empty when the lever has none.
+	TArray<FVector> UseSpots(float UserRadiusM) const;
 	int32 SwitchSounds = 0;  // the switches sounded (host) or seen sounded (guest, from the host's row)
+	int32 SwitchSoundsPlayed = 0;  // PlaySwitchSound calls on this seat (a guest's own count; the row sets SwitchSounds)
 	// LeverSystem._sound: the switch sound at the lever, the one call of every seat (CL-517).
 	void PlaySwitchSound();
 
@@ -107,6 +118,8 @@ namespace ei::controls { struct ScreenRect; }
 // Game.pick_lever: the usable lever under a screen point (its drawn parts, else its origin), for the host's
 // controller and a co-op guest's alike.
 CURSEDLANDSUE_API AEILever* EIPickLever(const APlayerController& PC, float X, float Y);
+// PAR-2baef0c: the picked lever if a direct use (a plain click, the hover's Use cursor) may take it, else none.
+inline AEILever* EIDirectUseLever(AEILever* Lever) { return Lever && !Lever->DirectUseBlocked() ? Lever : nullptr; }
 CURSEDLANDSUE_API bool EIProjectBox(const APlayerController& PC, const FBox& Box, ei::controls::ScreenRect& Out);
 std::vector<int> EILeverQuestIds(const ei::Database* Db, const TMap<FString, int32>& Bag);
 // CL-393: Session._lever_unit / lever_requirement keys: the campaign's quest items (CampaignState.add_item),

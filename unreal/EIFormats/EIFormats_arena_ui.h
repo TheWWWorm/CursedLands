@@ -567,4 +567,36 @@ std::string spellLine(const std::vector<Row>& rows, int rank, Title title, const
     }
     return out;
 }
+
+// ArenaPveScreen's round and defeat cues (arena_pve_screen.gd:2590-2626, PAR-f2edecc): the shown
+// battle's end plays buttons/subcomplete.wav when its home side won and buttons/gameover.wav otherwise; a defeated run
+// (lost, or a tournament placement past first) plays gameover.wav once, unless this wave's lose cue already sounded.
+// Both seats keep one RoundCues and ask these with the run they show.
+struct RoundCues {
+    bool defeatPlayed = false;
+    int lossCueWave = -1;
+};
+inline const char* CueWin = "buttons\\subcomplete.wav";
+inline const char* CueLose = "buttons\\gameover.wav";
+inline bool runDefeated(const std::string& stage, int lives, int placement) {
+    return stage == "lost" || lives <= 0 || placement > 1;
+}
+// _sync_defeat_sound: the cue to play now (nullptr none). Landing or a run no longer defeated rearms it.
+inline const char* defeatCue(RoundCues& cues, bool defeated, bool landing, int wave) {
+    if (landing || !defeated) { cues.defeatPlayed = false; return nullptr; }
+    if (cues.defeatPlayed) return nullptr;
+    cues.defeatPlayed = true;
+    return cues.lossCueWave == wave ? nullptr : CueLose;
+}
+// arena_pve_screen.gd _standings: a standings row's number (health, "#place" or "Out") and its tooltip, nullptr none:
+// an eliminated player not yet placed is told when the place comes (PAR-bd090e1).
+inline const char* standingNumberHelp(int health, int place) {
+    return health <= 0 && place == 0 ? "Final place is determined when the round ends." : nullptr;
+}
+// _round_finished(side): the shown battle ended with `winner` (0 the board's owner).
+inline const char* roundCue(RoundCues& cues, int winner, bool defeated, bool landing, int wave) {
+    if (defeated) return defeatCue(cues, defeated, landing, wave);
+    if (winner != 0) cues.lossCueWave = wave;
+    return winner == 0 ? CueWin : CueLose;
+}
 } // namespace ei::arena::ui

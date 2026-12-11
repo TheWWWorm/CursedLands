@@ -2,6 +2,7 @@
 #include "EICameraPawn.h"
 #include "EICoopPlayerController.h"
 #include "EICoopSessionPlayerController.h"
+#include "EIGamepadSubsystem.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
 #include "EIUnit.h"
@@ -130,6 +131,33 @@ bool FEICoopOnePadFieldGateTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("host: the view elsewhere: the pad's field takes none"), Host->FieldPadReady());
     Host->SetViewTarget(HostCam);
     TestEqual(TEXT("host: back on its field: it takes the pad again"), Host->FieldPadReady(), bLocal);
+
+    // PAR-ccccfe5: pad_field.gd runs the D-pad in every view. A held D-pad up selects the whole party in the direct view
+    // and with the pad pointer on, as in the tactical view (before: ignored outside the tactical view).
+    UEIGamepadSubsystem* Pad = World->GetSubsystem<UEIGamepadSubsystem>();
+    auto* Second = World->SpawnActor<AEIUnit>(FVector(1400, -2300, 100), FRotator::ZeroRotator, Spawn);
+    if (!TestTrue(TEXT("the seat's pad and a second party member"), Pad && Second)) return false;
+    if (World->GetFirstPlayerController() != Host) World->AddController(Host);
+    if (!TestTrue(TEXT("the pad's seat is the host"), World->GetFirstPlayerController() == Host)) return false;
+    Second->bPlayerUnit = true;
+    Host->Party = {Leader, Second};
+    ON_SCOPE_EXIT {Host->Party.Reset(); Host->DirectMode = 1; Host->bGamepadPointer = false;};
+    const auto HoldUp = [&](int32 Mode, bool bPointer)
+    {
+        Host->Selected.Reset();
+        Host->Selected.Add(Leader);
+        Host->DirectMode = Mode;
+        Host->bGamepadPointer = bPointer;
+        Pad->State.clear();
+        Pad->Dispatch(ei::pad::Event{"up", ei::pad::Phase::Hold, ei::pad::Route::Field, Pad->RouteToken});
+        return Host->Selected.Num();
+    };
+    if (bLocal)
+    {
+        TestEqual(TEXT("tactical view: a held D-pad up selects the party"), HoldUp(1, false), 2);
+        TestEqual(TEXT("direct view: a held D-pad up selects the party (before: ignored)"), HoldUp(3, false), 2);
+        TestEqual(TEXT("pad pointer: a held D-pad up selects the party (before: ignored)"), HoldUp(1, true), 2);
+    }
     return !HasAnyErrors();
 }
 

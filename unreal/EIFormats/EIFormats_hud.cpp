@@ -1367,7 +1367,8 @@ void panelArmorLists(const std::array<float, 7>& armor, std::vector<int>& above,
 }
 
 std::string panelConsiderKey(int unitLevel, int ownLevel) {
-	const int d = std::clamp(unitLevel - ownLevel, -25, 25);
+	// 0x647000: the 32-bit difference of the two CUnit::Level values, clamped to +-25.
+	const int d = std::clamp(int(uint32_t(unitLevel) - uint32_t(ownLevel)), -25, 25);
 	return d >= 0 ? "string consider_more" + std::to_string(d) : "string consider_less" + std::to_string(-d);
 }
 
@@ -2097,6 +2098,26 @@ QuestZones questRows(const std::vector<std::pair<std::string, float>>& vars, con
 		if (q.zone == zone || !out.count(q.quest)) out[q.quest] = q.zone;
 	}
 	return out;
+}
+
+std::vector<std::string> sortedQuests(const QuestZones& rows, const std::function<bool(const std::string&, float&)>& orderOf) {
+	struct Row { std::string id; bool known; float order; };
+	std::vector<Row> out;
+	out.reserve(rows.size());
+	for (const auto& [id, zone] : rows) {
+		float order = 0.0f;
+		const bool known = orderOf && orderOf(id, order);
+		out.push_back({id, known, known ? order : 0.0f});
+	}
+	std::stable_sort(out.begin(), out.end(), [](const Row& a, const Row& b) {
+		if (a.known != b.known) return !a.known;  // no record: first
+		if (a.known && a.order != b.order) return a.order > b.order;
+		return false;  // the map's id order holds
+	});
+	std::vector<std::string> ids;
+	ids.reserve(out.size());
+	for (const Row& r : out) ids.push_back(r.id);
+	return ids;
 }
 
 std::vector<std::string> browseZones(const std::vector<std::pair<std::string, float>>& vars, const std::function<std::string(const std::string&)>& allodOf,

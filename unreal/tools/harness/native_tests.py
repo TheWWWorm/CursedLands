@@ -262,13 +262,18 @@ def build(compiler=None, cache: Path = CACHE, root: Path = SOURCE, jobs: int | N
                 exe.unlink()  # never leave an older runner that could still print "All EIFormats tests passed"
             raise BuildError("\n\n".join(failures))
         linked = False
-        if stale or not exe.exists():
+        # The runner is linked again whenever its objects differ from the ones it was linked from: a source removed
+        # with nothing else changed left the old runner running the deleted test file's cases (2026-12-07).
+        names = sorted(o.name for o in wanted)
+        if stale or not exe.exists() or manifest.get("linked") != names:
             ok, output = compiler.link(wanted, exe)
             if not ok:
                 with contextlib.suppress(OSError):
                     exe.unlink()
                 raise BuildError(f"link failed:\n{output.strip()}")
             linked = True
+            manifest["linked"] = names
+            manifest_path.write_text(json.dumps(manifest, indent=0, sort_keys=True), encoding="utf-8")
     return {"exe": exe, "compiled": len(stale), "reused": len(wanted) - len(stale), "linked": linked,
             "seconds": round(time.time() - started, 1)}
 

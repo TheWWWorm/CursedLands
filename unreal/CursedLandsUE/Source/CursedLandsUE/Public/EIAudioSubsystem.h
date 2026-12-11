@@ -68,6 +68,8 @@ public:
 	// party unit has noticed the NPC (UnitFog.noticed_for; here: perceives
 	// or sees it), without a distance test; played as the party's acks.
 	static void React(AEIUnit* Unit, int32 Code);
+	// PAR-dcfa2e9: the voice step's decided remark (AEIUnitAI::StepRemarks), heard as React's comment says.
+	static void SayRemark(AEIUnit* Unit, int32 Code);
 
 	virtual void Tick(float DeltaTime) override;
 	virtual bool IsTickableWhenPaused() const override { return bZoneStarted; }
@@ -85,14 +87,13 @@ public:
 	// TickUnits' own clip sounds: each side makes them from the same clips, never captured or gated.
 	bool bUnitSounds = false;
 	static FString Impact(AEIUnit* Target, AEIUnit* Source, int32 Part, float Amount);
-	// GameSound.say (script "say" / "say_block"): the unit's Scenario line `Id`
-	// into its queue as 0x2a (queued behind a pending line) or 0x2b (dropped
-	// while one is pending; the unit refuses orders while it plays). Returns
-	// the line's id, empty when the record has none.
-	static FString SayScenario(AEIUnit* Unit, const FString& Id, bool bBlock);
-	// SayScenario on a co-op guest: the same line of the speaker's prototype through the speaker's shown actor's
-	// queue (nullptr: 2D without one), 0x2a / 0x2b as on the host (ONE-say). The order block stays the host's.
-	static FString SayRemote(const UObject* WorldContext, AActor* Voice, const FString& Prototype, const FString& Id, bool bBlock);
+	// GameSound.say (script "say" / "say_block") on every seat, one function (ONE-say, PAR-8f8eb12): the Scenario
+	// line `Id` of the speaker's `Prototype` into Voice's queue (nullptr: 2D without one) as 0x2a (queued behind a
+	// pending line) or 0x2b (dropped while one is pending; the unit refuses orders while it plays, the host's
+	// block). The host passes its unit, a guest the speaker's shown actor. No life gate: game_sound.gd say and
+	// session.gd _say only need the unit to exist, so a fallen speaker says its line on every seat alike.
+	// Returns the line's id, empty when the record has none.
+	static FString SayScenario(const UObject* WorldContext, AActor* Voice, const FString& Prototype, const FString& Id, bool bBlock);
 	// GameSound.ack on its seat: `Code`'s item sound at Body and the line of `Prototype` for `Said` (the quiet code,
 	// settled where the unit lives) through Body's queue (nullptr: 2D without one); Context >= 0: a Bored line's
 	// context mask (Say's pickMasked), as the host chose it.
@@ -136,6 +137,17 @@ public:
 	// seconds (the phrase lasts until it ends), 0 when the line has none.
 	static float Speech(const UObject* WorldContext, const FString& Brief, int32 N);
 	static void StopSpeech(const UObject* WorldContext);
+	// PAR-14f779f: the single-player game-over box (ei-rebuild BattleScreen::GameOver: sounds->StopAll(true),
+	// terrain->StopAmbience()): every zone loop and the speech stop, and the terrain ambience and random sources stay
+	// silent in this world from then on (the box then plays gameover.wav). An ordinary pause keeps them (GH-222).
+	static void SilenceForGameOver(const UObject* WorldContext);
+	bool bGameOverSilent = false;
+	int32 GameOverLoopsStopped = 0;
+	// game_sound.speaking (AUD-7f21755): the last line is still being prepared (decoding) or plays.
+	static bool SpeechHeld(const UObject* WorldContext);
+	// Whether a line's playback can be followed: a sound device and a voice volume above zero (a silent one-shot is
+	// dropped at once, its virtualization being off).
+	static bool FollowsSpeech(const UObject* WorldContext);
 	int32 SpeechPlayed = 0, SpeechMissing = 0, SpeechStopped = 0;
 	FString LastSpeech;  // its speech.res key
 	float LastSpeechSeconds = 0.0f, SpeechDecodeMs = 0.0f;
@@ -214,9 +226,12 @@ private:
 	friend class FEIVoiceHandoffTest;  // AUD-5953ee8
 	friend class FEIFieldLineLipsTest;  // CL-561
 	friend class FEIAckAttackChannelTest;  // AUD-e71294b
+	friend class FEIPausedAckTest;  // CursedLands.Campaign.Audio.PausedOrdersAreAnswered (PAR-63936ce)
+	friend class FEISayFallenSpeakerTest;  // PAR-8f8eb12
 	friend class FEIPannedOneShotTest;  // CursedLands.Campaign.Audio.PannedOneShotKeepsItsSide (AUD-4707db2)
 	friend class FEISpatialFalloffTest;  // CursedLands.Campaign.Audio.HorizontalFalloffAndCameraFade (AUD-7f88426)
 	friend class FEITorchRemovedTest;  // CursedLands.Campaign.Audio.RemovedTorchSilent (AUD-ee8940c)
+	friend class FEIGameOverSilenceTest;  // CursedLands.Campaign.Audio.GameOverSilence (PAR-14f779f)
 	friend class FEISharedOneShotPcmTest;  // CursedLands.Campaign.Audio.OneShotsShareCachedPcm (AUD-a4293f2)
 	struct FVoice
 	{
@@ -347,6 +362,11 @@ private:
 	void Play(AActor* Unit, int32 Code, const FString& Wav);
 	// _ack_queue: play now, queue an urgent line behind one still playing, or drop it.
 	void Queue(AActor* Unit, int32 Code, const FString& Wav);
+	// PAR-63936ce: the voice queue's clock. World time stops in a pause, so a line said there kept the unit "speaking"
+	// until the game resumed: its next order's line was dropped or held. The original's sound manager keeps ticking;
+	// the real seconds spent paused are added here. The units' attack sound channel stays on world time.
+	double VoicePause = 0.0;
+	double VoiceNow() const { return GetWorld() ? GetWorld()->GetTimeSeconds() + VoicePause : VoicePause; }
 	void TickVoices(double Now);
 	USoundWaveProcedural* MakeWave(const ei::audio::Pcm& Pcm, bool bVoice = true, bool bLoop = false);
 	FAudioDeviceHandle SubmixDevice;
@@ -368,6 +388,7 @@ private:
 	std::shared_ptr<ei::ResArchive> SpeechArchive;  // the process's speech.res, borrowed by the first line
 	bool bSpeechOpened = false;
 	TWeakObjectPtr<UAudioComponent> SpeechSound;
+	bool bSpeechPending = false;  // a line decoding on a worker, not started yet
 	ei::acks::Table AckTable;
 	TSharedPtr<TMap<FString, TSharedPtr<ei::audio::Pcm>>> Cache;
 	TMap<TWeakObjectPtr<AActor>, FVoice> Voices;

@@ -185,6 +185,8 @@ void EIWiki::SmokeStart(UWorld* World)
    if (!P->IsUp()) EIWiki::Open(W); // preserve diagnostics if key wiring failed
    { FString Other; if (FParse::Value(FCommandLine::Get(),TEXT("EIWikiCampaign="),Other)) State->Switched=P->SelectCampaign(Other); }
    { FString Key; if (FParse::Value(FCommandLine::Get(),TEXT("EIWikiPage="),Key)) P->Navigate(Key); }
+   // CL-653: -EIWikiViewLocation presses the page's "View location" before the article's picture.
+   if (FParse::Param(FCommandLine::Get(),TEXT("EIWikiViewLocation")) && !P->OpenScene()) UE_LOG(LogTemp,Warning,TEXT("EI wiki smoke: no location scene on %s"),*P->Current);
    State->First=P->Current;
    FScreenshotRequest::RequestScreenshot(Base+TEXT("-article.png"),true,false);
    break;

@@ -85,6 +85,7 @@ struct FEIUnitStats
 	UPROPERTY(BlueprintReadOnly) float Str = 0.0f;
 	UPROPERTY(BlueprintReadOnly) float Dex = 0.0f;
 	UPROPERTY(BlueprintReadOnly) float Intel = 25.0f;
+	UPROPERTY(BlueprintReadOnly) bool bNpcRow = false;  // the prototype has an npcs row (CL-650)
 	// The prototype's kill reward and a hero's starting total experience.
 	UPROPERTY(BlueprintReadOnly) float KillExperience = 1.0f;
 	UPROPERTY(BlueprintReadOnly) int32 BaseLevel = 1;
@@ -142,6 +143,8 @@ struct FEIUnitStats
 	UPROPERTY(BlueprintReadOnly) bool bStanceSpeeds = false;
 	// Session.steal_value (ei::play::stealValue).
 	UPROPERTY(BlueprintReadOnly) float StealValue = 0.0f;
+	// PAR-3344b50: the value of a map unit without a script key, which is no character even with an npcs row.
+	UPROPERTY(BlueprintReadOnly) float UnkeyedStealValue = 0.0f;
 	UPROPERTY(BlueprintReadOnly) float TameSkills = 0.0f;  // the prototype's (or the .mob record's) tame skill
 	// The race's health_regen / mana_regen (ei::play::regenStep).
 	UPROPERTY(BlueprintReadOnly) float HealthRegen = 0.0f;
@@ -305,6 +308,7 @@ private:
 	TSharedPtr<FEIGameDataCache> Cache;
 	uint64 Generation = 0;
 	friend class FEILmpDataFollowsTheFolderTest;  // CursedLands.Lmp.DataFollowsTheFolder
+	friend class FEIDataReloadDropsMouthsTest;  // CursedLands.Data.ReloadDropsMouths
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMesh>> Meshes;

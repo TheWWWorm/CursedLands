@@ -52,8 +52,15 @@ public:
 	void RestoreAlarmState(AEIUnit* Unit, int32 LogicIdx, bool bAlerted, int32 Left);
 	void SaveAlarms(TArray<bool>& On, TArray<int32>& Time, TArray<FVector>& Pos) const;
 	void RestoreAlarms(const TArray<bool>& On, const TArray<int32>& Time, const TArray<FVector>& Pos);
+	// PAR-fafc114: the sounds queued for one listener, and one put back on a load.
+	TArray<ei::play::DelayedSound> SoundsFor(const AEIUnit* Listener) const;
+	AEIUnit* SoundThreat(const ei::play::DelayedSound& Sound) const;
+	void RestoreSound(const AEIUnit* Listener, const FVector2D& At, int32 Ticks, const AEIUnit* Threat);
 	int32 Alerts = 0, AlarmsRaised = 0, LogicSwitches = 0;
 	void Noise(AEIUnit* Source, float Loud);
+	// A noise of Source's made at a point (game.exe 0x5c98c0): its enemies within hearing of At come to look at At
+	// after Ticks (PAR-2103cfa: a fireball's blast).
+	void NoiseAt(AEIUnit* Source, const FVector& At, float Loud, int32 Ticks);
 	int32 LogicTicks = 0;
 	// world.time: the double sum of the 55 ms steps, as it reads during the units' tick. Deadlines made as
 	// time + n x TICK and read against it (ai.gd _calm_busy) land a tick late wherever the sum falls short of

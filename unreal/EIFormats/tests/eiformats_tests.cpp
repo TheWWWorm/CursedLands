@@ -342,6 +342,9 @@ static void testMob() {
 	quest.u32(1).bytes(Writer().u32(0).u32(8 + 3).str("Key").b);
 	unit.bytes(record(0xBBBB0006, quick.b).b);
 	unit.bytes(record(0xBBBB0005, quest.b).b);
+	Writer spells;  // CL-638: UNIT_SPELLS, the record's own spell list
+	spells.u32(1).bytes(Writer().u32(0).u32(8 + 13).str("Lightning{e2}").b);
+	unit.bytes(record(0xBBBB0007, spells.b).b);
 	unit.bytes(record(0xB009, Writer().f32(1).f32(2).f32(3).b).b);
 	Writer light;
 	light.bytes(record(0xAA04, Writer().f32(4).f32(5).f32(6).b).b);
@@ -395,6 +398,7 @@ static void testMob() {
 		CHECK(u.hasArmors && (u.armors == std::vector<std::string>{"mail.bronze"}) && u.hasWeapons && u.weapons.empty());
 		CHECK((u.quickItems == std::vector<std::string>{"potion", "wand"}) && (u.questItems == std::vector<std::string>{"key"}));
 		CHECK(m.objects[0].quickItems.empty() && m.objects[0].questItems.empty());
+		CHECK((u.spells == std::vector<std::string>{"lightning{e2}"}) && m.objects[0].spells.empty());
 		CHECK(!u.cyclic && u.guardPoints.size() == 2 && m.objects[0].guardPoints.empty() && m.objects[0].cyclic);
 		if (u.guardPoints.size() == 2) {
 			CHECK(u.guardPoints[0].actions.size() == 2 && u.guardPoints[1].actions.empty());
@@ -764,6 +768,7 @@ static void testDatabase() {
 	unitsFile.bytes(table({})).bytes(table({race.b})).bytes(table({hero.b}));
 	Writer npc;
 	npc.bytes(dbField(0, Writer().str("hero test").b)).bytes(dbField(2, Writer().f32(80.5f).b)).bytes(dbField(3, Writer().f32(25).b)).bytes(dbField(4, Writer().f32(30).b));
+	npc.bytes(dbField(5, Writer().f32(17).b));  // int 17 (a Kania Paladin's)
 	npc.bytes(dbField(7, Bytes{10, 3, 0, 0, 0, 0}));  // skills2: melee 10, archery 3
 	unitsFile.bytes(table({npc.b}));
 	Writer knife;
@@ -783,7 +788,11 @@ static void testDatabase() {
 		CHECK(h.found && h.armed && h.melee == 10 && near(h.str, 25) && near(h.dex, 30));
 		CHECK(near(h.damageMin, 7.5f) && near(h.damageMax, 12) && near(h.damageTypes[1], 1) && near(h.damageTypes[2], 0));
 		CHECK(near(h.toHit, 19) && near(h.parry, 17) && near(h.actions, 16) && near(h.weaponActions, 27) && near(h.reach, 1.3f));
-		CHECK(near(h.hp, play::basePool(80.5f, 25)) && near(h.totalExperience, 80.5f) && near(h.killExperience, 35));
+		// PAR-8026d70: the row's 80.5 is booked x 1.04^(17 - 25) (BuildNpcStats 0x513da0 -> 0x523960), 58.82, not
+		// as it stands; the pools follow the booked total.
+		const float booked = float(80.5 * std::pow(1.04, -8.0));
+		CHECK(near(booked, 58.8209f, 1e-3f) && near(h.totalExperience, booked) && near(h.intel, 17));
+		CHECK(near(h.hp, play::basePool(booked, 25)) && near(h.mana, play::basePool(booked, 30, true)) && near(h.killExperience, 35));
 		CHECK(near(play::unitStats(full, "Hero Test").killExperience, 35));
 		CHECK(play::unitStats(full, "Hero Test").baseLevel == 9 && near(play::unitStats(full, "Hero Test").altitude, 2));
 		CHECK((h.items == std::vector<std::string>{"Skin [2]"}) && near(h.loot[0], 40) && near(h.loot[2], 5) && near(h.loot[3], 12) && h.rareLoot[3] == 0);
@@ -795,6 +804,13 @@ static void testDatabase() {
 }
 
 static void testExperience() {
+	// PAR-7d9c4ba: a hero's level from its total experience (CUnitServer::Level 0x556760, ai.reg Consider Modifier 200,
+	// Log Base 1.61); before, every party unit was level 1.
+	CHECK(play::unitLevel(271) == 1 && play::unitLevel(1000) == 3 && play::unitLevel(10000) == 8 && play::unitLevel(100000) == 13);
+	CHECK(play::unitLevel(200) == 0 && play::unitLevel(100) == -1 && play::unitLevel(322) == 1);
+	// A zero total is the FPU's integer indefinite, as game.exe's; the 32-bit gap keeps it from ever counting as weaker.
+	CHECK(play::unitLevel(0) == std::numeric_limits<int>::min() && play::unitLevel(-5) == std::numeric_limits<int>::min());
+	CHECK(play::levelGap(7, play::unitLevel(0)) < 0 && play::levelGap(7, 1) == 6);
 	// The party split: equal float32 shares, nothing for an empty party.
 	CHECK(near(play::partyShare(10, 1), 10) && near(play::partyShare(10, 3), 3.3333333f) && play::partyShare(10, 0) == 0);
 	// sp_full_xp: 1 everyone the whole amount, 2 only the main hero.
@@ -846,21 +862,43 @@ static void testLoot() {
 	CHECK(play::parseStack("Prototype.Fireball").id == "keystone:fireball" && play::parseStack("modifier.e1 [3]").id == "rune:e1");
 	CHECK(play::parseStack("modifier.e1 [3]").count == 3);
 
-	// Items.roll_loot: items (stack counts), map quick / quest items, money rolls.
+	// Items.roll_loot: items (stack counts), map quick / quest items, then the gold as game.exe's CHoover::CollectLoot
+	// (0x461cb0, PAR-14dbdfa) rolls it: per roll round-half-even(min), or the truncated float in [min, max) when
+	// max > min, kept when the percent 1..100 is within the chance; both rolls summed into one money item if above 0.
 	play::UnitStats s;
 	s.items = {"Material.Thick [2]", "Knife.Bronze", " "};
 	s.loot = {50, 1, 3, 9};
-	s.rareLoot = {100, 1, 0, 0};  // max 0: no money roll at all
-	int rolls = 0;
-	auto below = [&rolls] { ++rolls; return 0.49f; };
-	auto range = [](int a, int b) { return a * 100 + b; };
-	std::vector<std::string> got = play::rollLoot(s, {"Potion"}, {"Key"}, below, range);
-	CHECK((got == std::vector<std::string>{"material.thick", "material.thick", "knife.bronze", "potion", "key", "money [309]"}));
-	CHECK(rolls == 1);
-	auto above = [] { return 0.5f; };
-	CHECK(play::rollLoot(s, {}, {}, above, range).size() == 3);
-	s.loot = {100, 1, -5, 0.5f};  // min / max below 1: money [1]
-	CHECK(play::rollLoot(s, {}, {}, above, range).back() == "money [101]");
+	s.rareLoot = {100, 1, 2, 2};
+	auto seq = [](std::vector<float> v) {
+		return [v, i = size_t(0)]() mutable { return v[i++ % v.size()]; };
+	};
+	// loot: amount int(3 + 0.5 x 6) = 6, percent 50 <= 50 kept; rare: amount 2, kept.
+	std::vector<std::string> got = play::rollLoot(s, {"Potion"}, {"Key"}, seq({0.5f, 0.49f, 0.0f}));
+	CHECK((got == std::vector<std::string>{"material.thick", "material.thick", "knife.bronze", "potion", "key", "money [8]"}));
+	// percent 51 > 50: the loot roll is lost, the rare one stays.
+	CHECK(play::rollLoot(s, {}, {}, seq({0.5f, 0.5f, 0.0f})).back() == "money [2]");
+	const auto gold = [&](std::array<float, 4> roll, std::vector<float> v) { return play::lootGold(roll, seq(v)); };
+	// [1, 5): 1..4, never 5 (UE drew 1..5 inclusive).
+	CHECK(gold({100, 1, 1, 5}, {0.0f, 0.0f}) == 1);
+	CHECK(gold({100, 1, 1, 5}, {0.9999f, 0.0f}) == 4);
+	CHECK(gold({100, 1, 1, 5}, {1.0f, 0.0f}) == 4);
+	// min 0 can give 0 (UE gave at least 1).
+	CHECK(gold({100, 1, 0, 2}, {0.1f, 0.0f}) == 0);
+	// max 0 with min > 0 pays the rounded minimum, half to even (UE paid nothing).
+	CHECK(gold({100, 1, 2.5f, 0}, {0.0f}) == 2);
+	CHECK(gold({100, 1, 3.5f, 0}, {0.0f}) == 4);
+	CHECK(gold({100, 1, 3.4f, 3.4f}, {0.0f}) == 3);
+	// chance 0 never pays; chance 100 always does.
+	CHECK(gold({0, 1, 5, 5}, {0.0f}) == 0);
+	CHECK(gold({100, 1, 5, 5}, {0.99999f}) == 5);
+	// The sum is clamped at 0 and no money item is made for it.
+	s.items.clear();
+	s.loot = {100, 1, -5, -5};
+	s.rareLoot = {100, 1, 3, 3};
+	CHECK(play::rollLoot(s, {}, {}, seq({0.0f})).empty());
+	s.loot = {0, 0, 0, 0};
+	s.rareLoot = {0, 0, 0, 0};
+	CHECK(play::rollLoot(s, {}, {}, seq({0.0f})).empty());
 
 	// Item names from texts.res (Items.title / type_text / log_text).
 	auto table = [](const std::vector<Bytes>& rows) {
@@ -959,8 +997,10 @@ static void testRanged() {
 	units.bytes(table({row({{0, str("Bowman")}, {4, f(30)}, {7, Bytes{12, 20, 0, 0, 0, 0}}}),
 		row({{0, str("Fist")}, {4, f(30)}, {7, Bytes{12, 20, 0, 0, 0, 0}}}),  // dex 30, melee 12, archery 20
 		row({{0, str("Weak")}, {4, f(10)}, {7, Bytes{2, 0, 0, 0, 0, 0}}})}));  // dex 10, melee 2
-	const Bytes bow = row({{0, str("Bow")}, {1, str("Bow")}, {23, f(16)}, {24, f(3)}, {25, f(2)}});
-	const Bytes sword = row({{0, str("Sword")}, {1, str("Sword")}, {23, f(0.2f)}, {24, f(5)}, {25, f(3)}});
+	const auto n = [](uint32_t v) { return Writer().u32(v).b; };
+	// Field 21: the weapon's attack interval ("actions"), field 8 its weight.
+	const Bytes bow = row({{0, str("Bow")}, {1, str("Bow")}, {8, f(2)}, {21, n(40)}, {23, f(16)}, {24, f(3)}, {25, f(2)}});
+	const Bytes sword = row({{0, str("Sword")}, {1, str("Sword")}, {8, f(3)}, {21, n(22)}, {23, f(0.2f)}, {24, f(5)}, {25, f(3)}});
 	Writer items;
 	items.bytes(table({row({{0, str("Oak")}}), row({{0, str("Mith")}, {10, f(2)}})})).bytes(table({bow, sword})).bytes(table({}));  // Mith: damage x 2
 	auto res = ResArchive::fromBytes(makeRes({{"units.udb", dbField(0, units.b)}, {"items.idb", dbField(0, items.b)}}));
@@ -984,18 +1024,32 @@ static void testRanged() {
 	const std::vector<std::string> mapSword = {"Sword.Oak"};
 	play::heldWeapon(db, m, &mapSword);
 	CHECK(!m.ranged && near(m.reach, 1.5f));
+	// PAR-131fbc5: a held item times the unit's attacks by its own actions (decompile 0x54d960), and its weight is the
+	// held weight; before, the prototype's tuning_actions stayed (armed false, no weapon actions).
+	CHECK(a.armed && near(a.weaponActions, 40) && near(a.heldWeaponWeight, 2));
+	CHECK(m.armed && near(m.weaponActions, 22) && near(m.heldWeaponWeight, 3));
+	CHECK(!b.armed && !t.armed && !c.armed);  // no item: the prototype's own interval
 	// A map record's editor equipment counts only when its stats import.
 	const std::vector<std::string> noArmors;
 	const play::MapUnitKit own = play::mapUnitKit(db, "Archer", noArmors, mapSword, false);
 	CHECK(own.found && own.weapons.size() == 1 && own.weapons[0] != "sword.oak");
+	// PAR-9b0c6af: an importing record's lists replace the prototype's kit (477b00 releases it first): the record's
+	// sword alone, not the prototype's bow beside it; a record with no weapon is unarmed.
 	const play::MapUnitKit added = play::mapUnitKit(db, "Archer", noArmors, mapSword, true);
-	CHECK(added.found && added.weapons.size() == 2 && added.weapons[1] == "sword.oak");
+	CHECK(added.found && added.weapons.size() == 1 && added.weapons[0] == "sword.oak");
+	CHECK(play::mapUnitKit(db, "Archer", noArmors, {}, true).weapons.empty());
+	// CL-638: the importing record's spells replace the prototype's (lower case); a record without them casts none;
+	// a record that does not import keeps the prototype's.
+	const play::MapUnitKit cast = play::mapUnitKit(db, "Archer", noArmors, mapSword, true, {"Lightning{E2}", " "});
+	CHECK(cast.ownSpells && cast.spells == std::vector<std::string>{"lightning{e2}"});
+	CHECK(play::mapUnitKit(db, "Archer", noArmors, {}, true).ownSpells && play::mapUnitKit(db, "Archer", noArmors, {}, true).spells.empty());
+	CHECK(!play::mapUnitKit(db, "Archer", noArmors, mapSword, false, {"lightning{e2}"}).ownSpells);
 	const std::vector<std::string> fiveWeapons(5, "Sword.Oak");
 	CHECK(play::mapUnitKit(db, "Archer", noArmors, fiveWeapons, true).weapons.size() == 4);
 	CHECK(!play::mapUnitKit(db, "Nobody", noArmors, mapSword, true).found);
 	play::UnitStats natural = play::unitStats(db, "Toad");  // not an item weapon: unchanged
 	play::heldWeapon(db, natural, &mapSword);
-	CHECK(natural.ranged && near(natural.reach, 8));
+	CHECK(natural.ranged && near(natural.reach, 8) && !natural.armed);
 	// Heroes: a bow uses archery and has no parry; unarmed keeps the prototype's range.
 	const play::UnitStats h = play::heroStats(db, "Bowman");
 	CHECK(h.ranged && h.archery == 20 && h.melee == 12 && near(h.reach, 16) && near(h.toHit, 25) && h.parry == 0);
@@ -1229,6 +1283,8 @@ static void testTheft() {
 	CHECK(near(play::stealValue(g, false), 3) && !g.npcRow);
 	CHECK(t.npcRow && t.science == 7 && near(play::stealValue(t, false), 12));
 	CHECK(near(play::stealValue(h, true), 7));  // Dex 28 - 25 + 4
+	// PAR-3344b50: an unkeyed map unit of the Trader prototype is no character: round(steal_skills), not Dex - 25 + 7.
+	CHECK(near(play::stealValue(t, false, false), 40) && near(play::stealValue(h, true, false), 7));
 	CHECK(play::stealWorks(7, 3) && !play::stealWorks(7, 7) && !play::stealWorks(7, 12));
 	// ACC-2457ef6: the danger's nearby reach is the larger of sight and hearing.
 	CHECK(play::dangerReach(10, 12, 5) && play::dangerReach(5, 0, 5) && !play::dangerReach(13, 12, 5));
@@ -1628,6 +1684,19 @@ static void testSuspicion() {
 		CHECK(heard == 2 && sounds.size() == 2 && sounds[0].unit == 7 && sounds[1].unit == 201);
 		CHECK((queried == std::vector<int>{7, 12, 201}));
 	}
+	{
+		// PAR-2103cfa: a fireball's blast is the hero's noise at the landing point. At loudness 0.15 (hearing 10 x
+		// 0.15 = 1.5 m) the goblin, 3 m from the hero, does not hear the hero's own spot, but hears a blast at 7 m,
+		// 1 m from it, and comes to the blast point after the blast's 4 ticks.
+		std::vector<play::DelayedSound> blast;
+		CHECK(play::noiseEvent(blast, u, 4, 0.15f, enemy) == 0);  // from the hero: 1.5 < 3 m
+		CHECK(play::noiseEventAt(blast, u, 4, {7, 0, 0}, 0.15f, enemy, play::BlastNoiseTicks) == 1);
+		CHECK(blast.size() == 1 && blast[0].unit == 3 && blast[0].at.x == 7 && blast[0].ticks == play::BlastNoiseTicks);
+		// noiseEvent is the noise at the source's own place.
+		std::vector<play::DelayedSound> a, b;
+		CHECK(play::noiseEvent(a, u, 4, 0.5f, enemy) == play::noiseEventAt(b, u, 4, u[4].pos, 0.5f, enemy));
+		CHECK(a.size() == b.size() && a[0].unit == b[0].unit && a[0].at.x == b[0].at.x);
+	}
 	CHECK(play::noiseEvent(q, u, 4, 0.2f, enemy) == 0);   // 10 x 0.2 = 2 < 3 m
 	CHECK(play::noiseEvent(q, u, 4, 0.5f, enemy) == 2);   // the goblin (3 m) and villager 0 (3 m, hates it)
 	CHECK(q.size() == 2 && q[0].unit == 0 && q[1].unit == 3 && q[0].threat == -1 && q[0].at.x == 3);
@@ -1704,6 +1773,22 @@ static void testFear() {
 	in.walking = false;
 	CHECK(play::fearPriority(s, in, draw, rejectSpot) == play::FearNoticed);
 	CHECK(priorityDraws == 2 && spotQueries == 1);
+	// PAR-e75bf61: standing in a lasting spell area is fear priority 350 (FearDanger), except for a flier (5d2960);
+	// a remembered shelter point in danger still counts for any unit.
+	{
+		play::FearState f;
+		play::FearInput fi;
+		fi.pos = {1, 1};
+		fi.danger = [](ei::Vec2 p) { return p.x < 3.0f; };
+		CHECK(play::fearPriority(f, fi, mid, ok) == play::FearDanger && f.hasDanger);
+		play::FearState g;
+		fi.flier = true;
+		CHECK(play::fearPriority(g, fi, mid, ok) != play::FearDanger && !g.hasDanger);
+		CHECK(!play::fearDanger(g, fi));
+		g.hasDanger = true;
+		g.danger = {2, 2};
+		CHECK(play::fearPriority(g, fi, mid, ok) == play::FearDanger);
+	}
 	// The attacker's distance widens r.
 	play::FearState a;
 	play::FearInput b;
@@ -2060,14 +2145,16 @@ static void testClipsAndCombat() {
 		q.reach = 1.5f;
 		q.hitTicks = 8;
 		// In reach and in front, fleeing at 0.28 m a tick: struck now, with the turn in the escape limit
-		// (1.5 + 0.5 + 0.5 x (6 + 8) x 0.28 = 3.96 m) it does not leave by the impact (1.4 + 8 x 0.28 = 3.64 m);
-		// the old limit without the turn (3.12 m) let it escape.
+		// (54ca40: 1.5 + 0.5 + 0.5 x (6 + 8) x 52f920's speed, 2 x 0.28, = 5.92 m) it does not leave by the impact
+		// (1.4 + 8 x 0.28 = 3.64 m); the old limit without the turn (3.12 m) let it escape. GH-294: the half-way
+		// limit (3.96 m) let a 7.4 m/s villager (0.41 m a tick) leave a 1.2 m reach: 1.2 + 15 x 0.41 = 7.35 m
+		// against 1.7 + 0.5 x 23 x 0.41 = 6.4 m.
 		q.target = {1.4f, 0};
 		q.targetMoving = true;
 		q.targetSpeedPerTick = 0.28f;
 		q.future = [](int t) { return Vec2{1.4f + 0.28f * float(t), 0}; };
 		play::StrikePlan p = play::planStrike(q);
-		CHECK(p.ok && p.delay == 0 && near(std::sqrt(p.limit2), 3.96f) && 3.64f * 3.64f < p.limit2);
+		CHECK(p.ok && p.delay == 0 && near(std::sqrt(p.limit2), 5.92f) && 3.64f * 3.64f < p.limit2);
 		// Out of reach, coming in at 0.2 m a tick: struck before it is in reach, where it will be at the impact.
 		q.target = {3.0f, 0};
 		q.targetSpeedPerTick = 0.2f;
@@ -2171,6 +2258,14 @@ static void testPlayRules() {
 	const Vec2 r2 = play::groupOffset(10);  // ring 2, slot 3 of 12: 90 degrees
 	CHECK(near(r2.x, 0, 1e-3f) && near(r2.y, 3.2f));
 	CHECK(near(play::groupOffset(19).x, 4.8f));
+	// PAR-db92669, game.exe 0x66fd30: a move's member heads 1 m out from the movers' mean, along its own side.
+	const Vec2 f = play::formationOffset({3.0f, 1.0f}, {1.0f, 1.0f}, 2);
+	CHECK(near(f.x, 1.0f) && near(f.y, 0.0f));
+	const Vec2 g = play::formationOffset({0.0f, 0.0f}, {3.0f, 4.0f}, 3);
+	CHECK(near(g.x, -0.6f) && near(g.y, -0.8f));
+	CHECK(near(play::formationOffset({5.0f, 5.0f}, {1.0f, 1.0f}, 1).x, 0.0f));  // a lone mover: the click
+	CHECK(near(play::formationOffset({1.0f, 1.0f}, {1.0f, 1.0f}, 2).x, 0.0f));  // on the mean: the click
+	CHECK(near(float(play::formationLimit(f)), 2.0f));
 	// Deploy grid: 3 wide, 1.5 m apart, the first slot left of the centre.
 	const Vec2 d0 = play::deploySlot({10, 20}, 0), d4 = play::deploySlot({10, 20}, 4);
 	CHECK(near(d0.x, 8.5f) && near(d0.y, 20) && near(d4.x, 10) && near(d4.y, 21.5f));
@@ -2197,6 +2292,9 @@ static void testGear() {
 	Writer wolfRace;
 	wolfRace.bytes(dbField(0, Writer().str("Wolf").b)).bytes(dbField(1, Writer().u32(0x10).b)).bytes(dbField(30, Writer().str("unanwo").b));
 	wolfRace.bytes(dbField(31, strs({"Wolf00", "Wolf01"})));
+	Writer lavaRace;  // CL-548: an Autochess rank's look race
+	lavaRace.bytes(dbField(0, Writer().str("Elemental Lava").b)).bytes(dbField(1, Writer().u32(0x10).b)).bytes(dbField(30, Writer().str("unmoel").b));
+	lavaRace.bytes(dbField(31, strs({"ElementalLava00", "ElementalLava01"})));
 	Writer knight;
 	knight.bytes(dbField(0, Writer().str("Knight").b)).bytes(dbField(1, Writer().str("human").b));
 	knight.bytes(dbField(3, Writer().u32(5).b)).bytes(dbField(4, Writer().u32(1).b));  // skin 5, hair 1
@@ -2207,7 +2305,7 @@ static void testGear() {
 	Writer slinger;  // weapon_type_id 5: the goblin keeps its sling
 	slinger.bytes(dbField(0, Writer().str("Slinger").b)).bytes(dbField(1, Writer().str("human").b)).bytes(dbField(18, Writer().u32(5).b));
 	Writer units;
-	units.bytes(table({})).bytes(table({race.b, wolfRace.b})).bytes(table({knight.b, wolf.b, slinger.b}));
+	units.bytes(table({})).bytes(table({race.b, wolfRace.b, lavaRace.b})).bytes(table({knight.b, wolf.b, slinger.b}));
 
 	auto material = [](const char* name, const char* type, const char* code) {
 		return Writer().bytes(dbField(0, Writer().str(name).b)).bytes(dbField(1, Writer().str(type).b)).bytes(dbField(2, Writer().str(code).b)).b;
@@ -2332,6 +2430,13 @@ static void testGear() {
 	gear::Unit white;
 	white.texture = "wolf02";
 	CHECK((gear::plan(&db, redress.get(), model, "unanwo", "Wolf Grey", white).layers == std::vector<std::string>{"wolf02"}));
+	// CL-548 (unit_model.gd create, gear_plan(.., race, ..)): an Autochess rank's look race dresses the figure with its
+	// own mask and skins, at the prototype's skin index. A two-star lava elemental had worn the ice prototype's skin.
+	gear::Unit lava;
+	lava.race = "Elemental Lava";
+	const gear::Plan looked = gear::plan(&db, redress.get(), model, "unmoel", "Wolf Grey", lava);
+	CHECK(looked.mask == "unmoel");
+	CHECK((looked.layers == std::vector<std::string>{"elementallava01"}));
 	// Without a database: the body and the map texture, "default0" ignored.
 	gear::Unit mapped;
 	mapped.texture = "default0";
@@ -4115,4 +4220,69 @@ EI_TEST_CASE(testAbsorbHitPlainShortcut, "absorbHit plain equals the floorless p
             CHECK(hit.damage == armoured * 1.5f);
             if (floorAt == 0.0f) CHECK(hit.plain == hit.armoured);
         }
+}
+
+EI_TEST_CASE(testLeverUseSpots, "levers.ldb use spots: game.exe's Lever::UseSpots turned by the lever (PAR-c087c61)") {
+	// A one-sided gate: one spot {along 0, across -1}; a door with two {1, 5} and {-1, 5}, far scale 0.5.
+	Writer gate;
+	gate.bytes(dbField(0, Writer().str("stwa7").b)).bytes(dbField(1, Writer().f32(0).f32(-1).f32(0).f32(0).b));
+	gate.bytes(dbField(2, Writer().u32(1).b)).bytes(dbField(3, Writer().f32(1).b));
+	Writer door;
+	door.bytes(dbField(0, Writer().str("stbuho15").b)).bytes(dbField(1, Writer().f32(1).f32(5).f32(-1).f32(5).b));
+	door.bytes(dbField(2, Writer().u32(3).b)).bytes(dbField(3, Writer().f32(0.5f).b));
+	Writer rows;
+	rows.bytes(dbField(0, gate.b)).bytes(dbField(0, door.b));
+	Database ldb;
+	ldb.parseFile(dbField(0, dbField(0, rows.b)), {{"levers", "SfIFTSSS", "name,place,unknown,scale,switch_time,material,switch_sound,text"}});
+	const play::LeverRow g = play::leverRow(&ldb, "stwa7"), d = play::leverRow(&ldb, "stbuho15");
+	CHECK(g.spotCount == 1 && g.spots.size() == 4 && near(g.farScale, 1.0f));
+	// Unturned: the spot lies along the lever's -y, its length 1 plus the user's 0.55 m.
+	std::vector<Vec3> s = play::leverUseSpots(g, {10, 20, 3}, Quat{}, 0.0f, 0.55f);
+	CHECK(s.size() == 1 && near(s[0].x, 10) && near(s[0].y, 20 - 1.55f) && near(s[0].z, 3));
+	// A quarter turn about z (w = x... = cos 45, z = sin 45) turns -y into +x.
+	const float h = std::sqrt(0.5f);
+	s = play::leverUseSpots(g, {10, 20, 3}, Quat{h, 0, 0, h}, 0.0f, 0.55f);
+	CHECK(s.size() == 1 && near(s[0].x, 11.55f) && near(s[0].y, 20));
+	// Two spots kept of a count of 3; the phase blends the length towards far scale x length.
+	s = play::leverUseSpots(d, {0, 0, 0}, Quat{}, 1.0f, 0.5f);
+	const float len = std::sqrt(26.0f), dist = 0.5f * len + 0.5f;
+	CHECK(s.size() == 2 && near(s[0].x, dist / len) && near(s[0].y, 5 * dist / len) && near(s[1].x, -dist / len));
+	s = play::leverUseSpots(d, {0, 0, 0}, Quat{}, 0.5f, 0.5f);
+	CHECK(near(s[0].y, 5 * (0.75f * len + 0.5f) / len));
+	// No row or no spots: used from any side.
+	CHECK(play::leverUseSpots(play::leverRow(&ldb, "chest02"), {0, 0, 0}, Quat{}, 0, 0.5f).empty());
+	CHECK(near(play::UseSpotReach, 0.2f));
+}
+
+EI_TEST_CASE(testNamedNpcRowPools, "a named unit with an npcs row takes the row's attributes and experience (CL-650)") {
+	CHECK(play::keyedPools(true, true) && !play::keyedPools(true, false) && !play::keyedPools(false, true));
+	// The shipped data: every prototype with an npcs row gets the row's attributes and its booked experience.
+	const char* env = std::getenv("EI_GAME");
+	const std::string root = env ? env : "C:/projects/local/runtime/reference/evil-islands-en-native";
+	ei::GameData game;
+	if (!game.open(root) || !game.db) {
+		std::printf("  SKIP base game data absent at %s\n", root.c_str());
+		return;
+	}
+	int rows = 0;
+	for (const DbRow& npc : game.db->table("npcs")) {
+		const std::string name = Database::text(npc, "name");
+		if (!game.db->find("monster_prototypes", name)) continue;
+		const play::UnitStats s = play::unitStats(*game.db, name);
+		const float intel = Database::number(npc, "int", 20);
+		const float total = float(double(Database::number(npc, "experience", 0)) * std::pow(1.04, double(intel) - 25.0));
+		CHECK(s.npcRow && near(s.npcStr, Database::number(npc, "str", 25)) && near(s.npcIntel, intel) && near(s.totalExperience, total));
+		++rows;
+	}
+	CHECK(rows > 0);
+	// Merc1's prototype grows past its prototype's health on the curve (the entry: 20 -> about 49).
+	const DbRow* merc = nullptr;
+	for (const DbRow& npc : game.db->table("npcs"))
+		if (Database::text(npc, "name") == "Human Mercenary Warrior") merc = &npc;
+	if (merc) {
+		const play::UnitStats s = play::unitStats(*game.db, "Human Mercenary Warrior");
+		const float pool = play::experiencePool(s.totalExperience, s.npcStr);
+		std::printf("  Human Mercenary Warrior: prototype hp %.1f, curve %.2f\n", s.hp, pool);
+		CHECK(pool > s.hp);
+	}
 }

@@ -60,6 +60,16 @@ bool FEICoopCampReceivedTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("a refused trade marks nothing"), Screen->FiltersKept - Kept, 0);
 	Screen->GuestSettled(uint8(Order::Repair), true, FString(), {});
 	TestEqual(TEXT("a repair receives nothing"), Screen->FiltersKept - Kept, 0);
+	{
+		// CL-505: every seat answers a settled deal through ei::camp::dealSettledSound: a refusal is silent, as the
+		// host's camp is (before: the guest's refusal played cancel.wav), and counted as refused.
+		const int32 Sounds = Camp->PressSounds.Num(), Refused = Screen->DealsRefused, Settled = Screen->DealsSettled;
+		Screen->GuestSettled(uint8(Order::Trade), false, FString(), {TEXT("apple")});
+		TestEqual(TEXT("a refused deal is counted as refused"), Screen->DealsRefused - Refused, 1);
+		TestEqual(TEXT("a refused deal plays no sound (before: cancel.wav on a guest)"), Camp->PressSounds.Num(), Sounds);
+		Screen->GuestSettled(uint8(Order::Repair), true, FString(), {});
+		TestEqual(TEXT("a settled deal is counted as settled"), Screen->DealsSettled - Settled, 1);
+	}
 	// GitHub #324 item 4: the shared settlement (the host's and every guest's) leaves the deal's pieces piled: the
 	// built item ready to take apart, the parts of a taken-apart item ready to build again (before: an empty pile).
 	if (UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(Camp); Data && Data->IsOpen() && Data->Game().db)

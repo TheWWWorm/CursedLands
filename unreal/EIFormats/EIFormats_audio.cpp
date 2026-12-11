@@ -114,9 +114,18 @@ int dirCount(const ResArchive& sfx, const std::string& dir) {
 	while (!d.empty() && d.back() == '/') d.pop_back();
 	if (d.empty()) return 0;
 	d += '/';
+	const auto direct = [&](std::string name) {
+		std::replace(name.begin(), name.end(), '\\', '/');
+		return name.compare(0, d.size(), d) == 0 && name.find('/', d.size()) == std::string::npos;
+	};
 	int n = 0;
 	for (const auto& e : sfx.entries())
-		if (e.first.compare(0, d.size(), d) == 0 && e.first.find('/', d.size()) == std::string::npos) ++n;
+		if (direct(e.first)) ++n;
+	// GH-308: a mod's added files in the folder are more variants to pick from (ResArchive::overrides, laid on by
+	// EIMods::Overlay); a replaced one is already counted.
+	if (sfx.overrides)
+		for (const auto& [name, file] : *sfx.overrides)
+			if (!sfx.entries().count(name) && direct(name)) ++n;
 	return n;
 }
 }  // namespace audio

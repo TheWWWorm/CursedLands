@@ -19,6 +19,9 @@
 #include "EISaveGame.h"
 #include "EIMapActor.h"
 #include "EIUnit.h"
+#include "EIUnitFog.h"
+#include "EIFormats_marks.h"
+#include "EIFormats_fog.h"
 #include "EIUnitView.h"
 #include "EIUnrealConvert.h"
 #include "Engine/Texture2D.h"
@@ -636,7 +639,38 @@ UTexture2D* AEIGroundMarks::FootTexture(int32 Bloody)
 	return T;
 }
 
-int32 AEIGroundMarks::AddFootprint(const ei::marks::Sole& Sole, int32 Code, int32 Bloody)
+void AEIGroundMarks::SeatEyes(TArray<FEye>& Out) const
+{
+	Out.Reset();
+	// The Arena's boards have no party sight and keep the old rule.
+	if (!GetWorld() || EIArenaHooks::IsArena(this)) return;
+	// CL-660: every seat's living party bodies, the host's units and a guest's replicas alike, by their sight reach
+	// (the host's fog, on the replica's record); before, a guest had none and kept only the prints of seen units.
+	EIUnitView::ForEachPresentation(*GetWorld(), [&Out](const EIUnitView::Presentation& U)
+	{
+		if (!U.PlayerUnit || !U.Alive || U.Sight <= 0.f || (U.Actor->IsHidden() && !U.FogHidden)) return;
+		Out.Add({float(U.Feet.X / 100.0), float(-U.Feet.Y / 100.0), U.Sight});
+	});
+}
+
+void AEIGroundMarks::RevealPrints(const TArray<FEye>& Eyes)
+{
+	for (FMark& M : Foot)
+	{
+		if (!M.bHiddenPrint) continue;
+		for (const FEye& E : Eyes)
+		{
+			if (ei::marks::printRevealed(M.Mark.x - E.X, M.Mark.y - E.Y, M.RevealScale, E.Range))
+			{
+				M.bHiddenPrint = false;
+				++HiddenPrintsRevealed;
+				break;
+			}
+		}
+	}
+}
+
+int32 AEIGroundMarks::AddFootprint(const ei::marks::Sole& Sole, int32 Code, int32 Bloody, bool bMakeHidden, float RevealScale)
 {
 	std::vector<const ei::marks::Mark*> Under;
 	Under.reserve(size_t(Blood.Num()+ReplicaPools.Num()));
@@ -657,8 +691,15 @@ int32 AEIGroundMarks::AddFootprint(const ei::marks::Sole& Sole, int32 Code, int3
 		FMark Mark;
 		Mark.Mark = ei::marks::footprint(Rows[size_t(Ground)], Sole.x, Sole.y, Sole.w, Sole.h, Sole.angle, Code, Bloody);
 		const std::array<float, 4> Cell = ei::marks::footCell(Code);
+		Mark.bHiddenPrint = bMakeHidden;
+		Mark.RevealScale = RevealScale;
 		if (MakeDecal(Mark, FootTexture(Bloody), FLinearColor(Cell[0], Cell[1], Cell[2], Cell[3])))
 		{
+			if (bMakeHidden)
+			{
+				Mark.Decal->SetVisibility(false);
+				++HiddenPrintsMade;
+			}
 			Foot.Add(Mark);
 			++Footprints;
 			LastFootprint = FVector(Sole.x, Sole.y, Sole.height);
@@ -817,7 +858,7 @@ bool AEIGroundMarks::PlantStep(const EIUnitView::Presentation& Unit, const FStri
 	}
 	// Option footprints (GroundMarks.prepare_footprints): off, no prints; the feet still dry.
 	const int32 PrintsBefore = Footprints;
-	const int32 Found = EIOptions::Get("footprints") != 0 ? AddFootprint(Sole, (int32(bLeft) << 16) | Type, S.Feet.bloody) : -1;
+	const int32 Found = EIOptions::Get("footprints") != 0 ? AddFootprint(Sole, (int32(bLeft) << 16) | Type, S.Feet.bloody, bPlantHidden, PlantScale) : -1;
 	if (Footprints > PrintsBefore)
 	{
 		FootLengthMin = FMath::Min(FootLengthMin, Sole.h);
@@ -825,7 +866,10 @@ bool AEIGroundMarks::PlantStep(const EIUnitView::Presentation& Unit, const FStri
 		FootLog.FindOrAdd(Unit.Prototype() + FString::Printf(TEXT("#%u/"), Unit.Actor->GetUniqueID()) + Part).Add(FMath::RoundToInt(Sole.h * 1000.0f));
 		// Where the print's toe (its cell's top, ground_marks.gd) points against where the unit faces, in EI.
 		const FVector F = Unit.Actor->GetActorForwardVector();
-		FootTopDot += FMath::Sin(Sole.angle) * float(F.X) - FMath::Cos(Sole.angle) * float(-F.Y);
+		const float TopDot = FMath::Sin(Sole.angle) * float(F.X) - FMath::Cos(Sole.angle) * float(-F.Y);
+		FootTopDot += TopDot;
+		FVector2f& ByWalker = FootTopByWalker.FindOrAdd(Unit.Prototype() + FString::Printf(TEXT("#%u/"), Unit.Actor->GetUniqueID()) + Part);
+		ByWalker += FVector2f(TopDot, 1.0f);
 		++FootTopSamples;
 		if (Foot.Num() > 0 && Foot.Last().Decal)
 		{
@@ -915,7 +959,8 @@ void AEIGroundMarks::RefreshMarkVisibility()
 	{
 		for (const FMark& M : List)
 		{
-			if (M.Decal && M.Decal->IsVisible() != bShow) M.Decal->SetVisibility(bShow);
+			const bool bShown = bShow && !M.bHiddenPrint;  // a hidden print waits for the party's sight (PAR-719e62a)
+			if (M.Decal && M.Decal->IsVisible() != bShown) M.Decal->SetVisibility(bShown);
 		}
 	};
 	if (!Blood.IsEmpty() || !ReplicaPools.IsEmpty())
@@ -997,10 +1042,13 @@ void AEIGroundMarks::ScanSteps()
     // Godot's zones and menu show no blob on the land, option on or off (bz18h at dusk: under the feet 112 58 26 either way),
     // where a black 0.55 stood under every figure here. The arena draws its own (arena_pve_field.gd).
     const bool ContactAllowed=EIGraphicsSettings::AllowContactShadows(GetWorld())&&EIArenaHooks::IsArena(this);
-	const auto Visit = [this, Data, ContactAllowed](const EIUnitView::Presentation& U)
+	TArray<FEye> Eyes;
+	SeatEyes(Eyes);
+	const auto Visit = [this, Data, ContactAllowed, &Eyes](const EIUnitView::Presentation& U)
 	{
-		// A hidden actor leaves no steps or blob on either seat; a fogged one keeps walking under the fog.
-		if (U.Actor->IsHidden())
+		// A hidden actor leaves no steps or blob on either seat; a fogged one keeps walking under the fog, and its steps
+		// are scanned for the hidden prints (CL-660: FogFadeStep hides a faded body, so before, only its fade made any).
+		if (U.Actor->IsHidden() && !U.FogHidden)
 		{
 			if (FStep* Old = StepStates.Find(U.Actor))
 			{
@@ -1054,18 +1102,36 @@ void AEIGroundMarks::ScanSteps()
 		// drawn lately leaves none, so the wildlife across the map does not
 		// push the prints in view out of the cap.
 		const ei::anim::AdbClip* Rec = Data->AdbRecord(U.Figure->Template(), Clip);
+		// PAR-719e62a: a walker the client knows (within an eye's relevance radius) leaves prints; an unseen one's are
+		// hidden until the party's sight reaches them (ei::marks::stepPrint). Crawling leaves none (as before).
+		bool bRelevant = false;
+		for (const FEye& E : Eyes)
+		{
+			const float DX = float(U.Feet.X / 100.0) - E.X, DY = float(-U.Feet.Y / 100.0) - E.Y;
+			bRelevant |= FMath::Sqrt(DX * DX + DY * DY) <= ei::fog::relevance(E.Range);
+		}
+		// A body hidden in the fog is scanned only within a relevance radius, for its hidden prints (CL-660).
+		if (U.FogHidden && !bRelevant)
+		{
+			ClearDeformContacts(U.Actor, S);
+			return;
+		}
 		// _step_shake at a clip-flags record's frame, before the print tests.
 		if (Rec && Rec->action() == 2)
 		{
 			ClipFlagsShake(U, Rec->hitFrame, Prev, Cur);
 			return;
 		}
-		if (!U.Visible || U.Stance == 2 || !U.Actor->WasRecentlyRendered(0.25f))
+		const ei::marks::StepPrint Print = U.Stance == 2 ? ei::marks::StepPrint::None
+			: ei::marks::stepPrint(U.Visible, U.Actor->WasRecentlyRendered(0.25f), bRelevant, !Eyes.IsEmpty());
+		if (Print == ei::marks::StepPrint::None)
 		{
 			ClearDeformContacts(U.Actor, S);
 			++Unseen;
 			return;
 		}
+		bPlantHidden = Print == ei::marks::StepPrint::Hidden;
+		PlantScale = U.Conspicuity;  // the walker's visibility, a unit's and a replica's by one rule (CL-660)
 		if (!Rec)
 		{
 			ClearDeformContacts(U.Actor, S);
@@ -1073,7 +1139,9 @@ void AEIGroundMarks::ScanSteps()
 		}
 		if (Rec->action() == 4 || Rec->action() == 5)
 		{
-			DeformFeet(U, S);
+			// An unseen walker's snow keeps no trace in sight (CL-660: a fog-hidden body is now scanned).
+			if (bPlantHidden) ClearDeformContacts(U.Actor, S);
+			else DeformFeet(U, S);
 		}
 		else
 		{
@@ -1278,8 +1346,14 @@ void AEIGroundMarks::Tick(float DeltaSeconds)
 			}
 		}
 	}
-	// The step frames follow the drawn pose, every frame.
+	// The step frames follow the drawn pose, every frame; the party's sight shows the hidden prints it reaches.
 	ScanSteps();
+	if (!Foot.IsEmpty())
+	{
+		TArray<FEye> Eyes;
+		SeatEyes(Eyes);
+		RevealPrints(Eyes);
+	}
 	RefreshMarkVisibility();
 	Accumulator += DeltaSeconds;
 	int32 N = 0;

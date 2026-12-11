@@ -933,6 +933,9 @@ void Mob::walk(const Bytes& d, size_t start, size_t end, uint32_t parentId, Ctx 
 		uint64_t n = recordSize(d, p, end, id, parentId);
 		if (n < 8 || p + n > end) return;
 		size_t body = p + 8, blen = size_t(n - 8);
+		// PAR-426428a: a byte field reads 0 past its record (a zero-length record at the end of a modded .mob read one
+		// byte past the buffer).
+		const auto byteAt = [&](size_t k) -> uint8_t { return k < blen ? d[body + k] : uint8_t(0); };
 		if (isContainer(id)) {
 			if (const char* kind = objectKind(id)) {
 				MobObject o;
@@ -980,9 +983,9 @@ void Mob::walk(const Bytes& d, size_t start, size_t end, uint32_t parentId, Ctx 
 			MobAction& a = obj->logics.back().guardPoints.back().actions.back();
 			switch (id) {
 			case 0xBBBE0001: a.look = {f32(d, body), f32(d, body + 4), f32(d, body + 8)}; a.hasLook = true; break;
-			case 0xBBBE0002: a.wait = int16_t(uint16_t(d[body] | (d[body + 1] << 8))); break;
+			case 0xBBBE0002: a.wait = int16_t(uint16_t(byteAt(0) | (byteAt(1) << 8))); break;
 			case 0xBBBE0003: a.turnSpeed = f32(d, body); break;
-			case 0xBBBE0004: a.flag = d[body]; break;
+			case 0xBBBE0004: a.flag = byteAt(0); break;
 			default: break;
 			}
 		} else if (ctx == Ctx::Logic && obj && !obj->logics.empty()) {
@@ -995,17 +998,17 @@ void Mob::walk(const Bytes& d, size_t start, size_t end, uint32_t parentId, Ctx 
 				L.guardPoint = {f32(d, body), f32(d, body + 4), f32(d, body + 8)};
 				L.hasGuardPoint = true;
 				break;
-			case mobid::AGRESSION: L.aggression = d[body]; break;
-			case 0xBBBC0002: L.cyclic = d[body] != 0; break;  // UNIT_LOGIC_CYCLIC
-			case 0xBBBC000D: L.alwaysActive = d[body] != 0; break;  // UNIT_LOGIC_ALWAYS_ACTIVE
-			case 0xBBBC000B: L.alarmCond = d[body]; break;
-			case 0xBBBC0006: L.alarmRaise = d[body]; break;
-			case 0xBBBC0007: L.alarmUse = d[body]; break;
+			case mobid::AGRESSION: L.aggression = byteAt(0); break;
+			case 0xBBBC0002: L.cyclic = byteAt(0) != 0; break;  // UNIT_LOGIC_CYCLIC
+			case 0xBBBC000D: L.alwaysActive = byteAt(0) != 0; break;  // UNIT_LOGIC_ALWAYS_ACTIVE
+			case 0xBBBC000B: L.alarmCond = byteAt(0); break;
+			case 0xBBBC0006: L.alarmRaise = byteAt(0); break;
+			case 0xBBBC0007: L.alarmUse = byteAt(0); break;
 			default: break;
 			}
 		} else if (ctx == Ctx::Object && obj) {
 			switch (id) {
-			case mobid::OBJ_PLAYER: obj->player = d[body]; break;
+			case mobid::OBJ_PLAYER: obj->player = byteAt(0); break;
 			case 0xB016: obj->questInfo = ascii(d, body, blen); break;  // OBJ_QUEST_INFO
 			case mobid::OBJTYPE: obj->type = u32(d, body); break;
 			case mobid::NID: obj->nid = u32(d, body); break;
@@ -1029,17 +1032,18 @@ void Mob::walk(const Bytes& d, size_t start, size_t end, uint32_t parentId, Ctx 
 			case mobid::UNIT_WEAPONS: obj->weapons = strArray(d, body); obj->hasWeapons = true; break;
 			case mobid::UNIT_ARMORS: obj->armors = strArray(d, body); obj->hasArmors = true; break;
 			case mobid::UNIT_QUICK_ITEMS: obj->quickItems = strArray(d, body); break;
+			case 0xBBBB0007: obj->spells = strArray(d, body); break;  // UNIT_SPELLS (mob_reader.gd)
 			case mobid::UNIT_QUEST_ITEMS: obj->questItems = strArray(d, body); break;
 			case 0xBBBB0004:  // UNIT_STATS: the record's own stats block
 				obj->stats.clear();
 				for (size_t i = 0; i + 4 <= size_t(blen); i += 4) obj->stats.push_back(int32_t(u32(d, body + i)));
 				break;
-			case 0xBBBB000A: obj->needImport = d[body]; break;  // UNIT_NEED_IMPORT
-			case 0xBBAC0002: obj->leverState = d[body]; break;
-			case 0xBBAC0003: obj->leverStates = d[body]; break;
-			case 0xBBAC0004: obj->leverCycled = d[body] != 0; break;
-			case 0xBBAC0007: obj->leverDoor = d[body] != 0; break;
-			case 0xBBAC0005: obj->castOnce = d[body] != 0; break;  // LEVER_CAST_ONCE
+			case 0xBBBB000A: obj->needImport = byteAt(0); break;  // UNIT_NEED_IMPORT
+			case 0xBBAC0002: obj->leverState = byteAt(0); break;
+			case 0xBBAC0003: obj->leverStates = byteAt(0); break;
+			case 0xBBAC0004: obj->leverCycled = byteAt(0) != 0; break;
+			case 0xBBAC0007: obj->leverDoor = byteAt(0) != 0; break;
+			case 0xBBAC0005: obj->castOnce = byteAt(0) != 0; break;  // LEVER_CAST_ONCE
 			case 0xBBAB0002: obj->trapSpell = ascii(d, body, blen); break;  // MT_SPELL
 			case mobid::MT_AREAS: obj->trapAreas = vecArray(d, body, blen, 3); break;
 			case mobid::MT_TARGETS:
@@ -1067,8 +1071,8 @@ void Mob::walk(const Bytes& d, size_t start, size_t end, uint32_t parentId, Ctx 
 			case 0xCC07: s.maxMs = int32_t(u32(d, body)); break;
 			case 0xCC0A: s.waves = strArray(d, body); break;
 			case 0xCC0B: s.outer = int32_t(u32(d, body)); break;
-			case 0xCC0D: s.random = d[body]; break;
-			case 0xCC0E: s.flag = d[body]; break;
+			case 0xCC0D: s.random = byteAt(0); break;
+			case 0xCC0E: s.flag = byteAt(0); break;
 			default: break;
 			}
 		} else if (ctx == Ctx::Particle && !particles.empty()) {
@@ -1088,7 +1092,7 @@ void Mob::walk(const Bytes& d, size_t start, size_t end, uint32_t parentId, Ctx 
 			case 0xAA03: light->name = ascii(d, body, blen); break;
 			case 0xAA04: light->position = {f32(d, body), f32(d, body + 4), f32(d, body + 8)}; break;
 			case 0xAA05: light->id = u32(d, body); break;
-			case 0xAA06: light->flag = d[body]; break;
+			case 0xAA06: light->flag = byteAt(0); break;
 			case 0xAA07: light->color = {f32(d, body), f32(d, body + 4), f32(d, body + 8), 1}; break;
 			default: break;
 			}
@@ -1460,6 +1464,7 @@ void GameData::share(const GameData& from) {
 	language = from.language;
 	officialAstral = from.officialAstral;
 	looseOverrides = from.looseOverrides;  // GH-308: a map load borrowing the game's data reads the mods' maps
+	multiplayerDatabaseOverrides = from.multiplayerDatabaseOverrides;
 	db = from.db;
 	ai = from.ai;
 	tiledesc = from.tiledesc;
@@ -1596,6 +1601,8 @@ Tuning tuningFrom(const reg::File& f) {
 	get("RPG", "Skill Val 1", t.skillVal1);
 	get("RPG", "Skill Val 2", t.skillVal2);
 	get("RPG", "Perk Power Base", t.perkPowerBase);
+	get("RPG", "Consider Modifier", t.considerModifier);
+	get("RPG", "Consider Log Base", t.considerLogBase);
 	for (int i = 0; i < 5; ++i) {
 		get("RPG", "HP Val " + std::to_string(i + 1), t.hpVal[size_t(i)]);
 		get("RPG", "MP Val " + std::to_string(i + 1), t.mpVal[size_t(i)]);
@@ -1709,8 +1716,10 @@ void GameData::loadDatabase() {
 	db=std::make_shared<Database>(Database::load(*database));
 	// game_data.gd: the quest items of the original's multiplayer quests (script ids 71,
 	// 80-86) ship only in databaseLMP.res; the campaign plays those quests too.
-	if (const auto multiplayer = ResArchive::open(findFile("res/databaselmp.res")))
+	if (const auto multiplayer = ResArchive::open(findFile("res/databaselmp.res"))) {
+		multiplayer->overrides = multiplayerDatabaseOverrides;  // GH-308: a mod's multiplayer database files
 		db->appendMissing("quest_items", Database::loadItems(*multiplayer).table("quest_items"));
+	}
 }
 
 std::string GameData::findFile(const std::string& rel) const {
@@ -1730,13 +1739,14 @@ std::string GameData::findFile(const std::string& rel) const {
 	return fromPath(found.empty() ? p : found);
 }
 
-void GameData::setLooseOverrides(std::shared_ptr<const std::map<std::string, std::string>> overrides) {
+void GameData::setLooseOverrides(std::shared_ptr<const std::map<std::string, std::string>> overrides, bool processTuning) {
 	const auto hasAi = [](const std::shared_ptr<const std::map<std::string, std::string>>& o) {
 		return o && o->count("config/ai.reg") != 0;
 	};
 	const bool reread = hasAi(looseOverrides) || hasAi(overrides);
 	looseOverrides = std::move(overrides);
 	if (reread && !root.empty()) ai = reg::parse(readFile("config/ai.reg"));
+	if (reread && !root.empty() && processTuning) play::setTuning(play::tuningFrom(ai));
 }
 
 Bytes GameData::readFile(const std::string& rel) const {
@@ -2414,7 +2424,8 @@ Plan plan(const Database* db, const ResArchive* redress, const FigModel& model, 
 	Plan p;
 	const std::string templ = lower(templateName);
 	const DbRow* proto = db ? db->find("monster_prototypes", prototype) : nullptr;
-	const DbRow* race = proto ? db->find("race_models", Database::text(*proto, "base_race")) : nullptr;
+	const DbRow* race = !unit.race.empty() && db ? db->find("race_models", unit.race)
+		: proto ? db->find("race_models", Database::text(*proto, "base_race")) : nullptr;
 	p.mask = race ? lower(Database::text(*race, "mask")) : std::string();
 	if (p.mask.empty()) p.mask = templ;
 	std::set<std::string> has;  // the figure's parts with a mesh
@@ -3229,6 +3240,14 @@ Vec2 groupOffset(int index) {
 	return {std::cos(a) * 1.6f * float(ring), std::sin(a) * 1.6f * float(ring)};
 }
 
+Vec2 formationOffset(Vec2 unit, Vec2 centre, int movers) {
+	if (movers < 2) return {};
+	const float dx = unit.x - centre.x, dy = unit.y - centre.y;
+	const float len = std::sqrt(dx * dx + dy * dy);
+	if (len < 1e-4f) return {};
+	return {dx / len, dy / len};
+}
+
 Vec2 deploySlot(Vec2 centre, int slot) {
 	return {centre.x + float(slot % 3 - 1) * 1.5f, centre.y + float(slot / 3) * 1.5f};
 }
@@ -3306,6 +3325,10 @@ UnitStats unitStats(const Database& db, const std::string& prototype, const std:
 	if (const DbRow* npc = db.find("npcs", prototype)) {
 		s.npcRow = true;
 		s.npcDex = Database::number(*npc, "dex", 25);
+		s.npcStr = Database::number(*npc, "str", 25);
+		s.npcIntel = Database::number(*npc, "int", 20);
+		// BuildNpcStats 0x513da0 / 0x523960, as heroStats: the row's experience x 1.04^(Int - 25) (CL-650).
+		s.totalExperience = float(double(Database::number(*npc, "experience", 0)) * std::pow(1.04, double(s.npcIntel) - 25.0));
 		auto it = npc->find("skills");  // Skills.from_npc: skills[0] is Use/Steal ("science")
 		if (it != npc->end() && !it->second.bytes.empty()) s.science = it->second.bytes[0];
 	}
@@ -3431,13 +3454,19 @@ void heldWeapon(const Database& db, UnitStats& s, const std::vector<std::string>
 		}
 	}
 	if (weapons.empty()) return;
-	std::string base = lower(weapons[0]);
-	base = base.substr(0, base.find('@'));
-	base = base.substr(0, base.find('|'));
+	const std::string id = lower(weapons[0]).substr(0, lower(weapons[0]).find('@'));
+	std::string base = id.substr(0, id.find('|'));
 	const size_t dot = base.rfind('.');
 	if (dot != std::string::npos && dot > 0) base = base.substr(0, dot);
 	const DbRow* w = db.find("weapons", base);
 	if (!w) return;
+	// PAR-131fbc5: the attack interval is the held item's `actions` for every unit, as for a hero (decompile 0x54d960:
+	// the active weapon item's prototype +0x6c when there is one, else the stats; rebuild combat_tick.cpp:72-84
+	// AttackInterval). Before, a map unit kept its prototype's tuning_actions with a sword or a bow in hand. The item's
+	// weight goes with it (hitSpeed: a named unit holding an item uses that item's weight).
+	s.armed = true;
+	s.weaponActions = Database::number(*w, "actions", 30);
+	s.heldWeaponWeight = itemWeight(db, id);
 	s.range = Database::number(*w, "range", 0);
 	s.heldWeaponType = int(Database::number(*w, "type_id", -1));
 	const std::string type = lower(Database::text(*w, "type"));
@@ -3446,7 +3475,7 @@ void heldWeapon(const Database& db, UnitStats& s, const std::vector<std::string>
 }
 
 MapUnitKit mapUnitKit(const Database& db, const std::string& prototype, const std::vector<std::string>& armors,
-	const std::vector<std::string>& weapons, bool imports) {
+	const std::vector<std::string>& weapons, bool imports, const std::vector<std::string>& spells) {
 	MapUnitKit kit;
 	const DbRow* proto = db.find("monster_prototypes", prototype);
 	if (!proto) return kit;
@@ -3469,6 +3498,16 @@ MapUnitKit mapUnitKit(const Database& db, const std::string& prototype, const st
 		return row ? lower(Database::text(*row, "type")) : std::string();
 	};
 	if (imports) {
+		// PAR-9b0c6af: 477b00's import branch first releases the whole kit (5315b0: the 4 weapons, 7 armour slots,
+		// quick items, spells and carried items) and then equips the record's lists alone. Before, the prototype's
+		// armour and weapons stayed beside the record's: an imported guard fought with the prototype's axe.
+		kit.armors.clear();
+		kit.weapons.clear();
+		kit.ownSpells = true;
+		for (const std::string& sp : spells) {
+			const std::string t = lower(gear::trim(sp));
+			if (!t.empty()) kit.spells.push_back(t);
+		}
 		for (const std::string& raw : armors) {
 			const std::string a = canonicalEquipment(db, lower(raw)), slot = slotOf(a);
 			bool placed = false;
@@ -3544,9 +3583,18 @@ std::string canonicalEquipment(const Database& db, const std::string& id) {
 	return fixed + (id.find('@') != std::string::npos ? "@" + id.substr(id.find('@') + 1) : std::string());
 }
 
+int lootGold(const std::array<float, 4>& roll, const std::function<float()>& random01) {
+	// 0x461cb0: ROUND (the FPU's nearest-even) of the minimum, or __ftol of the generator's float in [min, max).
+	const float low = roll[2], high = roll[3];
+	int amount = int(std::nearbyint(low));
+	if (low < high) amount = int(double(low) + std::min(double(random01()), 0.9999999) * (double(high) - double(low)));
+	// (rand() * 100 / 0x7fff) % 100 + 1, 1..100, kept when within the chance.
+	const int percent = std::min(int(random01() * 100.0f), 99) + 1;
+	return float(percent) <= roll[0] ? amount : 0;
+}
+
 std::vector<std::string> rollLoot(const UnitStats& stats, const std::vector<std::string>& quickItems,
-	const std::vector<std::string>& questItems, const std::function<float()>& random01,
-	const std::function<int(int, int)>& randomRange) {
+	const std::vector<std::string>& questItems, const std::function<float()>& random01) {
 	std::vector<std::string> out;
 	for (const std::string& spec : stats.items) {
 		if (trimmed(spec).empty()) continue;
@@ -3555,10 +3603,9 @@ std::vector<std::string> rollLoot(const UnitStats& stats, const std::vector<std:
 	}
 	for (const std::string& s : quickItems) out.push_back(lower(s));
 	for (const std::string& s : questItems) out.push_back(lower(s));
-	for (const auto* l : {&stats.loot, &stats.rareLoot}) {
-		if ((*l)[3] > 0.0f && random01() * 100.0f < (*l)[0])
-			out.push_back("money [" + std::to_string(randomRange(std::max(1, int((*l)[2])), std::max(1, int((*l)[3])))) + "]");
-	}
+	int gold = lootGold(stats.loot, random01);  // loot first, then rare_loot, as 0x461cb0
+	gold = std::max(0, gold + lootGold(stats.rareLoot, random01));
+	if (gold > 0) out.push_back("money [" + std::to_string(gold) + "]");
 	return out;
 }
 
@@ -3719,13 +3766,18 @@ std::string blueprintName(const GameData& data, const std::string& bp) {
 std::string itemTitle(const GameData& data, const std::string& id) {
 	if (!data.db) return id;
 	// An enchanted item: "<title> [<its spell's title without the runes>]"; a
-	// spell container or keystone "Spell: <title>", a rune "Rune: <title>"
-	// (RemakeText prefixes).
+	// wand "<title>: <spell title>" (PAR-13d9e84: GetItemTexts, ei-rebuild item_texts.cpp:91-95, 126-132, appends a
+	// quick item of the Wand category's spell so, "Unknown" without its text); a spell container or keystone
+	// "Spell: <title>", a rune "Rune: <title>" (RemakeText prefixes).
 	std::string l = lower(id);
 	l = l.substr(0, l.find('@'));
 	if (const size_t bar = l.find('|'); bar != std::string::npos) {
+		const std::string base = l.substr(0, bar);
 		const std::string s = spells::title(data, l.substr(bar + 1));
-		return itemTitle(data, l.substr(0, bar)) + " [" + s.substr(0, s.find(" (")) + "]";
+		const std::string spell = s.substr(0, s.find(" ("));
+		if (itemKind(*data.db, base) == "quick" && itemInfo(*data.db, base).base.find("wand") != std::string::npos)
+			return itemTitle(data, base) + ": " + (spell.empty() ? std::string("Unknown") : spell);
+		return itemTitle(data, base) + " [" + spell + "]";
 	}
 	if (l.rfind("spell:", 0) == 0 || l.rfind("keystone:", 0) == 0) return data.remake("Spell: ") + spells::title(data, l.substr(l.find(':') + 1));
 	if (l.rfind("rune:", 0) == 0) return data.remake("Rune: ") + spells::modTitle(data, l.substr(5));
@@ -3827,8 +3879,8 @@ std::string itemLogText(const GameData& data, const std::string& id, int count) 
 	return out;
 }
 
-float stealValue(const UnitStats& s, bool hero) {
-	if (hero || s.npcRow) return (hero ? s.dex : s.npcDex) - 25.0f + float(s.science);
+float stealValue(const UnitStats& s, bool hero, bool keyed) {
+	if (hero || (keyed && s.npcRow)) return (hero ? s.dex : s.npcDex) - 25.0f + float(s.science);
 	return s.stealSkills;
 }
 
@@ -4120,6 +4172,14 @@ float partyShareFor(float amount, int members, int option, bool mainHero) {
 	return option == 1 || (option == 2 && mainHero) ? amount : partyShare(amount, members);
 }
 
+int unitLevel(float totalExperience) {
+	const double ratio = double(totalExperience) / double(tuning().considerModifier);
+	if (!(ratio > 0.0)) return std::numeric_limits<int>::min();
+	const float level = float(std::log2(ratio) / std::log2(double(tuning().considerLogBase)));
+	if (!std::isfinite(level) || std::fabs(level) >= 2147483520.0f) return std::numeric_limits<int>::min();
+	return int(std::nearbyint(level));
+}
+
 float gainExperience(Experience& e, float share, float intel, float* gained) {
 	// x87 doubles until the original's float stores (XpRules.gain).
 	const double g = double(share) * std::pow(1.04, double(intel) - 25.0);
@@ -4318,11 +4378,14 @@ UnitStats heroStats(const Database& db, const std::string& prototype, const std:
 		for (size_t k = 0; k < 5; ++k)
 			s.knowledge[k] = float(training->skills[3 + size_t(KnowledgeSkill[k])]) + perkBest(db, s.perks, KnowledgePerk[k]) + s.intel - 25.0f;
 	}
-	const float total = npcNum("experience", 0);
+	// BuildNpcStats 0x513da0 books the row's experience through UnitStats::AddScaledExperience (0x523960) after taking
+	// the row's attributes: experience x 1.04^(Int - 25) with the row's own Int (before perks and training), then marks
+	// it all spent (PAR-8026d70). The total sizes the HP and stamina curves.
+	const float total = float(double(npcNum("experience", 0)) * std::pow(1.04, double(npcNum("int", 20)) - 25.0));
 	s.totalExperience = total;
 	s.hp = basePool(total, s.str);
 	s.mana = basePool(total, s.dex, true);
-	s.actions = s.dex * 0.2f + 10.0f;
+	s.actions = rateBase(true, s.dex);
 	s.reach = 1.3f;
 	if (const DbRow* proto = db.find("monster_prototypes", prototype)) {
 		s.range = Database::number(*proto, "attack_range", 0);
@@ -4556,6 +4619,16 @@ std::vector<std::array<int, 2>> dangerCells(const Danger& d, int cellsX, int cel
 	return out;
 }
 
+bool fearDanger(FearState& s, const FearInput& in) {
+	if (!in.danger) return false;
+	if (!in.flier && in.danger(in.pos)) {
+		s.danger = in.pos;
+		s.hasDanger = true;
+		return true;
+	}
+	return s.hasDanger && in.danger(s.danger);
+}
+
 int fearPriority(FearState& s, const FearInput& in, const std::function<float(float, float)>& randRange,
 		const std::function<bool(Vec2, Vec2&)>& reach) {
 	s.hasSpot = false;
@@ -4577,14 +4650,7 @@ int fearPriority(FearState& s, const FearInput& in, const std::function<float(fl
 		}
 	}
 	if (in.threat) return FearNoticed;
-	if (in.danger) {
-		if (in.danger(in.pos)) {
-			s.danger = in.pos;
-			s.hasDanger = true;
-			return FearDanger;
-		}
-		if (s.hasDanger && in.danger(s.danger)) return FearDanger;
-	}
+	if (fearDanger(s, in)) return FearDanger;
 	s.hasDanger = false;
 	if (in.suspicion) {
 		const float dx = in.pos.x - in.suspicionPos.x, dy = in.pos.y - in.suspicionPos.y;
@@ -4698,8 +4764,14 @@ void callForHelp(std::vector<DelayedSound>& q, const std::vector<Listener>& u, i
 
 int noiseEvent(std::vector<DelayedSound>& q, const std::vector<Listener>& u, int source, float loud,
 		const std::function<bool(int, int)>& isEnemy, int ticks) {
+	if (source < 0 || source >= int(u.size())) return 0;
+	return noiseEventAt(q, u, source, u[size_t(source)].pos, loud, isEnemy, ticks);
+}
+
+int noiseEventAt(std::vector<DelayedSound>& q, const std::vector<Listener>& u, int source, Vec3 at, float loud,
+		const std::function<bool(int, int)>& isEnemy, int ticks) {
 	if (source < 0 || source >= int(u.size()) || loud <= 0.0f) return 0;
-	const Listener& s = u[size_t(source)];
+	const struct { Vec3 pos; } s{at};  // the noise point, read as the source listener was
 	int heard = 0;
 	for (int o = 0; o < int(u.size()); ++o) {
 		const Listener& l = u[size_t(o)];
@@ -4898,7 +4970,10 @@ StrikePlan planStrike(const StrikeQuery& q) {
 			limit2 = (q.reach + 0.5f) * (q.reach + 0.5f);
 			predict = q.targetMoving && bool(q.future);
 		} else {
-			const float l = q.reach + 0.5f + 0.5f * float(loops / 2 + hit) * q.targetSpeedPerTick;
+			// 54ca40: reach + 0.5 + 0.5 x (loops / 2 + hit) x the target's 52f920 speed, which is twice its step a
+			// tick (a zone1 villager running 0.41 m a tick has 0.817 there, game.exe 2026-12-06): the whole way the
+			// target's gait covers by the impact (GH-294; before, half of it).
+			const float l = q.reach + 0.5f + float(loops / 2 + hit) * q.targetSpeedPerTick;
 			limit2 = l * l;
 		}
 	}
@@ -5359,6 +5434,12 @@ ItemText itemText(const GameData& data, const std::string& id, float lost) {
 	}
 	out.desc = itemFlavor(data, id);
 	out.lines = kind == "loot" ? 7 : 4;
+	// PAR-75c4e7f: game.exe 0x5ee760 appends "string loot_item" ("(This item is for sale only.
+	// You can't use it!)", each edition's own text) to a class 0x3007 item's description, drawn in the same 7 lines.
+	if (kind == "loot") {
+		const std::string note = firstLine(data.text("string loot_item"));
+		if (!note.empty()) out.desc += (out.desc.empty() ? "" : " ") + note;
+	}
 	// An enchanted weapon, armour or wand: "Spell: <title>" and "(CTRL - view)".
 	if (!spell.empty() && (kind == "weapon" || kind == "armor" || wand)) {
 		out.tail.push_back(lbl(5) + " " + spells::title(data, spells::parse(db, spell).code));
@@ -5636,8 +5717,32 @@ LeverRow leverRow(const Database* db, const std::string& templ) {
 	if (const DbRow* row = db ? db->find("levers", templ) : nullptr) {
 		r.switchTicks = Database::number(*row, "switch_time", 10.0f);
 		r.switchSound = Database::text(*row, "switch_sound");
+		if (auto it = row->find("place"); it != row->end()) r.spots = it->second.floats;
+		r.spotCount = int(Database::number(*row, "unknown", 0.0f));
+		r.farScale = Database::number(*row, "scale", 0.0f);
 	}
 	return r;
+}
+
+std::vector<Vec3> leverUseSpots(const LeverRow& row, const Vec3& at, const Quat& rotation, float phase, float userRadius) {
+	std::vector<Vec3> out;
+	// The record holds two spots; a larger count uses those.
+	const int count = std::min({row.spotCount, 2, int(row.spots.size() / 2)});
+	const Vec3 axisX = rotate(rotation, Vec3{1, 0, 0}), axisY = rotate(rotation, Vec3{0, 1, 0});
+	for (int i = 0; i < count; ++i) {
+		float along = row.spots[size_t(2 * i)], across = row.spots[size_t(2 * i + 1)];
+		const float length = std::sqrt(across * across + along * along);
+		if (length > 0.0f) {
+			along /= length;
+			across /= length;
+		}
+		const float distance = ((1.0f - phase) + phase * row.farScale) * length + userRadius;
+		Vec3 p = at;
+		p = {p.x + axisX.x * along * distance, p.y + axisX.y * along * distance, p.z + axisX.z * along * distance};
+		p = {p.x + axisY.x * across * distance, p.y + axisY.y * across * distance, p.z + axisY.z * across * distance};
+		out.push_back(p);
+	}
+	return out;
 }
 
 float leverSwitchTicks(float requested, float tableTicks) {
@@ -6055,6 +6160,7 @@ Campaign parseCampaignText(const std::string& mapTxt) {
 			rect[2] = e.x1;
 			rect[3] = e.y1;
 			(directive == "deploy" ? e.hasDeployRect : e.hasRemove) = true;
+			(directive == "deploy" ? e.deployRectAngle : e.removeAngle) = w.size() > 4 ? float(std::atof(w[4].c_str())) * 0.017453292519943295f : 0.0f;
 			if (directive == "deploy") {
 				e.hasDeploy = true;
 				e.deploy[0] = (a[0] + a[2]) * 0.5f;
@@ -6073,6 +6179,7 @@ Campaign parseCampaignText(const std::string& mapTxt) {
 		for (ZoneExit& e : z.exits) {
 			if (e.hasRemove || !e.hasDeployRect || e.to.empty() || e.to == "none") continue;
 			std::copy(e.deployRect, e.deployRect + 4, e.removeRect);
+			e.removeAngle = e.deployRectAngle;
 			e.hasRemove = true;
 		}
 	}

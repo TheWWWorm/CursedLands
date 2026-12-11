@@ -94,6 +94,7 @@ bool FEIWeaponCellRechargeTest::RunTest(const FString& Parameters)
             FixedCells.Num() == Kit.Weapons.Num() && FixedCells[0].IsValid() && FixedCells[HeldCell].IsValid())) return;
         const FGuid DelayedSelection = FixedCells[0];
 
+        const FString Stale = Unit->Weapons[1];
         TArray<FString> Cells;
         float PreviousCharge = Charge(DrainedBlade);
         for (int32 Tick = 1; Tick <= 3; ++Tick)
@@ -114,6 +115,13 @@ bool FEIWeaponCellRechargeTest::RunTest(const FString& Parameters)
             TestTrue(Context + TEXT(" retains the fixed instance order"), Unit->WeaponCellInstances == FixedCells);
             PreviousCharge = Recharged;
         }
+
+        // AUD-1beec69: an order by the name the click saw; a recharge since has changed the charge in it.
+        const FString Fresh = Unit->Weapons[1];
+        TestTrue(TEXT("the recharge changed the weapon's name"), Fresh != Stale);
+        TestTrue(TEXT("the name from before the recharge selects the weapon (before: refused)"),
+            Unit->SelectWeapon(Stale) && Unit->Weapons[0] == Fresh && Unit->WeaponWear[0] == 10.0f);
+        TestTrue(TEXT("and the other can be taken back"), Unit->SelectWeapon(Held) && Unit->Weapons[0] == Held && Unit->WeaponWear[0] == HeldWear);
 
         TestTrue(TEXT("a pre-recharge cell selection still selects the intended copy"),
             Unit->SelectWeaponInstance(DelayedSelection) && Unit->WeaponActiveCell() == 0

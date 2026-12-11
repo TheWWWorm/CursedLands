@@ -14,6 +14,22 @@
 #include <vector>
 
 namespace ei::marks {
+// PAR-719e62a, game.exe CUnitClientSpecific::PlayStepSounds 0x534b60: every unit the client knows (the server's
+// relevance radius) leaves footprints. A print is shown at once only when its walker is in the party or seen by it
+// (unit flag 0x400000, set by the party state 0x668c10 from each member and its seen units and corpses, 0x66e0f0);
+// the others are made hidden. With no eyes to reveal them (no party on this seat), only a seen unit on screen
+// leaves prints, as before.
+enum class StepPrint { None, Shown, Hidden };
+inline StepPrint stepPrint(bool seen, bool onScreen, bool relevant, bool haveEyes) {
+    if (!haveEyes || !relevant) return seen && onScreen ? StepPrint::Shown : StepPrint::None;
+    return seen ? StepPrint::Shown : StepPrint::Hidden;
+}
+// CWorldClient::MarkFootprintsInSight 0x56d740 -> 0x571d50, from each party unit's AdvanceTime 0x52fc40: a hidden
+// print shows once the unit stands within the print's scale (its walker's visibility, conspicuity[0]) times its
+// vision range (sight by the light: the fog's sight reach).
+inline bool printRevealed(float dx, float dy, float scale, float visionRange) {
+    return std::hypot(dx, dy) <= scale * visionRange;
+}
 // BLOOD_TYPES on every seat (ONE-hit): a blood type's hit particle, types 1 / 5 the red 0x200f, then 0x2031..0x2033;
 // 0 none.
 inline int bloodParticle(int bloodType) {

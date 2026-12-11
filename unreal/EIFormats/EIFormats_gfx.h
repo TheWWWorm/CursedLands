@@ -317,6 +317,12 @@ using ViewPlanes = std::array<ViewPlane, 5>;
 // tanWide, tanHigh: tan of half the horizontal and vertical field of view.
 ViewPlanes viewPlanes(Vec3 eye, Vec3 forward, Vec3 right, Vec3 up, float tanWide, float tanHigh);
 bool sphereInView(const ViewPlanes& planes, Vec3 centre, float radius);
+// CL-552: the view the shadow budget tests its lights against. A direct view (first or third person) turns faster than a
+// shadow fades in: a lamp left the budget whenever its reach left the frame and came back with no shadow, fading in over
+// ShadowFade, so turning the look made the lamps' light and shadows flicker. There every light within reach of the camera
+// stays eligible whatever the facing (an empty plane set keeps every sphere in view); the tactical view keeps
+// local_lighting.gd's frustum test. viewAlways (-EIShadowsViewAlways) restores the frustum test in direct views too.
+ViewPlanes shadowBudgetView(const ViewPlanes& view, bool directView, bool viewAlways = false);
 // _shadow_score: lower is better; infinite for a light that gives nothing. strength: the brightest linear colour channel
 // x energy x authored shadow opacity. distanceSquared: to the focus, plus 0.15 x that to the camera.
 float shadowScore(float range, float strength, float distanceSquared);

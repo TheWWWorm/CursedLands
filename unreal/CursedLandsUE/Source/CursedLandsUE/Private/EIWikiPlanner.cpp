@@ -280,14 +280,16 @@ void SEIWikiPlanner::PaintArt(const FGeometry& G,FSlateWindowElementList& Out,in
    const bool bSpell=Row.key.rfind("spell/",0)==0;
    const std::string Id=bSpell?"spell:"+ei::wiki::plan::spell(Row):Row.variant;
    for(size_t At2=0;At2<Snapshot.rows.size() && At2<Model->entries.size();++At2)if(&Model->entries[At2]==&Row)SlotTip=SlotTitle(Slot)+TEXT(": ")+FString(UTF8_TO_TCHAR(Snapshot.rows[At2].title.c_str()));
-   if(Stage && Data && Data->IsOpen() && Data->Game().db)
+   // PAR-4d7ddce: the slots show the browsed campaign's items (wiki_panel.gd sets the planner up in its _source scope).
+   const ei::GameData* Browsed=Data && Data->IsOpen()?&EIWikiCampaign::Source(*Data):nullptr;
+   if(Stage && Browsed && Browsed->db)
    {
     const FBox2f Inner(Cell.Min+FVector2f(10,10)*F,Cell.Max-FVector2f(10,10)*F);
     const int32 CellId=910+Index;Cells.Add(CellId);
     const FVector2f Point=(Inner.Min-FVector2f(Fit.ox,Fit.oy))/Fit.k,Points=Inner.GetSize()/Fit.k;
-    ei::hud::ItemPlace Place=ei::camp::slotPlace(ei::hud::Rect{Point.X,Point.Y,Points.X,Points.Y},false,Fit,true,ei::camp::bagKind(*Data->Game().db,Id));
+    ei::hud::ItemPlace Place=ei::camp::slotPlace(ei::hud::Rect{Point.X,Point.Y,Points.X,Points.Y},false,Fit,true,ei::camp::bagKind(*Browsed->db,Id));
     Place.orthographic=true;Place.view=ei::hud::Rect{Point.X,Point.Y,Points.X,Points.Y};Place.pixels={Inner.Min.X,Inner.Min.Y,Inner.GetSize().X,Inner.GetSize().Y};
-    if(UMaterialInstanceDynamic* Material=Stage->ItemView(CellId,UTF8_TO_TCHAR(Id.c_str()),Place,Fit.k))
+    if(UMaterialInstanceDynamic* Material=Stage->ItemView(CellId,EIWikiCampaign::Asset(*Data,UTF8_TO_TCHAR(Id.c_str())),Place,Fit.k))
     {
      SlotBrushes.FindOrAdd(CellId)=FSlateBrush();FSlateBrush& Brush=SlotBrushes[CellId];Brush.SetResourceObject(Material);Brush.ImageSize=FVector2D(Inner.GetSize());
      Draw(Inner,&Brush,1,AEIPortraits::SlateEffect);
@@ -304,8 +306,8 @@ void SEIWikiPlanner::PaintArt(const FGeometry& G,FSlateWindowElementList& Out,in
  {
   const FBox2f Room=Unit800(300,120,200,360);
   const FVector At3(400.f,300.f,6.f);
-  const auto Look=ei::wiki::preview::describe(Data->Game(),ei::wiki::cut::Data{},"creature/human hero");
-  if(UMaterialInstanceDynamic* Material=Stage->Board(TEXT("wiki-plan-doll"),UTF8_TO_TCHAR(Look.value.c_str()),UTF8_TO_TCHAR(Look.texture.c_str()),FString(),{},HALF_PI,At3,Fit.k,TEXT("human hero"),0.f,true,&Armors,&Weapons))
+  const auto Look=ei::wiki::preview::describe(EIWikiCampaign::Source(*Data),ei::wiki::cut::Data{},"creature/human hero");
+  if(UMaterialInstanceDynamic* Material=Stage->Board(TEXT("wiki-plan-doll"),EIWikiCampaign::Asset(*Data,UTF8_TO_TCHAR(Look.value.c_str())),EIWikiCampaign::Asset(*Data,UTF8_TO_TCHAR(Look.texture.c_str())),FString(),{},HALF_PI,At3,Fit.k,TEXT("human hero"),0.f,true,&Armors,&Weapons))
   {
    // WikiEquipment._doll: a plain Paperdoll, its height in the view at 30 degrees.
    Stage->FrameBoard(TEXT("wiki-plan-doll"),FIntPoint(FMath::RoundToInt(Room.GetSize().X),FMath::RoundToInt(Room.GetSize().Y)),1.f,true,false);

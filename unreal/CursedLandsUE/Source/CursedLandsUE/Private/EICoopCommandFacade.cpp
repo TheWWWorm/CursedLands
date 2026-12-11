@@ -68,6 +68,10 @@ static ei::controls::ExitInteraction ExitPlan(AEIPlayGameMode& Mode,const AEIUni
 bool CanExecute(AEIPlayGameMode& Mode,AEIUnit* Actor,AEIUnit* Target,const ei::coop::Command& Command) {
     if(!Mode.HasAuthority() || Mode.GetNetMode()==NM_Client || !Actor || Actor->GetWorld()!=Mode.GetWorld())return false;
     if(Command.action==ei::coop::Action::DirectCancelAttack)return Cast<AEIUnitAI>(Actor->GetController())!=nullptr;
+    // PAR-d32b5c5: the let-go is every seat's, whatever has become of the unit (SeatDirectLetGo on the host; session.gd
+    // direct_control: direct_controlled = uid == leader and not dead, no further filter). Before, the guest's release of a
+    // dead, script-hidden or blocked unit was refused and the host kept it direct-controlled.
+    if(Command.action==ei::coop::Action::DirectRelease)return Cast<AEIUnitAI>(Actor->GetController())!=nullptr;
     // session.gd command gate: no orders under a film, its wait for the other players or the ending (AUD-21db16f).
     if(EICoopSessionIdentity::MenuSession() && Mode.PresentationHoldsWorld())return false;
     // Session.command_allowed: a village's peace holds for every player.
@@ -138,13 +142,18 @@ bool CanGroundMove(const AEIUnit* Unit, bool bSwarm)
     return Unit && Unit->IsAlive() && AEIPlayerController::Obeys(Unit, "move")
         && (!bSwarm || Cast<AEIUnitAI>(Unit->GetController()));
 }
-TSharedPtr<FEIGroupMove> GroundGroup(const TArray<TWeakObjectPtr<AEIUnit>>& Units)
+TSharedPtr<FEIGroupMove> GroundGroup(const TArray<TWeakObjectPtr<AEIUnit>>& Units, bool bSwarm)
 {
     // group.members: the click's movers in selection order, a group only with two or more of them.
     TSharedPtr<FEIGroupMove> Group = MakeShared<FEIGroupMove>();
     for (const auto& U : Units)
-        if (CanGroundMove(U.Get(), false)) Group->Members.Add(U);
+        if (CanGroundMove(U.Get(), bSwarm))
+        {
+            Group->Members.Add(U);
+            Group->Centre += EILogicAt(U.Get());
+        }
     if (Group->Members.Num() < 2) Group.Reset();
+    else Group->Centre /= double(Group->Members.Num());
     return Group;
 }
 FVector GroundMemberOrder(AEIUnit& Unit, const FVector& Goal, int32 Slot, const ei::controls::Circle& Limit, bool bRun,
@@ -168,7 +177,7 @@ TSharedPtr<FEIGroupMove> MoveGroup(const ei::coop::Command& Command, const TMap<
         // CL-389: the click's group by the host's own rule (GroundGroup), never a dead or script-held wire member.
         TArray<TWeakObjectPtr<AEIUnit>> Units;
         for (const auto Id : Command.moveMembers) Units.Add(Entities.FindRef(int64(Id)));
-        Current = GroundGroup(Units);
+        Current = GroundGroup(Units, Command.action == ei::coop::Action::Swarm);
     }
     return Current;
 }

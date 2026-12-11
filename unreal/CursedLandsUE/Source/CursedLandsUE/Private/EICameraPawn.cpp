@@ -1,4 +1,6 @@
 #include "EICameraPawn.h"
+#include "EICampaignSubsystem.h"
+#include "EICampaignViewController.h"
 #include "EIGamepadSubsystem.h"
 #include "EIGraphicsSettings.h"
 
@@ -19,6 +21,8 @@
 #include "Engine/World.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "Misc/App.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Widgets/SWindow.h"
 
 namespace
 {
@@ -55,6 +59,44 @@ float AEICameraPawn::ZoomPitch(float D, float MaxD)
 bool AEICameraPawn::ModernStyle()
 {
 	return EIOptions::Get("camera_style") == 1;
+}
+
+void AEICameraPawn::ApplyArrivalView(float HeadingDegrees, bool bFixed, const FEIZoneView* Saved)
+{
+	const bool bModern = ModernStyle();
+	if (!bStyleKnown)
+	{
+		bStyleKnown = true;
+		SwitchStyle(bModern);
+		if (!bModern)
+		{
+			// CameraRig's start, as the first tick would make it: 30 m at 45 degrees.
+			Distance = TargetDistance = ei::camera::DefaultDistance * 100.0f;
+			OrigPitch = 45.0f;
+		}
+	}
+	if (bFixed && !bModern) SetStyleView(ei::camera::FixedArrivalDistance * 100.0f, ei::camera::FixedArrivalPitch, false);
+	else if (Saved && Saved->bSet && Saved->bModern == bModern) SetStyleView(Saved->Distance, Saved->Angle, bModern);
+	StopMotion();
+	Yaw = TargetYaw = ei::camera::arrivalYaw(HeadingDegrees);
+	++ArrivalViews;
+}
+
+void AEICameraPawn::EndPlay(const EEndPlayReason::Type Reason)
+{
+	// PAR-8b08698: LeaveZone (0x57a780) keeps the view of a battle zone it leaves (SaveView 7) for the next arrival.
+	if (bInBattleZone && bStyleKnown)
+	{
+		if (UEICampaignSubsystem* Campaign = UEICampaignSubsystem::Get(this))
+		{
+			FEIZoneView& V = Campaign->LeftBattleView;
+			V.bSet = true;
+			V.bModern = ModernStyle();
+			V.Distance = TargetDistance;
+			V.Angle = V.bModern ? Tilt : OrigPitch;
+		}
+	}
+	Super::EndPlay(Reason);
 }
 
 void AEICameraPawn::SwitchStyle(bool bModern)
@@ -183,12 +225,49 @@ void AEICameraPawn::TickOriginal(float Dt)
 	// tracked unit's own height (a unit on a raised bridge) or, tracking none, the terrain under the look-at point; no
 	// terrain correction of the pitch. Before, it sat exactly on the terrain under a followed unit too (AUD-473ff41).
 	// A jump (Focus, a restored pose) starts on its height.
-	const float HeightGoal = Followed ? float(Followed->GetActorLocation().Z) : Ground(At.X, At.Y);
+	// PAR-b6e8306, 0x40fb30: the followed unit's ground position, as the free camera's terrain height and the modern
+	// camera's Ref below; an AEIUnit's actor location is its capsule centre, 0.9 m higher.
+	const float HeightGoal = Followed ? float(Followed->GetActorLocation().Z - Followed->GetSimpleCollisionHalfHeight()) : Ground(At.X, At.Y);
 	At.Z = bFocusHeightSet ? FocusHeight + (HeightGoal - FocusHeight) * (1.0f - FMath::Pow(0.9f, Ticks)) : HeightGoal;
 	FocusHeight = At.Z;
 	bFocusHeightSet = true;
 	SetActorLocation(At);
 	FinishView(OrigPitch);
+	ClampOriginalEye();
+}
+
+void AEICameraPawn::ClampOriginalEye()
+{
+	// PAR-8b51549: ApplyView (0x40f8b0) keeps the eye over the terrain and the objects near it (0x40e4c0,
+	// ei::camera::eyeAboveObjects); when that lifted it, the eye stays where it was across and looks back down at the
+	// focus (atan2(dz, horizontal)). Before, the eye went into hills and buildings behind it.
+	EyeLifts = 0;
+	if (!Map) return;
+	const float Down = FMath::DegreesToRadians(OrigPitch);
+	const FVector Back = -FRotator(0.0f, Yaw, 0.0f).Vector();
+	const FVector Focus = GetActorLocation();
+	const float Across = Distance * FMath::Cos(Down);
+	const FVector Eye = Focus + Back * Across + FVector(0.0, 0.0, Distance * FMath::Sin(Down));
+	const float EX = float(Eye.X) / 100.0f, EY = -float(Eye.Y) / 100.0f;
+	float TerrainMax = -FLT_MAX;
+	for (int32 I = -1; I <= 1; ++I)
+		for (int32 J = -1; J <= 1; ++J) TerrainMax = FMath::Max(TerrainMax, Map->HeightAtEI(EX + float(I), EY + float(J)));
+	TArray<FVector4f> Near;
+	Map->CameraObstacles(EX, EY, ei::camera::EyeObjectRange, Near);
+	std::vector<ei::camera::EyeObstacle> Objects;
+	Objects.reserve(Near.Num());
+	for (const FVector4f& O : Near) Objects.push_back({O.X, O.Y, O.Z, O.W});
+	// CameraMinHeight 0, kept at least the near plane's reach so its lower edge stays out of the ground.
+	const float HalfFov = FMath::DegreesToRadians(Camera->FieldOfView * 0.5f);
+	const float Clearance = GNearClippingPlane / 100.0f * FMath::Sqrt(1.0f + 2.0f * FMath::Square(FMath::Tan(HalfFov)));
+	const float EyeZ = float(Eye.Z) / 100.0f;
+	const float Lifted = ei::camera::eyeAboveObjects(EX, EY, EyeZ, TerrainMax, Objects, Clearance);
+	if (Lifted <= EyeZ) return;
+	const float Rise = Lifted * 100.0f - float(Focus.Z);
+	Arm->SetWorldRotation(FRotator(-FMath::RadiansToDegrees(FMath::Atan2(Rise, Across)), Yaw, 0.0f));
+	Arm->TargetArmLength = FMath::Sqrt(Across * Across + Rise * Rise);
+	EyeLifts = 1;
+	EyeLift = Lifted - EyeZ;
 }
 
 void AEICameraPawn::SetViewAngle(const FVector& Eye, const FVector& Back)
@@ -215,6 +294,18 @@ void AEICameraPawn::SetViewAngle(const FVector& Eye, const FVector& Back)
 	bGroundRefSet = false;
 }
 
+// CL-642: whether the desktop pointer stands inside the game's own window (camera_rig.gd _pointer_inside). UE keeps reporting the last position of a pointer that left the window, which scrolled the
+// camera off the map while the player worked in another window or on another monitor.
+static bool PointerInsideWindow(const APlayerController& PC)
+{
+	if (!FSlateApplication::IsInitialized()) return false;
+	const UGameViewportClient* Client = PC.GetWorld() ? PC.GetWorld()->GetGameViewport() : nullptr;
+	const TSharedPtr<SWindow> Window = Client ? Client->GetWindow() : nullptr;
+	if (!Window.IsValid()) return true;  // no desktop window of its own (an embedded or offscreen view): as before
+	const FVector2D Cursor = FSlateApplication::Get().GetCursorPos();
+	return Window->GetRectInScreen().ContainsPoint(FVector2f(Cursor));
+}
+
 void AEICameraPawn::ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis, float TurnAxis,
         const TArray<FKey>& ZoomInKeys, const TArray<FKey>& ZoomOutKeys, bool bSelecting,
         FVector2D& LastMouse, bool& bHaveLastMouse)
@@ -225,6 +316,7 @@ void AEICameraPawn::ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis,
 	const bool bMouse = PC.GetMousePosition(MX, MY);
 	const FVector2D Mouse(MX, MY);
 	const bool bPadOwnsEdges = UEIGamepadSubsystem::NoEdgeScroll(&PC);
+	const bool bEdgeHeard = ei::camera::edgeScrollHeard(PointerInsideWindow(PC), FApp::HasFocus());
 	const bool bModifier = PC.IsInputKeyDown(EKeys::LeftControl) || PC.IsInputKeyDown(EKeys::RightControl) || PC.IsInputKeyDown(EKeys::LeftAlt) || PC.IsInputKeyDown(EKeys::RightAlt);
 	if (!ModernStyle())
 	{
@@ -242,7 +334,7 @@ void AEICameraPawn::ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis,
 		const float Edge = float(EIOptions::Get("scroll_border"));
 		// camera_rig.gd _edge_scroll: none under touch input. A phone's last touch leaves the pointer where it was
 		// (often a corner), which scrolled the camera off the map.
-		if (bMouse && VX > 0 && !In.bDragging && !bSelecting && Edge >= 1.0f && !bPadOwnsEdges && !FPlatformMisc::SupportsTouchInput() && !(PC.IsInputKeyDown(EKeys::LeftMouseButton) && EIOptions::Get("rubber_select") > 0))
+		if (bMouse && bEdgeHeard && VX > 0 && !In.bDragging && !bSelecting && Edge >= 1.0f && !bPadOwnsEdges && !FPlatformMisc::SupportsTouchInput() && !(PC.IsInputKeyDown(EKeys::LeftMouseButton) && EIOptions::Get("rubber_select") > 0))
 		{
 			In.Edge.X = MX < Edge ? -1.0 : MX >= VX - Edge ? 1.0 : 0.0;
 			In.Edge.Y = MY < Edge ? -1.0 : MY >= VY - Edge ? 1.0 : 0.0;
@@ -272,7 +364,7 @@ void AEICameraPawn::ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis,
 	// Screen-edge scrolling; off while rotating or holding the left button.
 	// A like-for-like run must not depend on where the desktop's real pointer happens to be.
 	static const bool bStillRun = FParse::Param(FCommandLine::Get(), TEXT("EIPlayStill"));
-	if (bMouse && VX > 0 && !bSelecting && !bRotating && Edge >= 1.0f && !bStillRun && !bPadOwnsEdges && !FPlatformMisc::SupportsTouchInput())
+	if (bMouse && bEdgeHeard && VX > 0 && !bSelecting && !bRotating && Edge >= 1.0f && !bStillRun && !bPadOwnsEdges && !FPlatformMisc::SupportsTouchInput())
 	{
 		if (MX < Edge) Pan.X -= 1;
 		if (MX > VX - 1 - Edge) Pan.X += 1;
@@ -815,9 +907,10 @@ void AEICameraPawn::SeeThroughTick(float Dt)
 	{
 		return;
 	}
-	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
-	const AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
-	const bool bOn = Mode && PC && PC->GetViewTarget() == this && DirectMode < 2 && EIOptions::Get("camera_style") == 1 && EIOptions::Get("cam_see_through") == 1;
+	// camera_fade.gd _find on every peer (PAR-32bd440: only the host's had it): this seat's own living units, the
+	// host's or a guest's (Game.my_units, its seat primitives).
+	const AEICampaignViewController* Seat = Cast<AEICampaignViewController>(GetWorld()->GetFirstPlayerController());
+	const bool bOn = Seat && Seat->GetViewTarget() == this && DirectMode < 2 && EIOptions::Get("camera_style") == 1 && EIOptions::Get("cam_see_through") == 1;
 	if (!bOn)
 	{
 		if (bSeeThroughActive)
@@ -828,14 +921,14 @@ void AEICameraPawn::SeeThroughTick(float Dt)
 		return;
 	}
 	bSeeThroughActive = true;
-	TArray<FVector, TInlineAllocator<8>> Heads;
 	TArray<FVector> Feet;
-	for (const AEIUnit* U : Mode->Party)
+	TArray<uint64> Mine;
+	Seat->SeatOwnLivingUnits(Mine);
+	for (const uint64 Id : Mine)
 	{
-		if (U && U->IsActorInitialized() && !U->IsHidden())
-		{
-			Feet.Add(U->GetActorLocation() - FVector(0.0, 0.0, U->GetSimpleCollisionHalfHeight()));
-		}
+		const AActor* Body = Seat->SeatOwnBody(Id);
+		FVector At;
+		if (Body && !Body->IsHidden() && Seat->SeatUnitFeet(Id, At)) Feet.Add(At);
 	}
 	Map->SeeThroughUpdate(Camera->GetComponentLocation(), Feet, Dt);
 }

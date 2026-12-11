@@ -20,16 +20,32 @@
 #include "Misc/App.h"
 #include "Dom/JsonValue.h"
 
-AEIUnit* AEIPlayerController::AimedEnemyBarTarget() const
+AActor* AEICampaignViewController::FieldEnemyBarAimed() const
 {
-	AEIUnit* Actor = DirectUnit.Get();
-	const AEIUnitAI* AI = Actor ? Cast<AEIUnitAI>(Actor->GetController()) : nullptr;
-	const ei::enemybars::Aim Aim{HasDirectView(), DirectAiming(), bDirectPointer, Actor != nullptr,
-		EIDirectInput::AttackHeld(*this, DirectKeys, !bAimWheelClickHeld && !FieldPressTaken()), AI && AI->UICombatAction(), false};
+	// CL-651: one aim for both seats' bars (before: the host's AimedEnemyBarTarget alone, a guest's always none).
+	AActor* Actor = FieldDirectBody();
+	const auto* Keys = SeatDirectBindings();
+	const ei::enemybars::Aim Aim{FieldDirectView(), FieldDirectControlAllowed(), SeatDirectPointer(), Actor != nullptr,
+		Keys && EIDirectInput::AttackHeld(*this, *Keys, !bAimWheelClickHeld && !FieldPressTaken()), SeatDirectCombatAction(), false};
 	if (!ei::enemybars::wantsAimedTarget(Aim)) return nullptr;
 	FVector Eye; FRotator Look;
 	GetPlayerViewPoint(Eye, Look);
-	return AimedBarUnit(*Actor, Eye, Look.Vector());
+	return EIDirectAim::PickSpellTarget(*Actor, Eye, Look.Vector().GetSafeNormal()).Body;
+}
+
+bool AEIPlayerController::SeatDirectCombatAction() const
+{
+	const AEIUnit* Actor = DirectUnit.Get();
+	const AEIUnitAI* AI = Actor ? Cast<AEIUnitAI>(Actor->GetController()) : nullptr;
+	return AI && AI->UICombatAction();
+}
+
+bool AEICoopSessionPlayerController::SeatDirectCombatAction() const
+{
+	// The host's fact for this player's units (EnemyBarActing): a guest's replica plays no attack or cast action.
+	const auto* Leader = Cast<AEICoopReplica>(FieldDirectBody());
+	const FEICoopGuestView* View = GuestEnemyBarView();
+	return Leader && View && View->EnemyBarActing.Contains(Leader->Entity);
 }
 
 AEIUnit* AEIPlayerController::AimedBarUnit(AEIUnit& Actor, const FVector& Eye, const FVector& Direction)
@@ -56,7 +72,7 @@ bool AEIHUD::EnemyBarMayShow(const ei::enemybars::View& View, ei::enemybars::Uni
 	return !ei::enemybars::entries(View, {Candidate}).empty();
 }
 
-bool AEIHUD::EnemyBarFighting(AEIUnit& Unit, const TArray<AEIUnit*>& Party, const AEIUnit* Aimed)
+static std::vector<ei::enemybars::PartyLink> EnemyBarLinks(const AEIUnit& Unit, const TArray<AEIUnit*>& Party)
 {
 	using namespace ei::enemybars;
 	const AEIUnitAI* AI = Cast<AEIUnitAI>(Unit.GetController());
@@ -68,8 +84,22 @@ bool AEIHUD::EnemyBarFighting(AEIUnit& Unit, const TArray<AEIUnit*>& Party, cons
 		const AEIUnit* Target = AllyAI ? AllyAI->UICombatTarget() : nullptr;
 		Links.push_back({Id(Member->GetUniqueID()), Target ? Id(Target->GetUniqueID()) : -1, AllyAI && AllyAI->IsHostile(&Unit), AI && AI->IsHostile(Member)});
 	}
+	return Links;
+}
+
+bool AEIHUD::EnemyBarHostileToParty(const AEIUnit& Unit, const TArray<AEIUnit*>& Party)
+{
+	return ei::enemybars::hostileToParty(EnemyBarLinks(Unit, Party));
+}
+
+bool AEIHUD::EnemyBarFighting(AEIUnit& Unit, const TArray<AEIUnit*>& Party, const AEIUnit* Aimed)
+{
+	using namespace ei::enemybars;
+	const AEIUnitAI* AI = Cast<AEIUnitAI>(Unit.GetController());
+	const std::vector<PartyLink> Links = EnemyBarLinks(Unit, Party);
 	const AEIUnit* Target = AI ? AI->UICombatTarget() : nullptr;
-	return engaged(Id(Unit.GetUniqueID()), Target ? Id(Target->GetUniqueID()) : -1, Links, Aimed ? Id(Aimed->GetUniqueID()) : -1);
+	// The one rule of both seats' bars (CL-651): the guest's half comes as the host's facts (UpdateReplicaEnemyBars).
+	return fighting(engaged(Id(Unit.GetUniqueID()), Target ? Id(Target->GetUniqueID()) : -1, Links), Aimed == &Unit, hostileToParty(Links));
 }
 
 ei::enemybars::Unit AEIHUD::EnemyBarActor(AActor& Subject)
@@ -184,6 +214,9 @@ void AEIHUD::UpdateReplicaEnemyBars(AEICoopSessionPlayerController& PC, const FE
 	const TSet<int64> Outgoing(Guest.EnemyBarOutgoing);
 	const TSet<int64> Incoming(Guest.EnemyBarIncoming);
 	const TSet<int64> Engaged(Guest.EnemyBarEngaged);
+	const TSet<int64> PartyHostile(Guest.EnemyBarPartyHostile);
+	// enemy_bars.gd aimed on this seat too (CL-651: before, a guest's aimed unit never counted).
+	const AActor* Aimed = PC.FieldEnemyBarAimed();
 	std::vector<Unit> Candidates;
 	for (const int64 Id : PC.HUDSubjects())
 	{
@@ -193,7 +226,7 @@ void AEIHUD::UpdateReplicaEnemyBars(AEICoopSessionPlayerController& PC, const FE
 		auto Candidate = EnemyBarReplica(*Replica, *Record);
 		Candidate.partyEnemyTo = Outgoing.Contains(Id);
 		Candidate.enemyToParty = Incoming.Contains(Id);
-		Candidate.fighting = Engaged.Contains(Id);
+		Candidate.fighting = fighting(Engaged.Contains(Id), Replica == Aimed, PartyHostile.Contains(Id));
 		Candidate.directLeader = Replica == DirectLeader;
 		Candidates.push_back(Candidate);
 	}
@@ -254,7 +287,7 @@ void AEIHUD::UpdateEnemyBars(float DeltaSeconds)
 	{
 		const FVector At = U->GetActorLocation(); V.selected.push_back({At.X/100.0,At.Y/100.0});
 	}
-	AEIUnit* Aimed = PC->AimedEnemyBarTarget();
+	const AEIUnit* Aimed = Cast<AEIUnit>(PC->FieldEnemyBarAimed());
 	std::vector<Unit> Candidates;
 	for (AEIUnit* U : Mode->Units)
 	{

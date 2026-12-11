@@ -162,7 +162,7 @@ FEICoopViewMetadata Capture(const AEIUnit& Unit,int64 Entity,int32 Player)
     const auto View=EIUnitView::ReadNative(Unit,{uint64(Entity),1,1,Player},Unit.ReadNameSource(),true);
     FEICoopViewMetadata Out;Out.Entity=Entity;Out.Version=1;Out.Owner=Player;
     Out.NameKind=uint8(View.name.kind);Out.NameValue=UTF8_TO_TCHAR(View.name.value.c_str());
-    Out.Party=View.party;Out.HasBody=View.hasBody;Out.EnabledActions=View.enabledActions;Out.TargetTraits=View.targetTraits;Out.BodyOwner=View.bodyOwner;
+    Out.Party=View.party;Out.HasBody=View.hasBody;Out.EnabledActions=View.enabledActions;Out.TargetTraits=View.targetTraits;Out.BodyOwner=View.bodyOwner;Out.Level=View.level;Out.Sight=View.sight;
     Out.WeaponRange=View.combat.range;Out.WeaponReach=View.combat.reach;Out.Ranged=View.combat.ranged;
     Out.MaxHealth=View.maxHealth;Out.MaxStamina=View.maxStamina;Out.Radius=View.radius;
     Out.LegSegment=View.ground.legSegment;Out.FootprintType=View.ground.footprintType;
@@ -213,7 +213,7 @@ ei::coopview::Metadata Decode(const FEICoopViewMetadata& In,int64 Epoch)
     // remains -1/0..5. Shared read models also serve durable64 V4 owners.
     Out.owner=In.Owner>=-1 && In.Owner<=5?In.Owner:-2;
     Out.name={ei::unitview::NameKind(In.NameKind),TCHAR_TO_UTF8(*In.NameValue)};
-    Out.party=In.Party;Out.hasBody=In.HasBody;Out.enabledActions=In.EnabledActions;Out.targetTraits=In.TargetTraits;Out.bodyOwner=In.BodyOwner>=-1?In.BodyOwner:-2;
+    Out.party=In.Party;Out.hasBody=In.HasBody;Out.enabledActions=In.EnabledActions;Out.targetTraits=In.TargetTraits;Out.bodyOwner=In.BodyOwner>=-1?In.BodyOwner:-2;Out.level=In.Level;Out.sight=In.Sight;
     Out.weaponRange=In.WeaponRange;Out.weaponReach=In.WeaponReach;Out.ranged=In.Ranged;
     Out.maxHealth=In.MaxHealth;Out.maxStamina=In.MaxStamina;Out.radius=In.Radius;
     Out.ground={In.LegSegment,In.FootprintType,In.FirstStepRight,In.Detonation};

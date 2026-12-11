@@ -453,8 +453,11 @@ WorldScript(
 			static_cast<AActor&>(*AI).Tick(ei::play::LogicTick);
 		TestTrue(FString(Replacement) + TEXT(" completes its order and schedules exactly one paid spell"),
 			AI->CastsStarted == 1 && AI->LastCastCost > 0.0f && !AI->IsCasting() && Spells->PendingCount() == 1);
-		TestTrue(FString(Replacement) + TEXT(" charges the party caster the actual stamina cost"),
-			Caster->Mana < ManaBefore && FMath::IsNearlyEqual(Caster->Mana, ManaBefore - AI->LastCastCost));
+		// PAR-5f4ba87: the cost is paid when the spell fires (game.exe 0x54ee10 pays, then casts), not at the clip's start.
+		TestEqual(FString(Replacement) + TEXT(" pays nothing while its spell is pending"), Caster->Mana, ManaBefore);
+		for (int32 I = 0; I < AI->LastCastFire + 2 && Spells->PendingCount() > 0; ++I) Spells->Tick(ei::play::LogicTick);
+		TestTrue(FString(Replacement) + TEXT(" charges the party caster the actual stamina cost at the fire"),
+			Spells->PendingCount() == 0 && Caster->Mana < ManaBefore && FMath::IsNearlyEqual(Caster->Mana, ManaBefore - AI->LastCastCost));
 		World.Script->Tick(ei::play::LogicTick);
 		TestFalse(TEXT("ordinary cast completion clears the imported wait"), World.Script->IsScriptBusy(Caster));
 		TestEqual(TEXT("the original VM body resumes after the order ends"), World.Script->Var("t.imported.cast_owned"), 1.0f);
@@ -499,6 +502,19 @@ bool FEIPetQuestExperienceTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("two real tame stages do not deploy a pet"),
 		Spells->Tame(Hero, Pet, 100.0f) && Spells->Tame(Hero, Pet, 100.0f) && !Pet->bPet)) return false;
 	Award(Source, "quest", TEXT("partially tamed"), 120.0f, 0.0f);
+	{
+		// PAR-8347bb8: a zone without a level script still knows its party; the hero takes party experience.
+		FNpcSaveWorld Bare;
+		if (!TestTrue(TEXT("a zone with no level script starts"), Bare.Setup(106, nullptr, "") && !Bare.Script->IsRunning())) return false;
+		AEIUnit* BareHero = Bare.Actors[5];
+		BareHero->Body.empty = true;
+		BareHero->Stats.MaxHP = BareHero->HP = 100.0f;
+		BareHero->Stats.Intel = 25.0f;
+		BareHero->Experience = BareHero->TotalExperience = BareHero->ExperienceDebt = 0.0f;
+		Bare.Script->GivePartyExperience(120.0f, "quest");
+		TestEqual(TEXT("the hero is paid without a level script (before: 0)"), BareHero->TotalExperience, 120.0f);
+		TestEqual(TEXT("PartyNames lists the hero"), Bare.Script->PartyNames().Num(), 1);
+	}
 	{
 		// A unit outside the party, with real experience pools (Str/Dex 25, a 30-point stamina pool).
 		AEIUnit* Pool = Arrival.Actors[2];
@@ -582,6 +598,7 @@ bool FEIScriptNpcBehaviorSaveTest::RunTest(const FString& Parameters)
 	UEISaveGame* Save = NewObject<UEISaveGame>();
 	for (int32 I = 0; I < 5; ++I) Source.Actors[I]->SaveState(Save->Units.AddDefaulted_GetRef());
 	Source.Actors[5]->SaveState(Save->Party.AddDefaulted_GetRef());
+	Source.Script->SaveThreads(*Save);  // PAR-2d9d1fc: the story orders go with the units
 	const UEISaveGame* Disk = RoundTrip(Save);
 	if (!TestTrue(TEXT("save serialization round trip"), Disk && Disk->Units.Num() == 5 && Disk->Party.Num() == 1)) return false;
 	TArray<FEIScriptIdentityBinding> Bindings;
@@ -608,6 +625,17 @@ bool FEIScriptNpcBehaviorSaveTest::RunTest(const FString& Parameters)
 	Loaded.Actors[1]->SaveState(ClearedAgain);
 	TestTrue(TEXT("cleared guard's no-motivation script state survives"), ClearedAgain.ScriptNpc.bNoMotivation);
 	TestTrue(TEXT("persistent follow binds the restored leader under its saved identity"), Loaded.AI(2)->CalmLeader() == Loaded.Actors[5]);
+	{
+		// PAR-2d9d1fc: the temporary Follow is a story order of the save (its row State 6, its leader); the reload commands
+		// it again, as the original's AIBrain::Save keeps the action and its target and Godot's vm.gd restore re-commands a
+		// saved "follow". Before, the row came back as following and nothing ordered it: the follower went back to its post
+		// (zone13's q46bk escort stalled).
+		const FEISavedScriptOrder* Row = Disk->ScriptOrders.FindByPredicate([](const FEISavedScriptOrder& R) { return R.Unit == 103; });
+		if (!TestTrue(TEXT("the save keeps the story Follow's order row"), Row && Row->State == 6 && Row->Target == 107)) return false;
+		if (!TestTrue(TEXT("story orders restore"), Loaded.Script->RestoreScriptOrders(*Disk))) return false;
+		TestTrue(TEXT("the reloaded story Follow follows its leader again"),
+			Loaded.AI(2)->CalmModel() == 6 && Loaded.AI(2)->CalmLeader() == Loaded.Actors[6]);
+	}
 	Loaded.Script->RestoreNpcBehavior(Loaded.Actors[2], Disk->Units[2], true);
 	TestNull(TEXT("a fresh party arrival cannot claim an old party follow reference"), Loaded.AI(2)->CalmLeader());
 	float Radius, Stay;

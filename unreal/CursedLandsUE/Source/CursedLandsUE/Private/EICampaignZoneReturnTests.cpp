@@ -132,7 +132,8 @@ bool FEICampaignZoneReturnForgetsPartyTest::RunTest(const FString& Parameters)
 		Restored->SpawnIndex = 0;
 		Mode->Units = {Restored};
 		Mode->bArrival = bArrival;
-		Mode->RestoreSavedActions(*Save, {}, {}, false);
+		// The hero is the party's row 0, as the load's SortPartyLike maps it (PAR-8ed5a32: references go by saved row).
+		Mode->RestoreSavedActions(*Save, {0}, {}, false);
 		// Before: entered again, the enemy knew the arriving hero and attacked him.
 		TestEqual(Label + TEXT(": the hero is noticed"), RestoredAI->HasNoticed(Hero), !bArrival);
 		TestEqual(Label + TEXT(": the hero is attacked"), RestoredAI->CurrentTarget() == Hero, !bArrival);

@@ -471,6 +471,7 @@ bool UEIMovieSubsystem::Start(const FString& Name)
 	bSkipSent = false;
 	ShotsTaken = 0;
 	StartedAt = FPlatformTime::Seconds();
+	LastTickAt = 0.0;
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UEIMovieSubsystem::TickMovie));
 	TickMovie(0.0f);
 	return true;
@@ -519,8 +520,12 @@ bool UEIMovieSubsystem::TickMovie(float)
 			Slate.SetKeyboardFocus(View);
 		}
 	}
-	const double T = FPlatformTime::Seconds() - StartedAt;
+	const double Now = FPlatformTime::Seconds(), T = Now - StartedAt;
 	ShownSeconds = float(T);
+	// LDP-e42b6a8 (Q-92): the film's smoothness while the start zone is prepared behind it, as the longest gap between
+	// two ticks and the frames a late tick never showed (movie_tick_gap_max_ms, movie_frames_late).
+	if (LastTickAt > 0.0) TickGapMaxMs = FMath::Max(TickGapMaxMs, float((Now - LastTickAt) * 1000.0));
+	LastTickAt = Now;
 	// Smoke: screenshots with the UI, then Esc through the view.
 	if (!PlayLog.IsEmpty())
 	{
@@ -578,6 +583,7 @@ bool UEIMovieSubsystem::TickMovie(float)
 	if (F > Decoded)
 	{
 		const double T0 = FPlatformTime::Seconds();
+		FramesLate += FMath::Max(0, F - Decoded - 1);
 		bool bNewPicture = false;
 		while (Decoded < F)
 		{
@@ -707,6 +713,8 @@ void UEIMovieSubsystem::Finish(bool bSkipped)
 	}
 	Movie.Reset();
 	++(bSkipped ? Skipped : Finished);
+	UE_LOG(LogTemp, Display, TEXT("EIMovie %s %s at %.2f s: %d frames late, longest tick %.0f ms"), *Current,
+		bSkipped ? TEXT("skipped") : TEXT("ended"), ShownSeconds, FramesLate, TickGapMaxMs);
 	UGameInstance* Instance = GetGameInstance();
 	UWorld* World = Instance ? Instance->GetWorld() : nullptr;
 	if (const AEIPlayGameMode* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr)
@@ -953,6 +961,8 @@ void UEIMovieSubsystem::Fields(FJsonObject& J) const
 	J.SetNumberField(TEXT("movie_frames_decoded"), FramesDecoded);
 	J.SetNumberField(TEXT("movie_frames_shown"), FramesShown);
 	J.SetNumberField(TEXT("movie_frames_cut"), FramesCut);
+	J.SetNumberField(TEXT("movie_frames_late"), FramesLate);
+	J.SetNumberField(TEXT("movie_tick_gap_max_ms"), TickGapMaxMs);
 	J.SetNumberField(TEXT("movie_decode_errors"), DecodeErrors);
 	J.SetStringField(TEXT("movie_last_error"), LastError);
 	J.SetNumberField(TEXT("movie_decode_ms"), DecodeMs);

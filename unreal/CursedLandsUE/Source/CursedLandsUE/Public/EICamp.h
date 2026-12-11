@@ -185,6 +185,10 @@ public:
 	bool ItemGroup() const;
 	bool SpellGroup() const;
 	bool NoConstr() const;
+	// camp_view.gd select_weapon (PAR-130178b): the shown hero's top weapon cell `Cell` becomes the active weapon, on
+	// every seat through the weapon bar's own order (EIEquipmentView::SelectIn), with change.wav.
+	bool SelectWeapon(int32 Cell);
+	int32 WeaponSelects = 0;
 	// CampView._str: texts.res "string <key>", its first line.
 	FString Text(const FString& Key) const;
 	UTexture2D* Texture(const FString& Name) const;
@@ -237,4 +241,6 @@ private:
     mutable int64 CharacterSerial=-1,CharacterEpoch=-1,CharacterEntity=-1;
     int64 ChosenEntity=0;
 	TWeakObjectPtr<AEIUnit> Chosen;  // InventoryPanel._hero_uid
+	friend class FEICampRepairKeepsFigureTest;  // CursedLands.Campaign.Camp.RepairAllKeepsTheFigure
+	friend class FEICampWeaponSelectTest;  // PAR-130178b
 };

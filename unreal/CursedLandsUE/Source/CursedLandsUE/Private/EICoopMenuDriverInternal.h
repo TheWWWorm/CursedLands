@@ -146,6 +146,10 @@ struct FCoopMenuDriverState
 {
 	TArray<FString> Lines;
 	int32 Next = 0;
+	// "report framewatch": the longest frame (wall clock between driver ticks) since, read by "report longest:NAME".
+	bool bFrameWatch = false;
+	double FrameWatchLast = 0.0, FrameWatchLongest = 0.0;
+	int32 FrameWatchFrames = 0;
 	float Wait = 0, Age = 0, Limit = 0;
 	bool bStarted = false, bFinished = false;
 	FString ReportPath;
@@ -269,6 +273,11 @@ bool UnitPixel(const APlayerController* PC, const AActor* A, FVector2D& Out);
 bool BodyPixel(const APlayerController* PC, const class AEIUnit* Body, FVector2D& Out);
 bool RunLmpWriteCommand(FCoopMenuDriverState& D, UEICoopFrontend* Fe, AEIPlayGameMode* Mode,
 	const FString& Cmd, const FString& Rest, FString& Result);
+bool RunPadPageCommand(FCoopMenuDriverState& D, UGameInstance* Instance, const FString& Cmd, const FString& Rest, FString& Result);
+bool RunPadTargetCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEICoopSessionPlayerController* PC, const FString& Cmd,
+	const FString& Rest, FString& Result);
+bool RunScienceCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGameMode* Mode,
+	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result);
 bool RunChestCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGameMode* Mode,
 	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result);
 bool RunTalkLitCommand(FCoopMenuDriverState& D, UWorld* World, AEIPlayGameMode* Mode, AEICoopSessionPlayerController* Guest,
@@ -279,6 +288,8 @@ bool RunVillageNameCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UEI
 bool RunListScrollCommand(FCoopMenuDriverState& D, const TSharedPtr<SEINetworkPanel>& Screen, const FString& Cmd, const FString& Rest, FString& Result);
 bool RunCampaignExitCommand(FCoopMenuDriverState& D, UWorld* World, AEIPlayGameMode* Mode,
 	const FString& Cmd, const FString& Rest, FString& Result);
+bool RunFoeStageCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld* World, AEIPlayGameMode* Mode,
+	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result);
 bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld* World, AEIPlayGameMode* Mode,
 	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result);
 bool RunOverlayCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld* World, const TSharedPtr<SEICoopOverlay>& Overlay,

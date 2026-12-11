@@ -900,7 +900,7 @@ private:
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIModeSwitchCovered, "CursedLands.Development.Menu.ModeSwitchCovered",
-	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
 bool FEIModeSwitchCovered::RunTest(const FString& Parameters)
 {
 	UWorld* World = GEngine && GEngine->GameViewport ? GEngine->GameViewport->GetWorld() : nullptr;

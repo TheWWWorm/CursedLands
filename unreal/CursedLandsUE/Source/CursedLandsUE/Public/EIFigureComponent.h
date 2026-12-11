@@ -204,7 +204,12 @@ public:
 	// reason wants it (OrderMarks._update_lit's want): a quest light's unit
 	// carrier, a selected unit (either select_type, GH-273), a village unit with a pending topic (GitHub #182). Re-applied while on
 	// (parts can be rebuilt); white goes once no reason is left.
-	enum : uint8 { LitQuest = 1, LitSelected = 2, LitTalk = 4 };
+	enum : uint8 { LitQuest = 1, LitSelected = 2, LitTalk = 4, LitShock = 8 };
+	// OrderMarks.flash: lit for Seconds (the longer of two flashes), then the shock reason goes (PAR-f91a243: an
+	// electrical hit's 4 ticks, CUnitClientSpecific::RunTick's +0x7c countdown); AdvanceFlash is the tick's countdown.
+	void FlashLit(float Seconds);
+	void AdvanceFlash(float DeltaTime);
+	float FlashLeft = 0.0f;
 	uint8 OutlineStencil = 0;
 	void SetLit(bool bOn, uint8 Reason = LitQuest);
 	// Effective renderer mode comes from the existing saved/live/rollback hook.
@@ -310,6 +315,8 @@ public:
 	bool bPeacefulGear = false;
 	// ei::gear::Unit::skin (FEIUnitSpawn::Skin, a replica's view): -1 the prototype's. Set before SetupGear.
 	int32 SkinOverride = -1;
+	// ei::gear::Unit::race (FEIUnitSpawn::LookRace, CL-548): empty the prototype's base race. Set before SetupGear.
+	FString LookRace;
 	// A unit in the world (and its co-op replica): a clip whose ADB weapon mask is zero hides the held weapon's
 	// meshes, as unit_model.gd does; inventory and portrait figures keep theirs (AUD-8287463).
 	bool bWeaponMask = false;

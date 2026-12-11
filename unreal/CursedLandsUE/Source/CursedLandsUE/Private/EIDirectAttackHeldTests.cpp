@@ -33,7 +33,7 @@ bool FEIDirectAttackHeldTest::RunTest(const FString& Parameters)
         && FFileHelper::LoadFileToString(Bars, *FPaths::Combine(Dir, TEXT("EIEnemyBars.cpp"))))
     {
         TestTrue(TEXT("the strike reads AttackHeld"), Strike.Contains(TEXT("EIDirectInput::AttackHeld(*this, Keys, bMouse)")));
-        TestTrue(TEXT("the bar reads AttackHeld"), Bars.Contains(TEXT("EIDirectInput::AttackHeld(*this, DirectKeys,")));
+        TestTrue(TEXT("the bar reads AttackHeld"), Bars.Contains(TEXT("EIDirectInput::AttackHeld(*this, *Keys,")));
         TestFalse(TEXT("not the left button alone"), Bars.Contains(TEXT("IsInputKeyDown(EKeys::LeftMouseButton), AI")));
     }
     return !HasAnyErrors();

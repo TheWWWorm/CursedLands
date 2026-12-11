@@ -59,6 +59,10 @@ bool ScreenRamp();
 // VSync and the frame-rate limit (UGameUserSettings); the window mode only when asked.
 void ApplyScreen();
 void ApplyDisplayMode(int32 Mode);
+// CL-636: the stored display mode for the game window the engine is about to create (UEIGameInstance::Init runs before
+// UGameEngine::CreateGameWindow). Before, the window took UGameUserSettings' own ini and a stored Fullscreen started
+// borderless. A -windowed / -fullscreen launch still overrides it (ConditionallyOverrideSettings).
+void StageLaunchDisplayMode();
 int32 CurrentDisplayMode();
 // The window as it is (0 windowed, 1 exclusive fullscreen, 2 borderless), whatever the option says.
 int32 ActualWindowMode();

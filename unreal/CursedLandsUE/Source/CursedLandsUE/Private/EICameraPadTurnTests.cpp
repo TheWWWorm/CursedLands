@@ -3,6 +3,7 @@
 // the Modern tick read: the Original style zoomed with the stick but never turned. camera_rig.gd feeds pad_turn into
 // the Original tick's yaw as well, with Reverse X. The same input turns both styles the same way.
 #include "EICameraPawn.h"
+#include "Misc/App.h"
 #include "EIFormats_arena_terrain.h"
 #include "EIMapActor.h"
 #include "EIOptions.h"
@@ -52,7 +53,13 @@ bool FEICameraPadTurnTest::RunTest(const FString& Parameters)
 	Camera->SetActorLocation(FVector(3200.0, -3200.0, 0.0));
 
 	// The yaw turned by a held stick over 20 frames, the stick then let go and the view settled (the
-	// camera ticks on real time, FApp's last frame).
+	// camera ticks on real time, FApp's last frame). CL-658: that frame is pinned to the 33 ms the loops count on. With
+	// the automation frame's own time the Original style's 400 settle ticks at 1 ms or less ended before the last turn
+	// eased out (the neutral stick read -0.08 deg at 1 ms, -0.75 at 0.5 ms; seen as -0.011 and -0.020), and from 90 ms
+	// the Modern turn passed 180 deg and read as the other way.
+	const double FrameBefore = FApp::GetDeltaTime();
+	FApp::SetDeltaTime(0.033);
+	ON_SCOPE_EXIT {FApp::SetDeltaTime(FrameBefore);};
 	const auto Turned = [&](int32 Modern, int32 ReverseX, float Stick)
 	{
 		EIOptions::Set("camera_style", Modern);

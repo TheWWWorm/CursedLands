@@ -58,6 +58,9 @@ class CombatEffects {
 public:
     // AUD-735abed: a Hunter mark still running at board time Now; targetBonus is 0 for every pair without one.
     bool anyLiveMark(double now) const;
+    // AUD-9990909: afterDamage acts on this damage at all; a proc packet (Storm, Thorn, Echo, Popper) or no damage
+    // reacts to nothing, so the board's state need not be copied for it.
+    bool reactsToDamage(double actual,const DamageContext& context) const;
     CombatEffects(EffectWorld&,const ContentRules&,const std::vector<Entry>& army,const std::vector<Entry>& opponents,bool preview=false);
     bool active=true;
     std::array<AllianceLevels,2> levels;

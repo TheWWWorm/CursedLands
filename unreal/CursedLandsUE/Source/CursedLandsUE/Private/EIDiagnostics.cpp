@@ -533,7 +533,7 @@ bool IsCampaignSave(const TArray<uint8>& Bytes, const FString& CampaignId)
 	FObjectAndNameAsStringProxyArchive Archive(Reader, false);
 	UEISaveGame* Save = NewObject<UEISaveGame>();
 	Save->Serialize(Archive);
-	return !Archive.IsError() && Reader.AtEnd() && Save->Version == UEISaveGame::CurrentVersion
+	return !Archive.IsError() && Reader.AtEnd() && UEISaveGame::Readable(Save->Version)
 		&& !Save->Map.IsEmpty() && Save->CampaignId == CampaignId;
 }
 

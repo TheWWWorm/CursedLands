@@ -26,6 +26,40 @@ TArray<FColor> LeverFadeColors(int32 FadeId, int32 Count)
 	}
 	return Colors;
 }
+
+// AUD-0655577: the target collision of every part goes to the engine in one call, so a pose requests one collision
+// cook. Each CreateMeshSection or ClearMeshSection runs UpdateCollision, which in a game world aborts the cooks
+// still queued and starts another: a multipart gate asked for a cook per part, the earlier ones of partial geometry.
+// The parts keep their own sections (their slots are the collision's material ids).
+void SubmitShape(UProceduralMeshComponent& Shape, TArray<FProcMeshSection>& Sections)
+{
+	const int32 Last = Sections.Num() - 1;
+	if (Last < 0) return;
+	// The first pose makes the slots; that call cooks the parts' empty sections once.
+	if (Shape.GetNumSections() <= Last) Shape.SetProcMeshSection(Last, FProcMeshSection());
+	for (int32 K = 0; K < Last; ++K) *Shape.GetProcMeshSection(K) = MoveTemp(Sections[K]);
+	Shape.SetProcMeshSection(Last, Sections[Last]);  // the bounds, the one cook and the render state
+}
+
+// A section as CreateMeshSection(..., bCreateCollision = true) makes it from already valid triangles.
+FProcMeshSection ShapeSection(const TArray<FVector>& Vertices, const TArray<int32>& Triangles, const TArray<FVector>& Normals, const TArray<FVector2D>& UV)
+{
+	FProcMeshSection Section;
+	Section.ProcVertexBuffer.SetNum(Vertices.Num());
+	for (int32 I = 0; I < Vertices.Num(); ++I)
+	{
+		FProcMeshVertex& V = Section.ProcVertexBuffer[I];
+		V.Position = Vertices[I];
+		V.Normal = Normals[I];
+		V.UV0 = UV[I];
+		V.Color = FColor(255, 255, 255);
+		Section.SectionLocalBox += V.Position;
+	}
+	Section.ProcIndexBuffer.Reserve(Triangles.Num());
+	for (const int32 Index : Triangles) Section.ProcIndexBuffer.Add(uint32(Index));
+	Section.bEnableCollision = true;
+	return Section;
+}
 }
 
 AEILever::AEILever()
@@ -65,7 +99,10 @@ void AEILever::Setup(const ei::MobObject& Object, const FVector& OriginEI, std::
 	bDoor = Object.leverDoor;
 	SwitchTicks = InSwitchTicks;
 	Parts = std::move(InParts);
-	SetActorLocationAndRotation(EIUnreal::PosD(ei::Vec3{float(OriginEI.X), float(OriginEI.Y), float(OriginEI.Z)}), EIUnreal::Rot(Object.rotation));
+	MapAt = ei::Vec3{float(OriginEI.X), float(OriginEI.Y), float(OriginEI.Z)};
+	MapRotation = Object.rotation;
+	SpotPhase = Object.complexion.z;
+	SetActorLocationAndRotation(EIUnreal::PosD(MapAt), EIUnreal::Rot(Object.rotation));
 	for (int32 K = 0; K < int32(Parts.size()); ++K)
 	{
 		UMaterialInterface* M = Materials.IsValidIndex(K) ? Materials[K] : nullptr;
@@ -75,6 +112,14 @@ void AEILever::Setup(const ei::MobObject& Object, const FVector& OriginEI, std::
 	// A fresh map shows the figure as placed: the original keeps the .mob
 	// complexion until the first SetState.
 	Pose(Object.complexion.x, Object.complexion.x);
+}
+
+TArray<FVector> AEILever::UseSpots(float UserRadiusM) const
+{
+	TArray<FVector> Out;
+	for (const ei::Vec3& P : ei::play::leverUseSpots(Row, MapAt, MapRotation, SpotPhase, UserRadiusM))
+		Out.Add(EIUnreal::PosD(P));
+	return Out;
 }
 
 void AEILever::Pose(float VisualT, float ShapeT)
@@ -96,6 +141,8 @@ void AEILever::Pose(float VisualT, float ShapeT)
 void AEILever::PoseParts(float At, bool bShape)
 {
 	bool bShapeHasTriangles = false;
+	TArray<FProcMeshSection> ShapeSections;
+	if (bShape) ShapeSections.SetNum(int32(Parts.size()));
 	for (int32 K = 0; K < int32(Parts.size()); ++K)
 	{
 		const ei::FigMesh M = ei::leverMeshAt(Parts[size_t(K)], At);
@@ -104,7 +151,8 @@ void AEILever::PoseParts(float At, bool bShape)
 		// nonempty vertex-only parts: their authored bounds still define use radius.
 		if (M.positions.empty())
 		{
-			UProceduralMeshComponent* C = bShape ? Shape : Visual;
+			if (bShape) continue;  // its slot stays empty in the one submission
+			UProceduralMeshComponent* C = Visual;
 			const FProcMeshSection* Section = C->GetProcMeshSection(K);
 			if (Section && !Section->ProcVertexBuffer.IsEmpty()) C->ClearMeshSection(K);
 			continue;
@@ -136,7 +184,7 @@ void AEILever::PoseParts(float At, bool bShape)
 		}
 		if (bShape)
 		{
-			Shape->CreateMeshSection(K, Vertices, Triangles, Normals, UV, TArray<FColor>(), TArray<FProcMeshTangent>(), true);
+			ShapeSections[K] = ShapeSection(Vertices, Triangles, Normals, UV);
 			bShapeHasTriangles |= Triangles.Num() >= 3;
 		}
 		else if (bFirst)
@@ -148,7 +196,11 @@ void AEILever::PoseParts(float At, bool bShape)
 			Visual->UpdateMeshSection(K, Vertices, Normals, UV, LeverFadeColors(FadeId, Vertices.Num()), TArray<FProcMeshTangent>());
 		}
 	}
-	if (bShape) Shape->SetCanEverAffectNavigation(bShapeHasTriangles);
+	if (bShape)
+	{
+		SubmitShape(*Shape, ShapeSections);
+		Shape->SetCanEverAffectNavigation(bShapeHasTriangles);
+	}
 }
 
 bool AEILever::FadeBox(ei::camerafade::Box& Out) const
@@ -231,11 +283,18 @@ float AEILever::SetState(int32 NewState, float InTicks)
 			return Ticks;
 		}
 	}
+	const float PreviousTarget = Target;
 	Target = NewTarget;
 	bFastMoving = false;
 	++Switches;
-	// LeverSystem._sound: every animated switch sounds at the object.
-	PlaySwitchSound();
+	// PAR-6014aec: the original's SetState (ei-rebuild objects/lever.cpp:247-262) makes a timed switch from the previous
+	// target to the new one and an instant one from the new position to itself; the sound plays only when from != to
+	// (ReadNetState :155-162). An instant switch, or one to the target it already has, is silent (Godot's
+	// LeverSystem._sound clanked at every animated call). A guest replays this count (EICoopGuestClient).
+	if (Ticks > 0.0f && !FMath::IsNearlyEqual(PreviousTarget, Target))
+	{
+		PlaySwitchSound();
+	}
 	// The navigation footprint takes the target state at once; the drawn figure follows.
 	if (Ticks > 0.0f && !FMath::IsNearlyEqual(T, Target))
 	{
@@ -310,6 +369,7 @@ void AEILever::PlaySwitchSound()
 {
 	if (SwitchSound.IsEmpty()) return;
 	++SwitchSounds;
+	++SwitchSoundsPlayed;
 	UEIAudioSubsystem::At(this, SwitchSound, GetActorLocation());
 }
 

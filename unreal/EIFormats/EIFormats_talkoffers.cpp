@@ -182,11 +182,14 @@ bool guestMayTake(const talk::Topic& topic, const Buyer& buyer) {
 	return buyer.offers && findOffer(*buyer.offers, offerKey(topic.owner, topic.id)) != nullptr;
 }
 
-std::vector<talk::Topic> seatTopics(const std::vector<talk::Topic>& topics, const Buyer& buyer, bool guestOfCampaign) {
-	if (!guestOfCampaign) return topics;
+bool frozenBaseMayTake(const talk::Topic& topic) { return lower(topic.id).rfind("constr", 0) == 0; }
+
+std::vector<talk::Topic> seatTopics(const std::vector<talk::Topic>& topics, const Buyer& buyer, bool guestOfCampaign,
+	bool storyFrozen) {
+	if (!guestOfCampaign && !storyFrozen) return topics;
 	std::vector<talk::Topic> out;
 	for (const talk::Topic& t : topics)
-		if (guestMayTake(t, buyer)) out.push_back(t);
+		if ((!guestOfCampaign || guestMayTake(t, buyer)) && (!storyFrozen || frozenBaseMayTake(t))) out.push_back(t);
 	return out;
 }
 

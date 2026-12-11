@@ -321,6 +321,15 @@ WeaponInfo weaponInfo(const Database& db, const std::string& id);
 // high); cells 0..3 the hero's quick items from the bottom right cell
 // leftwards, 4..7 the party's quest items along the top row.
 constexpr int BeltSlotCount = 8;
+// The belt's top row (ui_hud_slots.cpp:557-580): only for the player's own hero (not a hired mercenary, Godot
+// belt_strip.gd), the party's quest items from the newest back, at most four. `quest` is the bag's quest items in
+// the order received.
+inline std::vector<std::string> beltQuestItems(const std::vector<std::string>& quest, bool ownHero) {
+	std::vector<std::string> out;
+	if (!ownHero) return out;
+	for (auto it = quest.rbegin(); it != quest.rend() && out.size() < 4; ++it) out.push_back(*it);
+	return out;
+}
 Rect beltCell(int i, float dial, float width, float height);
 // The filled cell (bit i of `filled`) under a pixel, -1 none: only filled
 // cells take the mouse.
@@ -505,8 +514,10 @@ inline bool minimapListed(bool party, bool fog, bool fogged, float dx, float dy)
 	if (fog) return !fogged;
 	return dx * dx + dy * dy < 100.0f * 100.0f;
 }
-// Minimap._draw_marks: selected 0, hostile to the player's side 2, else 1.
-inline int minimapColor(bool selected, bool hostile) { return selected ? 0 : hostile ? 2 : 1; }
+// The minimap dart's colour: a member of the seat's party 0 (green), hostile to the player's side 2, else 1.
+// PAR-9cdabe9: game.exe 643d80 tests the party list, not the selection (Godot's minimap.gd asked `u in selected`,
+// so an unselected companion turned the neutral yellow).
+inline int minimapColor(bool party, bool hostile) { return party ? 0 : hostile ? 2 : 1; }
 struct MapUnit {
 	Vec2 pos;          // EI
 	float facing = 0;  // EI radians
@@ -949,6 +960,18 @@ struct Board {
 // EscSignpost.REG order: SaveGame, LoadGame, ResumeGame, ExitMM, Options.
 extern const std::array<Board, 5> Boards;
 std::vector<std::array<float, 4>> regRects(const reg::File& menusReg);
+// The arrow keys' next board from the hovered one (-1: none) in direction dir (+1 Down/Right, -1 Up/Left), skipping
+// the locked boards (a network game's Save and Load); -1 when every board is locked. PAR-b0996f1: Down from nothing
+// computed the locked board 0, which the hover refused, so Down never got past it.
+inline int stepBoard(int hover, int dir, int count, const bool* locked) {
+	if (count <= 0 || dir == 0) return -1;
+	int at = hover >= 0 ? hover : dir > 0 ? -1 : 0;
+	for (int i = 0; i < count; ++i) {
+		at = ((at + dir) % count + count) % count;
+		if (!locked || !locked[at]) return at;
+	}
+	return -1;
+}
 }  // namespace esc
 
 // ui/travel_map.gd TravelMap: the allod's island seen through the interface
@@ -1023,6 +1046,11 @@ std::vector<Entrance> entrances(const daylight::Zone& z, const std::function<boo
 // even when the quest plays in a physical campaign zone.
 using QuestZones = std::map<std::string, std::string>;
 QuestZones questRows(const std::vector<std::pair<std::string, float>>& vars, const std::string& zone, const QuestZones& archiveZones);
+// ui_objectives SortQuests (PAR-0648c19): the screen's quest order. A quest without a quests record first (in id order),
+// then by the record's order field (quests.qdb field 6, story order), the highest first; equal orders by id. Before,
+// the rows stood by id alone, so the newest quest was not on top and Up/Down and the first-row fallback differed.
+// `orderOf` gives a quest's order, or false when it has no record.
+std::vector<std::string> sortedQuests(const QuestZones& rows, const std::function<bool(const std::string&, float&)>& orderOf);
 // browse_zones: active quest zones in the vars' order, filtered to the
 // campaign village's allod when requested. Fall back to the last given quest.
 std::vector<std::string> browseZones(const std::vector<std::pair<std::string, float>>& vars, const std::function<std::string(const std::string&)>& allodOf,

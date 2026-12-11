@@ -47,7 +47,7 @@ struct FWikiConstructorIcon {
  explicit FWikiConstructorIcon(UTexture2D* In):Texture(In){Brush.SetResourceObject(In);Brush.ImageSize=FVector2D(EIUnreal::AuthoredTextureSize(In));}
 };
 void SEIWikiConstructor::Construct(const FArguments& Args) {
- Cancelled=Args._OnCancel;Applied=Args._OnApplied;Planned=Args._OnPlan;PlanLabel=Args._PlanLabel;ContextChanged=Args._OnContextChanged;Saved=Args._OnSave;SetVisibility(EVisibility::Collapsed);
+ Cancelled=Args._OnCancel;LinkCopied=Args._OnCopyLink;Applied=Args._OnApplied;Planned=Args._OnPlan;PlanLabel=Args._PlanLabel;ContextChanged=Args._OnContextChanged;Saved=Args._OnSave;SetVisibility(EVisibility::Collapsed);
 }
 float SEIWikiConstructor::ScaleNow()const {
  const auto& G=GetCachedGeometry();const auto Size=G.GetLocalSize()*G.Scale;
@@ -84,6 +84,10 @@ void SEIWikiConstructor::BuildControls() {
   [SNew(SHorizontalBox)
    +SHorizontalBox::Slot().FillWidth(1)[SNew(STextBlock).Text_Lambda([this]{return FText::FromString(Title());}).AutoWrapText(true).Font_Lambda([this]{return Font(25);}).ColorAndOpacity(WikiConstructorGold)]
    +SHorizontalBox::Slot().AutoWidth().Padding(6,0)[Button("Back to article",TEXT("WikiConstructorBack"),[this]{Cancelled.ExecuteIfBound();return FReply::Handled();})]
+   // wiki_panel.gd _copy_link stays available with the workbench open and shares the draft (PAR-56b7772).
+   +SHorizontalBox::Slot().AutoWidth().Padding(0,0,6,0)[SNew(SButton).ButtonStyle(&EIWikiCampArt::Button(World.Get())).Tag(TEXT("WikiConstructorCopyLink")).HAlign(HAlign_Center).VAlign(VAlign_Center)
+    .OnClicked_Lambda([this]{LinkCopied.ExecuteIfBound();return FReply::Handled();})
+    [SNew(STextBlock).Text(FText::FromString(EIWikiPlannerText::T(TEXT("Copy link")))).AutoWrapText(false).Font_Lambda([this]{return Font();})]]
    +SHorizontalBox::Slot().AutoWidth()[SNew(SButton).ButtonStyle(&EIWikiCampArt::Button(World.Get())).Tag(TEXT("WikiConstructorApply")).HAlign(HAlign_Center).VAlign(VAlign_Center).IsEnabled_Lambda([this]{return Snapshot.valid && Snapshot.applicable;})
     .OnClicked_Lambda([this]{if(Snapshot.valid && Snapshot.applicable)Applied.ExecuteIfBound((Draft.mode==ei::wiki::constructor::Mode::Spell?TEXT("spell:"):TEXT(""))+FString(UTF8_TO_TCHAR(Snapshot.result.c_str())));return FReply::Handled();})
     [SNew(STextBlock).Text(FText::FromString(WikiConstructorT("Apply to article"))).Font_Lambda([this]{return Font();})]]
@@ -143,7 +147,7 @@ void SEIWikiConstructor::FillSpells() {
  SpellChoices.Empty();if(!Reference.View)return;
  if(Draft.mode==ei::wiki::constructor::Mode::Item)SpellChoices.Add(MakeShared<FChoice>(FChoice{{},WikiConstructorT("No enchantment"),true}));
  for(const auto& Choice:SavedSpells) {  // a saved recipe brings its whole rune list (AUD-7999664)
-  const FString Title=EIWikiPlannerText::T(TEXT("Saved creations"))+TEXT(" \u00B7 ")+UTF8_TO_TCHAR(Choice.title.c_str());
+  const FString Title=EIWikiLibraryText::T(TEXT("Saved creations"))  /* PAR-8f3f23f: the library's EN/RU/DE row */+TEXT(" \u00B7 ")+UTF8_TO_TCHAR(Choice.title.c_str());
   if(ei::wiki::search::score(TCHAR_TO_UTF8(*Query),TCHAR_TO_UTF8(*Title))>=0)SpellChoices.Add(MakeShared<FChoice>(FChoice{UTF8_TO_TCHAR(Choice.id.c_str()),Title,true}));
  }
  for(const auto& Choice:ei::wiki::constructor::spells(Pages,*Reference.View))if(ei::wiki::search::score(TCHAR_TO_UTF8(*Query),Choice.title)>=0)

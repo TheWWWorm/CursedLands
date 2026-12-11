@@ -32,6 +32,7 @@ void UEISpellSubsystem::ApplyBuff(const ei::spells::Spell& P, AEIUnit* Target)
 		return;
 	}
 	B.strength = float(P.radius);  // MapEffect::strength: the renewal rule compares the casts' radii
+	B.ending = bAutoHeal;          // MapEffect::ending: an item's constant cast (PAR-040ab49)
 	// AUD-044e0d8: an item's constant enchantment casts in the equipment phase, after the units' effect
 	// countdown (world.gd: units, then session._ic_spells; unit.gd _tick_effects), so its new copy keeps its full
 	// counter through that tick. Here the unit's actor tick casts it (AEIUnit::ConstantSpells) and this subsystem's

@@ -77,6 +77,16 @@ bool FEITrainingFigureTest::RunTest(const FString& Parameters)
     // A gear change still rebuilds outside training.
     Hero->RefreshEquipment();
     TestEqual(TEXT("an equipment refresh rebuilds"), Hero->FigureRebuilds, Rebuilds + 2);
+
+    // PAR-d4ab858: a script's GiveSkill / GiveDexterity raises the maximum stamina only (RaiseSkill 0x528ab0 writes the
+    // new maximum, the current stays). Before: the current was scaled with the maximum.
+    Hero->Mana = Hero->Stats.MaxMana * 0.5f;
+    const float Stamina = Hero->Mana, MaxStamina = Hero->Stats.MaxMana;
+    TestTrue(TEXT("GiveDexterity"), Hero->ScriptGrant(TEXT("GiveDexterity"), FString(), 5));
+    TestTrue(TEXT("the maximum stamina grows"), Hero->Stats.MaxMana > MaxStamina);
+    TestEqual(TEXT("the current stamina stays (before: half the new maximum)"), Hero->Mana, Stamina);
+    TestTrue(TEXT("GiveSkill"), Hero->ScriptGrant(TEXT("GiveSkill"), TEXT("melee"), 5));
+    TestEqual(TEXT("GiveSkill keeps it too"), Hero->Mana, Stamina);
     return !HasAnyErrors();
 }
 #endif

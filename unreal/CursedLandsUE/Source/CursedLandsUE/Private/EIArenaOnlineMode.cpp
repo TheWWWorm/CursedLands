@@ -85,17 +85,26 @@ void AEIArenaGameMode::OnlineStart()
 	}
 	if (Online->IsHost())
 	{
-		auto* League = static_cast<ei::arena::Tournament*>(Run());
-		Arena->Room = MakeUnique<ei::arena::online::Game>(*League);
 		std::vector<ei::arena::online::Member> Humans;
 		for (const auto& Pair : Online->Members()) Humans.push_back(Pair.Value);
-		const std::string First = Humans.empty() ? std::string("hero") : Humans[0].commander;
-		std::vector<std::string> Companions = ei::arena::opponentCommanders(First, Arena->Mode == 2);
-		Arena->Room->seat(Humans, Companions);
-		Arena->OnlineDirty = true;
+		OnlineSeatRoom(Humans);
 	}
 	Online->Attach(this);
 	RefreshScreen();
+}
+void AEIArenaGameMode::OnlineSeatRoom(const std::vector<ei::arena::online::Member>& Humans)
+{
+	auto* League = static_cast<ei::arena::Tournament*>(Run());
+	if (!Arena || !League) return;
+	Arena->Room = MakeUnique<ei::arena::online::Game>(*League);
+	const std::string First = Humans.empty() ? std::string("hero") : Humans[0].commander;
+	std::vector<std::string> Companions = ei::arena::opponentCommanders(First, Arena->Mode == 2);
+	Arena->Room->seat(Humans, Companions);
+	// arena_online_screen.gd:61: every seat, the host too, fights at the room's battle_speed; the offline preference
+	// read at StartPlay does not carry into the room (PAR-dbdb73e: before, a host left on 2x simulated at 2x).
+	Arena->Speed = float(Arena->Room->battleSpeed);
+	ApplyBattleSpeed();
+	Arena->OnlineDirty = true;
 }
 void AEIArenaGameMode::OnlineEnded()
 {
@@ -123,7 +132,7 @@ void AEIArenaGameMode::OnlineClosed(const FString& Reason)
 	Arena->Online = nullptr;
 	Arena->Room.Reset();
 	OnlineClearMissiles(-1);
-	Arena->OnlineClosedText = Reason;
+	Arena->OnlineClosedText = Reason.IsEmpty() ? EIArenaText::T(TEXT("Connection lost")) : Reason;
 	Arena->Message = Reason;
 	Arena->bMenu = true;  // Leave: the screen's own menu holds the way out.
 	RefreshScreen();
@@ -754,6 +763,7 @@ void AEIArenaGameMode::OnlineFrame(const Value& Row)
 		}
 		// The host's 1x/2x reaches the guest's clocks at once, also mid-fight (ONE-059611d).
 		if (bSpeedChanged) ApplyBattleSpeed();
+		PresentDefeat();  // an elimination delivered by the host's state (arena_pve_screen.gd:2623-2624)
 		if (bUi) RefreshScreen();
 		return;
 	}
@@ -768,8 +778,10 @@ void AEIArenaGameMode::OnlineFrame(const Value& Row)
 		B.OnlineSeen = FPlatformTime::Seconds();
 		B.Time = Row.get("time").number();
 		if (!B.OnlineBoardDone.IsSet()) return;
+		const bool bWasDone = B.OnlineBoardDone.GetValue();
 		B.OnlineBoardDone = Row.get("done").boolean();
 		B.OnlineWinner = int32(Row.get("winner").integer(-2));
+		if (!bWasDone && B.OnlineBoardDone.GetValue()) PresentBoardEnd(Local, B.OnlineWinner);  // as the host's FinishBoard
 		std::vector<ei::arena::online::MissilePose> Flying;
 		if ((Arena->bOverview || Local == Arena->Watched) && ei::arena::online::decodeMissiles(Row.get("missiles"), Flying))
 		{
@@ -931,6 +943,29 @@ void AEIArenaGameMode::PresentCompanyChange(const TMap<int32, int32>& OldRanks, 
 	if (bTrainAsked && (Own->capacity() != OldLevel || Own->training != OldTraining))
 		UEIAudioSubsystem::Ui(this, Own->capacity() > OldLevel ? TEXT("buttons\\subcomplete.wav") : TEXT("buttons\\camp\\buy.wav"));
 }
+static bool ArenaRunDefeated(const AEIArenaGameMode& Mode, const FEIArenaState& Arena)
+{
+	const ei::arena::Run* R = Mode.Run();
+	if (!R) return false;
+	const auto* League = Arena.Mode ? static_cast<const ei::arena::Tournament*>(R) : nullptr;
+	return ei::arena::ui::runDefeated(R->stage, R->lives, League && !League->placements.empty() ? League->placements[0] : 0);
+}
+void AEIArenaGameMode::PresentBoardEnd(int32 Board, int32 Winner)
+{
+	// Only the battle this seat shows (ArenaPveScreen's battle.finished).
+	if (!Arena || Board != Arena->Watched) return;
+	Arena->SettleLeft = 1.6;  // arena_pve_match.gd _resolved: settle_remaining = 1.6 for a rendered battle (PAR-529d868)
+	const ei::arena::Run* R = Run();
+	if (const char* Cue = ei::arena::ui::roundCue(Arena->Cues, Winner, ArenaRunDefeated(*this, *Arena), Arena->bLanding, R ? R->wave : 0))
+		UEIAudioSubsystem::Ui(this, UTF8_TO_TCHAR(Cue));
+}
+void AEIArenaGameMode::PresentDefeat()
+{
+	if (!Arena) return;
+	const ei::arena::Run* R = Run();
+	if (const char* Cue = ei::arena::ui::defeatCue(Arena->Cues, ArenaRunDefeated(*this, *Arena), Arena->bLanding, R ? R->wave : 0))
+		UEIAudioSubsystem::Ui(this, UTF8_TO_TCHAR(Cue));
+}
 void AEIArenaGameMode::RoundFightBegins()
 {
 	if (!Arena) return;
@@ -958,6 +993,11 @@ void AEIArenaGameMode::RoundFightBegins()
 		if (League->health(Arena->Watched) <= 0)
 			for (int P : League->alivePlayers()) {Watch(P, false, true);break;}
 	}
+}
+bool AEIArenaGameMode::CanUndo() const
+{
+	const ei::arena::Run* R = Run();
+	return R && ei::arena::online::undoOffered(OnlineGuest(), Arena && Arena->OnlineCanUndo, R->canUndo());
 }
 bool AEIArenaGameMode::OnlineGuestCombat() const
 {

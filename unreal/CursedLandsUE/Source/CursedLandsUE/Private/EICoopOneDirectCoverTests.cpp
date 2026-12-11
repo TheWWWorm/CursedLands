@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EICoopSessionIdentity.h"
 #include "EICameraPawn.h"
 #include "EICoopHudState.h"
 #include "EICoopSessionPlayerController.h"
@@ -182,17 +183,19 @@ bool FEICoopOneDirectTakeTest::RunTest(const FString& Parameters)
     {
         AEICampaignViewController* Field; AEICameraPawn* Cam; const TCHAR* Name; uint64 First, Second;
         TFunction<bool()> Pointer; TFunction<void(bool)> SetPointer; TFunction<bool()> Neutral; TFunction<void(bool)> SetNeutral;
-        TFunction<void(int32)> SetMode;
+        TFunction<void(int32)> SetMode; TFunction<float()> Tilt; TFunction<void(float)> SetTilt;
     };
     const FSeat Seats[] = {
         {Host, S.HostCam, TEXT("host"), uint64(S.Leader->GetUniqueID()), uint64(Other->GetUniqueID()),
             [Host] { return Host->bDirectPointer; }, [Host](bool b) { Host->bDirectPointer = b; },
             [Host] { return Host->bDirectWaitNeutral; }, [Host](bool b) { Host->bDirectWaitNeutral = b; },
-            [Host](int32 M) { Host->DirectMode = M; }},
+            [Host](int32 M) { Host->DirectMode = M; },
+            [Host] { return Host->DirectTilt; }, [Host](float T) { Host->DirectTilt = T; }},
         {Guest, S.GuestCam, TEXT("guest"), 41, 42,
             [Guest] { return Guest->GuestDirect.Pointer; }, [Guest](bool b) { Guest->GuestDirect.Pointer = b; },
             [Guest] { return Guest->GuestDirect.WaitNeutral; }, [Guest](bool b) { Guest->GuestDirect.WaitNeutral = b; },
-            [Guest](int32 M) { Guest->GuestDirect.Mode = M; }},
+            [Guest](int32 M) { Guest->GuestDirect.Mode = M; },
+            [Guest] { return Guest->GuestDirect.Tilt; }, [Guest](float T) { Guest->GuestDirect.Tilt = T; }},
     };
     for (const FSeat& Seat : Seats)
     {
@@ -210,7 +213,9 @@ bool FEICoopOneDirectTakeTest::RunTest(const FString& Parameters)
         Seat.Cam->SetPose(FVector(-500, 700, 0), 120.0f, 600.0f, -5.0f);
         Seat.SetPointer(true);
         Seat.SetNeutral(false);
+        Seat.SetTilt(-31.0f);  // the pitch the player set in the view
         Seat.Field->FieldDirectTake(Seat.Cam, Other, Seat.Second);
+        TestEqual(N + TEXT(": PAR-0aad55f: the switch keeps the player's pitch (before: -7)"), Seat.Tilt(), -31.0f);
         TestTrue(N + TEXT(": the view takes the other leader"), Seat.Field->SeatDirectHeld() == Seat.Second);
         TestTrue(N + TEXT(": the switch waits for neutral (before: the host's did not)"), Seat.Neutral());
         TestTrue(N + TEXT(": the switch keeps the pointer (before: a guest's dropped it)"), Seat.Pointer());
@@ -317,6 +322,52 @@ bool FEICoopOneFaceClickTest::RunTest(const FString& Parameters)
     Host->Selected.Reset();
     TestTrue(TEXT("host: a foreign face is a click"), Host->FieldFaceClick(LeaderKey, S.Leader, false) == EIFaceClick::Click);
     TestEqual(TEXT("host: it selects nothing"), Host->Selected.Num(), 0);
+    // PAR-5ed02a7: Shift on an own face or a member key toggles the unit in or out of the selection, as game.exe's
+    // ToggleMember (0x6379a0: Shift held toggles chosen[i], else clears all and sets it); without Shift it is selected
+    // alone. Before, Shift+face and Shift+member key replaced the selection.
+    {
+        FActorSpawnParameters Spawn;Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        AEIUnit* Mate = S.World->SpawnActor<AEIUnit>(FVector(1300, -2300, 100), FRotator::ZeroRotator, Spawn);
+        if (!TestNotNull(TEXT("host: a companion"), Mate)) return false;
+        Mate->bPlayerUnit = true;
+        for (AEIUnit* U : {S.Leader, Mate}) {U->Stats.MaxHP = 30;U->HP = 20;}
+        ON_SCOPE_EXIT {Host->Party.Reset();Host->Selected.Reset();};
+        Host->Party.Reset();Host->Party.Add(S.Leader);Host->Party.Add(Mate);
+        const uint64 MateKey = uint64(Mate->GetUniqueID());
+        const auto Face = [&](bool bAdd) {Host->FieldLastFace = 0;Host->FieldLastFaceTime = -1.0;return Host->FieldFaceClick(MateKey, Mate, true, bAdd);};
+        const auto Both = [&] {return Host->Selected.Num() == 2 && Host->Selected.Contains(S.Leader) && Host->Selected.Contains(Mate);};
+        const auto Only = [&](AEIUnit* U) {return Host->Selected.Num() == 1 && Host->Selected[0].Get() == U;};
+        Host->Selected.Reset();Host->Selected.Add(S.Leader);
+        // PAR-67988e6: a face that ends chosen says "Selected" (game.exe 0x638eb0 -> 0x6379a0); before, silent.
+        int32 Said = Host->FieldSelectedSaid;
+        const int32 Acks = Host->SelectAcks;
+        TestTrue(TEXT("host: Shift+face is a click"), Face(true) == EIFaceClick::Click);
+        TestTrue(TEXT("host: Shift+face adds the companion"), Both());
+        TestEqual(TEXT("host: the added companion says Selected"), Host->FieldSelectedSaid, Said + 1);
+        TestEqual(TEXT("host: through the seat's acknowledgement"), Host->SelectAcks, Acks + 1);
+        Face(true);
+        TestTrue(TEXT("host: Shift+face again takes it out"), Only(S.Leader));
+        TestEqual(TEXT("host: one taken out says nothing"), Host->FieldSelectedSaid, Said + 1);
+        Face(false);
+        TestTrue(TEXT("host: a plain face click selects it alone"), Only(Mate));
+        TestEqual(TEXT("host: and it says Selected"), Host->FieldSelectedSaid, Said + 2);
+        // PAR-67988e6: the select-all key (single player only) has the first own unit say it.
+        if (!EICoopSessionIdentity::MenuSession())
+        {
+            Said = Host->FieldSelectedSaid;
+            Host->SelectAllKey();
+            TestTrue(TEXT("host: select all selects both"), Both());
+            TestEqual(TEXT("host: select all says Selected once"), Host->FieldSelectedSaid, Said + 1);
+        }
+        Host->Selected.Reset();Host->Selected.Add(S.Leader);
+        Host->SelectMemberKey(1, true);
+        TestTrue(TEXT("host: Shift+member key adds the companion"), Both());
+        Host->SelectMemberKey(1, true);
+        TestTrue(TEXT("host: Shift+member key again takes it out"), Only(S.Leader));
+        Host->SelectMemberKey(1, false);
+        TestTrue(TEXT("host: a plain member key selects it alone"), Only(Mate));
+        Host->FieldLastFace = 0;Host->FieldLastFaceTime = -1.0;
+    }
     // AUD-7d3728f (party_faces.gd, TouchInput.enabled): on touch one tap selects an own unit and follows it, and
     // follows another player's unit leaving the selection; the desktop click above only selects.
     {
@@ -366,7 +417,8 @@ bool FEICoopOneFaceClickTest::RunTest(const FString& Parameters)
 // CL-494: Game._click's release had the host's OnClickEnd and a guest's HUDLeftRelease with HUDForcedClick, each
 // ordering the picked choice, the frame, the armed aim and the forced order itself. Every seat runs FieldWorldClick:
 // Follow and Use/Steal end on the click whatever it found, a picked spell takes a dragged frame (no selection box)
-// and ends, the touch force is a forced click that spends it, and the armed and wheel aims are spent on any click.
+// and ends, the touch force is a forced click that spends it, and the armed and wheel aims are spent on any click
+// but a frame (PAR-6abb653).
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneWorldClickTest, "CursedLands.Coop.Architecture.OneWorldClick",
     (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
 bool FEICoopOneWorldClickTest::RunTest(const FString& Parameters)
@@ -400,6 +452,14 @@ bool FEICoopOneWorldClickTest::RunTest(const FString& Parameters)
         Seat->FieldWorldClick(A, B, true, false);
         TestEqual(N + TEXT(": a frame leaves the touch force"), Seat->TouchForce, 1);
         Seat->TouchForce = 0;
+        // PAR-6abb653: a frame leaves the armed and wheel aims for the next world click, which spends them.
+        Seat->ArmedAim = 2;Seat->WheelAim = 3;
+        Seat->FieldWorldClick(A, B, true, false);
+        TestEqual(N + TEXT(": a frame leaves the armed aim (before: dropped)"), Seat->ArmedAim, 2);
+        TestEqual(N + TEXT(": a frame leaves the wheel's aim (before: dropped)"), Seat->WheelAim, 3);
+        Seat->FieldWorldClick(A, A, false, false);
+        TestEqual(N + TEXT(": the next click spends the armed aim"), Seat->ArmedAim, -1);
+        TestEqual(N + TEXT(": and the wheel's"), Seat->WheelAim, -1);
     }
     // A picked choice takes the frame and ends: the host's spell, the guest's belt item.
     Host->PendingSpell = TEXT("fireball");
@@ -587,9 +647,28 @@ bool FEICoopOneDirectKeysTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("host: Tab opens the quests when the pointer is on another key (before: the host took it)"), Host->FieldTabIsPointer());
     TestFalse(TEXT("guest: Tab opens the quests when the pointer is on another key"), Guest->FieldTabIsPointer());
     if (!TestTrue(TEXT("the pointer key back on Tab"), BindPointer("Tab"))) return false;
-    TestTrue(TEXT("host: a direct view's Tab is the pointer's"), Host->FieldTabIsPointer());
+    // PAR-3b189a7: only while the view can switch (can_switch); the window's focus may refuse it here.
+    TestEqual(TEXT("host: a direct view's Tab is the pointer's"), Host->FieldTabIsPointer(), Host->FieldDirectSwitchReady());
+    // PAR-3b189a7: with the aim wheel up the view cannot switch: Tab opens the quests (before: swallowed on both seats).
+    Host->bAimWheelOpen = Guest->bAimWheelOpen = true;
+    TestFalse(TEXT("host: the wheel up: Tab is not the pointer's (before: it was)"), Host->FieldTabIsPointer());
+    TestFalse(TEXT("guest: the wheel up: Tab is not the pointer's (before: it was)"), Guest->FieldTabIsPointer());
+    Host->bAimWheelOpen = Guest->bAimWheelOpen = false;
     Guest->GuestDirect.Entity = 0;  // the direct view chosen, its leader not taken yet
-    TestTrue(TEXT("guest: a direct view's Tab is the pointer's before it drives (before: only while driving)"), Guest->FieldTabIsPointer());
+    TestEqual(TEXT("guest: a direct view's Tab is the pointer's before it drives, when the view can switch (before: only while driving)"),
+        Guest->FieldTabIsPointer(), Guest->FieldDirectSwitchReady());
+    // PAR-3b189a7: the pointer on another key (Q) takes that key, not the literal Tab: "obj" on Q stays out.
+    for (APlayerController* Seat : {static_cast<APlayerController*>(Host), static_cast<APlayerController*>(Guest)})
+    {
+        Seat->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Q, IE_Pressed, 1.0f));
+        Seat->PlayerInput->ProcessInputStack({}, 0.0f, false);
+    }
+    if (TestTrue(TEXT("the pointer key moved to Q"), BindPointer("Q")))
+    {
+        TestEqual(TEXT("host: Q is the pointer's (before: obj ran too)"), Host->FieldTabIsPointer(), Host->FieldDirectSwitchReady());
+        TestEqual(TEXT("guest: Q is the pointer's (before: obj ran too)"), Guest->FieldTabIsPointer(), Guest->FieldDirectSwitchReady());
+    }
+    BindPointer("Tab");
     Host->DirectMode = 1;Guest->GuestDirect.Mode = 1;
     TestFalse(TEXT("host: the tactical view's Tab opens the quests"), Host->FieldTabIsPointer());
     TestFalse(TEXT("guest: the tactical view's Tab opens the quests"), Guest->FieldTabIsPointer());

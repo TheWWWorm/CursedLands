@@ -5,6 +5,8 @@
 #include "EIFigurePick.h"
 #include "EIFigureComponent.h"
 #include "EIUnit.h"
+#include "EICoopReplica.h"
+#include "EIShaderWarmup.h"
 #include "EngineUtils.h"
 
 namespace EICoopMenuDriver
@@ -400,7 +402,8 @@ bool StageProjectile(FProjectilePairSample& Sample, AEIPlayGameMode& Mode, const
 	Shooter->WeaponSlots = Shooter->WeaponCells();
 	Shooter->RefreshEquipment();
 	if (Shooter->Stats.bRanged == Melee) return false;
-	if (!Melee) Shooter->Stats.Reach = 3000.0f;
+	// An attack reaches by the weapon's range (PAR-38858e1), not by Stats.Reach.
+	if (!Melee) Shooter->Stats.Reach = Shooter->Stats.Range = 3000.0f;
 	Shooter->Stats.Sight = 10000.0f;
 	Shooter->Stats.ToHit = 1000.0f;
 	Shooter->Stats.HitRandom = 0.0f;
@@ -782,6 +785,12 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 		const auto* View = Guest ? Guest->HUDView(Enemy) : nullptr;
 		return View && View->visible && View->alive && !View->party;
 	}
+	if (P[0] == TEXT("panelattack"))
+	{
+		// CL-441: the guest's pointer over the panel's unit offers the attack once the host's hate has reached it.
+		auto* Guest = GuestPC(Instance, World);
+		return Guest && D.PanelTarget > 0 && Guest->HUDContextCursor(D.PanelTarget) == ei::cursor::Attack;
+	}
 	if (P[0] == TEXT("immediaterawack"))
 	{
 		const auto* Guest = GuestPC(Instance, World);
@@ -894,6 +903,8 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 	if (P[0] == TEXT("loadedsolo"))
 		if (const auto* Play = PlayMode(World)) return Play->IsLoadedFromSave();
 	if (P[0] == TEXT("menu")) return World && Cast<AEIMenuGameMode>(World->GetAuthGameMode()) != nullptr;
+	// "warm": a world plays and the first start's shader warmup cover is gone (a fresh package compiles first).
+	if (P[0] == TEXT("warm")) return World && World->HasBegunPlay() && !EIShaderWarmup::Active();
 	if (P[0] == TEXT("signpost"))
 	{
 		const auto* Menu = World ? Cast<AEIMenuGameMode>(World->GetAuthGameMode()) : nullptr;
@@ -1095,6 +1106,21 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 			const auto* Campaign = World ? UEICampaignSubsystem::Get(World) : nullptr;
 			const FString* State = Campaign ? Campaign->SideQuests.Find(P[1]) : nullptr;
 			return State && *State == P[2];
+		}
+		if (P[0] == TEXT("herofree") && World)
+		{
+			// Host: no script holds its hero (a new game's opening does, for a while).
+			const auto* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+			const AEIUnit* Hero = Mode ? AEIPlayGameMode::MainHero(Mode) : nullptr;
+			return Hero && !Hero->bScriptBlocked;
+		}
+		if (P[0] == TEXT("fogfading") && World)
+		{
+			// Some body on this seat is drawn part-way through the fog's fade, a host's unit or a guest's replica.
+			const auto Part = [](const AActor* A, float Shown) { return !A->IsHidden() && Shown > 0.02f && Shown < 0.98f; };
+			for (TActorIterator<AEIUnit> It(World); It; ++It) if (Part(*It, It->FogShown)) return true;
+			for (TActorIterator<AEICoopReplica> It(World); It; ++It) if (Part(*It, It->FogShown)) return true;
+			return false;
 		}
 		if (P[0] == TEXT("clock") && GuestSide) return GuestSide->GuestRecord().Clock == FCString::Atoi(*P[1]);
 		if (P[0] == TEXT("hostgait") || P[0] == TEXT("hostdefensive"))

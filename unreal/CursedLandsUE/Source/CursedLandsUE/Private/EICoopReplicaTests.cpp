@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICoopReplica.h"
+#include "EICoopTestSeat.h"
 #include "EIQuestBird.h"
 #include "Components/CapsuleComponent.h"
 #include "EIFigureComponent.h"
@@ -556,11 +557,18 @@ bool FEICoopGuestStateIsolationTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("explicit transaction refresh preserved"),Producer.Encode(View,true,Encoded));
         EICoopGuest::FWorldViewProducer Common;
         const auto Read=[](FEICoopGuestView& V){V.WorldHour=7;};
-        auto PeerOne=Common.Capture(1,10,false,Read);Common.Capture(1,10,false,Read);
+        int32 Main=0,Base=0;
+        auto PeerOne=Common.Capture(1,10,false,&Main,Read);Common.Capture(1,10,false,&Main,Read);
         TestEqual(TEXT("two peers capture common world once"),Common.Captures,uint64(1));
-        Common.Capture(1,11,false,Read);Common.Capture(2,11,false,Read);Common.Capture(2,11,true,Read);
+        Common.Capture(1,11,false,&Main,Read);Common.Capture(2,11,false,&Main,Read);Common.Capture(2,11,true,&Main,Read);
         TestEqual(TEXT("frame epoch and transaction invalidate common capture"),Common.Captures,uint64(4));
         TestEqual(TEXT("peer owns an independent view"),PeerOne.WorldHour,7.f);
+        // Players in two worlds in one frame (a guest at the held base, GitHub #314; LMP parties in other zones): each
+        // gets its own world's common part (before: the first world read that frame, for both).
+        const auto ReadBase=[](FEICoopGuestView& V){V.WorldHour=9;V.bVillage=true;};
+        const auto OnBase=Common.Capture(2,11,false,&Base,ReadBase);
+        TestTrue(TEXT("a player in another world gets that world's view"),OnBase.bVillage && OnBase.WorldHour==9.f);
+        TestEqual(TEXT("and the next player in the first world its own again"),Common.Capture(2,11,false,&Main,Read).WorldHour,7.f);
         Character->HoldActionAtMost(0);
         Character->HoldActionAtLeast(FMath::Max(0.f,BeforeSave.PhaseLock));
         Character->SetActorTransform(BeforeTransform);
@@ -725,18 +733,17 @@ bool FEICoopGuestStateIsolationTest::RunTest(const FString& Parameters)
 
     return true;
 }
-#if WITH_EDITOR
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopWorldRolesTest,"CursedLands.Coop.Architecture.WorldRoles",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FEICoopWorldRolesTest::RunTest(const FString& Parameters)
 {
     const auto Init=UWorld::InitializationValues().AllowAudioPlayback(false)
         .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
-    UWorld* World=UWorld::CreateWorld(EWorldType::PIE,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+    UWorld* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
     if(!TestNotNull(TEXT("isolated role world"),World))return false;
-    GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT {World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     auto* Script=World->GetSubsystem<UEIScriptSubsystem>();
     auto* Spells=World->GetSubsystem<UEISpellSubsystem>();
     auto* Audio=World->GetSubsystem<UEIAudioSubsystem>();
@@ -748,7 +755,7 @@ bool FEICoopWorldRolesTest::RunTest(const FString& Parameters)
     Script->Tick(1.f);
     TestTrue(TEXT("authority retains ordinary simulation clock"),Script->WorldHour>Before);
     const float HostHour=Script->WorldHour;
-    World->SetPlayInEditorInitialNetMode(NM_Client);
+    EICoopTestSeat::Set(World, NM_Client);
     if(!TestEqual(TEXT("engine identifies the client world"),World->GetNetMode(),NM_Client))return false;
     // Client authority is enforced at the simulation entry points, including
     // actors created after a baseline; no controller-wide freeze is needed.
@@ -794,7 +801,7 @@ bool FEICoopWorldRolesTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("client weather does not invent authority events"),ClientScene.Rain->bHeld && ClientScene.Rain->bMenu);
     if(TestNotNull(TEXT("replica tornadoes"),ClientScene.Tornadoes))
         TestTrue(TEXT("client tornadoes use accepted state"),ClientScene.Tornadoes->bReplica);
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     const auto HostScene=EIWorldPresentation::Spawn(*PC,*Map,TEXT("zone1"));
     TestEqual(TEXT("same scene census on authority"),HostScene.Actors.Num(),ClientScene.Actors.Num());
     for(int32 I=0;I<FMath::Min(HostScene.Actors.Num(),ClientScene.Actors.Num());++I) {
@@ -813,7 +820,6 @@ bool FEICoopWorldRolesTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("simulation clock resumes on authority"),Script->WorldHour>HostHour);
     return true;
 }
-#endif
 #endif
 
 // CL-212: a guest's selection is drawn by the host's rule. The selection's white, given the seat's selection,

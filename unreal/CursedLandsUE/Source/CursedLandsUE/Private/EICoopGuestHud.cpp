@@ -99,8 +99,8 @@ void AEIHUD::DrawCoopGear(AEICoopPlayerController* PC, float Scale)
 
 void AEIHUD::DrawGear(const FEIEquipmentView& Equipment, bool bPointer, float MX, float MY, float Scale)
 {
-	// _process: the hero's cells (a living own hero: the view's Ready), its first four quick items and for a party
-	// hero the first four quest items in the party's bag; _get_tooltip for the one under the pointer.
+	// _process: the hero's cells (a living own hero: the view's Ready), its first four quick items and for the seat's
+	// own hero (not a mercenary) the newest four quest items in the party's bag (PAR-adec57d); _get_tooltip for the one under the pointer.
 	WeaponCells = WeaponTiles = 0;
 	BeltItems.Reset();
 	BeltFilled = BeltTiles = 0;
@@ -111,7 +111,7 @@ void AEIHUD::DrawGear(const FEIEquipmentView& Equipment, bool bPointer, float MX
 	const bool bShown = Equipment.Ready && Data && Data->IsOpen() && Data->Game().db;
 	CaptureEquipmentView(bShown ? Equipment : FEIEquipmentView());
 	DrawWeaponCells();  // with no hero: no cells, and the stage lets their figures go
-	if (bShown) FillBeltItems(Equipment.Quick);
+	if (bShown) FillBeltItems(Equipment.Quick, Equipment.OwnHero);
 	DrawBeltCells();
 	if (!bShown || !bPointer)
 	{
@@ -204,15 +204,15 @@ void AEIHUD::DrawCoopGuestField(AEICoopPlayerController* PC)
 		MapPicture = nullptr;
 		MapActor = nullptr;
 	}
-	const auto& Selection = PC->HUDSelection();
-	PaintMinimap(PC, PC->HUDCameraPawn(), [PC, &R, &Selection](const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)
+	const int64 Me = PC->MinimapPlayer();
+	PaintMinimap(PC, PC->HUDCameraPawn(), [PC, &R, Me](const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)
 	{
 		// The host's fog decided what is shown and hostility is the host's (is_enemy(u, mine[0])); this seat's
-		// primitives are its selection and those lists, keyed by the replica's entity (ONE-minimap).
+		// primitives are its own party and those lists, keyed by the replica's entity (ONE-minimap).
 		const auto EntityOf = [](const AActor& A) { const auto* Rep = Cast<AEICoopReplica>(&A); return Rep ? Rep->Entity : int64(0); };
 		MinimapFeed(*PC->GetWorld(), At, R.bFog, [](const AActor&) { return false; },
-			[&](const AActor& A) { const int64 Id = EntityOf(A);
-				return Id && std::find(Selection.selected().begin(), Selection.selected().end(), uint64(Id)) != Selection.selected().end(); },
+			[&](const AActor& A) { const int64 Id = EntityOf(A); const auto* View = Id ? PC->HUDView(Id) : nullptr;
+				return View && View->party && View->identity.owner == Me; },  // PAR-9cdabe9: its party, as the host's
 			[&](const AActor& A) { const int64 Id = EntityOf(A); return Id && R.MinimapRed.Contains(Id); },  // CL-362: the authority's
 			PC->MinimapPlayer(), Units, Quest, Bodies);
 	}, bCursor, MX, MY, Scale);

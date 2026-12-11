@@ -7,6 +7,20 @@
 #include "EIUnitFog.h"
 #include "EIOptions.h"
 #include "HAL/IConsoleManager.h"
+#include "EILightRadius.h"
+#include "EIAmbientLife.h"
+#include "EICoopSessionSubsystem.h"
+#include "EIGrass.h"
+#include "EIHeroLights.h"
+#include "EIMusicSubsystem.h"
+#include "EIWindSubsystem.h"
+#include "EICoopReplica.h"
+#include "EngineUtils.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Components/PointLightComponent.h"
+#include "Engine/PointLight.h"
+
+TArray<FString> EIJournalShownLines(const AEIHUD& Hud);
 
 namespace EICoopMenuDriver
 {
@@ -48,6 +62,102 @@ bool RunOverlayCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld*
 		State->SetBoolField(TEXT("fogging"), Fog->Fogging());
 		D.Report->SetObjectField(Rest, State);
 	}
+	else if (Cmd == TEXT("seatfacts"))
+	{
+		// "seatfacts NAME": what this seat shows of the facts both seats share: its ground marks, the fog it draws
+		// by, the save notice and the missed blows it sounded (ONE-da93c5b, ONE-4dd59dc, ONE-230555f, ONE-85e85c9).
+		const auto* PC = World ? Instance->GetFirstLocalPlayerController(World) : nullptr;
+		const auto* Hud = PC ? Cast<AEIHUD>(PC->GetHUD()) : nullptr;
+		const auto* Fog = UEIUnitFogSubsystem::Get(World);
+		const auto* Audio = UEIAudioSubsystem::Get(World);
+		if (!Hud || !Fog || !Audio) { Result = TEXT("field HUD unavailable"); return true; }
+		int32 Marks = 0, Steps = 0, Pools = 0;
+		for (TActorIterator<AEIGroundMarks> It(World); It; ++It) { ++Marks; Steps += It->Steps; Pools += It->Pools; }
+		auto State = MakeShared<FJsonObject>();
+		State->SetNumberField(TEXT("marks"), Marks);
+		State->SetNumberField(TEXT("steps"), Steps);
+		State->SetNumberField(TEXT("pools"), Pools);
+		State->SetBoolField(TEXT("fogging"), Fog->Fogging());
+		TArray<TSharedPtr<FJsonValue>> Circles;
+		for (const FVector& C : Fog->SightCircles)
+			Circles.Add(MakeShared<FJsonValueString>(FString::Printf(TEXT("%.0f %.0f %.0f"), C.X / 100, C.Y / 100, C.Z / 100)));
+		State->SetArrayField(TEXT("sight"), Circles);
+		State->SetNumberField(TEXT("notices"), Hud->Notifies);
+		State->SetStringField(TEXT("notice"), Hud->NotifyText);
+		State->SetNumberField(TEXT("misses"), Audio->UnitMisses);
+		State->SetNumberField(TEXT("notice_frames"), Hud->NotifyFrames);
+		// The world's dressing, which a guest's world once lacked (AUD-3e563de, AUD-9f332be, AUD-fa329d2), the battle
+		// score's flag (AUD-57a2cd4) and the portrait strip.
+		int32 Ambient = 0, Alive = 0, Grass = 0;
+		for (TActorIterator<AEIAmbientLife> It(World); It; ++It) { ++Ambient; Alive += It->Particles + It->SpeciesSeen.Num(); }
+		for (TActorIterator<AEIGrass> It(World); It; ++It) ++Grass;
+		const auto* Wind = UEIWindSubsystem::Get(World);
+		const auto* Lights = AEIHeroLights::Find(World);
+		const auto* Music = UEIMusicSubsystem::Get(World);
+		State->SetNumberField(TEXT("ambient"), Ambient);
+		State->SetNumberField(TEXT("ambient_alive"), Alive);
+		State->SetNumberField(TEXT("grass"), Grass);
+		State->SetBoolField(TEXT("wind"), Wind && Wind->IsRunning());
+		State->SetNumberField(TEXT("hero_lights"), Lights ? Lights->Shown() : -1);
+		State->SetNumberField(TEXT("music_combat"), Music ? Music->CombatFlag : -1);
+		State->SetNumberField(TEXT("faces"), Hud->FacesDrawn);
+		State->SetNumberField(TEXT("faces_own"), Hud->FaceOwn);
+		if (const auto* Host = Cast<AEIPlayerController>(PC))
+		{
+			// The host's strip shows each guest's hero, and no command of the host's takes one (AUD-99429b5, AUD-acda38f).
+			const auto* Session = UEICoopSessionSubsystem::Get(World);
+			int32 Guests = 0, Commanded = 0;
+			if (Session)
+				for (const AEIUnit* Hero : Session->ConnectedGuestHeroes()) { ++Guests; Commanded += Host->CommandsUnit(Hero) ? 1 : 0; }
+			State->SetNumberField(TEXT("guest_heroes"), Guests);
+			State->SetNumberField(TEXT("guest_heroes_commanded"), Commanded);
+		}
+		if (const auto* Spells = UEISpellSubsystem::Get(World))
+		{
+			State->SetNumberField(TEXT("fx_spawns"), Spells->FxSpawns);
+			State->SetNumberField(TEXT("fx_replayed"), Spells->RunningFxReplayed);
+			State->SetStringField(TEXT("fx_code"), Spells->LastFxCode);
+			State->SetNumberField(TEXT("fx_dir_x"), Spells->LastFxDir.X);
+			State->SetNumberField(TEXT("fx_dir_y"), Spells->LastFxDir.Y);
+			State->SetBoolField(TEXT("fx_caster"), Spells->bLastFxCaster);
+			State->SetBoolField(TEXT("fx_target"), Spells->bLastFxTarget);
+		}
+		D.Report->SetObjectField(Rest, State);
+	}
+	else if (Cmd == TEXT("seatcast"))
+	{
+		// Host: "seatcast SPELL self" casts at the hero's own feet; "seatcast SPELL ahead" 25 m before it; "seatcast SPELL foe" on
+		// the nearest living hostile; "seatcast EFFECT fogged" puts an effect's visuals on a unit hidden by the fog.
+		auto* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
+		auto* Spells = UEISpellSubsystem::Get(World);
+		AEIUnit* Hero = Mode && !Mode->Party.IsEmpty() ? Mode->Party[0].Get() : nullptr;
+		FString Spell, On;
+		if (!Hero || !Spells || !Rest.Split(TEXT(" "), &Spell, &On)) { Result = TEXT("seatcast SPELL self|ahead|foe|fogged"); return true; }
+		const auto* AI = Cast<AEIUnitAI>(Hero->GetController());
+		AEIUnit* Best = nullptr;
+		for (AEIUnit* U : Mode->Units)
+		{
+			if (!U || !U->IsAlive() || U->bPlayerUnit || !AI || !AI->IsHostile(U) || U->FogDrawnOut() != (On == TEXT("fogged"))) continue;
+			if (!Best || U->GetSquaredDistanceTo(Hero) < Best->GetSquaredDistanceTo(Hero)) Best = U;
+		}
+		if (On == TEXT("self"))
+		{
+			Spells->CastUnit(Hero, Spell, nullptr, Hero->FeetLocation());
+			D.Report->SetNumberField(TEXT("seatcast_yaw"), Hero->GetActorRotation().Yaw);
+		}
+		else if (On == TEXT("ahead")) Spells->CastUnit(Hero, Spell, nullptr, Hero->FeetLocation() + Hero->GetActorForwardVector().GetSafeNormal2D() * 2500.0);
+		else if (!Best) Result = TEXT("no such unit");
+		else if (On == TEXT("fogged")) Spells->MagicFx(Best, Spell, 20.0f, 1.0f);
+		else Spells->CastUnit(Hero, Spell, Best, Best->FeetLocation());
+	}
+	else if (Cmd == TEXT("seatmiss"))
+	{
+		// Host: the nearest hostile's blow misses, through the rule a resolved miss calls.
+		auto* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
+		AEIUnit* Hero = Mode && !Mode->Party.IsEmpty() ? Mode->Party[0].Get() : nullptr;
+		if (!Hero) { Result = TEXT("no hero"); return true; }
+		UEIAudioSubsystem::Miss(Hero);
+	}
 	else if (Cmd == TEXT("groundclick"))
 	{
 		// A click on the rendered terrain at authored EI coordinates, using this seat's own camera.
@@ -88,6 +198,47 @@ bool RunOverlayCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld*
 		AEIHUD* Hud = Local ? Cast<AEIHUD>(Local->GetHUD()) : nullptr;
 		if (Hud) Hud->SetJournal(Rest == TEXT("open"));
 		else Result = TEXT("no hud");
+	}
+	else if (Cmd == TEXT("lightprobe"))
+	{
+		// AUD-874a0e9: "lightprobe spawn" puts a movable, unshadowed point light 5 m before the camera;
+		// "lightprobe radius CM" changes only its radius through EISetLightRadius, "lightprobe rawradius CM" through
+		// the engine's SetAttenuationRadius alone (the control: a development build reports stale GPU Scene data).
+		static TWeakObjectPtr<UPointLightComponent> Probe;
+		APlayerController* Local = World ? Instance->GetFirstLocalPlayerController(World) : nullptr;
+		FString Verb, Value;
+		if (!Rest.Split(TEXT(" "), &Verb, &Value)) Verb = Rest;
+		if (Verb == TEXT("spawn"))
+		{
+			if (!Local || !Local->PlayerCameraManager) { Result = TEXT("no camera"); return true; }
+			const FVector At = Local->PlayerCameraManager->GetCameraLocation() + Local->PlayerCameraManager->GetCameraRotation().Vector() * 500.0;
+			APointLight* Actor = World->SpawnActor<APointLight>(At, FRotator::ZeroRotator);
+			UPointLightComponent* L = Actor ? Cast<UPointLightComponent>(Actor->GetLightComponent()) : nullptr;
+			if (!L) { Result = TEXT("no light"); return true; }
+			Actor->GetRootComponent()->SetMobility(EComponentMobility::Movable);
+			L->SetMobility(EComponentMobility::Movable);
+			L->SetCastShadows(false);
+			L->SetIntensity(2000.0f);
+			EISetLightRadius(*L, 450.0f);
+			Probe = L;
+		}
+		else if ((Verb == TEXT("radius") || Verb == TEXT("rawradius")) && Probe.IsValid() && !Value.IsEmpty())
+		{
+			if (Verb == TEXT("radius")) EISetLightRadius(*Probe, FCString::Atof(*Value));
+			else Probe->SetAttenuationRadius(FCString::Atof(*Value));
+			UE_LOG(LogTemp, Display, TEXT("EICoopMenuDriver: lightprobe %s %.0f"), *Verb, Probe->AttenuationRadius);
+		}
+		else Result = TEXT("expected spawn, radius CM or rawradius CM after a spawn");
+	}
+	else if (Cmd == TEXT("journallines"))
+	{
+		// "journallines NAME": the journal's drawn lines on this seat (mark, tab, text), as NAME_journal_lines.
+		APlayerController* Local = World ? Instance->GetFirstLocalPlayerController(World) : nullptr;
+		const AEIHUD* Hud = Local ? Cast<AEIHUD>(Local->GetHUD()) : nullptr;
+		if (!Hud) { Result = TEXT("no hud"); return true; }
+		TArray<TSharedPtr<FJsonValue>> Shown;
+		for (const FString& L : EIJournalShownLines(*Hud)) Shown.Add(MakeShared<FJsonValueString>(L));
+		D.Report->SetArrayField(Rest + TEXT("_journal_lines"), Shown);
 	}
 	else if (Cmd == TEXT("questcarrierreport"))
 	{

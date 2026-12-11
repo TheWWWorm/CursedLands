@@ -1,5 +1,7 @@
 #include "EIAmbientLife.h"
 #include "EIUnitView.h"
+#include "EICameraPawn.h"
+#include "EIHUD.h"
 #include "EIFormats_audio.h"
 #include "EIGraphicsSettings.h"
 
@@ -559,7 +561,7 @@ void AEIAmbientLife::Tick(float DeltaSeconds)
 	{
 		return;
 	}
-	const FVector L = Rig->GetActorLocation();
+	const FVector L = ViewCentre(Rig);
 	const ei::Vec2 Centre{float(L.X / 100.0), float(-L.Y / 100.0)};
 	UpdateThreats(Centre);
 	// The terrain clock (holds while paused), the night of the hour, the shown precipitation.
@@ -594,6 +596,12 @@ void AEIAmbientLife::Tick(float DeltaSeconds)
 	Material->SetVectorParameterValue(TEXT("Focus"), FLinearColor(float(L.X / 100.0), float(L.Y / 100.0), 0.0f, 0.0f));
 	Material->SetVectorParameterValue(TEXT("Environment"), FLinearColor(Night, Rain, Snow, 0.0f));
 	++Updates;
+}
+
+FVector AEIAmbientLife::ViewCentre(const AActor* Rig)
+{
+	if (const AEICameraPawn* Cam = Cast<AEICameraPawn>(Rig)) return AEIHUD::MinimapCentre(Cam);
+	return Rig ? Rig->GetActorLocation() : FVector::ZeroVector;
 }
 
 void AEIAmbientLife::StepFish(const ei::Vec2& Centre, float DeltaSeconds, double Seconds)

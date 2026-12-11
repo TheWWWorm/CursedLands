@@ -21,5 +21,7 @@ FString RefusalError(uint8 Reason);
 bool ParseRefusal(const FString& Error,uint8& Reason);
 FString RefusalText(uint8 Reason);
 bool Manifest(const UObject* Context,FEICoopManifest& Out,FString& Error);
-bool Match(const FEICoopManifest& A,const FEICoopManifest& B);
+// The same game: protocol, campaign, maps and rules. The mods are matched once, at the guest's hello (GH-307,
+// UEICoopSessionSubsystem::Hello with EIMods::JoinRefusal): the host may change a mod option at camp later.
+bool SameEdition(const FEICoopManifest& A,const FEICoopManifest& B);
 }

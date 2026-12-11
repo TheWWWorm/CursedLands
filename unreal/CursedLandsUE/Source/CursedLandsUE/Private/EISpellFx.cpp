@@ -175,7 +175,7 @@ TArray<AEIUnit*> UEISpellSubsystem::HealVictims(const ei::spells::Spell& P, AEIU
 	if (P.radius > 0.2)
 	{
 		for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
-			if (It->IsAlive() && FVector::Dist2D(It->GetActorLocation(), At) <= float(P.radius) * 100.0f) Victims.Add(*It);
+			if (It->IsAlive() && FVector::Dist2D(It->LogicLocation(), At) <= float(P.radius) * 100.0f) Victims.Add(*It);
 	}
 	else if (Target)
 	{
@@ -250,6 +250,10 @@ void UEISpellSubsystem::CastFx(AActor* Caster, const ei::spells::Spell& P, AActo
 		Dir = {float(F.X), float(-F.Y), 0.0f};
 	}
 	const std::string& Code = P.code;
+	LastFxCode = UTF8_TO_TCHAR(Code.c_str());
+	LastFxDir = FVector2D(Dir.x, Dir.y);
+	bLastFxCaster = Caster != nullptr;
+	bLastFxTarget = Target != nullptr;
 	const ei::spells::SpellLight Light = ei::spells::spellLight(P);
 	if (Code == "arrow" || Code == "rick_magic" || Code == "acid_ray")
 	{
@@ -338,7 +342,8 @@ void UEISpellSubsystem::CastFx(AActor* Caster, const ei::spells::Spell& P, AActo
 	}
 	else if (Code == "acid_column")
 	{
-		const int32 Id = Fx->SpawnSpellAged(0x200c, Gp, 1.0f, 0.0f, 60, 0);
+		// game.exe 0x67f830 spawns the column (:548) with k118 1.0 (CL-649; before 0).
+		const int32 Id = Fx->SpawnSpellAged(0x200c, Gp, 1.0f, 1.0f, 60, 0);
 		FxSpawns += Id ? 1 : 0;
 		KeepShownFx(Id, UTF8_TO_TCHAR(P.id.c_str()), At);
 	}
@@ -543,7 +548,7 @@ void UEISpellSubsystem::StationaryLight(const ei::spells::Spell& P, AActor* Targ
 	}
 }
 
-void UEISpellSubsystem::LastingFx(const ei::spells::Spell& P, const FVector& At, const ei::Vec3& Dir, int32 Ticks)
+void UEISpellSubsystem::LastingFx(const ei::spells::Spell& P, const FVector& At, const ei::Vec3& Dir, int32 Ticks, int32 AgeTicks)
 {
 	UWorld* World = GetWorld();
 	AEIParticles* Fx = AEIParticles::Find(this);
@@ -560,7 +565,7 @@ void UEISpellSubsystem::LastingFx(const ei::spells::Spell& P, const FVector& At,
 	if (P.code == "firewall")
 	{
 		const float R = FMath::Max(float(P.radius), 0.5f);
-		FxSpawns += Fx->SpawnWall(Gp, S, S, {-Dir.y * R, Dir.x * R, 0.0f}, Life) ? 1 : 0;
+		FxSpawns += Fx->SpawnWall(Gp, S, S, {-Dir.y * R, Dir.x * R, 0.0f}, Life, AgeTicks) ? 1 : 0;
 	}
 	else if (P.code == "litnwall")
 	{
@@ -579,7 +584,7 @@ void UEISpellSubsystem::LastingFx(const ei::spells::Spell& P, const FVector& At,
 	}
 	else if (P.code == "acid_fog")
 	{
-		FxSpawns += Fx->SpawnSpell(0x2007, Gp, FMath::Max(float(P.radius), 1.0f), S, Life) ? 1 : 0;
+		FxSpawns += Fx->SpawnSpell(0x2007, Gp, FMath::Max(float(P.radius), 1.0f), S, Life, AgeTicks) ? 1 : 0;
 	}
 }
 
@@ -601,7 +606,7 @@ void UEISpellSubsystem::FlightTick()
 				if (Fx)
 				{
 					Fx->StopEffect(F.Id);
-					FxSpawns += Fx->SpawnSpell(0x2002, F.To, F.Size, 0.0f, 60) ? 1 : 0;
+					FxSpawns += Fx->SpawnFireBlast(F.To, F.Size) ? 1 : 0;
 				}
 				bLanded = true;
 				HitLight(F);

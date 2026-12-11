@@ -7,6 +7,29 @@
 using namespace ei::arena::ui;
 namespace { bool Near(double a, double b, double tolerance = 1e-6) { return std::abs(a - b) <= tolerance; } }
 
+EI_TEST_CASE(testArenaStandingNumberHelp, "an eliminated player not yet placed is told when its place comes (PAR-bd090e1)") {
+    CHECK(std::string(standingNumberHelp(0, 0)) == "Final place is determined when the round ends.");
+    CHECK(std::string(standingNumberHelp(-3, 0)) == "Final place is determined when the round ends.");
+    CHECK(standingNumberHelp(0, 4) == nullptr);   // placed: "#4" needs no help
+    CHECK(standingNumberHelp(12, 0) == nullptr);  // alive: its health
+}
+
+EI_TEST_CASE(testArenaRoundCues, "arena round end and defeat cues as ArenaPveScreen (PAR-f2edecc)") {
+    RoundCues c;
+    CHECK(std::string(roundCue(c, 0, false, false, 3)) == CueWin);
+    CHECK(std::string(roundCue(c, 1, false, false, 4)) == CueLose && c.lossCueWave == 4);
+    CHECK(defeatCue(c, false, false, 4) == nullptr);
+    // Defeated in the wave whose lose cue sounded: no second gameover; it is spent.
+    CHECK(defeatCue(c, true, false, 4) == nullptr && defeatCue(c, true, false, 5) == nullptr);
+    // A new defeat after rearming plays it once.
+    RoundCues d;
+    CHECK(runDefeated("lost", 3, 0) && runDefeated("prepare", 0, 0) && runDefeated("prepare", 3, 4) && !runDefeated("fight", 2, 1));
+    CHECK(std::string(roundCue(d, 1, true, false, 6)) == CueLose && d.defeatPlayed);
+    CHECK(defeatCue(d, true, false, 6) == nullptr);
+    CHECK(defeatCue(d, true, true, 6) == nullptr && !d.defeatPlayed);  // landing rearms it
+    CHECK(std::string(defeatCue(d, true, false, 7)) == CueLose);
+}
+
 EI_TEST_CASE(testArenaUiCanvas, "arena HUD scales as one canvas with ArenaPveScreen._layout_hud") {
     CHECK(Near(hudScale(1920, 1080), 1.2));
     CHECK(Near(hudScale(2560, 1440), 1.6));

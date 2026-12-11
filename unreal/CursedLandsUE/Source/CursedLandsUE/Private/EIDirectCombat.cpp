@@ -3,6 +3,7 @@
 #include "EIFigureComponent.h"
 #include "EIGameData.h"
 #include "EIDirectAim.h"
+#include "EIUnitView.h"
 #include "EIMissile.h"
 #include "EIArenaHooks.h"
 #include "EIFormats_direct.h"
@@ -205,34 +206,18 @@ void AEIUnitAI::DirectStrikeTick(float DeltaSeconds)
 AEIUnit* AEIUnitAI::DirectMeleeTarget(const FVector& Direction, TOptional<float> WeaponRange) const
 {
 	AEIUnit* U = Unit();
-	if (!U) return nullptr;
-	const FVector Feet = U->FeetLocation();
-	const float Height = U->GetSimpleCollisionHalfHeight() * 2.0f;
-	const FVector Origin = Feet + FVector(0, 0, FMath::Max(30.0f, Height * .7f));
-	AEIUnit* Best = nullptr;
-	float Nearest = TNumericLimits<float>::Max();
-	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
-	{
-		AEIUnit* T = *It;
-		if (T == U || !T->IsAlive() || T->bScriptHidden) continue;
-		const FVector At = T->FeetLocation(), Offset = At - Feet;
-		const float Distance = Offset.Size2D();
-		const float TargetHeight = T->GetSimpleCollisionHalfHeight() * 2.0f;
-		const float AttackReach = WeaponRange.IsSet() ? MeleeReach(T, WeaponRange.GetValue()) : Reach(T);
-		if (Distance >= Nearest || !ei::direct::meleeContact(Offset.X / 100, Offset.Y / 100,
-			Direction.X, Direction.Y, Direction.Z,
-			T->BodyRadius() / 100, AttackReach / 100, Feet.Z / 100, Height / 100, At.Z / 100, TargetHeight / 100)) continue;
-		FCollisionQueryParams Params(SCENE_QUERY_STAT(EIDirectMelee), false, U);
-		Params.AddIgnoredActor(T);
-		FCollisionObjectQueryParams Objects;
-		Objects.AddObjectTypesToQuery(ECC_WorldStatic);
-		Objects.AddObjectTypesToQuery(ECC_WorldDynamic);
-		FHitResult Hit;
-		if (GetWorld()->LineTraceSingleByObjectType(Hit, Origin, At + FVector(0, 0, FMath::Max(30.0f, TargetHeight * .7f)), Objects, Params)) continue;
-		Best = T;
-		Nearest = Distance;
-	}
-	return Best;
+	EIUnitView::Presentation Source;
+	if (!U || !EIUnitView::ReadPresentation(U, Source)) return nullptr;
+	// The one melee pick (EIDirectAim::MeleePick, CL-655) at the weapon's or the natural range (Reach / MeleeReach's
+	// rule). PAR-6b00257: its scenery test sees through CROWN and EMPTY parts as the reticle and Godot do (before: a
+	// plain trace, so a tree crown between the hero and a foe blocked the blow). The authority's bodies: every living
+	// unit a script has not hidden.
+	return Cast<AEIUnit>(EIDirectAim::MeleePick(GetWorld(), Source, Direction, WeaponRange.IsSet() ? WeaponRange.GetValue() : U->Stats.Range,
+		[](const EIUnitView::Presentation& Target)
+		{
+			const AEIUnit* T = Cast<AEIUnit>(Target.Actor);
+			return T && T->IsAlive() && !T->bScriptHidden;
+		}));
 }
 
 void AEIUnitAI::DirectMeleeTick(float DeltaSeconds)

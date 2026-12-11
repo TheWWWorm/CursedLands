@@ -92,7 +92,8 @@ bool AEICoopSessionPlayerController::SeatPadUnits(uint64 Leader, FVector& Leader
 	const auto& Chosen = HUDSelection().selected();
 	for (const int64 Id : HUDSubjects())
 	{
-		const auto* O = Id == MeId ? nullptr : Self->HUDView(Id);
+		// The leader's own record too: the shared candidates score it apart (leaderTargetScore, CL-439).
+		const auto* O = Self->HUDView(Id);
 		AActor* Subject = O ? HUDSubject(Id) : nullptr;
 		if (!O || !Subject || Subject->IsHidden() || !ei::unitview::canInspect(*O, Context.epoch)) continue;
 		FEISeatPadUnit P;
@@ -166,8 +167,8 @@ bool AEICoopSessionPlayerController::SeatUnitFeet(uint64 Unit, FVector& Out) con
 }
 bool AEICoopSessionPlayerController::SeatQuickAllowed(bool bSave) const
 {
-	// Session.can_quick_save_load: the host's permission, never in LMP.
-	return ei::coopguest::quickPermitted(bSave, GuestState.Permissions, GuestState.bLmp);
+	// Session.can_quick_save_load: the host's permission, never in LMP, nor while the party is split (PAR-7727972).
+	return ei::coopguest::quickPermitted(bSave, GuestState.Permissions, GuestState.bLmp, GuestState.bSplit);
 }
 bool AEICoopSessionPlayerController::SeatPadAimSource(AActor*& Caster, FString& Spell, TOptional<FVector>& Target) const
 {

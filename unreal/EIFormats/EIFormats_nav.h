@@ -130,6 +130,14 @@ int movementByte(double value, double scale);
 double moveBase(double postureSpeed, double tuningMove, double woundFactor);
 int headingIndex(double facing);       // NavTurn.heading
 int turnEndCost(Vec2 endMetres);       // NavTurn.end_cost
+// PAR-e2b513d, game.exe's ground heights in float (ei-rebuild ai_map_load.cpp:185-198, 218-231, 256): a vertex is
+// altitude x maxZ x 32769 / 2^31; a cell its own corner x 0.5 + the two beside it x 0.25; its level
+// RoundEven(height x (511 / maxZ)).
+inline float navVertexHeight(uint16_t altitude, float maxZ) { return float(altitude) * maxZ * (32769.0f / 2147483648.0f); }
+inline float navCellHeight(float own, float beside1, float beside2) { return own * 0.5f + (beside1 + beside2) * 0.25f; }
+inline int navHeightUnits(float height, float maxZ) {
+	return maxZ > 0.0f ? int(std::nearbyint(height * (511.0f / maxZ))) : int(std::nearbyint(height));
+}
 
 // What EITerrain hands NavGrid._build_cells.
 struct CellSource {
@@ -418,6 +426,14 @@ public:
 	// by are renewed there (AUD-b50ee82: a later relocation can use another component's bounds; the original has no
 	// such cache). The port renews them; true keeps Godot's lifetime, for the comparison with its nav goldens only.
 	void keepRelocationBoundsAcrossEdits(bool keep) { keepRelocationBounds_ = keep; }
+	// PAR-a549e05: game.exe LimitSteepCells (FUN_005b8710) takes levels 5 and 6 from
+	// one cell per steep cell, not its four neighbours: over 60 degrees the first neighbour (+x, -x, +y, -y) past the
+	// climb limit, for a 40-60 degree cell the one two to +x (table entry 4 at 0x7916bc, a read past the four).
+	// The port follows it exactly (owner, Q-175). False keeps Godot's four neighbours, for the comparison with its nav
+	// goldens only; set before build.
+	void useOriginalSteepClosing(bool on) { originalSteep_ = on; }
+	// The cell a steep cell takes from classes 5 and 6 under the original's rule, or -1.
+	int originalSteepClosed(int index) const;
 
 private:
 	// One cell's water as the build sets it (AUD-53b0729): its depth, and its liquid ground type and base cost where
@@ -427,6 +443,7 @@ private:
 	unsigned preparedEdgeLanes_ = 0;
 	size_t preparedEdgeBlocks_ = 0;
 	bool keepRelocationBounds_ = false;
+	bool originalSteep_ = true;
 	friend class Mover;
 	enum class RegionEdit { Permanent, ObjectSearch, ObjectProbe };
 	void refreshRegion(CellRect region, RegionEdit edit);

@@ -1,9 +1,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
-#if WITH_EDITOR
 // CL-386, CL-389: the field's input install and the ground group move are one implementation for the host and every
 // guest seat, as Godot's (GameData.free_mouse_mode / apply_mouse_mode and GameHUD's TouchActions for every peer;
 // Session.apply_command's "move" for every player's command).
 #include "EICampaignViewController.h"
+#include "EICoopTestSeat.h"
 #include "EICoopCommandFacade.h"
 #include "EICoopSessionPlayerController.h"
 #include "EIFormats_coop.h"
@@ -32,11 +32,11 @@ UWorld* OneFieldOrderWorld(UGameInstance* GI)
 {
     const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
         .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
-    UWorld* World = UWorld::CreateWorld(EWorldType::PIE, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
     if (!World) return nullptr;
-    GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     World->SetGameInstance(GI);
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     return World;
 }
 }
@@ -126,7 +126,12 @@ bool FEICoopOneGroupMoveTest::RunTest(const FString& Parameters)
     const FVector Goal(3000, -3000, 0);
 
     // The host's own click.
+    const int32 Checks = AEIPlayerController::FormationChecks;
     TestEqual(TEXT("the host orders its two movers"), HostPC->ApplyGroundSelection(Selection, Goal, false, false, {}, 0), 2);
+    // PAR-db92669: each mover's point is tested from the movers' centre (game.exe FormationOffsets 0x66fd30); this world
+    // has no navigation, so no path from the click reaches the shifted points and both go to the click itself
+    // (before: the second mover to Godot's ring slot 1.6 m away).
+    TestEqual(TEXT("PAR-db92669: both movers' formation points are tested"), AEIPlayerController::FormationChecks, Checks + 2);
     TArray<FVector> HostGoals;
     TArray<bool> HostOrdered;
     for (AEIUnit* U : Units)
@@ -135,6 +140,8 @@ bool FEICoopOneGroupMoveTest::RunTest(const FString& Parameters)
         HostGoals.Add(AIOf(U)->ScriptMoveGoal());
     }
     TestTrue(TEXT("the host's click moves the movers only"), HostOrdered == TArray<bool>{true, false, false, true});
+    TestTrue(TEXT("PAR-db92669: with no route to a shifted point each mover goes to the click (before: a 1.6 m ring slot)"),
+        FVector::Dist2D(HostGoals[0], Goal) < 1.0 && FVector::Dist2D(HostGoals[3], Goal) < 1.0);
     const TSharedPtr<FEIGroupMove> HostGroup = EICoopCommand::GroundGroup(Selection);
     TestTrue(TEXT("the host's click is one group of its two movers"), HostGroup.IsValid() && HostGroup->Members == Movers);
     for (AEIUnit* U : {Units[0], Units[3]}) AIOf(U)->ScriptStop();
@@ -182,8 +189,27 @@ bool FEICoopOneGroupMoveTest::RunTest(const FString& Parameters)
     TSharedPtr<FEIGroupMove> Fresh;
     const TSharedPtr<FEIGroupMove> WireGroup = EICoopCommand::MoveGroup(Wire, Entities, Fresh);
     TestTrue(TEXT("a dead or script-held member never stands in a guest's group"), WireGroup.IsValid() && WireGroup->Members == Movers);
+
+    // PAR-db92669: a guest's swarm click is collected as a move's, so its members have the click's group for their
+    // formation points, as the host's swarm (ApplyGroundSelection builds GroundGroup for a swarm too).
+    for (AEIUnit* U : {Units[0], Units[3]}) AIOf(U)->ScriptStop();
+    ei::coop::Envelope SwarmClick{2, 1, "zone", {ei::coop::Action::Swarm, 1, Goal.X / 100., -Goal.Y / 100., false}};
+    SwarmClick.command.additionalActors = {2, 3, 4};
+    SwarmClick.command.aim = -1;
+    TSharedPtr<FEIGroupMove> SwarmGroup;
+    TArray<TSharedPtr<FEIGroupMove>> SwarmGiven;
+    Core.receive(Peer, SwarmClick,
+        [&](ei::coop::Player, const ei::coop::Command& C)
+        {
+            return EICoopCommand::CanExecute(*Mode, Entities.FindRef(int64(C.actor)).Get(), Entities.FindRef(int64(C.target)).Get(), C);
+        },
+        [&](ei::coop::Player, const ei::coop::Command& C)
+        {
+            SwarmGiven.Add(EICoopCommand::MoveGroup(C, Entities, SwarmGroup));
+        });
+    TestTrue(TEXT("PAR-db92669: a guest's swarm members share the click's group of the movers (before: none, the ring)"),
+        SwarmGiven.Num() == 2 && SwarmGiven[0].IsValid() && SwarmGiven[0] == SwarmGiven[1] && SwarmGiven[0]->Members == Movers);
     for (AEIUnit* U : {Units[0], Units[3]}) AIOf(U)->ScriptStop();
     return !HasAnyErrors();
 }
-#endif
 #endif

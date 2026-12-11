@@ -40,7 +40,7 @@ AEILever* EIDirectAim::NearbyLever(const APlayerController& PC, const EIUnitView
     double BestScore = TNumericLimits<double>::Max();
     for (TActorIterator<AEILever> It(PC.GetWorld()); It; ++It)
     {
-        if (!It->IsUsable() || It->IsHidden()) continue;
+        if (!It->IsUsable() || It->IsHidden() || It->DirectUseBlocked()) continue;  // PAR-2baef0c
         const FVector At = It->GetActorLocation() + FVector(0, 0, 60);
         const FVector Offset = (At - Source.Feet) * FVector(1, 1, 0);
         const double Distance = Offset.Size() / 100, Dot = FVector::DotProduct(Offset, Forward) / 100;
@@ -247,12 +247,19 @@ bool EIDirectAim::GroundUnderPointer(const APlayerController& Controller, const 
 
 AActor* EIDirectAim::ShownMelee(UWorld* World,const EIUnitView::Presentation& Source,const FVector& Direction)
 {
+    return MeleePick(World,Source,Direction,Source.CombatState().range,
+        [](const EIUnitView::Presentation& Target){return Target.Alive && Target.Visible;});
+}
+
+AActor* EIDirectAim::MeleePick(UWorld* World,const EIUnitView::Presentation& Source,const FVector& Direction,float Range,
+    TFunctionRef<bool(const EIUnitView::Presentation&)> Eligible)
+{
     AActor* Best=nullptr;double Nearest=TNumericLimits<double>::Max();
-    const auto Combat=Source.CombatState();const FVector From=Muzzle(Source);
+    const FVector From=Muzzle(Source);
     EIUnitView::ForEachPresentation(*World,[&](const EIUnitView::Presentation& Target){
-        if(Target.Actor==Source.Actor || !Target.Alive || !Target.Visible)return;
+        if(Target.Actor==Source.Actor || !Eligible(Target))return;
         const FVector Offset=Target.Feet-Source.Feet;const double Distance=Offset.Size2D();
-        const float Reach=Source.Radius+Target.Radius+FMath::Max(Combat.range,Source.PlayerUnit && Target.PlayerUnit?20.f:60.f);
+        const float Reach=Source.Radius+Target.Radius+FMath::Max(Range,Source.PlayerUnit && Target.PlayerUnit?20.f:60.f);
         if(Distance>=Nearest || !ei::direct::meleeContact(Offset.X/100.,Offset.Y/100.,Direction.X,Direction.Y,Direction.Z,
             Target.Radius/100.,Reach/100.,Source.Feet.Z/100.,Source.HalfHeight*2/100.,Target.Feet.Z/100.,Target.HalfHeight*2/100.))return;
         if(SceneFraction(World,Source.Actor,From,Muzzle(Target))<1)return;

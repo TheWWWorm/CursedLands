@@ -1,5 +1,6 @@
 #pragma once
 
+#include <vector>
 #include "EIFormats.h"
 
 #include <algorithm>
@@ -122,6 +123,10 @@ inline bool characterLight(int mode, bool directActive, bool pathTracing) { retu
 // DirectControl.wants: control_mode 0 auto, 1 classic, 2 third, 3 first person.
 inline bool wantsDirect(int mode, bool pad) { return mode == 2 || mode == 3 || (mode == 0 && pad); }
 
+// camera_rig.gd _edge_scroll (CL-642): a pointer that left the window (a desktop window without "Keep mouse in
+// window") keeps its last position, so only a pointer inside a focused window scrolls at the edges.
+inline bool edgeScrollHeard(bool pointerInside, bool windowFocused) { return pointerInside && windowFocused; }
+
 // The port's view number (1 tactical, 2 shoulder, 3 eyes) a control mode asks for.
 inline int viewFor(int mode, bool pad) { return !wantsDirect(mode, pad) ? 1 : mode == 3 ? 3 : 2; }
 
@@ -239,4 +244,35 @@ inline float neededTerrainPitch(float basePitchDeg, float distance, float lookZ,
 	}
 	return extra;
 }
+
+// PAR-8b51549: the Original style's eye over the ground and the objects near it (game.exe CCamera::ClampAboveObjects
+// 0x40e4c0, called by ApplyView 0x40f8b0 every update; ei-rebuild Camera::ClampAboveObjects). An object (extents up
+// to 100) counts with its top, fully while the eye is inside its footprint radius and fading out over the next 10;
+// the eye sits at least at the highest of these and the terrain's highest point around it (an object lifts it at
+// most maxRaise over that terrain, CameraMaxHeight 70), plus the clearance (CameraMinHeight 0, kept at least the
+// near plane's reach). Metres; returns the eye's height, never lower than z.
+struct EyeObstacle { float x = 0, y = 0, radius = 0, top = 0; };
+constexpr float EyeObjectRange = 16.0f, EyeObjectFade = 10.0f, EyeMaxRaise = 70.0f, EyeObjectExtentLimit = 100.0f;
+inline float eyeAboveObjects(float x, float y, float z, float terrainMax, const std::vector<EyeObstacle>& objects,
+		float clearance, float maxRaise = EyeMaxRaise) {
+	float best = 0.0f;
+	for (const EyeObstacle& o : objects) {
+		const float outside = std::hypot(o.x - x, o.y - y) - o.radius;
+		const float factor = outside <= 0.0f ? 1.0f : outside <= EyeObjectFade ? 1.0f - outside * 0.1f : 0.0f;
+		best = std::max(best, o.top * factor);
+	}
+	const float wanted = best > terrainMax ? terrainMax + std::min(best - terrainMax, maxRaise) + clearance
+		: std::max(best, terrainMax) + clearance;
+	return std::max(z, wanted);
+}
+
+// PAR-8b08698: a zone arrival's camera heading. game.exe's Redeploy (0x590700) sends the entrance's #view (degrees in
+// map.txt, kept in radians) to the player's camera (0x66ecf0, message 4), which sets it as the heading after
+// restoring the view kept when the player last left a zone of the kind (LeaveZone 0x57a780 SaveView 7 battle /
+// 6 base; RestoreView 0x4108d0 restores the distance and pitch, not the turn). ApplyView (0x40f8b0) tips the view by
+// -(90 deg + pitch) about the heading's right axis, so it looks along (-sin h, cos h) on the map: with the map's Y
+// flipped, at Unreal yaw -90 - h. The Original style's yaw is that direction.
+inline float arrivalYaw(float headingDegrees) { return -90.0f - headingDegrees; }
+// gz20g's arrival keeps no view: a fixed 23 m at 30 degrees (the client's placement handler).
+constexpr float FixedArrivalDistance = 23.0f, FixedArrivalPitch = 30.0f;
 }  // namespace ei::camera

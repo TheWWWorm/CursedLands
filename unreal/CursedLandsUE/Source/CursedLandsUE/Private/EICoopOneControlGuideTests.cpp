@@ -1,6 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
-#if WITH_EDITOR
 #include "EIControlGuide.h"
+#include "EICoopTestSeat.h"
 #include "EICoopReplica.h"
 #include "EICoopSessionPlayerController.h"
 #include "EICoopState.h"
@@ -43,16 +43,16 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
 
     const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
         .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
-    UWorld* World = UWorld::CreateWorld(EWorldType::PIE, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
     if (!TestNotNull(TEXT("isolated two-seat world"), World)) return false;
-    GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     World->SetGameInstance(GI);
     ON_SCOPE_EXIT {World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
 
     constexpr int64 Entity = 41, Epoch = 3;
     int64 Serial = 0;
     // The host seat: its controller and the leader it drives in first person (the guest's hero, granted to player 1).
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     FActorSpawnParameters Spawn;Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto* Unit = World->SpawnActor<AEIUnit>(FVector(1200, -2300, 100), FRotator::ZeroRotator, Spawn);
     auto* Host = World->SpawnActor<AEIPlayerController>();
@@ -67,7 +67,7 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
     Host->DirectMode = 3;Host->DirectUnit = Unit;Host->bDirectPointer = false;
 
     // The guest seat: its controller and the replica the host's rows feed.
-    World->SetPlayInEditorInitialNetMode(NM_Client);
+    EICoopTestSeat::Set(World, NM_Client);
     auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
     auto* Map = World->SpawnActor<AEIMapActor>();
     auto* Replica = World->SpawnActor<AEICoopReplica>();
@@ -97,9 +97,9 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
     Meta.Look.Prototype = TEXT("Human Hero");Meta.Look.Template = Stats.Figure;Meta.Look.Complexion = Stats.Complexion;
     const auto Send = [&]()
     {
-        World->SetPlayInEditorInitialNetMode(NM_Standalone);
+        EICoopTestSeat::Set(World, NM_Standalone);
         const auto Row = Wire(EICoopViewWire::CaptureMotion(*Unit, Entity, Meta.Version));
-        World->SetPlayInEditorInitialNetMode(NM_Client);
+        EICoopTestSeat::Set(World, NM_Client);
         if (++Serial == 1) return Replica->InitializeReadView(EICoopViewWire::Decode(Meta, Epoch), Row, Serial);
         return Replica->ApplyViewMotion(Epoch, Serial, Row) == ei::coopview::Decision::Accepted;
     };
@@ -107,10 +107,10 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
     const auto Publish = [&](bool bHeld)
     {
         Unit->bScriptBlocked = bHeld;
-        World->SetPlayInEditorInitialNetMode(NM_Standalone);
+        EICoopTestSeat::Set(World, NM_Standalone);
         Meta.EnabledActions = EICoopViewWire::Capture(*Unit, Entity, 1).EnabledActions;
         ++Meta.Version;
-        World->SetPlayInEditorInitialNetMode(NM_Client);
+        EICoopTestSeat::Set(World, NM_Client);
         return TestTrue(TEXT("the changed row arrives"), Replica->ApplyViewMetadata(Epoch, Meta) == ei::coopview::Decision::Accepted);
     };
     if (!TestTrue(TEXT("the guest's replica takes the host's first row"), Send())) return false;
@@ -212,5 +212,4 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
     if (Shown == 0) AddWarning(TEXT("no seat's field takes input here (the window is not active): the held and paused previews are not checked"));
     return !HasAnyErrors();
 }
-#endif
 #endif

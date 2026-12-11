@@ -15,6 +15,7 @@
 #include "EIFormats_coop_v4.h"
 #include "EIFormats_progression.h"
 #include "EIText.h"
+#include "EITextKeyed.h"
 #include "EIUnit.h"
 #include "EIUnitView.h"
 #include "EIFigureComponent.h"
@@ -77,7 +78,7 @@ bool ParseRefusal(const FString& Error, uint8& Reason)
 	const int32 At = Error.Find(TEXT("EIRefused="));
 	if (At == INDEX_NONE) return false;
 	const int32 N = FCString::Atoi(*Error.Mid(At + 10));
-	if (N <= 0 || N > int32(EEICoopSessionReply::Password)) return false;
+	if (N <= 0 || N > int32(EEICoopSessionReply::Mods)) return false;
 	Reason = uint8(N);
 	return true;
 }
@@ -155,11 +156,34 @@ void UEICoopSessionSubsystem::AnnouncePlayer(const FString& Name, ei::netmenu::P
 {
 	if (!EICoopSessionIdentity::MenuSession() || !Authority) return;
 	// NetStatus.joined_text / gone_text: textslmp's lines, sent as notices to every player.
-	const FString Line = EIText::T(UTF8_TO_TCHAR(ei::netmenu::playerNoticeLine(Notice))).Replace(TEXT("%s"), *Name);
+	NoticeAll(EIText::Keyed(UTF8_TO_TCHAR(ei::netmenu::playerNoticeLine(Notice)), Name));
+}
+void UEICoopSessionSubsystem::NoticeAll(const FString& Line, int64 Traveller)
+{
 	if (auto* Frontend = GetGameInstance()->GetSubsystem<UEICoopFrontend>()) Frontend->Notice(Line);
+	if (!Authority) return;
+	if (Traveller > 0) Authority->Guests.FindOrAdd(Traveller).AfterBaseline.Add(Line);
 	for (const auto& Peer : Authority->Peers)
-		if (Peer->Admitted && !Peer->Closing)
+		if (Peer->Admitted && !Peer->Closing && (Traveller <= 0 || Peer->Owner.value != Traveller))
 			if (auto* PC = Peer->Controller.Get()) PC->ClientSessionChat(-1, FString(), Line);
+}
+void UEICoopSessionSubsystem::SmileAll(UWorld* World, const AEIUnit* Unit, int64 Player)
+{
+	// The host's own seat presents it as a guest does: each seat's faces and option (SmileFaces.show).
+	if (auto* Seat = World ? Cast<AEICampaignViewController>(World->GetFirstPlayerController()) : nullptr)
+		Unit ? Seat->FieldSeatSmile(Unit) : Seat->FieldSeatSmileParty(Player);
+	if (!Authority || !EICoopSessionIdentity::MenuSession() || !GameplayReady()) return;
+	FEICoopGuestEvent Event;
+	Event.Kind = EEICoopGuestEvent::Smile;
+	Event.Entity = WorldEpoch();
+	Event.Number = int32(Player);
+	if (Unit)
+	{
+		const int64 Entity = EntityOf(Unit);
+		if (!Entity) return;
+		Event.Entities = {Entity};
+	}
+	BroadcastGuests(Event);
 }
 void UEICoopSessionSubsystem::KickPlayer(int64 Owner, bool bBan)
 {
@@ -474,7 +498,7 @@ void AEICoopSessionPlayerController::ClientSessionChat_Implementation(int32 Seat
 {
 	auto* Frontend = UEICoopFrontend::Get(this);
 	if (!Frontend) return;
-	if (Seat < 0) Frontend->Notice(Text);
+	if (Seat < 0) Frontend->Notice(Text);  // a keyed line is shown in this seat's language (Notice: EIText::Shown)
 	else Frontend->ChatReceived(Seat, Name, Text);
 }
 void AEICoopSessionPlayerController::SetupInputComponent()

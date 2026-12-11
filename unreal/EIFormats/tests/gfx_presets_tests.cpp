@@ -235,3 +235,10 @@ EI_TEST_CASE(testCloudSheet,"the moving sheet integrates the wind and follows th
  const float x=s.phaseX;s.advance(0.f,0.f,1.f,1.f,1.f,0.f,12.f,"gipat");CHECK(s.phaseX==x);
  s.advance(1.f,0.f,1.f,1.f,1.f,0.f,12.f,"gipat");CHECK(s.phaseX==x && std::fabs(s.phaseZ-(1.f-26.f/384.f))<1e-5f);
 }
+
+EI_TEST_CASE(testFigureLightingCoefficient,"GitHub #293 (Q-95): figure_lighting Strong is the coefficient 2.0, Moderate game.exe's 1.0") {
+ CHECK(ei::graphics_options::objectsLightingCoeff(0)==2.0f);
+ CHECK(ei::graphics_options::objectsLightingCoeff(1)==1.0f);
+ // The default row is Strong: the look since CL-258 stays unless the player picks Moderate.
+ CHECK(ei::graphics_options::objectsLightingCoeff(ei::options::defaults().at("figure_lighting"))==2.0f);
+}

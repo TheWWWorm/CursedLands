@@ -167,11 +167,15 @@ void AEIPlayGameMode::RunAbsence()
 {
 	UWorld* World = GetWorld();
 	UEIObjectActivity* Activity = UEIObjectActivity::Get(this);
-	// _simulate_absence: world.active_set.applies().
-	if (AbsenceSteps <= 0 || !World || !Activity || !Activity->ArmForAbsence())
+	if (AbsenceSteps <= 0 || !World || !Activity)
 	{
 		return;
 	}
+	// A game zone arms its active set first; the loop's wakes keep the units round the entrance awake. A village keeps
+	// none (Arm: game zones only), so every unit takes the catch-up's ticks. game.exe's EnterZone (0x57a060) runs the
+	// catch-up for every revisited zone (PAR-d33e0f5); Godot's _simulate_absence stopped where the active set did not
+	// apply.
+	Activity->ArmForAbsence();
 	const double Started = FPlatformTime::Seconds();
 	const FVector Entrance(DeployStart.X * 100.0, -DeployStart.Y * 100.0, 0.0);
 	UEIGridNav* GridNav = UEIGridNav::Get(this);

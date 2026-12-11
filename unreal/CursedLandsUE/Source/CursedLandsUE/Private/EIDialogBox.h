@@ -70,6 +70,7 @@ public:
 	int32 Clicks = 0, Skips = 0, Advanced = 0, Picks = 0, Voiced = 0;
 	int32 OpenSounds = 0;  // GitHub #226: topic lists opened with click1 (smoke)
 	bool bVoiced = false;  // the shown phrase plays its speech.res line
+	bool bPhraseOver = false;  // the shown phrase's voice or time is up (ei::talk::phraseOver)
 	// The quest items shown now (#show <item> N) and figures drawn (smoke).
 	std::vector<ei::talk::ItemShow> Shows;
 	int32 ShowFigures = 0;

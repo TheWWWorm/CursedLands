@@ -1,6 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
-#if WITH_EDITOR
 #include "EICoopSessionPlayerController.h"
+#include "EICoopTestSeat.h"
 #include "EIPlayerController.h"
 #include "EISaveScreens.h"
 #include "EICoopReplica.h"
@@ -39,16 +39,16 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
 
     const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
         .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
-    UWorld* World = UWorld::CreateWorld(EWorldType::PIE, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
     if (!TestNotNull(TEXT("isolated two-seat world"), World)) return false;
-    GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     World->SetGameInstance(GI);
     ON_SCOPE_EXIT {World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
 
     constexpr int64 Entity = 41, Epoch = 3;
     int64 Serial = 0;
     // The host seat: its controller and its unit (the guest's hero, granted to player 1).
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     FActorSpawnParameters Spawn;Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     auto* Unit = World->SpawnActor<AEIUnit>(FVector(1200, -2300, 100), FRotator::ZeroRotator, Spawn);
     auto* Host = World->SpawnActor<AEIPlayerController>();
@@ -59,7 +59,7 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
     Host->Selected.Reset();Host->Selected.Add(Unit);
 
     // The guest seat: its controller and the replica the host's rows feed.
-    World->SetPlayInEditorInitialNetMode(NM_Client);
+    EICoopTestSeat::Set(World, NM_Client);
     auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
     auto* Map = World->SpawnActor<AEIMapActor>();
     auto* Replica = World->SpawnActor<AEICoopReplica>();
@@ -90,9 +90,9 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
     Meta.Look.Prototype = TEXT("Human Hero");Meta.Look.Template = Stats.Figure;Meta.Look.Complexion = Stats.Complexion;
     const auto Send = [&]()
     {
-        World->SetPlayInEditorInitialNetMode(NM_Standalone);
+        EICoopTestSeat::Set(World, NM_Standalone);
         const auto Row = Wire(EICoopViewWire::CaptureMotion(*Unit, Entity, Meta.Version));
-        World->SetPlayInEditorInitialNetMode(NM_Client);
+        EICoopTestSeat::Set(World, NM_Client);
         if (++Serial == 1) return Replica->InitializeReadView(EICoopViewWire::Decode(Meta, Epoch), Row, Serial);
         return Replica->ApplyViewMotion(Epoch, Serial, Row) == ei::coopview::Decision::Accepted;
     };
@@ -122,9 +122,9 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
         constexpr int64 Bare = 42;
         auto* Plain = World->SpawnActor<AEICoopReplica>();
         auto BareMeta = Meta;BareMeta.Entity = Bare;BareMeta.Look.Prototype.Reset();
-        World->SetPlayInEditorInitialNetMode(NM_Standalone);
+        EICoopTestSeat::Set(World, NM_Standalone);
         const auto BareRow = Wire(EICoopViewWire::CaptureMotion(*Unit, Bare, BareMeta.Version));
-        World->SetPlayInEditorInitialNetMode(NM_Client);
+        EICoopTestSeat::Set(World, NM_Client);
         if (TestTrue(TEXT("an own unit with no prototype in its view"), Plain && Plain->InitializeReadView(EICoopViewWire::Decode(BareMeta, Epoch), BareRow, 1)))
         {
             Guest->Replicas.Add(Bare, Plain);
@@ -178,14 +178,14 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
     Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
 
     // The host's orders change the mode and the posture; the guest learns them only from the unit's row.
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     Unit->bAggressive = true;Unit->bGaitRun = false;Unit->Stance = 1;
     if (!TestTrue(TEXT("the changed row arrives"), Send())) return false;
     Agree(TEXT("sneaking and aggressive"));
     TestEqual(TEXT("the host's Aggressive unit"), Host->SeatSelectionAggression(), 1);
 
     // The unit falls on the host. The record still says it lives; the guest follows the unit.
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     Unit->Kill();
     if (!TestTrue(TEXT("the death row arrives"), Send())) return false;
     TestFalse(TEXT("the host's unit is dead"), Unit->IsAlive());
@@ -232,5 +232,4 @@ bool FEICoopOneEscPadShortcutsTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("the signpost sent exactly its two actions"), Sent == TArray<FString>{TEXT("quicksave"), TEXT("quickload")});
     return !HasAnyErrors();
 }
-#endif
 #endif

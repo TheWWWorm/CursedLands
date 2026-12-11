@@ -66,6 +66,28 @@ EI_TEST_CASE(testEffectCopiesStack, "effect copies stack") {
 	spells::addBuff(d, name, same);
 	spells::addBuff(d, name, wide);
 	CHECK(d[name].held.size() == 1 && spells::buffCopies(d[name]).size() == 2);
+	// PAR-040ab49: the end flag (MapEffect::ending) must match too: a longer cast of the same power keeps an item's
+	// constant "ic" copy, and a new constant copy keeps the cast (before: the older copy was dropped).
+	{
+		spells::Buff item = same;
+		item.ending = true;
+		spells::Buff cast = same;
+		cast.ticks = 80;
+		spells::Buffs e;
+		spells::addBuff(e, name, item);
+		spells::addBuff(e, name, cast);
+		CHECK(spells::buffCopies(e[name]).size() == 2);
+		spells::Buffs f;
+		spells::addBuff(f, name, same);
+		spells::Buff item2 = cast;
+		item2.ending = true;
+		spells::addBuff(f, name, item2);
+		CHECK(spells::buffCopies(f[name]).size() == 2);
+		spells::Buff item3 = item2;
+		item3.ticks = 90;
+		spells::addBuff(f, name, item3);  // a later constant copy still renews the earlier one
+		CHECK(spells::buffCopies(f[name]).size() == 2);
+	}
 	// Every copy gone: the kind ends.
 	spells::Buffs e;
 	spells::Buff one = weak;
@@ -301,4 +323,15 @@ EI_TEST_CASE(testBuffEndsThisTick, "buffEndsThisTick: any copy whose counter run
 	ei::spells::tickBuffs(b);
 	CHECK(!ei::spells::buffEndsThisTick(b) && b.count("speed") == 1);
 	CHECK(!ei::spells::buffEndsThisTick({}));
+}
+
+// PAR-add4717: RedeployParty put the second member on the first one's spot ((1 % 3 - 1, 1 / 3) = (0, 0)).
+EI_TEST_CASE(testRedeploySlotsApart, "redeployed members stand on separate spots") {
+	std::vector<Vec2> spots;
+	for (int s = 0; s < 9; ++s) spots.push_back(daylight::redeploySlotOffset(s));
+	CHECK(spots[0].x == 0.0f && spots[0].y == 0.0f);
+	CHECK(spots[1].x == -1.5f && spots[1].y == 0.0f);  // the left-hand cell (before: the centre again)
+	CHECK(spots[2].x == 1.5f && spots[2].y == 0.0f);
+	for (size_t i = 0; i < spots.size(); ++i)
+		for (size_t j = i + 1; j < spots.size(); ++j) CHECK(spots[i].x != spots[j].x || spots[i].y != spots[j].y);
 }

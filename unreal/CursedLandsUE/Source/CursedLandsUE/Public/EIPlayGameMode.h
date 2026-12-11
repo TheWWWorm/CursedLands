@@ -7,6 +7,8 @@
 #include "EIPauseClaim.h"
 #include "EIPlayGameMode.generated.h"
 
+namespace ei::training { struct QuestItemZone; }  // EIFormats_training.h
+
 class AEIMapActor;
 class AEIUnit;
 class UEICoopSessionSubsystem;
@@ -309,8 +311,11 @@ public:
 	static bool GodModeFor(const class AEIUnit& Unit);
 	// The unit built in any world (the main menu's island creatures too):
 	// stats, gear, its AI's logic, patrol and motivations, the hostility
-	// network. bOutFailed: its figure could not be built (null returned).
-	static AEIUnit* SpawnUnitIn(UWorld* World, const struct FEIUnitSpawn& Spawn, bool bParty, bool* bOutFailed = nullptr);
+	// network. bOutFailed: its figure could not be built (null returned). bUnbuilt (LDP-ff5c665): a map record the loaded
+	// save marks absent gets no gear or figure and does not tick; RestoreSnapshot removes it a few steps later, and
+	// BuildUnbuiltSurvivors gives one that stays its gear.
+	static AEIUnit* SpawnUnitIn(UWorld* World, const struct FEIUnitSpawn& Spawn, bool bParty, bool* bOutFailed = nullptr,
+		bool bUnbuilt = false);
 	// LMP (Session._lmp_respawn): the bodies this departure leaves, and the restored ones.
 	TArray<struct FEISavedUnit> LmpBodiesLeft;
 	AEIUnit* SpawnLmpBody(const struct FEISavedUnit& Body);
@@ -402,15 +407,23 @@ public:
 	FString PartyRosterText() const;
 	FString CurrentParty;
 	TArray<FEISavedParty> StoredParties;
-	// The quest items (CampaignState.party_quest_items / quest_party): the
-	// bag's quest items belong to QuestParty, which SetCurrentParty leaves;
-	// a collection (travel, RedeployParty) stores them as that party's
-	// snapshot and loads the current party's; CopyLoot / AddLoot move
-	// snapshots only (LiA 4621b0 / 4613d0).
+	// The quest items (the original's player list and Party::items; Q-138, ACC-53f4846): the bag's quest items
+	// are the live list, which belongs to QuestParty (SetCurrentParty leaves it); PartyQuestItems holds each
+	// party's others. Leaving a zone (not an edge zone) stores the live list in its party's store; deploying gives
+	// back what the zone takes (ei::training::questItemReturns: a battle zone its own and its keys, a base all).
+	// HaveItem, EraseQuestItem, the HUD's quest strip and the lever keys read the live list only. CopyLoot /
+	// AddLoot move stores only.
 	FString QuestParty;
 	TMap<FString, FEIQuestBag> PartyQuestItems;
+	// RedeployParty (CollectParty + Redeploy): store, then give back what this zone takes.
 	void StorePartyQuestItems();
+	// A trip's departure: store into the trip's snapshot; only a network game gives back at once, the arrival
+	// gives back by its own zone (ArriveQuestItems).
 	void SnapshotPartyQuestItems(UEISaveGame& Save) const;
+	// An arrival, its levers in place (their saved locks on a revisit): give back what this zone takes.
+	void ArriveQuestItems();
+	// This zone as the quest-item rule reads it: its id and map.txt kind, a network game, its levers' key ids.
+	ei::training::QuestItemZone QuestItemZoneHere() const;
 	bool IsQuestItem(const FString& Id) const;
 	int32 QuestCollections = 0;
 	bool bPartySwapped = false;
@@ -454,6 +467,7 @@ public:
 	bool ClockPausedForSave() const;
 	// Session.restore_play_clock's pause, once the loaded world has its controller.
 	bool bRestorePausedClock = false;
+	int32 RestoreExitArmed = -1;  // PAR-acd7acc: a loaded save's armed exit, handed to the first player once it exists
 	void RestorePausedClock();
 	void PortExtrasFields(FJsonObject& J) const;
 	bool bControlSmokeDone = false;
@@ -504,6 +518,11 @@ public:
 	FString PetPartyKey() const;
 	// A restored party record's Follow leader: its saved row through the restore's mapping (AUD-f22774c).
 	AEIUnit* SavedFollowLeader(const struct FEISavedUnit& S, const TArray<int32>& SavedOf) const;
+	// PAR-8ed5a32: a party member's row among the save's party records (WritePartyRecords writes the waiting roster
+	// records before the first mercenary), and the live unit a saved row names after the restore (SortPartyLike's
+	// SavedOf). The AI's saved attack, blow, cast bar and noticed references name party members by row.
+	int32 PartySaveRow(const AEIUnit* U) const;
+	AEIUnit* PartyUnitOfRow(int32 Row, const TArray<int32>& SavedOf) const;
 	// campaign_state.gd store_follow / apply_follow: the party records' Follow is written when the party leaves a
 	// game zone only; a village leaves them as they came, so a field Follow comes back in the next game zone. In a
 	// village: follower -> leader as the party arrived (a village save keeps it); its departure writes these
@@ -529,7 +548,8 @@ public:
 	bool PresentationHoldsWorld() const;
 	// Pauses through a co-op session's hold (its policy refuses ordinary pause requests); true once paused.
 	bool HoldPause(APlayerController* PC);
-	int32 ArrivalEntranceNumber() const { return ArrivalEntrance; }  // the checkpoint runner: the arrival a map route chose
+	int32 ArrivalEntranceNumber() const { return ArrivalEntrance; }
+	bool ArrivedByTravel() const { return bArrival; }  // PAR-8b08698: the co-op baseline's arrival entrance  // the checkpoint runner: the arrival a map route chose
 
 	// Smoke counters of NPCs removed from the world (looted bodies).
 	int32 RemovedStrikes = 0, RemovedHits = 0, RemovedFrameTimed = 0, RemovedShots = 0;
@@ -544,6 +564,8 @@ private:
 	friend class FEICampaignTravelPreflightTest;
 	friend class FEITacticalVillageExitTest;
 	friend class FEICampaignSceneryRevisitTest;
+	friend class FEICoopSplitGuestBaseTripTest;  // CursedLands.Coop.Split.GuestBaseTrip (GitHub #314)
+	friend class FEICampaignUnbuiltAbsentTest;  // CursedLands.Campaign.Saves.AbsentRecordsSpawnUnbuilt (LDP-ff5c665)
 	friend class FEICampaignSavedPetStrikeTest;
 	friend class FEICampaignPhysicalShotSnapshotTest;
 	friend class FEISpellPartyIdentityTest;  // CursedLands.Campaign.Party.SpellPartyIdentity (AUD-aba1ed7)
@@ -551,11 +573,14 @@ private:
 	friend class FEIRoleCopyRecomputesPools;  // CL-507: CursedLands.Campaign.Party.RoleCopyRecomputesPools
 	friend class FEIReturningPartyBothSeats;  // CursedLands.Campaign.Party.ReturningMemberBothSeats (CL-36)
 	friend class FEIFollowKeepsLeaderRow;  // CursedLands.Campaign.Party.FollowKeepsLeaderRow (AUD-f22774c)
+	friend class FEIAttackKeepsPartyRow;  // CursedLands.Campaign.Party.AttackKeepsPartyRow (PAR-8ed5a32)
 	friend class FEIMagicFxRecastTest;  // CursedLands.Campaign.Spells.MagicFxRecastReplaces (AUD-8a3af50)
 	friend class FEITravelDropsStaleReferences;  // CursedLands.Campaign.Travel.DropsStaleReferences (AUD-2cdfc4c, AUD-d2a38ae)
 	friend class FEIRosterHeroKeepsAuthoredFace;  // CursedLands.Campaign.Party.RosterHeroKeepsAuthoredFace (CL-50)
 	friend class FEICampaignQuestItemStackTest;
+	friend class FEICampaignQuestItemZoneTest;  // CursedLands.Campaign.Travel.QuestItemsBetweenZones (Q-138)
 	friend class FEICampaignSavedLeverUseTest;
+	friend class FEILeverUseSpotTest;  // PAR-c087c61
 	friend class FEICampaignSavedClipTimeTest;
 	friend class FEICampaignSavedLeverMotionTest;
 	friend class FEILegacyLeverUseTest;  // CursedLands.Campaign.Lever.LegacyGodotUseExhausted (AUD-5b3fb82)
@@ -591,7 +616,11 @@ private:
 	void SceneryContinuityBeginPlay();
 	bool SceneryContinuityTick(float DeltaSeconds);
 	TSharedPtr<struct FEISceneryContinuity> SceneryContinuity;
-	AEIUnit* SpawnUnit(const struct FEIUnitSpawn& Spawn, bool bParty);
+	AEIUnit* SpawnUnit(const struct FEIUnitSpawn& Spawn, bool bParty, bool bUnbuilt = false);
+	// The zone's map records (StartPlay): with a loaded save, the rows it marks absent are spawned unbuilt.
+	void SpawnMapUnits(const UEISaveGame* Save);
+	// An unbuilt record that the restore kept (an early return, a refused save): its gear now, ticking again.
+	void BuildUnbuiltSurvivors();
 	// Puts the snapshot back over the freshly spawned zone and party; counts mismatches.
 	using FDeployedPetRecords = TArray<TPair<AEIUnit*, const FEISavedUnit*>>;
 	void RestoreSnapshot(const UEISaveGame& Save, const FDeployedPetRecords& DeployedPets);
@@ -615,6 +644,8 @@ private:
 	int32 Saves = 0, SaveFailures = 0, LoadRequests = 0, UnreadableLoads = 0, LoadsRefused = 0, SidecarFailures = 0;
 	int32 SaveLogLines = 0;  // save messages put in the log (faults only; the notice is the HUD's line)
 	int32 RestoredUnits = 0, RestoredRemoved = 0, RestoredDead = 0, RestoreMismatches = 0, RestoredFollows = 0;
+	int32 RestoredUnbuilt = 0, UnbuiltSurvivors = 0;  // LDP-ff5c665: absent records spawned without gear; ones built late
+	TArray<TWeakObjectPtr<AEIUnit>> UnbuiltUnits;
 	int32 RestoreRowsOnOtherUnits = 0;  // CL-324: zone rows saved for another record's id
 	int32 FallenMercsLeft = 0;  // fallen mercenaries an arrival left behind (AUD-bcb4ed9)
 	int32 PetIdentitiesRestored = 0;  // in-place pet redeploys that took their script id back (AUD-ed02822)

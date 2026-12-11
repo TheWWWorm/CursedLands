@@ -1,5 +1,4 @@
 #if WITH_DEV_AUTOMATION_TESTS
-#if WITH_EDITOR
 // CL-457: pad_field.gd _page_entries, _system_entries and _gait_entries' facts (pad_field.gd:994-1093) were built
 // twice, by the host's GamepadEntries and a guest's GuestPadEntries; the actions page asked the host's IsPartyHero
 // beside a guest's PartyHero trait, and a guest's ring steal (SeatRingLeaderIsHero) asked for the player's own hero
@@ -7,6 +6,7 @@
 // CL-458: WorldLabels.entries (world_labels.gd:117-179) had a host branch and a guest branch in PadWorldLabels, each
 // assembling the eyes and the unit facts. Both seats run FieldPadPageState and FieldPadWorldLabels now.
 #include "EICampaignViewController.h"
+#include "EICoopTestSeat.h"
 #include "EICoopGuest.h"
 #include "EICoopGuestTypes.h"
 #include "EICoopHudState.h"
@@ -16,6 +16,7 @@
 #include "EICoopViewWire.h"
 #include "EIGameData.h"
 #include "EIGamepadRing.h"
+#include "EIGamepadSubsystem.h"
 #include "EIHostilitySubsystem.h"
 #include "EIMapActor.h"
 #include "EIPlayerController.h"
@@ -43,8 +44,8 @@ struct FEICoopOnePageSeats
     AEIUnit* Enemy = nullptr;
     static constexpr int64 LeadId = 41, EnemyId = 42, FallenId = 43, CompId = 44, Epoch = 3;
 
-    void AsHost() const { World->SetPlayInEditorInitialNetMode(NM_Standalone); }
-    void AsGuest() const { World->SetPlayInEditorInitialNetMode(NM_Client); }
+    void AsHost() const { EICoopTestSeat::Set(World, NM_Standalone); }
+    void AsGuest() const { EICoopTestSeat::Set(World, NM_Client); }
     void HostSelects(const TArray<AEIUnit*>& Units) const
     {
         Host->Selected.Reset();
@@ -89,9 +90,9 @@ struct FEICoopOnePageSeats
         if (!Test.TestNotNull(TEXT("loaded native game instance"), GI)) return false;
         const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
             .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
-        World = UWorld::CreateWorld(EWorldType::PIE, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+        World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
         if (!Test.TestNotNull(TEXT("isolated two-seat world"), World)) return false;
-        GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+        GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
         World->SetGameInstance(GI);
         return true;
     }
@@ -271,6 +272,42 @@ bool FEICoopOnePadPageStateTest::RunTest(const FString& Parameters)
         S.Host->FieldPadPageState(TEXT("gait"), 0, Gait);
         TestEqual(TEXT("host: the gait page keeps the selection's gait"), Gait.Gait, S.Comp->Gait());
     }
+    {
+        // PAR-48749f3: _camera_entries: views 1-4 first under the original's names, the centring last, and the tip
+        // names the modifier as bound (before: the centring first, "Camera N", and "LT" always).
+        S.AsHost();
+        EIGamepadRing::FPageState Camera;
+        S.Host->FieldPadPageState(TEXT("system"), 1, Camera);
+        if (const UEIGamepadSubsystem* Pad = UEIGamepadSubsystem::Get(S.Host))
+            TestEqual(TEXT("the page state carries the modifier's glyph"), Camera.ModButton, Pad->Glyph("mod"));
+        Camera.ModButton = TEXT("L2");
+        TArray<FString> Labels, Commands;
+        TArray<int32> Indices;
+        TArray<AEIPlayerController::FPadEntryInfo> Info;
+        EIGamepadRing::BuildPage(*S.Host, TEXT("system"), 1, Camera, Labels, Commands, Indices, &Info);
+        if (TestEqual(TEXT("four views and the centring"), Labels.Num(), 5) && Info.Num() == 5)
+        {
+            for (int32 I = 0; I < 4; ++I)
+            {
+                TestEqual(FString::Printf(TEXT("view %d comes first, in order"), I + 1), Indices[I], I);
+                TestEqual(FString::Printf(TEXT("view %d's short"), I + 1), Info[I].Short, FString::FromInt(I + 1));
+                TestTrue(FString::Printf(TEXT("view %d's tip names the bound modifier (before: LT)"), I + 1),
+                    Info[I].Tip.Contains(TEXT("L2")) && !Info[I].Tip.Contains(TEXT("LT")));
+            }
+            TestEqual(TEXT("the centring is last"), Indices[4], int32(INDEX_NONE));
+            TestEqual(TEXT("the centring's label"), Labels[4], EIText::T(TEXT("Centre the camera")));
+            TestEqual(TEXT("the centring's short"), Info[4].Short, EIText::T(TEXT("Centre")));
+        }
+        const FString Was = EIText::Language();
+        ON_SCOPE_EXIT {EIText::SetLanguage(Was);};
+        for (const TCHAR* Lang : {TEXT("ru"), TEXT("de")})
+        {
+            EIText::SetLanguage(Lang);
+            for (const TCHAR* Key : {TEXT("Centre the camera"), TEXT("Centre"), TEXT("Camera view"),
+                TEXT("Recalls this camera view; with %s held, stores the current view in it."), TEXT("Centres the camera on the leader and follows again.")})
+                TestNotEqual(FString::Printf(TEXT("'%s' in %s"), Key, Lang), EIText::T(Key), FString(Key));
+        }
+    }
     S.AsHost();
     S.HostPicks(TEXT("Heal"), TEXT("Potion"), S.Comp);
     EIGamepadRing::FPageState Picked;
@@ -369,5 +406,4 @@ bool FEICoopOnePadWorldLabelsTest::RunTest(const FString& Parameters)
     }
     return !HasAnyErrors();
 }
-#endif
 #endif

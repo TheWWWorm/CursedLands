@@ -1,4 +1,5 @@
 #include "EIHeroLights.h"
+#include "EILightRadius.h"
 #include "EIOptions.h"
 #include "EIPlayerController.h"
 #include "GameFramework/PlayerController.h"
@@ -205,7 +206,7 @@ void AEIHeroLights::Tick(float DeltaSeconds)
 			++Made;
 		}
 		L->SetLightColor(Colour);
-		L->SetAttenuationRadius(Reach * 100.0f);
+		EISetLightRadius(*L, Reach * 100.0f);
 		L->SetIntensity(Intensity);
 		// gfx.gd: lin(display colour x falloff) under raster; the tracer's is linear.
 		L->SetLightFalloffExponent(LightingMode == 0 ? 2.2f : 1.0f);

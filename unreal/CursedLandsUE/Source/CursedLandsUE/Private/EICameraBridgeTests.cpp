@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICameraPawn.h"
+#include "EICampaignSubsystem.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/SceneComponent.h"
 #include "EIFormats_arena_terrain.h"
 #include "EIFormats_camera.h"
@@ -8,9 +10,87 @@
 #include "EIOptions.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "GameFramework/SpringArmComponent.h"
 #include "Misc/App.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+
+// PAR-8b51549: the Original style's eye rides over a hill behind it and looks back down at the focus (game.exe ApplyView
+// 0x40f8b0 -> ClampAboveObjects 0x40e4c0). A 64 m courtyard whose west half is a 15 m hill; the focus on the flat
+// ground at (32, 32), the camera looking east from 20 m at 30 degrees, so the eye (10 m up) falls inside the hill.
+// Before, the eye stayed there and the view showed the hill's inside.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICameraOriginalEyeTest, "CursedLands.Campaign.Camera.OriginalEyeOverHill",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext |
+	 EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEICameraOriginalEyeTest::RunTest(const FString& Parameters)
+{
+	if (!TestNotNull(TEXT("engine context registry"), GEngine)) return false;
+	const int32 OldStyle = EIOptions::Get("camera_style");
+	const double RealDelta = FApp::GetDeltaTime();
+	ON_SCOPE_EXIT
+	{
+		FApp::SetDeltaTime(RealDelta);
+		EIOptions::Set("camera_style", OldStyle);
+	};
+	EIOptions::Set("camera_style", 0);
+	FApp::SetDeltaTime(0.05);
+	for (const bool bHill : {true, false})
+	{
+		const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+			.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+		auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+		if (!TestNotNull(TEXT("isolated camera world"), World)) return false;
+		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+		ON_SCOPE_EXIT
+		{
+			World->EndPlay(EEndPlayReason::Quit);
+			World->DestroyWorld(false);
+			GEngine->DestroyWorldContext(World);
+		};
+		auto* Map = World->SpawnActor<AEIMapActor>();
+		ei::Bytes Header(38, 0);
+		const auto Put = [&Header](int At, uint32 Value)
+		{
+			for (int Index = 0; Index < 4; ++Index) Header[At + Index] = uint8(Value >> (8 * Index));
+		};
+		Put(0, ei::Terrain::MP_MAGIC);
+		Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(24, 0); Put(28, 64);
+		auto Terrain = ei::arena::courtyardHeader(std::move(Header), false);
+		if (!TestTrue(TEXT("map and terrain"), Map && bool(Terrain))) return false;
+		const int32 W = 2 * 32 + 1;
+		if (!TestEqual(TEXT("the height grid"), int32(Terrain->heights.size()), W * W)) return false;
+		for (int32 Y = 0; Y < W; ++Y)
+			for (int32 X = 0; X < W; ++X) Terrain->heights[size_t(Y * W + X)] = bHill && X <= 22 ? 15.0f : 0.0f;
+		Map->InitializeQueryFixture(std::move(Terrain), ei::Mob(), {});
+		auto* Camera = World->SpawnActor<AEICameraPawn>();
+		if (!TestNotNull(TEXT("Original camera"), Camera)) return false;
+		Camera->SetMap(Map);
+		Camera->SetPose(FVector(3200, -3200, 0), 0.0f, 2000.0f, 30.0f);
+		Camera->MarkPoseRestored(30.0f);
+		for (int32 I = 0; I < 3; ++I) Camera->Tick(0.05f);
+		const FVector Focus = Camera->GetActorLocation();
+		const FRotator Look = Camera->Arm->GetComponentRotation();
+		const FVector Eye = Focus - Look.Vector() * Camera->Arm->TargetArmLength;
+		const float Ground = Map->HeightAtEI(float(Eye.X) / 100.0f, -float(Eye.Y) / 100.0f) * 100.0f;
+		const FString Where = bHill ? TEXT(" (hill)") : TEXT(" (flat control)");
+		if (bHill)
+		{
+			TestEqual(TEXT("the eye was lifted") + Where, Camera->EyeLifts, 1);
+			TestTrue(FString::Printf(TEXT("the eye over the hill (%.1f m, ground %.1f m)"), Eye.Z / 100.0, Ground / 100.0f), Eye.Z >= Ground);
+			// It stays where it was across (17.3 m behind the focus) and looks at the focus, steeper than 30 degrees.
+			TestTrue(FString::Printf(TEXT("the same place across (%.2f m)"), FVector::Dist2D(Eye, Focus) / 100.0),
+				FMath::IsNearlyEqual(FVector::Dist2D(Eye, Focus), 2000.0 * FMath::Cos(FMath::DegreesToRadians(30.0)), 5.0));
+			TestTrue(FString::Printf(TEXT("tilted down to the focus (%.1f degrees)"), -Look.Pitch), -Look.Pitch > 30.5f);
+		}
+		else
+		{
+			TestEqual(TEXT("nothing lifted") + Where, Camera->EyeLifts, 0);
+			TestTrue(FString::Printf(TEXT("the plain pitch (%.1f)"), -Look.Pitch), FMath::IsNearlyEqual(-Look.Pitch, 30.0f, 0.1f));
+		}
+	}
+	return true;
+}
 
 // AUD-c315013: an Original-style load keeps the saved distance and pitch; the first tick used to put the style's
 // start (30 m at 45 degrees) over them.
@@ -481,6 +561,24 @@ bool FEICameraFollowHeightTest::RunTest(const FString& Parameters)
 	Step(80);
 	TestTrue(FString::Printf(TEXT("not following: the terrain again (%.1f, terrain %.1f)"), Camera->GetActorLocation().Z, Ground),
 		FMath::Abs(float(Camera->GetActorLocation().Z) - Ground) < 5.0f);
+	// PAR-b6e8306: a unit's actor location is its capsule centre (AEIUnit's 45 x 90 capsule). Followed on flat ground,
+	// the focus settles on its feet, where the free camera's terrain is (before: 0.9 m higher, so following bobbed the view).
+	AActor* Standing = World->SpawnActor<AActor>();
+	if (!TestNotNull(TEXT("a unit with a capsule"), Standing)) return false;
+	auto* Capsule = NewObject<UCapsuleComponent>(Standing);
+	Capsule->InitCapsuleSize(45.0f, 90.0f);
+	Standing->SetRootComponent(Capsule);
+	Capsule->RegisterComponent();
+	Standing->SetActorLocation(FVector(3000, -3000, Ground + 90.0f));
+	Camera->Follow(Standing);
+	Step(80);
+	const float OnFeet = float(Camera->GetActorLocation().Z);
+	TestTrue(FString::Printf(TEXT("PAR-b6e8306: following a standing unit keeps the free camera's height (%.1f, terrain %.1f; before: %.1f)"),
+		OnFeet, Ground, Ground + 90.0f), FMath::Abs(OnFeet - Ground) < 5.0f);
+	Camera->Follow(nullptr);
+	Step(80);
+	TestTrue(TEXT("and letting it go does not move the focus"), FMath::Abs(float(Camera->GetActorLocation().Z) - OnFeet) < 5.0f);
+	Standing->Destroy();
 	Camera->Destroy();
 	Unit->Destroy();
 	return !HasAnyErrors();
@@ -548,4 +646,35 @@ bool FEICameraFocusStopsPanTest::RunTest(const FString& Parameters)
 	}
 	return !HasAnyErrors();
 }
+// PAR-1c36fa8: CameraRig.set_pose on a load sets _zone_view_initialized (camera_rig.gd:231-237), so the next village
+// entry keeps the player's view unless village_start_view is on (:337-338). The port's load put the pose back without
+// it, so the first village after a load reset the distance and angle.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICameraLoadedPoseSetsRunViewTest, "CursedLands.Campaign.Camera.LoadedPoseSetsRunView",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICameraLoadedPoseSetsRunViewTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* GI = nullptr;
+	if (GEngine) for (const auto& Context : GEngine->GetWorldContexts())
+		if (auto* W = Context.World(); W && W->GetGameInstance()) { GI = W->GetGameInstance(); break; }
+	if (!TestNotNull(TEXT("loaded native game instance"), GI)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated camera world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->SetGameInstance(GI);
+	UEICampaignSubsystem* Campaign = GI->GetSubsystem<UEICampaignSubsystem>();
+	const bool bWas = Campaign && Campaign->bZoneViewInitialized;
+	ON_SCOPE_EXIT {if (Campaign) Campaign->bZoneViewInitialized = bWas; World->DestroyWorld(false); if (GEngine->GetWorldContextFromWorld(World)) GEngine->DestroyWorldContext(World);};
+	auto* Camera = World->SpawnActor<AEICameraPawn>();
+	if (!TestTrue(TEXT("a camera and the run's campaign"), Camera && Campaign)) return false;
+	Campaign->bZoneViewInitialized = false;  // a fresh start, then a load
+	Camera->RestoreSavedPose(FVector(1000, -2000, 0), 30.0f, 1800.0f, 10.0f);
+	TestTrue(TEXT("the loaded view marks the run's view as set (before: not)"), Campaign->bZoneViewInitialized);
+	FVector At; float Yaw, Distance, Tilt;
+	Camera->GetPose(At, Yaw, Distance, Tilt);
+	TestEqual(TEXT("the saved distance is put back"), Distance, 1800.0f, 1.0f);
+	TestTrue(TEXT("the first tick keeps it"), Camera->StyleStarted());
+	return !HasAnyErrors();
+}
+
 #endif

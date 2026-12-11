@@ -72,8 +72,10 @@ enum class EEICoopGuestEvent : uint8
 	Ack,                // Entity epoch, Entities the unit, Number the code, Numbers {the quiet code said} (game.gd "ack")
 	Saved,              // session.gd save() "saved": every peer's notify line (ONE-notify)
 	MagicFx,            // Entity epoch, Entities the unit, A the code, Hours seconds strength, Numbers warn named (spells.gd "magicfx")
-	RunningSpells       // Entity epoch, Names spell per row, Numbers kind caster target counter left ticks hit per row (caster and
+	RunningSpells,      // Entity epoch, Names spell per row, Numbers kind caster target counter left ticks hit per row (caster and
 	                    // target index Entities, -1 none), Hours point xyz pos xyz dir xy radius per row (ONE-lasting-replay)
+	Smile               // Entity epoch; Entities {the unit} or none: Number the player whose party smiles (-1 every player's)
+	                    // (SmileFaces "smile", PAR-b83b28f)
 };
 
 USTRUCT()
@@ -146,8 +148,13 @@ struct FEICoopPanelAttributes
 	UPROPERTY() int32 Actions = 0;
 	UPROPERTY() int32 Armour = 0;
 	UPROPERTY() int32 BaseLevel = 0;
+	// The consider line's two CUnit::Level values (0x647000): the unit's, and the viewing seat's first own unit's
+	// (PAR-7d9c4ba: the viewer had been level 1 on every seat). The authority fills both for each seat.
+	UPROPERTY() int32 Level = 0;
+	UPROPERTY() int32 ViewerLevel = 1;
 	UPROPERTY() float Speed = 0.0f;
-	UPROPERTY() bool bFlying = false;
+	// The race's locomotion (1 walks, 2 flies, 3 rooted): the Speed line's "move_<kind - 1>" (PAR-f3da802).
+	UPROPERTY() int32 Locomotion = 1;
 	UPROPERTY() bool bHasSpells = false;
 	UPROPERTY() uint8 Resistances = 0;
 	UPROPERTY() uint8 Vulnerabilities = 0;
@@ -271,6 +278,7 @@ struct FEICoopGuestView
 	UPROPERTY() bool bClockEnabled = false;
 	UPROPERTY() int32 Permissions = 0;
 	UPROPERTY() bool bLmp = false;
+	UPROPERTY() bool bSplit = false;  // a player away at the base (GitHub #314, Q-86): no quick save or load (PAR-7727972)
 	// The minimap: the units hostile to this hero, the shown quest lights, the fog's rule.
 	UPROPERTY() TArray<int64> Hostile;
 	// CL-422: per unit of this player (its hero and companions, by entity) the units hostile to it
@@ -285,6 +293,9 @@ struct FEICoopGuestView
 	UPROPERTY() TArray<int64> Talkable;
 	UPROPERTY() TMap<int64, int64> VillagePersonas;
 	UPROPERTY() TArray<int32> OpenExits;
+	// GitHub #314 stage 2: the exits this guest's own hero leads out of (UEICoopSessionSubsystem::GuestLeadsExit): in
+	// a multiplayer map the open ones, in the campaign only its trip to the base and back. Its stars and clicks read it.
+	UPROPERTY() TArray<int32> LeadExits;
 	UPROPERTY() TArray<FVector> QuestPoints;
 	UPROPERTY() bool bFog = false;
 	// UEIUnitFogSubsystem's pass: whether it fogs now and its eyes (feet X, Y, range cm), so spell effects and lights
@@ -312,8 +323,10 @@ struct FEICoopGuestView
 	UPROPERTY() TArray<int64> TalkLit;
 	// UEIScriptSubsystem::WorldFx: the script's sustained sounds, particles, lights and bolts (as a save keeps them).
 	UPROPERTY() TArray<FEISavedScriptFxCommand> WorldFx;
-	// Quick casts use the candidate's hostility toward the owned hero.
-	UPROPERTY() TArray<int64> QuickCastEnemies;
+	// Quick casts and offensive belt items: per living unit of this player (its hero and companions, by entity) the
+	// visible enemies of that unit (AEIPlayerController::IsVisibleEnemy(candidate, caster), PAR-23c899b: before, one
+	// list for the hero, empty while it was down).
+	UPROPERTY() TMap<int64, FEICoopEntityList> QuickCastEnemies;
 	// The seat's red minimap markers (CL-362): AEIUnit::IsRedOnMinimap towards AEIHUD::MinimapObserver, the host's own
 	// rule. Quick casts keep their own targets (QuickCastEnemies).
 	UPROPERTY() TArray<int64> MinimapRed;
@@ -324,6 +337,10 @@ struct FEICoopGuestView
 	// unit hostile to the lead (CL-516).
 	UPROPERTY() TArray<int64> EnemyBarOutgoing;
 	UPROPERTY() TArray<int64> EnemyBarIncoming;
+	// CL-651: the shown units some living unit of this player is hostile to either way (ei::enemybars::hostileToParty,
+	// what an aimed unit needs to count as fighting), and this player's units in an attack or cast action.
+	UPROPERTY() TArray<int64> EnemyBarPartyHostile;
+	UPROPERTY() TArray<int64> EnemyBarActing;
 	// The world and hero identity fence both quick casts and contextual tutorials.
 	UPROPERTY() int64 TutorialEpoch = 0;
 	UPROPERTY() int64 TutorialHero = 0;

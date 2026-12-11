@@ -158,7 +158,7 @@ bool Read(int32 Mode, ei::arena::Run& Run, FString& Error)
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIArenaSaveCodecTest, "CursedLands.Arena.SaveCodec",
-	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FEIArenaSaveCodecTest::RunTest(const FString& Parameters)
 {
 	using V = ei::arena::Value;

@@ -33,7 +33,7 @@ EI_TEST_CASE(testScriptWorldFxFamilies,"script world FX preserve family identity
  CHECK(fx.sources().size()==2);
  CHECK(!fx.track(ScriptWorldFxCommand("CreateFX",3)));
 }
-EI_TEST_CASE(testScriptWorldFxSave,"script world FX restore ordered owner references without aging moves or replaying sounds locally") {
+EI_TEST_CASE(testScriptWorldFxSave,"script world FX restore ordered owner references without aging moves, and replay the sound loops") {
  using namespace ei::scriptworldfx;Journal before;
  before.track(ScriptWorldFxCommand("CreateParticleSource",11));
  auto attach=ScriptWorldFxCommand("AttachParticleSource",11);attach.args[1]=ei::script::Value::object(INT64_C(4294967303));before.track(attach);
@@ -45,7 +45,7 @@ EI_TEST_CASE(testScriptWorldFxSave,"script world FX restore ordered owner refere
  if(saved.size()==5){
   CHECK(saved[1].args[1].kind==ei::script::Value::Obj&&saved[1].args[1].obj==INT64_C(4294967303));
   CHECK(saved[2].name=="MoveParticleSource"&&saved[2].args[1].num==42);
-  CHECK(!localReplay(saved.back())&&localReplay(saved.front()));
+  CHECK(localReplay(saved.back())&&localReplay(saved.front()));
  }
  CHECK(restoredAuto(-1,-9)==-9&&restoredAuto(-20,-9)==-20&&restoredAuto(-1,9)==-1);
  CHECK(after.restore(saved)&&after.commands().size()==saved.size());
@@ -107,7 +107,7 @@ EI_TEST_CASE(testScriptWorldFxHandleRange,"script world FX handles roundtrip int
   }
  }
  auto sound=ScriptWorldFxCommand("CreateFXSource",-16777217);
- CHECK(handleId(sound)&&!localReplay(sound)); // exact metadata retained; no invented local sound restart
+ CHECK(handleId(sound)&&localReplay(sound)); // exact metadata retained; the loop plays on after a load (AUD-78ae33b)
  auto overflowSound=ScriptWorldFxCommand("CreateFXSource",maximum);
  CHECK(!prepareRestore(-17,-500,{overflowSound},active));unchanged();
  auto attach=ScriptWorldFxCommand("AttachParticleSource",8);attach.args[1]=V::object(INT64_C(4294967303));
@@ -172,4 +172,43 @@ EI_TEST_CASE(testScriptWorldFxSettleMotion,"script world FX save keeps a moving 
  CHECK(!settleMotion(held,9,9,9,2)&&held.size()==3&&held[0].args[1].num==1);
  // The settled commands are a valid journal.
  Journal j;CHECK(j.restore(c)&&j.commands().size()==3);
+}
+EI_TEST_CASE(testScriptWorldFxSupersededModifiers,"script world FX keep one of each modifier a later one sets again, so a long-lived source does not grow") {
+ // AUD-ecd7457: before, a source moved 10,000 times kept its creation and every move to save and replay.
+ using namespace ei::scriptworldfx;
+ Journal fx;
+ CHECK(fx.track(ScriptWorldFxCommand("CreatePointLight",1)));
+ for(int i=0;i<10000;++i)CHECK(fx.track(ScriptWorldFxCommand("MovePointLight",1,float(i))));
+ CHECK(fx.commands().size()==2);
+ if(fx.commands().size()==2)CHECK(fx.commands()[1].name=="MovePointLight"&&fx.commands()[1].args[1].num==9999);
+ // A particle source: the last size and the last move count; an attachment keeps the moves on each side of it.
+ CHECK(fx.track(ScriptWorldFxCommand("CreateParticleSource",2)));
+ for(float x:{10.f,20.f})CHECK(fx.track(ScriptWorldFxCommand("MoveParticleSource",2,x)));
+ for(float k:{2.f,3.f})CHECK(fx.track(ScriptWorldFxCommand("SetParticleSourceSize",2,k)));
+ CHECK(fx.track(ScriptWorldFxCommand("AttachParticleSource",2)));
+ for(float x:{30.f,40.f})CHECK(fx.track(ScriptWorldFxCommand("MoveParticleSource",2,x)));
+ const auto& p=fx.sources().back().commands;
+ CHECK(p.size()==5);
+ if(p.size()==5){
+  CHECK(p[0].name=="CreateParticleSource");
+  CHECK(p[1].name=="MoveParticleSource"&&p[1].args[1].num==20);
+  CHECK(p[2].name=="SetParticleSourceSize"&&p[2].args[1].num==3);
+  CHECK(p[3].name=="AttachParticleSource");
+  CHECK(p[4].name=="MoveParticleSource"&&p[4].args[1].num==40);
+ }
+ // An old save's long history loads compacted.
+ std::vector<Command> history={ScriptWorldFxCommand("CreatePointLight",3)};
+ for(int i=0;i<50;++i)history.push_back(ScriptWorldFxCommand("MovePointLight",3,float(i)));
+ Journal loaded;CHECK(loaded.restore(history)&&loaded.commands().size()==2);
+ // A guest showing the last move gets only the new one, not its source deleted and made again.
+ Journal shown=fx;
+ CHECK(fx.track(ScriptWorldFxCommand("MovePointLight",1,5)));
+ CHECK(fx.track(ScriptWorldFxCommand("MoveParticleSource",2,50)));
+ const auto steps=replicaSteps(shown,fx);
+ CHECK(steps.size()==2);
+ if(steps.size()==2)CHECK(steps[0].name=="MovePointLight"&&steps[0].args[1].num==5&&steps[1].name=="MoveParticleSource"&&steps[1].args[1].num==50);
+ Journal replayed=shown;for(const auto& c:steps)CHECK(replayed.track(c));
+ CHECK(replayed.commands().size()==fx.commands().size());
+ // Nothing new: nothing to do.
+ CHECK(replicaSteps(fx,fx).empty());
 }

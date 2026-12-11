@@ -16,4 +16,4 @@ cmake --build build/art-upscale --config Release
 Copy-Item build/art-upscale/Release/CursedLandsArtUpscale.dll unreal/CursedLandsUE/Resources/ArtUpscale/
 ```
 
-Unreal stages the DLL, model and notices through the game module's runtime dependencies. Run `Automation RunTests CursedLands.Art.Upscale` in the Unreal automation runner to check cache generation, reuse and alpha coverage. To check CPU inference on Windows, rerun in a fresh process with `-EIArtUpscaleCPU`. `-EIArtUpscaleCache=<directory>` isolates test cache files, and `-LogCmds="LogTemp Verbose"` reports the backend used.
+Unreal stages the DLL, model and notices through the game module's runtime dependencies. Run `Automation RunTests CursedLands.Art.Upscale` in the Unreal automation runner to check cache generation, reuse and alpha coverage. To check CPU inference on Windows, rerun in a fresh process with `-EIArtUpscaleCPU`. A process that cannot render (`-nullrhi`) always infers on the CPU, so the Vulkan path is checked in a rendering run. `-EIArtUpscaleCache=<directory>` isolates test cache files, and `-LogCmds="LogTemp Verbose"` reports the backend used.

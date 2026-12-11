@@ -596,6 +596,9 @@ void FEIFrozenFrame::Apply(FPrepared&& P)
 	Pixels = MoveTemp(P.Pixels);
 	Grey.Reset(SaveTransient(W, H, P.Grey));
 	Shot.Reset(P.SmallW > 0 ? SaveTransient(P.SmallW, P.SmallH, P.Small) : nullptr);
+	ShotW = P.SmallW;
+	ShotH = P.SmallH;
+	ShotPixels = MoveTemp(P.Small);
 }
 
 void FEIFrozenFrame::Fill(int32 InW, int32 InH, const TArray<FColor>& Colors)
@@ -626,6 +629,12 @@ bool EncodeSaveShot(int32 W, int32 H, const TArray<FColor>& Pixels, TArray64<uin
 
 bool FEIFrozenFrame::ShotPng(TArray64<uint8>& Out) const
 {
+	// The shot Prepare resized on a worker (LDP-783ef41); a frame filled before it kept one resizes here.
+	if (ShotW > 0 && ShotH > 0 && ShotPixels.Num() == int64(ShotW) * ShotH)
+	{
+		FImageUtils::PNGCompressImageArray(ShotW, ShotH, TArrayView64<const FColor>(ShotPixels.GetData(), ShotPixels.Num()), Out);
+		return !Out.IsEmpty();
+	}
 	return EncodeSaveShot(W, H, Pixels, Out);
 }
 
@@ -873,7 +882,7 @@ bool WaitForPreviewWrites(double TimeoutSeconds)
 bool Readable(const FString& Slot, FString* Error)
 {
 	const UEISaveGame* Save = DecodeKeptSave(Slot);
-	const bool bDecoded = Save && Save->Version == UEISaveGame::CurrentVersion && !Save->Map.IsEmpty();
+	const bool bDecoded = Save && UEISaveGame::Readable(Save->Version) && !Save->Map.IsEmpty();
 	// The script identity check StartPlay runs after OpenLevel, here before the live world is left (port audit
 	// AUD-9e1bda1: two active rows with one tagged ID passed this check and closed the world for nothing).
 	const TCHAR* Failure = !bDecoded ? TEXT("The save cannot be read.")
@@ -1347,15 +1356,15 @@ FString DisplayName(const UObject* Context, const FEISaveEntry& E)
 	}
 	if (E.bError)
 	{
-		return TEXT("Error Save");
+		return EIText::T(TEXT("Error Save"));  // PAR-661bec6: the original's literal, translated
 	}
 	if (E.Slot == TEXT("quick"))
 	{
-		return SaveText(Context, TEXT("string save_quick"), TEXT("QUICK SAVE"));
+		return SaveText(Context, TEXT("string save_quick"), EIText::T(TEXT("QUICK SAVE")));  // translated without game text
 	}
 	if (E.Slot == TEXT("autosave"))
 	{
-		return SaveText(Context, TEXT("string save_auto_enter"), TEXT("Autosave (when entering)"));
+		return SaveText(Context, TEXT("string save_auto_enter"), EIText::T(TEXT("Autosave (when entering)")));
 	}
 	const FString Z = E.Zone.IsEmpty() ? FString() : SaveText(Context, TEXT("zone ") + E.Zone, FString());
 	return Z.IsEmpty() ? SaveText(Context, TEXT("string save_camp"), TEXT("Camp")) : Z;
@@ -1391,7 +1400,16 @@ FString DayText(const UObject* Context, const FEISaveEntry& E)
 	return UTF8_TO_TCHAR(ei::saves::dayText(E.GameHours, TCHAR_TO_UTF8(*Day)).c_str());
 }
 
-bool DiskOk(int64 Needed)
+bool DiskRoom(uint64 Free, TFunctionRef<int64()> Needed)
+{
+	if (Free >= 1000000ull + RoomyBytes)
+	{
+		return true;  // room no save comes near: no estimate
+	}
+	return Free >= uint64(1000000 + FMath::Max<int64>(Needed(), 0));
+}
+
+bool DiskOk(TFunctionRef<int64()> Needed)
 {
 	uint64 Total = 0, Free = 0;
 	IFileManager::Get().MakeDirectory(*Directory(), true);
@@ -1399,7 +1417,7 @@ bool DiskOk(int64 Needed)
 	{
 		return true;
 	}
-	return Free >= uint64(1000000 + FMath::Max<int64>(Needed, 0));
+	return DiskRoom(Free, Needed);
 }
 }  // namespace EISaves
 
@@ -1674,7 +1692,7 @@ void SEISaveLoad::SaveSelected()
 	{
 		return;
 	}
-	if (!EISaves::DiskOk(BytesNeeded ? BytesNeeded() : 0))
+	if (!EISaves::DiskOk([this]() -> int64 { return BytesNeeded ? BytesNeeded() : 0; }))
 	{
 		// ("no_disc_space", "no_disc_space_msg", check only): the check closes the screen.
 		if (Box.IsValid())
@@ -2542,7 +2560,9 @@ void SEIEscMenu::PressPlayers()
 
 bool SEIEscMenu::PadPress(const FString& Action, bool bDown, bool bHold)
 {
-	if (!bUp || !OnAction) return false;
+	// A covered signpost (the wiki, Save/Load, Options over it) is not the top pad panel: its pause -> quicksave and
+	// hold-context -> quickload shortcuts wait (PAR-46fa775; before, they acted under the screen on top).
+	if (!bUp || bCovered || !OnAction) return false;
 	const TCHAR* Shortcut = Action == TEXT("pause") && bDown ? TEXT("quicksave") : Action == TEXT("context") && bHold ? TEXT("quickload") : nullptr;
 	if (!Shortcut) return false;
 	OnAction(Shortcut);
@@ -2594,7 +2614,9 @@ FReply SEIEscMenu::OnKeyDown(const FGeometry& G, const FKeyEvent& E)
  if(Key==EKeys::Enter){Press(Hover>=0?Hover:0);return FReply::Handled();}
  const int32 Dir=Key==EKeys::Up || Key==EKeys::Left?-1:Key==EKeys::Down || Key==EKeys::Right?1:0;
  if(Dir && !Rects.empty()){
-  const int32 Base=Hover>=0?Hover:Dir>0?-1:0;const int32 Next=(Base+Dir+int32(Rects.size()))%int32(Rects.size());SetHover(Next);
+  // PAR-b0996f1: past the locked boards (ei::esc::stepBoard).
+  TArray<bool> LockedBoards;for(int32 I=0;I<int32(Rects.size());++I)LockedBoards.Add(IsLocked(I));
+  const int32 Next=ei::esc::stepBoard(Hover,Dir,int32(Rects.size()),LockedBoards.GetData());if(Next<0)return FReply::Handled();SetHover(Next);
   const auto& R=Rects[size_t(Next)];const FVector2f Size=FVector2f(G.GetLocalSize())*G.Scale;const auto F=ei::talk::fitFrame(Size.X,Size.Y);
   if(FSlateApplication::IsInitialized())FSlateApplication::Get().SetCursorPos(G.LocalToAbsolute(FVector2D(F.x((R[0]+R[2])*.5f),F.y((R[1]+R[3])*.5f))/G.Scale));
   return FReply::Handled();

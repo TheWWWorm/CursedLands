@@ -85,13 +85,19 @@ FEIEquipmentView Read(APlayerController* Controller)
             const auto& View = Guest->GuestRecord();
             auto Preview = FromRecord(View.Hero, Guest->GuestInventoryReady() && View.bHero, 0, 0);
             Preview.Allowed = false;
+            Preview.OwnHero = Preview.Ready;  // the record's hero is this player's own
             return Preview;
         }
         const auto& Selected = Guest->HUDSelection().selected();
-        return Selected.empty() ? FEIEquipmentView{} : ReadGuest(*Guest, Selected.front());
+        if (Selected.empty()) return {};
+        auto Out = ReadGuest(*Guest, Selected.front());
+        Out.OwnHero = Out.Ready && int64(Selected.front()) == Guest->GuestOwnEntity();
+        return Out;
     }
     const auto* Local=Cast<AEIPlayerController>(Controller);
-    return FromNative(Local && !Local->Selection().IsEmpty()?Local->Selection()[0].Get():nullptr);
+    auto Out=FromNative(Local && !Local->Selection().IsEmpty()?Local->Selection()[0].Get():nullptr);
+    Out.OwnHero=Out.Ready && Local && Out.Native.Get()==static_cast<const AEICampaignViewController*>(Local)->SeatBirdHero();  // the host player's own hero
+    return Out;
 }
 bool BeltCell(const FEIEquipmentView& View, int32 Slot, FString& Item, uint64& Holder)
 {
@@ -127,9 +133,13 @@ int32 Resolve(const FEIEquipmentView& Drawn,const FEIEquipmentView& Current,int3
 }
 bool Select(APlayerController& Controller,const FEIEquipmentView& Drawn,int32 Cell)
 {
-    const auto Current=Read(&Controller);const int32 Index=Resolve(Drawn,Current,Cell);if(Index==INDEX_NONE)return false;
+    return SelectIn(Cast<AEICoopSessionPlayerController>(&Controller),Drawn,Read(&Controller),Cell);
+}
+bool SelectIn(AEICoopSessionPlayerController* Guest,const FEIEquipmentView& Drawn,const FEIEquipmentView& Current,int32 Cell)
+{
+    const int32 Index=Resolve(Drawn,Current,Cell);if(Index==INDEX_NONE)return false;
     if(auto* Unit=Current.Native.Get())return Current.Instances.IsValidIndex(Index)?Unit->SelectWeaponInstance(Current.Instances[Index]):Unit->SelectWeapon(Current.Weapons[Index]);
-    auto* Guest=Cast<AEICoopSessionPlayerController>(&Controller);if(!Guest || !Guest->HasGameplayBaseline())return false;
+    if(!Guest || !Guest->HasGameplayBaseline())return false;
     FEICoopGuestOrder Order;
     Order.Kind = uint8(ei::coopguest::Order::Weapon);
     Order.Character = Current.Entity;

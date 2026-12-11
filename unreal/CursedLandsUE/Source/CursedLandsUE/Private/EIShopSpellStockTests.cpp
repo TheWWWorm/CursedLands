@@ -5,6 +5,7 @@
 // a hero without magic: the same stock whichever hero is selected, the spell the mage alone can cast sold while the
 // other hero is selected, and the stock kept through a save and a reopening.
 #include "EICamp.h"
+#include "EICampScreen.h"
 #include "EIFormats_shops.h"
 #include "EIFormats_spells.h"
 #include "EIGameData.h"
@@ -16,6 +17,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
@@ -133,6 +135,28 @@ bool FEIShopSpellStockTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("buying does not ask whether the selected hero can cast it"), Camp->Trade({Beyond}, {}));
 	TestTrue(TEXT("the spell is in the bag"), GS->Bag.Contains(Beyond.ToLower()) || GS->Bag.Contains(Beyond));
 	TestTrue(TEXT("money was taken"), GS->Money < 1000000);
+
+	// AUD-a9b1e0c: the spell table's Accept goes off once the staged spell has left the shelf (another player's purchase).
+	if (FSlateApplication::IsInitialized())
+	{
+		FEIShopRecord& Shelf = GS->Shops[Id];
+		int32 Row = INDEX_NONE;
+		for (int32 K = 0; K < Shelf.Goods.Num() && Row == INDEX_NONE; ++K)
+			if (Shelf.Goods[K].StartsWith(TEXT("spell:")) && Shelf.Counts.IsValidIndex(K) && Shelf.Counts[K] > 0) Row = K;
+		if (!TestTrue(TEXT("a spell left on the shelf"), Row != INDEX_NONE)) return false;
+		GS->Money = 1000000;
+		PC->SetParty({Mage, Fighter});
+		PC->SelectOnly(Mage);
+		TSharedRef<SEICampScreen> Screen = SNew(SEICampScreen);
+		Screen->SetOwner(Camp);
+		Screen->Mode = TEXT("spellconstr");
+		Screen->Spell.spell = EIUnreal::Utf8(Shelf.Goods[Row].RightChop(6));
+		Screen->Spell.from = "shop";
+		Screen->Spell.ready = true;
+		TestTrue(TEXT("a staged spell on the shelf can be accepted"), Screen->Deal().can);
+		Shelf.Counts[Row] = 0;
+		TestFalse(TEXT("and cannot once it is sold (before: it could)"), Screen->Deal().can);
+	}
 	return !HasAnyErrors();
 }
 #endif

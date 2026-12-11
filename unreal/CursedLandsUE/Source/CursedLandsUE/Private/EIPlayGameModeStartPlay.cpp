@@ -174,7 +174,7 @@ void AEIPlayGameMode::StartPlay()
 			UGameplayStatics::OpenLevel(this, FName(*GetWorld()->GetOutermost()->GetName()), true, TEXT("game=menu?EISaveCampaignMismatch=1"));
 			return;
 		}
-		if (LoadedSave && LoadedSave->Version == UEISaveGame::CurrentVersion && !LoadedSave->Map.IsEmpty())
+		if (LoadedSave && UEISaveGame::Readable(LoadedSave->Version) && !LoadedSave->Map.IsEmpty())
 		{
             if(!EIScriptIdentity::ValidateArchive(*LoadedSave)) {
                 LoadedSave=nullptr;Super::StartPlay();
@@ -241,6 +241,7 @@ void AEIPlayGameMode::StartPlay()
 		CurrentZone = LoadedSave->Zone;
 		// Session.restore_play_clock: the speed and pause the save was made at (a co-op game's with the shared clock on).
 		EIRestoreSavedClock(*this, *Campaign, *LoadedSave);
+		EIRestoreSavedExit(*this, *LoadedSave);
 	}
 	else if (Campaign && UGameplayStatics::ParseOption(OptionsString, TEXT("EITravel")).IsEmpty())
 	{
@@ -276,12 +277,14 @@ void AEIPlayGameMode::StartPlay()
 		ArrivalMapAndMob(Target, *Trip, MapName, MobName);
 		bRevisit = Campaign->HasZone(TripTo);
 		UEISaveGame* Arrive = bRevisit ? Campaign->StoredZone(TripTo) : nullptr;
-		// Session._simulate_absence: the hours since the party left this zone (game zones).
+		// Session._simulate_absence: the hours since the party left this zone. game.exe's EnterZone (0x57a060) runs the
+		// catch-up for every revisited zone, villages included: only the entrance is tested before it, the zone kind
+		// after (PAR-d33e0f5; Godot ran it for game zones only).
 		if (float ProbeHours = 0.0f; Arrive && FParse::Value(FCommandLine::Get(), TEXT("EIAbsenceHours="), ProbeHours))
 		{
 			Trip->GameHours += ProbeHours;  // CampaignState.advance_hours, for the comparison with the remake
 		}
-		AbsenceSteps = Arrive && Target.type == "game" && ei::daylight::hasDeploy(Target, ArrivalEntrance) ? ei::script::absenceSteps(Trip->GameHours, Arrive->GameHours) : 0;
+		AbsenceSteps = Arrive && ei::daylight::hasDeploy(Target, ArrivalEntrance) ? ei::script::absenceSteps(Trip->GameHours, Arrive->GameHours) : 0;
 		Arrive = Arrive ? Arrive : NewObject<UEISaveGame>(this);
 		Arrive->CampaignId = Trip->CampaignId;
 		Arrive->RulesSnapshot = Trip->RulesSnapshot;
@@ -315,6 +318,7 @@ void AEIPlayGameMode::StartPlay()
 		Arrive->bQuestBags = Trip->bQuestBags;
 		Arrive->QuestParty = Trip->QuestParty;
 		Arrive->PartyQuestItems = Trip->PartyQuestItems;
+		Arrive->bQuestStoreMoves = Trip->bQuestStoreMoves;
 		Arrive->bRedeploy = false;  // an arrival deploys the party's records anyway
 		for (FEISavedUnit& P : Arrive->Party)
 		{
@@ -425,24 +429,8 @@ void AEIPlayGameMode::StartPlay()
 		GShaderCompilingManager->FinishAllCompilation();
 		ShaderWaitMs = (FPlatformTime::Seconds() - Wait) * 1000.0;
 	}
-	if (LoadedSave && LoadedSave->Diplomacy.Num() == 1024)
-	{
-		for (int32 A = 0; A < 32; ++A)
-		{
-			for (int32 B = 0; B < 32; ++B)
-			{
-				Map->SetRelation(A, B, LoadedSave->Diplomacy[A * 32 + B]);
-			}
-		}
-	}
-	// The save's AddMob files first: their units are records after the zone's.
-	for (const FString& File : LoadedSave ? LoadedSave->AddedMobs : TArray<FString>())
-	{
-		if (RestoredAddedMobs == Map->QuestUnitsAfterMobs) Map->PlaceQuestUnits();  // CL-324
-		ei::Mob Added;
-		RestoredAddedMobs += Map->AddMob(File, Added) != INDEX_NONE ? 1 : 0;
-	}
-	Map->PlaceQuestUnits();
+	// The save's diplomacy and AddMob files first: their units are records after the zone's.
+	RestoredAddedMobs = EIRestoreStoredLayout(*Map, LoadedSave);
 	// The saved rows must still describe this map's records. A credited co-op opening checks the whole layout; an
 	// explicit load refuses a saved AddMob file that is missing now (AUD-907ca12: the later files' actors took its
 	// rows, ids and health). An arrival's stored zone keeps the older behaviour.
@@ -474,13 +462,11 @@ void AEIPlayGameMode::StartPlay()
 	GUnitSpawnTimes = {};
 	EIFigureSetupTimes() = {};
 	const double UnitsStart = FPlatformTime::Seconds();
-	for (int32 I = 0; I < Map->UnitSpawns.Num(); ++I)
-	{
-		if (AEIUnit* U = SpawnUnit(Map->UnitSpawns[I], false))
-		{
-			U->SpawnIndex = I;
-		}
-	}
+	SpawnMapUnits(LoadedSave);
+	// PAR-b7f5d71: the zone loader's campfires burn whoever stands in them (the authority's world: a guest shows the fire
+	// and receives the damage through the host's state).
+	if (const ei::Mob* Mob = Map->MobData())
+		if (auto* Spells = GetWorld()->GetSubsystem<UEISpellSubsystem>()) Spells->LightMapCampfires(*Map, *Mob);
 	if (Loading) Loading->Step(5);
 
 	// The hero: "Human Hero" uses its race's figure (unhuma) with the
@@ -564,16 +550,11 @@ void AEIPlayGameMode::StartPlay()
 	// The quest bags (an older save: the bag's quest items are the current party's).
 	QuestParty = LoadedSave && LoadedSave->bQuestBags ? LoadedSave->QuestParty : CurrentParty;
 	PartyQuestItems = LoadedSave && LoadedSave->bQuestBags ? LoadedSave->PartyQuestItems : TMap<FString, FEIQuestBag>();
-	if (!LoadedSave || !LoadedSave->bQuestBags)
+	// Q-138: the stores hold only the items not in the bag. An older save (or a Godot import) kept the bag owner's
+	// items there too, as a snapshot its next collection overwrote: the bag is what the party has, the copy goes.
+	if (!LoadedSave || !LoadedSave->bQuestStoreMoves)
 	{
-		FEIQuestBag& Own = PartyQuestItems.FindOrAdd(QuestParty);
-		for (const TPair<FString, int32>& P : LoadedSave ? LoadedSave->Bag : TMap<FString, int32>())
-		{
-			if (IsQuestItem(P.Key))
-			{
-				Own.Items.Add(P.Key, P.Value);
-			}
-		}
+		PartyQuestItems.Remove(QuestParty);
 	}
 	// An arrival, or a save made after SetCurrentParty, deploys the party from
 	// its records (waiting ones too); another load restores the units saved.
@@ -769,13 +750,7 @@ void AEIPlayGameMode::StartPlay()
 			}
             // Exact destination records already scheduled for removal on arrival.
             TArray<AEIUnit*> Retiring;
-            if(bArrival&&LoadedSave)for(auto* U:Npcs){
-                if(U&&EIMercLeftWithParty(*U,*LoadedSave,CurrentZone))Retiring.Add(U);  // AUD-4f0cc02
-                else if(U&&LoadedSave->Units.IsValidIndex(U->SpawnIndex)) {
-                    const auto& R=LoadedSave->Units[U->SpawnIndex];
-                    if(!R.bPresent||R.Merc>=0||(R.IsPet()&&!R.bDead))Retiring.Add(U);
-                }
-            }
+            if(bArrival&&LoadedSave)Retiring=EIRetiringOnArrival(Npcs,*LoadedSave,CurrentZone);
             if(!Script->Start(Map, Npcs, Members, Retiring)) {
                 Super::StartPlay();UGameplayStatics::OpenLevel(this,FName(*GetWorld()->GetOutermost()->GetName()),true,TEXT("game=menu?EIScriptIdentityMismatch=1"));return;
             }
@@ -856,6 +831,7 @@ void AEIPlayGameMode::StartPlay()
 		if (Loading) Loading->Step(8);
 		if (bArrival) IslandArrived();
 		RestoreSnapshot(*LoadedSave, DeployedPets);
+		BuildUnbuiltSurvivors();
         if(bScriptIdentityRestoreFailed) {
             Super::StartPlay();UGameplayStatics::OpenLevel(this,FName(*GetWorld()->GetOutermost()->GetName()),true,TEXT("game=menu?EIScriptIdentityMismatch=1"));return;
         }

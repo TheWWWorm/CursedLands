@@ -29,6 +29,10 @@ public:
 	virtual void Deinitialize() override;
 	// LmpMode.available / unavailable_reason.
 	bool Available(FString* Why = nullptr) const;
+	// GH-308 (the mod driver's report): the sum of a numeric field over a table of the multiplayer database and a
+	// textslmp.res entry, read as a network game on the original's multiplayer maps reads them; the game's own
+	// database is put back.
+	bool ReadNetworkData(const std::string& Table, const std::string& Field, const std::string& Text, double& Sum, ei::Bytes& Read, FString& Error);
 	// Session._rpc_lmp: the multiplayer database and maps on this process.
 	bool Enter(FString& Error);
 	void Leave();
@@ -60,10 +64,15 @@ public:
 	FString BriefingTitle(const UObject* Context, const FString& Id) const;
 	void Tick(UWorld* World, float DeltaSeconds);
 	// LmpTravel.ensure_world / _drop_world (AUD-039769e): the zones held headless beside the session's world, by
-	// zone id, stepped with it; its players' parties play there.
-	UWorld* EnsureHeldWorld(const FString& Zone, FString& Error);
+	// zone id, stepped with it; its players' parties play there. GitHub #314 stage 2: also the campaign's base a
+	// guest visits alone, rebuilt from its stored state (Stored) with its story frozen; such a world is stored again
+	// when it is released with bPersist, and before every release of all held worlds (a whole-session move).
+	UWorld* EnsureHeldWorld(const FString& Zone, FString& Error, UEISaveGame* Stored = nullptr, bool bFrozen = false);
 	UWorld* HeldWorld(const FString& Zone) const;
-	void ReleaseHeldWorld(const FString& Zone);
+	void ReleaseHeldWorld(const FString& Zone, bool bPersist = false);
+	// The release after this frame's held steps: a held world is never destroyed inside its own tick (a party
+	// leaving it decides that from within).
+	void ReleaseHeldWorldLater(const FString& Zone, bool bPersist);
 	void ReleaseHeldWorlds();
 	void SendParties(AEIPlayGameMode& Mode);
 	// Session._mp_send(idx): one player's party, the host's own (Owner 0) to its file, a guest's to its client.
@@ -110,6 +119,12 @@ public:
 	// a base of its own, or out of a quest held for it): its swaps are cancelled and a fallen hero rises at the
 	// LMP toll, its body and finds left behind (Session._lmp_respawn). False when the body could not be left.
 	bool DetachParty(AEIPlayGameMode& Mode, int64 Owner, AEIUnit& Hero);
+	// PAR-81ec90a: a player's hero whose death clip is over (CUnitServer::RunTick 0x552300 -> the player's
+	// OnLeaderDied 0x66f480, network branch) is tolled at once and gets up whole at the zone's first exit, its body
+	// with the lost money and finds lying where it fell; the same for the host's hero and every guest's. False when
+	// the unit is no player's hero (a companion stays down, as CompanionDied leaves it).
+	bool LeaderDied(AEIPlayGameMode& Mode, AEIUnit& Hero);
+	int32 LeaderRespawns = 0;
 	// Session._lmp_respawn: bodies stay in the zone a dead hero leaves; the body's money
 	// goes back to its owner's purse; a looter must be that owner (Session.lootable).
 	static bool MayLoot(const UObject* Context, const AEIUnit* Corpse, const AEIUnit* Looter);
@@ -119,6 +134,8 @@ public:
 	int32 QuestsTaken = 0, QuestsCompleted = 0, Tolls = 0, PartiesSent = 0, PartiesSaved = 0;
 	// Hand-in payees: paid now (connected guests) and held for a guest at its own base (AUD-13463fe).
 	int32 HandInsPaid = 0, HandInsHeld = 0;
+	int32 LastHandInShare = -1, LastHandInWhole = -1;  // PAR-94b7f79: the last hand-in's gold, each player's and in all
+	float LastHandInExpShare = -1.0f, LastHandInExpWhole = -1.0f;  // and its experience
 
 	// LmpTravel's separate worlds (ei::lmp::departure). Away: this process runs the base of a
 	// guest that left the host's quest; the host's address and password take it back.
@@ -151,6 +168,8 @@ private:
 	friend class FEILmpSharedClockTest;
 	friend class FEILmpLeaveExitTest;  // CursedLands.Coop.Exits.LeaveExitOneRule
 	friend class FEICoopHeldVarsTest;  // CursedLands.Coop.Lmp.HeldSharesVariables (CL-402)
+	friend class FEICoopHeldGameplayTest;  // CursedLands.Coop.Lmp.HeldGameplayContext (an LMP departure)
+	friend class FEILmpPlayerFogTest;  // CursedLands.Campaign.Fog.LmpNoticedWithinRelevance (PAR-943bd1d)
 #endif
 	TOptional<FAway> Away;
 	UPROPERTY(Transient) TObjectPtr<UEISaveGame> PrivateBaseSnapshot;
@@ -161,6 +180,8 @@ private:
 	// Guests sent to a base of their own: their disconnect takes the hero out of this world.
 	TSet<int64> Departed;
 	TMap<FString, UWorld*> HeldWorlds;  // rooted by EILmpWorlds::Create until released
+	TSet<FString> StoredWorlds;  // the held worlds rebuilt from the campaign's stored state (GitHub #314)
+	TMap<FString, bool> PendingReleases;  // ReleaseHeldWorldLater: zone -> persist
 	bool RespawnForDeparture(AEIPlayGameMode& Mode, AEIUnit& Unit, int32& Money, int64 Owner,
 		TMap<FString, int32>* Bag, bool bWorldStays);
 	void Apply(const UObject* Context, const std::vector<ei::lmp::VarOp>& Ops);
@@ -190,6 +211,7 @@ private:
 	// (UEIGameDataSubsystem::DataGeneration): another folder drops them (AUD-f293775).
 	mutable uint64 AvailableGeneration = 0;
 	uint64 DataGeneration = 0;
+	uint64 ModsRevision = 0;  // EIMods::MountRevision the multiplayer database and texts were read under (GH-308)
 	void FollowData(const UEIGameDataSubsystem& Data);
 	friend class FEILmpDataFollowsTheFolderTest;  // CursedLands.Lmp.DataFollowsTheFolder
 };
@@ -225,6 +247,14 @@ int32 PartyExit(const UObject* Context, const ei::daylight::Zone& Zone, const TA
 // guest's order (UEICoopSessionSubsystem::GuestLeaveExit). Outside LMP only the host leads (leave_player()). In LMP no
 // travel may be pending, exit N must still be open and, while any of the player's heroes lives, they must all still
 // stand in it (_party_exit); a fallen party may finish the box it got before death.
+// GH-314 (owner, Q-85): an ordinary whole-party trip waits while a player's hero lies fallen with the revive option on
+// (UEICoopSessionSubsystem::FallenHoldsTrip). One rule for the host's exits (TickExits) and the shared leave rule;
+// bTell tells every seat why the exit does not lead.
+bool TripHeldByFallen(const AEIPlayGameMode& Mode, bool bTell);
+// GitHub #314 stage 2 (owner, Q-86): the party's trip also waits while a guest is away at the base on its own
+// (ei::lmp::Owners::split); bTell names the player on every seat. TripHeld asks both, as every exit does.
+bool TripHeldBySplit(const AEIPlayGameMode& Mode, bool bTell);
+bool TripHeld(const AEIPlayGameMode& Mode, bool bTell);
 bool LeaveExitAllowed(const AEIPlayGameMode& Mode, const ei::daylight::Zone& Zone, int32 Exit, int64 Leader,
 	const TArray<const class AEIUnit*>& Party);
 // The whole session goes through exit N with its leader (LeaveToZone). A guest's lead is told on the host's screen

@@ -94,6 +94,7 @@ public:
 	float FootLengthMin = 1e9f, FootLengthMax = 0.0f;
 	TMap<FString, TSet<int32>> FootLog;  // per foot part: the prints' half-lengths in mm
 	int32 FootTopSamples = 0;
+	TMap<FString, FVector2f> FootTopByWalker;  // CL-670: per walker's foot, the sum of that dot and its prints
 	// GitHub #242: the same, read from the placed decal's transform: its cell top (V = 0, at the decal's local -Y in
 	// DeferredDecal.usf) and its cell right (U = 1, local +Z) against the walker's facing and its right, in Unreal.
 	float FootToeRenderDot = 0.0f, FootRightRenderDot = 0.0f;
@@ -119,6 +120,8 @@ private:
 	friend class FEISoftTrackWindowTest;  // AUD-d3073e4
 	friend class FEISnowTrackPanTest;  // AUD-5a24868
 	friend class FEIGroundMarksSharedPresentationTest;
+	friend class FEIHiddenFootprintTest;  // PAR-719e62a
+	friend class FEIOneFootprintEyesTest;  // CL-660
 #endif
 	// Port audit AUD-f699228: the marks' own draws (jitter, atlas picks, turns, a print's next foot). FMath::Rand32
 	// advances the CRT state that campaign hit parts and damage use, so the blood option or the feet in view changed
@@ -163,6 +166,10 @@ private:
 		bool bPool = false;
 		int64 PoolId = 0;
 		ei::marks::PoolRecord Recipe;  // a death pool's, at age 0
+		// PAR-719e62a: a print of a walker the party did not see, kept hidden until a party unit comes within
+		// RevealScale x its vision range.
+		bool bHiddenPrint = false;
+		float RevealScale = 1.0f;
 		// AUD-4453371: where the decal was last put (x, y, ground, angle, a, b); unchanged, it is not placed again.
 		float Placed[6] = {NAN, NAN, NAN, NAN, NAN, NAN};
 	};
@@ -203,7 +210,16 @@ private:
 	// Drops the step states of units that are gone, with their snow walker entries (port audit AUD-8785dda).
 	void SweepStepStates();
 	// The print; returns the pool's blood the feet took, -1 when none.
-	int32 AddFootprint(const ei::marks::Sole& Sole, int32 Code, int32 Bloody);
+	int32 AddFootprint(const ei::marks::Sole& Sole, int32 Code, int32 Bloody, bool bMakeHidden = false, float RevealScale = 1.0f);
+	// PAR-719e62a: the seat's eyes (EI metres x, y, and the vision range): the living party bodies by the fog's sight,
+	// on every seat (CL-660: a guest's replicas carry the host's sight reach on their record).
+	struct FEye { float X = 0.0f, Y = 0.0f, Range = 0.0f; };
+	void SeatEyes(TArray<FEye>& Out) const;
+	// Shows the hidden prints within an eye's reach (MarkFootprintsInSight).
+	void RevealPrints(const TArray<FEye>& Eyes);
+	bool bPlantHidden = false;  // the step being planted is an unseen walker's
+	float PlantScale = 1.0f;
+	int32 HiddenPrintsMade = 0, HiddenPrintsRevealed = 0;  // tests
 	UTexture2D* FootTexture(int32 Bloody);
     UDecalComponent* AddContactShadow(const EIUnitView::Presentation& Unit);
 

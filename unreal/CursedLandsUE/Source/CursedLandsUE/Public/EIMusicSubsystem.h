@@ -31,6 +31,8 @@ public:
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UEIMusicSubsystem, STATGROUP_Tickables); }
 	virtual void Deinitialize() override;
+	// PAR-7f714db: the music plays on in a pause (game_sound.gd's music_system runs always).
+	virtual bool IsTickableWhenPaused() const override { return true; }
 
 	// Script PlayMusic.
 	void PlayForced(const FString& Track, int64 At = 0);
@@ -64,6 +66,11 @@ public:
 	// co-op share every party member's eyes (the world flag); in LMP only that player's own units and what they see
 	// count (Port audit AUD-8f4d7b0: one player's fight stopped free running for everyone).
 	bool PlayerInCombat(const class AEIUnit& Runner) const;
+	// GameSound._player_combat_flag(p): player Owner's flag (0 or 2) for its music, its units' Bored lines and its
+	// guest view (PAR-3b115c9: under LMP every player had the host's one pooled flag).
+	int32 CombatFlagFor(int64 Owner) const;
+	// The rule: outside LMP the shared sampled flag; under LMP that player's own (OwnInCombat).
+	static int32 CombatFlagOf(const UWorld* World, bool bLmp, int32 SharedFlag, int64 Owner, TFunctionRef<int64(const class AEIUnit*)> CommanderOf);
 	// The LMP rule: a living unit of `Owner` (CommanderOf) attacks, or one its living units see attacks.
 	static bool OwnInCombat(const UWorld* World, int64 Owner, TFunctionRef<int64(const class AEIUnit*)> CommanderOf);
 
@@ -81,6 +88,8 @@ public:
 private:
 	friend class FEIMusicTrackExistsTest;
 	friend class FEIMusicCatchUpSampleTest;
+	friend class FEIPausedMusicTest;  // CursedLands.Campaign.Music.PlaysOnInAPause (PAR-7f714db)
+	double LastRealTime = -1.0;
 	bool EnsureOpen();
 	// The world ticks (55 ms) a frame of DeltaTime owes: the combat flag and the zone rules.
 	void WorldTicksFor(float DeltaTime);

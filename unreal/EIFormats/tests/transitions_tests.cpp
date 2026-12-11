@@ -285,6 +285,12 @@ EI_TEST_CASE(testTransitionPairs, "transition pairs") {
 	CHECK((f.familiesAt(8 * 16 + 7) == std::vector<uint8_t>{1, 2}) && (f.familiesAt(0) == std::vector<uint8_t>{1}));
 	CHECK(f.familiesAt(-1).empty() && f.familiesAt(256).empty());
 	CHECK(f.landTile[7] == 2 && f.tileGround[8] == 2 && f.tileGround[0] == 0);
+	// AUD-896f13a: the tile grid alone is build's grid, with nothing classified (Original terrain skips the rest).
+	{
+		const Field g = tiles(s.land, s.types);
+		CHECK(g.width == f.width && g.height == f.height && g.landTile == f.landTile && g.tileGround == f.tileGround);
+		CHECK(g.classified == 0 && g.admitted == 0 && g.rows.empty() && g.donors.empty() && !g.hasTexture());
+	}
 	// Paths, liquids and unknown ground remain exact.
 	for (int type : {1, 4, 5, 6, 7, 8, 10, 13, 14, 16, -1}) {
 		s.types[2] = type;

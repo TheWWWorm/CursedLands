@@ -73,8 +73,8 @@ EI_TEST_CASE(testProgressionProvoking, "progression provoking effects") {
 
 EI_TEST_CASE(testProgressionTheft, "progression failed theft and robbed corpses") {
 	CHECK(pr::theftHates(2, 0, 1));   // neutral: marked
-	CHECK(pr::theftHates(2, 0, 0));   // friends by diplomacy: marked too
-	CHECK(!pr::theftHates(2, 0, 2));  // already enemies: nothing new
+	CHECK(!pr::theftHates(2, 0, 0));  // PAR-2fd638e: allied by diplomacy: spared (before: marked)
+	CHECK(pr::theftHates(2, 0, 2));   // already enemies: marked again, harmless (game.exe OnAttack)
 	CHECK(!pr::theftHates(0, 0, 0));  // the same side
 	// A robbed corpse stays lootable, gives nothing, and is removed by the click.
 	CHECK(pr::lootable(true, false));

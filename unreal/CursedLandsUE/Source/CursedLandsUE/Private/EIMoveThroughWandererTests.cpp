@@ -252,6 +252,43 @@ bool FEIMoveThroughWandererTest::RunTest(const FString& Parameters)
         }
     AddInfo(FString::Printf(TEXT("%d rings round the goal, %d ended short"), Rings, RingsShort));
     TestEqual(TEXT("a way shut for a moment by units does not end the order:") + RingWorst, RingsShort, 0);
+
+    // ACC-99c04d2: a stunned hero stands where he is, and walks on when the stun ends.
+    {
+        const FSubject Hero = Spawn(FVector(500, Y, 150), 2, true, 240.0f, HeroRun, 0.5f);
+        ON_SCOPE_EXIT
+        {
+            if (IsValid(Hero.AI)) Hero.AI->Destroy();
+            if (IsValid(Hero.Unit)) Hero.Unit->Destroy();
+        };
+        if (!TestTrue(TEXT("a hero to stun"), Hero.AI != nullptr)) return false;
+        const auto Steps = [&](int32 Count)
+        {
+            for (int32 I = 0; I < Count; ++I)
+            {
+                World->Tick(LEVELTICK_TimeOnly, ei::play::LogicTick);
+                Grid->LogicTick(World->GetTimeSeconds());
+                static_cast<AActor*>(Hero.AI)->Tick(ei::play::LogicTick);
+            }
+        };
+        Hero.AI->OrderMove(FVector(3500, Y, 150), true);
+        Steps(20);
+        TestTrue(TEXT("he runs before it"), GridAt(Hero.Unit).X > 600.0);
+        ei::spells::Buff Stun;
+        Stun.stun = true;
+        Stun.ticks = 40;
+        Stun.value = 16.0f;
+        Hero.Unit->AddBuff("stun", Stun);
+        if (!TestTrue(TEXT("he is stunned"), Hero.Unit->IsStunned())) return false;
+        Steps(2);
+        const double Stopped = GridAt(Hero.Unit).X;
+        Steps(20);
+        TestEqual(TEXT("he stays where he is (before: he ran on)"), GridAt(Hero.Unit).X, Stopped, 1.0);
+        for (int32 I = 0; I < 45; ++I) Hero.Unit->TickBuffs();
+        TestFalse(TEXT("the stun ends"), Hero.Unit->IsStunned());
+        Steps(30);
+        TestTrue(TEXT("and he runs on"), GridAt(Hero.Unit).X > Stopped + 100.0);
+    }
     return !HasAnyErrors();
 }
 #endif

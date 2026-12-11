@@ -13,8 +13,12 @@ class UTexture2D;
 // overwritten, and a marker with a ledger in the save folder keeps a later run from
 // doing anything twice. A save is worked through at a time: the file is decoded and
 // mapped on a worker, the slot is written on the game thread, one a frame.
+class UEIGameDataSubsystem;
+
 namespace EIGodotImport
 {
+// The shown name a moved quick or auto save keeps in its new slot (empty for any other slot).
+FString ProtectedSlotName(const FString& Slot, const FString& Campaign, const UEIGameDataSubsystem* Data);
 struct FReport
 {
 	int32 Imported = 0, Refused = 0;
@@ -31,6 +35,8 @@ void RunAgain(UWorld* World, TFunction<void(const FReport&)> Done);
 bool Busy();
 // Any Godot data folder holding saves: the button is only shown then.
 bool GodotSavesFound();
+// The same over the given Godot user folders (the search the import run makes).
+bool GodotSavesFound(const TArray<FString>& Users);
 // The notice's text for a finished run (empty: nothing to say).
 FString NoticeText(const FReport& Report);
 

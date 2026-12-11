@@ -152,6 +152,30 @@ void EICoopSessionCharacter::RestoreBody(AEIUnit& Unit,const FEISavedUnit& From,
     Unit.RestoreState(Body);
     Snapshot(Unit, OutRecord);
 }
+// A fresh entry into a village: its heroes stand and walk (AEIUnit::RestoreGait). A resumed stay keeps its posture.
+static bool EntersVillage(AEIPlayGameMode& Mode)
+{
+    const auto* Campaign=UEICampaignSubsystem::Get(Mode.GetWorld());
+    return UEIBriefingSubsystem::IsVillage(&Mode)&&!(Campaign&&Campaign->bArrivalResume);
+}
+AEIUnit* EICoopSessionCharacter::DeployArrival(AEIPlayGameMode& Mode,int64 HumanOwner,const FEISavedUnit& Carried,
+    FEISavedUnit& OutRecord,FString& Error,const FVector* Near,const FEISavedUnit* SavedSpot)
+{
+    FEISavedUnit Arriving=Carried;
+    AEIPlayGameMode::ArrivalPartyRecord(Arriving);
+    AEIUnit* Unit=DeployRecord(Mode,HumanOwner,Arriving,OutRecord,Error,Near,SavedSpot);
+    if(Unit)
+    {
+        RestoreBody(*Unit,Arriving,OutRecord);
+        // The record's posture came back with its body; a village is entered standing, as the host's party enters it.
+        if(Unit->IsAlive()&&EntersVillage(Mode))
+        {
+            Unit->RestoreGait(Arriving,true);
+            Snapshot(*Unit,OutRecord);
+        }
+    }
+    return Unit;
+}
 AEIUnit* EICoopSessionCharacter::DeployRecord(AEIPlayGameMode& Mode,int64 HumanOwner,
     const FEISavedUnit& Given,FEISavedUnit& OutRecord,FString& Error,const FVector* Near,const FEISavedUnit* SavedSpot) {
     Error.Reset();FEISavedUnit Record=Given;const FString Prototype=Record.Prototype;
@@ -206,7 +230,7 @@ AEIUnit* EICoopSessionCharacter::DeployRecord(AEIPlayGameMode& Mode,int64 HumanO
         if(!Unit||Failed) {if(Unit)Unit->Destroy();Refuse(Error,TEXT("character_spawn_failed"));return nullptr;}
         Mode.ApplyRecord(Unit,Record);
         Unit->RefreshLoad();
-        Unit->RestoreGait(Record, UEIBriefingSubsystem::IsVillage(&Mode) && !Campaign->bArrivalResume);
+        Unit->RestoreGait(Record, EntersVillage(Mode));
         const auto* Capsule=Unit->GetCapsuleComponent();
         FCollisionQueryParams Query(SCENE_QUERY_STAT(EICoopCharacterPlacement),false,Unit);
         const bool Blocked=!bGrid && World->OverlapBlockingTestByChannel(Unit->GetActorLocation(),FQuat::Identity,

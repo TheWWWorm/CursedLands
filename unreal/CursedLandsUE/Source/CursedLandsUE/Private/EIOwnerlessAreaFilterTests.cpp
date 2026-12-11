@@ -2,6 +2,7 @@
 // AUD-6b2b134: an ownerless area spell (a script's Acid Column) applied its race exclusions at the impact: with the
 // human rune (filter bit 4) a human in it took nothing. The original tests the filter only with a caster (683570), as
 // Hit does; a living caster's filtered area still spares the excluded race.
+// PAR-17c534f: a script-hidden unit in an area is struck too (the original's collector does not read HideObject's flag).
 #include "EIGameData.h"
 #include "EIFigureComponent.h"
 #include "EISpells.h"
@@ -60,6 +61,23 @@ bool FEIOwnerlessAreaFilterTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("a living caster's filtered area spares it"), Spells->AreaHit(Caster, Area, FVector(0.0, 0.0, 0.0)), 0);
     Area.filter = 0u;
     TestEqual(TEXT("an unfiltered one strikes it either way"), Spells->AreaHit(Caster, Area, FVector(0.0, 0.0, 0.0)), 1);
+
+    // PAR-17c534f: a script-hidden unit (HideObject) is struck as in the original and Godot; a party member away on a
+    // catch-up is not in the world the spell reaches.
+    Human->SetScriptHidden(true);
+    TestEqual(TEXT("PAR-17c534f: a script-hidden unit in the area is struck (before: spared)"), Spells->AreaHit(nullptr, Area, FVector(0.0, 0.0, 0.0)), 1);
+    Human->SetScriptHidden(false);
+    Human->bAbsent = true;
+    TestEqual(TEXT("PAR-17c534f: an absent party member is not"), Spells->AreaHit(nullptr, Area, FVector(0.0, 0.0, 0.0)), 0);
+    Human->bAbsent = false;
+
+    // PAR-08f4b37: the area tests a unit where the grid has it (LogicLocation), not its drawn actor a tick behind.
+    const FVector Drawn = Human->GetActorLocation();
+    Human->SetLogicSpot(Drawn + FVector(700.0, 0.0, 0.0));
+    Human->NoteLogicDrawn(Drawn);
+    TestEqual(TEXT("PAR-08f4b37: a unit whose logical spot left the 6 m area is spared (before: struck where drawn)"),
+        Spells->AreaHit(nullptr, Area, FVector(0.0, 0.0, 0.0)), 0);
+    TestEqual(TEXT("PAR-08f4b37: and struck where its logical spot is"), Spells->AreaHit(nullptr, Area, FVector(700.0, 0.0, 0.0)), 1);
     return !HasAnyErrors();
 }
 #endif

@@ -1,4 +1,5 @@
 #include "EIPortraits.h"
+#include "EILightRadius.h"
 #include "EICharacterView.h"
 #include "EIFormats_arena_ui.h"
 
@@ -258,7 +259,7 @@ void AEIPortraits::LightDoll(FDollView& V)
 	{
 		// The capture looks along +X from the stage origin: -X towards the camera, +Y right, +Z up.
 		Light->SetWorldLocation(Centre + Direction.GetSafeNormal() * Reach);
-		Light->SetAttenuationRadius(float(Radius));
+		EISetLightRadius(*Light, float(Radius));
 		Light->SetSourceRadius(float(Reach * 0.25));
 		Light->SetIntensity(float(Illuminance * Metres * Metres / Window));
 	};
@@ -996,6 +997,51 @@ bool AEIPortraits::BuildDoll(FDollView& V,AEIUnit* Unit,float Rate)
     return BuildDollAppearance(V,Look,DollLook(Unit),Rate);
 }
 
+// The dressing doll's idle for its weapon, by the adb's chances (Paperdoll.show_info; the field's idle pick, GitHub #232):
+// the neutral idle, else the ready stance some weapons have alone, else the plain combat idle.
+static FString PickDollIdle(UEIGameDataSubsystem* Data, UEIFigureComponent* F)
+{
+	const int32 Bit = int32(ei::gear::weaponBit(TCHAR_TO_UTF8(*F->WeaponType())));
+	FString Armed = Data ? Data->PickClip(F->Template(), TEXT("idle"), int32(ei::anim::ST_NEUTRAL), Bit) : FString();
+	if (Armed.IsEmpty() && Data) Armed = Data->PickClip(F->Template(), TEXT("idle"), int32(ei::anim::ST_ATTACK), Bit);
+	return Armed.IsEmpty() ? F->FindClip({TEXT("cidle"), TEXT("cidle01")}) : Armed;
+}
+
+void AEIPortraits::CycleDollIdle(FDollView& V)
+{
+	// GitHub #329 (owner, Q-159): the doll's idle picks again each time it wraps, by the same chances and weapon as
+	// its first pick, as a standing unit does in the field (GitHub #232), and blends into the next over 0.3 s. The
+	// original's camp screen loops one clip; this is a deliberate remake change. The feet stay planted: the turn
+	// pivot is the one measured when the doll was built (PlaceDoll), so a new idle neither moves the feet nor lets
+	// turns drift.
+	UEIFigureComponent* F = V.Figure;
+	if (!F || V.Clip.IsEmpty() || F->CurrentClip() != V.Clip)
+	{
+		V.IdleTime = -1.0f;
+		return;
+	}
+	// The position in the loop: the figure's clock only grows (TickComponent adds to it), so a wrap is the
+	// position coming round below the last one, not the raw time going down.
+	auto Position = [F]()
+	{
+		const float Length = F->ClipLength();
+		return Length > 0.0f ? FMath::Fmod(FMath::Max(F->ClipTime(), 0.0f), Length) : F->ClipTime();
+	};
+	const float Now = Position();
+	if (V.IdleTime >= 0.0f && Now < V.IdleTime)
+	{
+		++DollIdleRepicks;
+		const FString Next = PickDollIdle(UEIGameDataSubsystem::Get(this), F);
+		if (!Next.IsEmpty() && Next != V.Clip && F->HasClip(Next))
+		{
+			++DollIdleChanges;
+			F->Play(Next, F->ClipRate(), 0.3f, true);
+			V.Clip = Next;
+		}
+	}
+	V.IdleTime = F->CurrentClip() == V.Clip ? Position() : -1.0f;
+}
+
 bool AEIPortraits::BuildDollAppearance(FDollView& V,const ei::unitview::Record& Look,const FString& Key,float Rate)
 {
 	// Paperdoll.show_info: the unit's look, armour and weapons, unlit, its idle playing.
@@ -1028,21 +1074,16 @@ bool AEIPortraits::BuildDollAppearance(FDollView& V,const ei::unitview::Record& 
 	const bool bSameModel = Previous && Previous->Template() == F->Template();
 	const bool bContinue = bSameModel && !Previous->CurrentClip().IsEmpty();
 	UEIGameDataSubsystem* DollData = UEIGameDataSubsystem::Get(this);
-	if (bContinue && Previous->WeaponType() == F->WeaponType())
+	// Resizing or redressing the same rig retains its selected idle variant, its phase and its pivot (GitHub #329).
+	const bool bKeepIdle = bContinue && Previous->WeaponType() == F->WeaponType();
+	if (bKeepIdle)
 	{
-		// Resizing or redressing the same rig retains its selected idle variant.
 		V.Clip = Previous->CurrentClip();
 	}
 	else
 	{
 		// Match the idle to the weapon. Some weapons only have a ready stance.
-		const int32 DollBit = int32(ei::gear::weaponBit(TCHAR_TO_UTF8(*F->WeaponType())));
-		FString Armed = DollData ? DollData->PickClip(F->Template(), TEXT("idle"), int32(ei::anim::ST_NEUTRAL), DollBit) : FString();
-		if (Armed.IsEmpty() && DollData)
-		{
-			Armed = DollData->PickClip(F->Template(), TEXT("idle"), int32(ei::anim::ST_ATTACK), DollBit);
-		}
-		V.Clip = Armed.IsEmpty() ? F->FindClip({TEXT("cidle"), TEXT("cidle01")}) : Armed;
+		V.Clip = PickDollIdle(DollData, F);
 	}
 	if (bContinue && !V.Clip.IsEmpty())
 	{
@@ -1085,9 +1126,20 @@ bool AEIPortraits::BuildDollAppearance(FDollView& V,const ei::unitview::Record& 
 	V.Figure = F;
 	V.Key = Key;
 	// The same body stays anchored to the pedestal while its pose and outfit change.
-	V.bPivot = bSameModel && V.bPivot;
+	// GitHub #329: a new weapon's idle set is measured anew; the idles the doll cycles through keep the build's pivot.
+	V.bPivot = bSameModel && V.bPivot && bKeepIdle;
+	V.IdleTime = -1.0f;
 	Keep.Add(F);
 	return true;
+}
+
+void AEIPortraits::ReleaseSlot(FSlotView& V)
+{
+	// A bust's face skins are the view's own (not the shared skin caches): they go with it.
+	for (UMaterialInstanceDynamic* Skin : V.FaceSkins) Keep.Remove(Skin);
+	V.FaceSkins.Reset();
+	V.FaceSkin = nullptr;
+	ReleaseView(V);  // the doll part (its reset leaves the slot's own fields)
 }
 
 void AEIPortraits::ReleaseView(FDollView& V)
@@ -1205,7 +1257,10 @@ void AEIPortraits::PlaceDoll()
 		}
 		return Box;
 	};
-	if (!CampDoll.bPivot || CampDoll.PivotClip != CampDoll.Figure->CurrentClip())
+	// GitHub #329: the idles the doll cycles through (CycleDollIdle) keep this pivot, so a change of idle does not move
+	// the feet; a build with another weapon's idle measures it again.
+	CycleDollIdle(CampDoll);
+	if (!CampDoll.bPivot)
 	{
 		// GitHub #276 (#133 again): the doll turns about its torso, the hips and body parts ("hp", "bd"; every drawn
 		// part when a figure has neither), not the box of every drawn part: that took in the weapon held out, and
@@ -1238,28 +1293,13 @@ void AEIPortraits::PlaceDoll()
 		const FVector2D Mean = Measured ? Sum / double(Measured) : FVector2D::ZeroVector;
 		CampDoll.Pivot = FVector(Mean.X, Mean.Y, 0.0);
 		DollPivotCm = Mean.Size();
-		CampDoll.bPlaced = false;
 	}
-	if (!CampDoll.bPlaced)
-	{
-		// A new idle: its mean torso on the pedestal's point.
-		CampDoll.Feet = ToStage(ei::camp::dollPoint()) - Rot.RotateVector(CampDoll.Pivot * ei::camp::DollScale);
-		CampDoll.bPlaced = true;
-	}
-	else if (!Rot.Equals(CampDoll.Placed, 1e-6))
-	{
-		// GitHub #276: a turn goes round the torso as it stands now, so the body stays in its place through the turn
-		// whatever the idle's sway; the feet move with the turn, not while the doll stands.
-		const FBox Box = [&] { const FBox Torso = TorsoBox(true); return Torso.IsValid ? Torso : TorsoBox(false); }();
-		if (Box.IsValid)
-		{
-			FVector Live = CampDoll.Figure->GetComponentTransform().InverseTransformPosition(Box.GetCenter());
-			Live.Z = 0.0;
-			const FVector Held = CampDoll.Feet + CampDoll.Placed.RotateVector(Live * ei::camp::DollScale);
-			CampDoll.Feet = Held - Rot.RotateVector(Live * ei::camp::DollScale);
-		}
-	}
-	CampDoll.Placed = Rot;
+	// The idle's mean torso on the pedestal's point at every angle (GitHub #276): the feet are planted while the doll
+	// stands and go round that fixed middle when it turns, a function of the angle alone, as paperdoll.gd
+	// _camp_transform. GitHub #328: a turn went round the torso as it stood in that frame; the idle's sway moved that
+	// point between the steps of a turn, so the steps did not cancel over a full circle and every circle carried the
+	// feet further, until the doll stood beside the pedestal and out of the frame.
+	CampDoll.Feet = ToStage(ei::camp::dollPoint()) - Rot.RotateVector(CampDoll.Pivot * ei::camp::DollScale);
 	const FVector Stage = CampDoll.Feet;
 	CampDoll.Figure->SetWorldTransform(FTransform(Rot, Stage, FVector(ei::camp::DollScale)));
 	Aim(CampDoll.Capture, CampDoll.Target, ei::camp::DollRect, CampDoll.K);
@@ -1719,6 +1759,7 @@ bool AEIPortraits::BuildSlot(FSlotView& V, AEIUnit* Look, bool bBust)
 	// ArenaCommanderPortrait: native clothing, no helmet or weapons in the close crop.
 	F->bPeacefulGear = bBust;
 	F->SkinOverride = Spawn.Skin;  // GitHub #311
+	F->LookRace = Spawn.LookRace;  // CL-548
 	if (!Base || !F->SetupGear(Spawn.Template, Spawn.Prototype, Spawn.Texture, Spawn.Complexion, Spawn.Parts, bBust ? nullptr : &Look->Armors, bBust ? nullptr : &Look->Weapons))
 	{
 		F->DestroyComponent();
@@ -1735,7 +1776,13 @@ bool AEIPortraits::BuildSlot(FSlotView& V, AEIUnit* Look, bool bBust)
 		if (UMeshComponent* M = Cast<UMeshComponent>(P))
 		{
 			const bool bFace = bBust && M == F->DetailHeadPart();
-			for (int32 Slot = 0; Slot < M->GetNumMaterials(); ++Slot) M->SetMaterial(Slot, SlotSkin(M->GetMaterial(Slot), bBust, bFace));
+			for (int32 Slot = 0; Slot < M->GetNumMaterials(); ++Slot)
+			{
+				UMaterialInterface* Skin = SlotSkin(M->GetMaterial(Slot), bBust, bFace);
+				M->SetMaterial(Slot, Skin);
+				if (bFace)
+					if (auto* Own = Cast<UMaterialInstanceDynamic>(Skin); Own && !BustSkins.FindKey(Own)) V.FaceSkins.AddUnique(Own);
+			}
 			if (bFace)
 			{
 				// _apply_expression's textures: the face's "a" (smile) and "b" (frown) paintings.
@@ -1759,7 +1806,7 @@ bool AEIPortraits::BuildSlot(FSlotView& V, AEIUnit* Look, bool bBust)
 		}
 	if (!V.Capture)
 	{
-		ReleaseView(V);
+		ReleaseSlot(V);
 		return false;
 	}
 	V.Material = UMaterialInstanceDynamic::Create(Base, this);
@@ -1830,10 +1877,14 @@ UMaterialInstanceDynamic* AEIPortraits::SlotFigure(const FString& Key, AEIUnit* 
 	if (!Look) return nullptr;
 	FSlotView& V = SlotViews.FindOrAdd(Key);
 	bool bFresh = false;
+	static const bool bSlotTrace = FParse::Param(FCommandLine::Get(), TEXT("EIPortraitTrace"));
 	if (V.Key != DollLook(Look) + (bBust ? TEXT("|bust") : TEXT("")))
 	{
 		bFresh = true;
-		ReleaseView(V);
+		if (bSlotTrace && !V.Key.IsEmpty())
+			UE_LOG(LogTemp, Display, TEXT("EI slot clear: frame=%llu slot=%s why=look old=%s new=%s"), uint64(GFrameCounter), *Key, *V.Key,
+				*(DollLook(Look) + (bBust ? TEXT("|bust") : TEXT(""))));
+		ReleaseSlot(V);
 		if (!BuildSlot(V, Look, bBust))
 		{
 			SlotViews.Remove(Key);
@@ -1869,6 +1920,9 @@ UMaterialInstanceDynamic* AEIPortraits::SlotFigure(const FString& Key, AEIUnit* 
 	}
 	if (Resized)
 	{
+		if (bSlotTrace && !bFresh)
+			UE_LOG(LogTemp, Display, TEXT("EI slot clear: frame=%llu slot=%s why=size old=%dx%d new=%dx%d"), uint64(GFrameCounter), *Key,
+				V.Pixels.X, V.Pixels.Y, Pixels.X, Pixels.Y);
 		V.Pixels = Pixels;
 		V.Target->InitAutoFormat(FMath::Max(8, Pixels.X), FMath::Max(8, Pixels.Y));
 		V.Target->UpdateResourceImmediate(true);
@@ -1910,7 +1964,9 @@ void AEIPortraits::RetainSlotFigures(const TSet<FString>& Shown)
 	for (auto It = SlotViews.CreateIterator(); It; ++It)
 		if (!Shown.Contains(It.Key()))
 		{
-			ReleaseView(It.Value());
+			static const bool bSlotTrace = FParse::Param(FCommandLine::Get(), TEXT("EIPortraitTrace"));
+			if (bSlotTrace) UE_LOG(LogTemp, Display, TEXT("EI slot clear: frame=%llu slot=%s why=released"), uint64(GFrameCounter), *It.Key());
+			ReleaseSlot(It.Value());
 			It.RemoveCurrent();
 		}
 }

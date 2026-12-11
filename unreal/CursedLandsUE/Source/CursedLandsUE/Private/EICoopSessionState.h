@@ -44,6 +44,12 @@ struct FEICoopSessionGuest
     // Session.walking_to_exit: the player steers its hero (a direct walk, a pad walk) until a click move, a stop or
     // a release (ONE-b2e11a9).
     bool bWalkingToExit = false;
+    // GitHub #314 stage 2: the entrance (exit number) of the host's zone this guest left by for the base, where it
+    // comes back.
+    int32 SoloTripEntrance = 0;
+    // Session notices about this guest's own zone change (NoticeAll's Traveller), sent right after its next baseline
+    // start, which clears its field log.
+    TArray<FString> AfterBaseline;
     // CoopGuestRoles' row: the role played (empty: the player's own hero), the own hero and
     // purse waiting for it, the roles' records and whether this player shares the campaign's bag.
     FString RoleParty;
@@ -72,6 +78,15 @@ struct FEICoopSessionGuest
     FString CheckpointHost,CheckpointWorld;
     bool bReplaceCheckpoint=false;
 };
+// PAR-aad2ff0: whether a guest is a CoopProgress joiner, one that takes the host's progress packages and whose
+// receipt the host's leave waits for: a player on its own purse in the co-op campaign. An LMP player is never one
+// (session.gd: "CoopProgress is the co-op campaign's"; its network character goes by Lmp->SendParties), though its
+// purse is its own (AdoptLmpPurse). Before, its frontend answered every package "not saved" and the host's leave
+// always failed with "Co-op progress could not be saved (2)".
+inline bool TakesProgressPackages(const FEICoopSessionGuest& G, bool bLmp)
+{
+    return !bLmp && (G.RoleParty.IsEmpty() ? G.bOwnPurse : G.bNormalOwnPurse);
+}
 struct FEICoopSessionPeerRef
 {
     TWeakObjectPtr<AEICoopSessionPlayerController> Controller;
@@ -82,6 +97,7 @@ struct FEICoopSessionPeerRef
     uint64 LastSent=0;
     double PendingSince=0;
     double LastRosterAt=0;
+    double FetchUntil=0;  // GH-307: an unadmitted peer fetching the host's packages is kept until then
     // Session._send_world_state: the world epoch whose story events this peer was given at its
     // activation, and the movie serial it was sent (EICoopBroadcast.cpp ReplayStoryEvents).
     uint64 StoryEpoch=0;
@@ -141,6 +157,9 @@ struct FEICoopSessionAuthority
     FString StartSlot;
     bool bNewCampaignWorld=true;
     TMap<int64,FEISavedUnit> CarriedHeroes;
+    // PAR-f187efa: the owners whose carried record is a trip's (CarryGuestHeroes, DepartIndependent): it arrives by
+    // the host party's rule (EICoopSessionCharacter::DeployArrival). A saved, brought or LMP-sent record does not.
+    TSet<int64> ArrivingHeroes;
     TMap<int64,FEISavedUnit> CheckpointBodies; // host body state survives personal-source rebase
     // CL-556: the zone of the host save those bodies came from (empty for a travel save or one naming no zone): only
     // there does a guest's hero stand where the save had it.
@@ -167,6 +186,9 @@ struct FEICoopSessionAuthority
     double NextGuestTick=0,NextProgress=0;
     TArray<TPair<TWeakObjectPtr<AEIUnit>,double>> Respawns;
     TArray<TWeakObjectPtr<AEIUnit>> DeferredCheckpointDeaths;
+    // GitHub #314 stage 2 (owner Q-97): a guest whose hero fell at the base on its own trip, and when it is carried
+    // back to the party, fallen (ReturnFallenGuests).
+    TMap<int64,double> FallenReturns;
     double CheckpointDeathDeadline=0;
     FString ZoneNow;
     bool bRolesRead=false;
@@ -199,7 +221,7 @@ struct FEICoopSessionAuthority
     int32 FollowersAssigned=0,FollowerGrants=0,FollowersLent=0;
     int32 GuestsRestored=0,GuestsResumed=0,ProgressParts=0;
     bool bGuestLoad=false;  // CoopProgress._loading: the next zone entry follows a load
-    int32 OrdersSeen=0,OrdersRefused=0,ViewsSent=0,LootCopies=0,NoWayLines=0,RevivesOrdered=0,Respawned=0,PackagesSent=0,LmpExitsTaken=0,LmpOwnDepartures=0,GuestRecharges=0,OrderPathsSent=0,GuestLevers=0,GuestThefts=0,CompanionOrders=0;
+    int32 OrdersSeen=0,OrdersRefused=0,ViewsSent=0,LootCopies=0,NoWayLines=0,RevivesOrdered=0,Respawned=0,PackagesSent=0,LmpExitsTaken=0,LmpOwnDepartures=0,GuestRecharges=0,GuestBagSteps=0,OrderPathsSent=0,GuestLevers=0,GuestThefts=0,CompanionOrders=0;
 };
 // Godot's lmp_travel.gd _with_context: one context is the session's Gameplay for the scope, the previous one after.
 struct FEICoopGameplayScope

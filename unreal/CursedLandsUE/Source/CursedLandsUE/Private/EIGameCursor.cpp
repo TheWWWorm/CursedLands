@@ -108,7 +108,7 @@ public:
 	mutable uint64 Paints = 0;
 	TWeakObjectPtr<AEIUnit> ProbeEnemy;
 	TWeakObjectPtr<const AEILever> ProbeLever;
-	int32 ProbeStep = 0;
+	int32 ProbeStep = 0, ProbeRetries = 0;
 	double ProbeAt = 0;
 	FString ProbeKinds;
 	TOptional<FVector2D> ProbeDesktopCursor;
@@ -365,6 +365,7 @@ bool AEIPlayerController::SeatCursorFacts(ei::cursor::FieldHover& F, ei::cursor:
 	P.anyExit = [ExitUnder] { return ExitUnder(false); };
 	P.openExit = [ExitUnder] { return ExitUnder(true); };
 	P.lever = [this, X, Y] { return PickLever(X, Y) != nullptr; };
+	P.directLever = [this, X, Y] { return EIDirectUseLever(PickLever(X, Y)) != nullptr; };  // PAR-2baef0c
 	P.pendingValid = [this, Unit]
 	{
 		FVector Ground;
@@ -463,8 +464,18 @@ void AEIPlayerController::ProbeGameCursor(int32 W, int32 H)
 		{
 			float X = 0, Y = 0;
 			const bool bPicked = Lever && CursorPosition(X, Y) && PickLever(X, Y) == Lever;
-			C.ProbeKinds = FString::Printf(TEXT("%s selected=%d picked=%d"), CurrentMouseCursor == EMouseCursor::Custom
-				? UTF8_TO_TCHAR(ei::cursor::name(C.Shown)) : TEXT("system"), Selected.Num(), bPicked ? 1 : 0);
+			// The camera can still be moved off the object after the placement (the party's arrival view on a
+			// fresh start): focus and place again, a few times, before reading the cursor (a package missed the
+			// chest in about one run in three).
+			if (!bPicked && Lever && ++C.ProbeRetries < 5)
+			{
+				UE_LOG(LogTemp, Display, TEXT("EI lever cursor probe: the pointer missed the object, focusing again (%d)"), C.ProbeRetries);
+				C.ProbeStep = 0;
+				C.ProbeAt = FPlatformTime::Seconds() + 1.0;
+				return;
+			}
+			C.ProbeKinds = FString::Printf(TEXT("%s selected=%d picked=%d retries=%d"), CurrentMouseCursor == EMouseCursor::Custom
+				? UTF8_TO_TCHAR(ei::cursor::name(C.Shown)) : TEXT("system"), Selected.Num(), bPicked ? 1 : 0, C.ProbeRetries);
 			C.ProbeStep = 10;
 			return;
 		}

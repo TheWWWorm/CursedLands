@@ -292,6 +292,14 @@ public:
         const auto it = slots.find(player);
         return it == slots.end() ? 1 : it->second.entrance;
     }
+    // GitHub #314 stage 2: the party is split while a placed player is in a zone other than the host's (a guest's
+    // own trip to the base). Saving and the host's exits wait for it to come back.
+    bool split() const {
+        const std::string host = zoneOf(0);
+        for (const auto& [p, o] : slots)
+            if (p != 0 && !o.zone.empty() && o.zone != host) return true;
+        return false;
+    }
     // LmpTravel.registered: the players whose parties are in this zone.
     std::vector<long long> registered(const std::string& zone) const {
         std::vector<long long> out;
@@ -365,9 +373,13 @@ inline float tollBase(float expTotal, float expDebt, bool hasNpc, float expToDis
 }
 struct Toll { int moneyLost = 0; float debtAdded = 0; };
 // Session.respawn: money x "Lost Money" (rounded), debt += "Lost XP" x the base.
+// PAR-ab7abd7: 66f480 rounds the float product with FISTP, half to even (ei-rebuild lib::RoundEven): 10 gold at
+// 0.05 loses 0, 50 gold loses 2 (before: half away from zero, 1 and 3). The product is a float, as the original's.
 inline Toll toll(int money, float lostMoney, float lostXp, float base) {
     Toll out;
-    out.moneyLost = int(std::lround(double(money) * lostMoney));
+    const float lost = float(money) * lostMoney;
+    const float down = std::floor(lost), part = lost - down;
+    out.moneyLost = int(down) + (part > 0.5f || (part == 0.5f && std::fmod(down, 2.0f) != 0.0f) ? 1 : 0);
     out.debtAdded = lostXp * base;
     return out;
 }
@@ -466,6 +478,9 @@ inline bool accept(Character& c, const std::function<bool(const std::string&)>& 
     const auto clampTo = [](float v, float top) { return std::isfinite(v) ? std::min(std::max(v, 0.0f), top) : 0.0f; };
     c.exp = clampTo(c.exp, limits.maxExp);
     c.expTotal = clampTo(c.expTotal, limits.maxExp);
+    // CoopProgress.sanitize_hero clamps exp_debt with exp and exp_total (PAR-dcc24e4: a negative debt raised the
+    // network experience weight sqrt(total - debt) without bound).
+    c.debt = clampTo(c.debt, limits.maxExp);
     c.money = std::min(std::max(c.money, 0), limits.maxMoney);
     c.str = std::min(std::max(c.str, 1), limits.maxAttr);
     c.dex = std::min(std::max(c.dex, 1), limits.maxAttr);
@@ -537,6 +552,14 @@ inline HandInPayees handInPayees(const std::vector<long long>& cached, const std
     for (long long owner : connected)
         if (!has(out.live, owner) && !has(atBase, owner)) out.live.push_back(owner);
     return out;
+}
+// PAR-94b7f79: game.exe's zone completion (CompleteZone 0x418ed0; ei-rebuild ServerSession::CompleteZone) gives
+// every client its share of the "<zone>_3" briefing's reward, divided by the number of clients, at least 1: the
+// gold is truncated, the experience kept whole. The players are the host and every payee (live or at a base).
+struct HandInShare { int money = 0; float exp = 0; };
+inline HandInShare handInShare(int money, float exp, size_t players) {
+    const float n = float(players < 1 ? 1 : players);
+    return {int(float(money) / n), exp / n};
 }
 // A held hand-in credit on the character a guest brings back from its base: money and experience to spend
 // (the total too), within accept()'s limits.

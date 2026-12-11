@@ -13,6 +13,8 @@ struct FEIEquipmentView
     TWeakObjectPtr<AEIUnit> Native;
     uint64 Entity=0, Epoch=0;
     bool Ready=false, Allowed=false;
+    // The seat's own hero (SeatBirdHero; not a hired mercenary): the belt's quest row is its alone (PAR-adec57d).
+    bool OwnHero=false;
     TArray<FString> Weapons, Quick;
     TArray<FGuid> Instances;
     // Each cell's index in the unit's weapon list (its wear is WeaponWear[index]; AUD-7c914c6).
@@ -42,4 +44,6 @@ bool BeltCell(const FEIEquipmentView& View,int32 Slot,FString& Item,uint64& Hold
 int32 ResolveQuick(const FEIEquipmentView& Drawn,const FEIEquipmentView& Current,int32 Cell);
 int32 Resolve(const FEIEquipmentView& Drawn,const FEIEquipmentView& Current,int32 Cell);
 bool Select(APlayerController& Controller,const FEIEquipmentView& Drawn,int32 Cell);
+// Select against a given present view, on every seat: the weapon bar (Select) and the camp's hero (PAR-130178b).
+bool SelectIn(class AEICoopSessionPlayerController* Guest,const FEIEquipmentView& Drawn,const FEIEquipmentView& Current,int32 Cell);
 }

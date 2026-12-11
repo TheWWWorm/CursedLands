@@ -1,6 +1,7 @@
 #include "EIGameInstance.h"
 
 #include "EIGameMode.h"
+#include "EIOptions.h"
 #include "EIMenuGameMode.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
@@ -28,6 +29,13 @@ bool IsMenuStartup(TSubclassOf<AGameModeBase> GameModeClass, const FString& MapN
 }
 }
 
+void UEIGameInstance::Init()
+{
+	Super::Init();
+	// CL-636: the window the engine creates next takes the player's stored display mode.
+	EIOptions::StageLaunchDisplayMode();
+}
+
 TSubclassOf<AGameModeBase> UEIGameInstance::OverrideGameModeClass(TSubclassOf<AGameModeBase> GameModeClass,
 	const FString& MapName, const FString& Options, const FString& Portal) const
 {
@@ -40,7 +48,7 @@ TSubclassOf<AGameModeBase> UEIGameInstance::OverrideGameModeClass(TSubclassOf<AG
 
 #if WITH_DEV_AUTOMATION_TESTS
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIStartupModeTest, "CursedLands.Campaign.StartupMode",
-	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
 bool FEIStartupModeTest::RunTest(const FString& Parameters)
 {

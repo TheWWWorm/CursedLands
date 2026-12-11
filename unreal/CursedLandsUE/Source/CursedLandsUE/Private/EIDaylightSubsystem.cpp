@@ -7,6 +7,7 @@
 #include "EIGraphicsOptionsSmoke.h"
 #include "EIPTPresetSmoke.h"
 #include "EIFormats_graphics_options.h"
+#include "EIOptions.h"
 
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -446,9 +447,21 @@ void UEIDaylightSubsystem::Tick(float DeltaTime)
 		return;
 	}
     RefreshGraphics();
+	// GitHub #293 (Q-95): figure_lighting's coefficient on the units' and map objects' sun and character light
+	// (MPC_EIArena ObjectsLightingCoeff, read by the figure materials' raster light), at once when the row changes.
+	static TWeakObjectPtr<UMaterialParameterCollection> FigureCollection;
+	if (!FigureCollection.IsValid())
+		FigureCollection = LoadObject<UMaterialParameterCollection>(nullptr, TEXT("/Game/EI/MPC_EIArena.MPC_EIArena"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	// A collection without the parameter (assets older than the row) keeps its compiled-in look and logs nothing.
+	if (UMaterialParameterCollection* Figures = FigureCollection.Get(); Figures && Figures->GetScalarParameterByName(TEXT("ObjectsLightingCoeff")))
+	{
+		const float Coeff = ei::graphics_options::objectsLightingCoeff(EIOptions::Get("figure_lighting"));
+		if (UKismetMaterialLibrary::GetScalarParameterValue(GetWorld(), Figures, TEXT("ObjectsLightingCoeff")) != Coeff)
+			UKismetMaterialLibrary::SetScalarParameterValue(GetWorld(), Figures, TEXT("ObjectsLightingCoeff"), Coeff);
+	}
 	// The saved lighting mode arrives after Start (AEIPlayGameMode::StartPlay) and can change in
 	// play. Under a fixed hour the clock below would never apply the sampled light.
-	if ((EIRenderLighting::EffectiveMode() > 0) != bAppliedSampled
+	if ((EIRenderLighting::EffectiveMode() > 0) != bAppliedSampled || TunedSkyLeaking(-1.0f) != AppliedSkyTuning
 		|| (bAppliedSampled && EIDlss::RayReconstructionEnabled()) != bAppliedReconstruction)
 	{
 		Apply(bReplicaPresentation ? ShownHour : CurrentHour());
@@ -539,10 +552,23 @@ float UEIDaylightSubsystem::StormNow() const
 	return W ? ei::gfx::cloudStorm(W->Precipitation(1), W->Precipitation(2)) : 0.0f;
 }
 
+static TAutoConsoleVariable<float> CVarEISkyLeaking(
+	TEXT("ei.SkyLeaking"), -1.0f,
+	TEXT("Share of the sky Lumen gives back on blocked rays under the raster light, 0..1. Below 0: the built-in value."), ECVF_Default);
+
+float UEIDaylightSubsystem::TunedSkyLeaking(float Default)
+{
+	const float Tuned = CVarEISkyLeaking.GetValueOnGameThread();
+	return Tuned >= 0.0f ? FMath::Min(Tuned, 1.0f) : Default;
+}
+
 void UEIDaylightSubsystem::Apply(float Hour)
 {
 	ShownHour = Hour;
 	bHourShown = true;
+	// Before the missing-lights return below: Tick asks for an Apply while this differs from ei.SkyLeaking, and a
+	// zone that keeps its level's lights would be asked every frame.
+	AppliedSkyTuning = TunedSkyLeaking(-1.0f);
 	// AUD-9554195: game.gd _process returns before the authored colour update when the zone's lights file did not load
 	// (EILights.load_for null); the level's own sun, sky and fog stay. Before, the empty table's white sun, ambient and
 	// sky lit the zone.
@@ -568,9 +594,16 @@ void UEIDaylightSubsystem::Apply(float Hour)
 	// -EINoStormDim: the clear-day palette through a storm, as before AUD-ac192ee (a same-build control for the look).
 	static const bool bNoStormDim = FParse::Param(FCommandLine::Get(), TEXT("EINoStormDim"));
 	AppliedStorm = bAppliedSampled && !bCave && !SceneOverride.IsSet() && !bNoStormDim ? StormNow() : 0.0f;
+	AppliedDiffuseShare = 1.0f;
 	if (AppliedStorm > 0.0f)
 	{
 		const ei::gfx::OvercastLight Dim = ei::gfx::overcast({AmbientColor.r, AmbientColor.g, AmbientColor.b}, {SunColor.r, SunColor.g, SunColor.b}, AppliedStorm, bCave);
+		// The ambient's linear loss, on its brightest channel (overcast scales every channel alike).
+		const float Was[3] = {AmbientColor.r, AmbientColor.g, AmbientColor.b};
+		const int32 Channel = Was[0] >= Was[1] && Was[0] >= Was[2] ? 0 : Was[1] >= Was[2] ? 1 : 2;
+		const auto Linear = [](float C) { return C <= 0.04045f ? C / 12.92f : FMath::Pow((C + 0.055f) / 1.055f, 2.4f); };
+		const float Clear = Linear(Was[Channel]);
+		if (Clear > 0.0f) AppliedDiffuseShare = FMath::Clamp(Linear(Dim.ambient[Channel]) / Clear, 0.0f, 1.0f);
 		AmbientColor = {Dim.ambient[0], Dim.ambient[1], Dim.ambient[2]};
 		SunColor = {Dim.sun[0], Dim.sun[1], Dim.sun[2]};
 	}
@@ -594,6 +627,7 @@ void UEIDaylightSubsystem::Apply(float Hour)
 	// The raster's ambient is flat: part of the sky Lumen occludes comes back (ei::gfx::LumenSkyLeaking). The arena's open
 	// snow has little of it to give back and went 189 204 216 to 198 212 224 against 186 199 212.
 	float SkyLeaking = bRasterLit && !SceneOverride.IsSet() ? ei::gfx::LumenSkyLeaking : 0.0f;
+	if (bRasterLit && !SceneOverride.IsSet()) SkyLeaking = TunedSkyLeaking(SkyLeaking);
 	FParse::Value(FCommandLine::Get(), TEXT("EISkyLeaking="), SkyLeaking);
 	AppliedSkyLeaking = FMath::Clamp(SkyLeaking, 0.0f, 1.0f);
 	for (TActorIterator<APostProcessVolume> It(GetWorld()); It; ++It)

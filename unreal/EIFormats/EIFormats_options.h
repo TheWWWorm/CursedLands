@@ -204,6 +204,9 @@ inline const std::vector<Option>& table() {
         {"gfx_firelight", 1, 2, LightingGroup, 0, 1}, {"gfx_torch_glow", 1, 2, LightingGroup, 1, 1},
         {"gfx_lava_light", 1, 2, LightingGroup, 2, 1}, {"gfx_foliage_light", 1, 2, LightingGroup, 3, 1},
         {"gfx_volumetric", 1, 2, 0, 8, 1}, {"gfx_bloom", 1, 2, LightingGroup, 6, 1},
+        // GitHub #293 (owner, Q-95): how strongly the sun and the character light reach units and map objects in the
+        // raster look. Strong is the figure coefficient 2.0 (the port's look since CL-258), Moderate 1.0.
+        {"figure_lighting", 1, 2, LightingGroup, 7, 0},
         {"gfx_depth_of_field", 1, 2, 0, 9, 1}, {"q_shadows", 1, 4, 0, 4, 3},
         {"rt_shadows", 1, 2, PathGroup, 0, 0}, {"rt_gi", 1, 2, HiddenGroup, 51, 1}, {"q_rt_lighting", 1, 3, 0, 3, 0},
         {"pt_accumulation", 1, 2, PathGroup, 4, 0}, {"pt_restir", 1, 2, PathGroup, 5, 0}, {"pt_target_fps", 1, 4, PathGroup, 6, 0},
@@ -250,7 +253,7 @@ inline bool applied(const std::string& name) {
 	static const char* const A[] = {"show_player_status", "coop_full_xp", "coop_scale", "coop_share_loot", "coop_player_names", "net_upnp", "coop_clock", "coop_guest_clock", "coop_guest_saves", "volume_sfx", "volume_stream", "volume_voice", "volume_master", "display_mode", "fps_limit", "vsync",
 		"gfx_grass", "gfx_vegetation_interaction", "show_fps", "pt_mode", "gfx_clouds", "gfx_ssao", "gfx_contact_shadows",
 		"auto_graphics", "graphics_preset", "q_aa", "gfx_hd_textures", "gfx_materials", "gfx_sharp_units", "gfx_detailed_heads", "gfx_sky", "gfx_far_view", "q_aniso", "gfx_ambient_wildlife", "gfx_ambient_particles",
-		"gfx_terrain", "gfx_wind", "gfx_soft_ground", "gfx_ground_contact", "gfx_terrain_cliffs", "gfx_terrain_surface", "gfx_firelight", "gfx_torch_glow", "gfx_lava_light", "gfx_foliage_light", "gfx_volumetric", "gfx_bloom", "gfx_depth_of_field", "q_shadows",
+		"gfx_terrain", "gfx_wind", "gfx_soft_ground", "gfx_ground_contact", "gfx_terrain_cliffs", "gfx_terrain_surface", "gfx_firelight", "gfx_torch_glow", "gfx_lava_light", "gfx_foliage_light", "gfx_volumetric", "gfx_bloom", "gfx_depth_of_field", "q_shadows", "figure_lighting",
 		"rt_shadows", "rt_gi", "q_rt_lighting", "pt_accumulation", "pt_restir", "pt_target_fps", "pt_sharc", "pt_refraction", "gfx_water", "gfx_water_reflections", "gfx_water_interaction", "gfx_water_caustics", "gfx_water_current", "gfx_water_waves", "gfx_waterfalls",
 		"gfx_weather_surfaces", "gfx_heat_haze", "gfx_soft_particles", "gfx_lit_particles", "gfx_severed_limbs", "gfx_rain_puddles", "gfx_cloud_shadows", "gfx_weather_mist", "gfx_weather_sand", "gfx_fire_burns", "character_buff_icons", "sp_full_xp", "revive", "sp_death_notice", "merc_travel", "mechanism_motion", "armor_formula",
 		"power_kbd", "power_mouse", "power_mouse_y", "scroll_border", "camera_reverse_x", "camera_reverse_y", "autosave",
@@ -276,6 +279,7 @@ inline std::vector<std::string> choices(const std::string& name) {
     if(name=="coop_guest_clock")return {"Host only","Pause only","Speed only","Pause and speed"};
     if(name=="coop_guest_saves")return {"Host only","Save only","Load only","Save and load"};
     if(name=="pt_mode")return {"Off","Balanced","Quality","Performance"};
+    if(name=="figure_lighting")return {"Strong","Moderate"};
     if(name=="pt_accumulation")return {"Responsive","Still scene"};
     if(name=="pt_restir")return {"Off","On"};
     if(name=="pt_target_fps")return {"Off","30 FPS","45 FPS","60 FPS"};
@@ -354,6 +358,28 @@ inline std::vector<Size> resolutions(Size native) {
 	for (const Size& s : Common)
 		if (s.w <= native.w && s.h <= native.h && !(s == native)) out.push_back(s);
 	return out;
+}
+// CL-637: the screen a window is on (Godot game_data.gd window_get_current_screen), whose size is the window's
+// "native": the screen whose rectangle holds the window's centre, else the nearest one; -1 without screens. Rectangles
+// are left, top, right (exclusive), bottom (exclusive) in desktop pixels. Before, the primary display's size was used,
+// so exclusive fullscreen on a second screen took a portrait primary's 2160 x 3840.
+struct ScreenRect {
+	int left = 0, top = 0, right = 0, bottom = 0;
+};
+inline int screenAt(const std::vector<ScreenRect>& screens, double x, double y) {
+	int best = -1;
+	double bestDistance = 0.0;
+	for (size_t i = 0; i < screens.size(); ++i) {
+		const ScreenRect& r = screens[i];
+		const double dx = x < r.left ? r.left - x : x >= r.right ? x - (r.right - 1) : 0.0;
+		const double dy = y < r.top ? r.top - y : y >= r.bottom ? y - (r.bottom - 1) : 0.0;
+		const double distance = dx * dx + dy * dy;
+		if (best < 0 || distance < bestDistance) {
+			best = int(i);
+			bestDistance = distance;
+		}
+	}
+	return best;
 }
 // The options file keeps the size, not the list's index (GameData.resolution_size:
 // "native" or "WxH", so a change of monitor keeps the choice): 0 the native

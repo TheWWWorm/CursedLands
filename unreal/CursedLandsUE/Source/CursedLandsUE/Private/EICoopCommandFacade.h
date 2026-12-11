@@ -24,7 +24,7 @@ bool CanExecute(AEIPlayGameMode& Mode,AEIUnit* Actor,AEIUnit* Target,const ei::c
 // or say_block (a swarm needs its AI); two or more members are one group, in selection order; each member's order is
 // its formation slot's point, its MOVE ack and its marks (the host's own, or sent to the guest that clicked).
 bool CanGroundMove(const AEIUnit* Unit, bool bSwarm);
-TSharedPtr<FEIGroupMove> GroundGroup(const TArray<TWeakObjectPtr<AEIUnit>>& Units);
+TSharedPtr<FEIGroupMove> GroundGroup(const TArray<TWeakObjectPtr<AEIUnit>>& Units, bool bSwarm = false);
 FVector GroundMemberOrder(AEIUnit& Unit, const FVector& Goal, int32 Slot, const ei::controls::Circle& Limit, bool bRun,
     TOptional<int32> SwarmAim, TSharedPtr<FEIGroupMove> Group, bool bFeedback, int64 CommandOwner, AEIPlayerController* Presenter);
 TSharedPtr<FEIGroupMove> MoveGroup(const ei::coop::Command& Command, const TMap<int64,TWeakObjectPtr<AEIUnit>>& Entities, TSharedPtr<FEIGroupMove>& Current);

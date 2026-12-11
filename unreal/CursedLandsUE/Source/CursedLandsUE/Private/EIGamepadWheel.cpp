@@ -368,6 +368,11 @@ void SEIGamepadWheel::PaintHints(const FGeometry& G, FSlateWindowElementList& Ou
     const std::string HintFamily = TCHAR_TO_UTF8(*GlyphFamily);
     for (int32 I = 0; I < Prompts.Num(); ++I)
     {
+        // PadPrompts.draw_hints: a hint whose third field is false draws its glyph at (0.45, 0.45, 0.45, 0.8) and its
+        // label in Interface800.GREY (PAR-0bb11eb).
+        const bool bOn = !PromptsOff.Contains(I);
+        const FLinearColor Tint = bOn ? FLinearColor::White : FLinearColor(0.45f, 0.45f, 0.45f, 0.8f);
+        const FLinearColor Ink = bOn ? EIUIFont::TextColor : EIUIFont::GreyColor;
         // PadPrompts.draw_hints: each button's PadInput.glyph picture, else its label (the PlayStation shapes drawn).
         for (const FString& Button : Buttons[I])
         {
@@ -379,7 +384,7 @@ void SEIGamepadWheel::PaintHints(const FGeometry& G, FSlateWindowElementList& Ou
                 FSlateBrush& Brush = GlyphBrushes.FindOrAdd(Button + TEXT("|") + GlyphFamily);
                 Brush.SetResourceObject(Picture);
                 Brush.ImageSize = FVector2D(GlyphSize, GlyphSize);
-                FSlateDrawElement::MakeBox(Out, L + 4, Geo(FVector2D(X, Y - GlyphSize), FVector2D(GlyphSize, GlyphSize)), &Brush);
+                FSlateDrawElement::MakeBox(Out, L + 4, Geo(FVector2D(X, Y - GlyphSize), FVector2D(GlyphSize, GlyphSize)), &Brush, ESlateDrawEffect::None, Tint);
                 Bounds.Add(FBox2D(FVector2D(X, Y - GlyphSize), FVector2D(X + GlyphSize, Y)));
             }
             else
@@ -401,7 +406,7 @@ void SEIGamepadWheel::PaintHints(const FGeometry& G, FSlateWindowElementList& Ou
         const FVector2D S(Widths[I], Measure->Measure(Prompts[I].Value, Font).Y);
         const FVector2D At(X, Y - 4.0f * K - Ascent);
         Bounds.Add(FBox2D(At, At + S));
-        FSlateDrawElement::MakeText(Out, L + 4, Geo(At, S), Prompts[I].Value, Font, ESlateDrawEffect::None, EIUIFont::TextColor);
+        FSlateDrawElement::MakeText(Out, L + 4, Geo(At, S), Prompts[I].Value, Font, ESlateDrawEffect::None, Ink);
         X += Widths[I] + Gap;
     }
 }

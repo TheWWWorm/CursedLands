@@ -8,6 +8,7 @@
 #include "EIUnitAI.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -100,6 +101,25 @@ bool FEIRegenBeforeDrainTest::RunTest(const FString& Parameters)
 	RunTick(1.0005f, 0.0f);
 	TestEqual(TEXT("a remainder of 0.0005 is not out of stamina (before: snapped to 0 with the word)"), Unit->OutOfStamina, Exhausted + 1);
 	TestTrue(TEXT("and keeps its remainder"), Unit->Mana > 0.0f && Unit->Mana < 0.001f);
+	// AUD-aebd986: a slowed run is a run and costs stamina. Before, a speed under the middle of walk and run was a walk.
+	Unit->WalkSpeed = 100.0f;
+	Unit->RunSpeed = 200.0f;
+	Unit->bRunning = true;
+	Unit->Stance = ei::play::StanceStand;
+	Unit->Mana = 100.0f;
+	const auto RunsAt = [&](float Speed)
+	{
+		Unit->GetCharacterMovement()->Velocity = FVector(Speed, 0.0, 0.0);
+		Unit->GetCharacterMovement()->UpdateComponentVelocity();
+		Unit->bRanLastTick = false;
+		Unit->Regenerate(ei::play::LogicTick);
+		return Unit->bRanLastTick;
+	};
+	if (!TestTrue(TEXT("the unit runs at its run speed"), RunsAt(200.0f))) return false;
+	TestTrue(TEXT("a run slowed to 130 is still a run (before: a walk)"), RunsAt(130.0f));
+	TestFalse(TEXT("standing is not"), RunsAt(0.0f));
+	Unit->bRunning = false;
+	TestFalse(TEXT("nor is the walk gait"), RunsAt(130.0f));
 	return !HasAnyErrors();
 }
 
@@ -140,8 +160,24 @@ bool FEILmpFreeRunOwnFightTest::RunTest(const FString& Parameters)
 	const auto CommanderOf = [&Owners](const AEIUnit* U) { return Owners.FindRef(U); };
 	TestTrue(TEXT("the fighting player is in combat"), UEIMusicSubsystem::OwnInCombat(World, 7, CommanderOf));
 	TestFalse(TEXT("another LMP player is not"), UEIMusicSubsystem::OwnInCombat(World, 0, CommanderOf));
+	// PAR-3b115c9: each player's music, Bored lines and guest view read that player's own flag under LMP.
+	TestEqual(TEXT("LMP: the host's flag stays calm while guest 7 fights"), UEIMusicSubsystem::CombatFlagOf(World, true, 2, 0, CommanderOf), 0);
+	TestEqual(TEXT("LMP: guest 7's own flag"), UEIMusicSubsystem::CombatFlagOf(World, true, 0, 7, CommanderOf), 2);
+	TestEqual(TEXT("co-op: the shared flag"), UEIMusicSubsystem::CombatFlagOf(World, false, 2, 0, CommanderOf), 2);
 	Fighter->State = AEIUnitAI::EState::Idle;
 	TestFalse(TEXT("no fight, no combat"), UEIMusicSubsystem::OwnInCombat(World, 7, CommanderOf));
+	TestEqual(TEXT("LMP: no fight, calm"), UEIMusicSubsystem::CombatFlagOf(World, true, 2, 7, CommanderOf), 0);
+	// AUD-4b8b3e0: an attacker the owner's hero does not see is the owner's fight too, for its target is that hero.
+	// Before, only a seen attacker counted.
+	AEIUnitAI* Stalker = Spawn(FVector(-90000, 0, 100), false, -1);
+	if (!TestNotNull(TEXT("the stalker"), Stalker)) return false;
+	TestFalse(TEXT("calm before it attacks"), UEIMusicSubsystem::OwnInCombat(World, 0, CommanderOf));
+	Stalker->State = AEIUnitAI::EState::Fighting;
+	Stalker->Target = Cast<AEIUnit>(Calm->GetPawn());
+	TestTrue(TEXT("the stalker attacks"), Stalker->HostileAct());
+	TestFalse(TEXT("the hero does not see it"), Calm->Sees(Cast<AEIUnit>(Stalker->GetPawn())));
+	TestTrue(TEXT("an unseen attacker is the hero's fight"), UEIMusicSubsystem::OwnInCombat(World, 0, CommanderOf));
+	TestFalse(TEXT("and no other player's"), UEIMusicSubsystem::OwnInCombat(World, 7, CommanderOf));
 	return !HasAnyErrors();
 }
 

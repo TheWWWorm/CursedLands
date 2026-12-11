@@ -14,6 +14,7 @@
 #include "EIUnit.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "Materials/Material.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -67,6 +68,12 @@ bool FEIHoverOutlineTest::RunTest(const FString& Parameters)
 	if (!TestNotNull(TEXT("the marks"), Marks)) return false;
 	UEIFigureComponent* UnitFig = Unit->Figure;
 	UEIFigureComponent* ReplicaFig = Replica->Figure;
+
+	// CL-551: the ring is drawn ahead of the temporal upscaler (before depth of field), which resolves it with the
+	// scene. After the tonemapper it read the jittered stencil past TSR/DLSS: a jagged edge that shimmered frame to frame.
+	const UMaterial* Ring = Cast<UMaterial>(UEIGameDataSubsystem::LoadBase(TEXT("/Game/EI/M_EIOutline.M_EIOutline")));
+	if (!TestNotNull(TEXT("M_EIOutline"), Ring)) return false;
+	TestEqual(TEXT("M_EIOutline draws ahead of the temporal upscaler"), int32(Ring->BlendableLocation.GetValue()), int32(BL_SceneColorBeforeDOF));
 
 	// Under the pointer (the default): the hovered body, host unit or guest replica, is marked 1, the other not.
 	EIOptions::Set("hover_outline", 1);

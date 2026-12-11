@@ -58,6 +58,7 @@ public:
 	friend class FEICoopOneAimWheelGateTest;
 	friend class FEICoopOneSideQuestsTest;
 	friend class FEICoopOneUnitFactsTest;
+	friend class FEIFollowSelfReleaseTest;  // CursedLands.Campaign.Party.FollowClickReleasesClicked (PAR-f32faf8)
 	friend class FEICoopOneBeltTest;
 	friend class FEICoopOnePadFieldStepTest;
 	friend class FEICoopOneFieldPointerTest;
@@ -111,7 +112,6 @@ public:
 	AEIUnit* DirectLeader() const;
 	AActor* DirectViewSubject() const override;
 	AEICameraPawn* CameraPawn() const;
-	AEIUnit* AimedEnemyBarTarget() const;
 	// The unit the reticle's bar names along the view: the spell picker's own target (EIDirectAim::PickSpellTarget),
 	// so a hidden, fogged or dead body in the way neither takes the bar nor hides the target behind it (AUD-faa86bb).
 	static AEIUnit* AimedBarUnit(AEIUnit& Actor, const FVector& Eye, const FVector& Direction);
@@ -250,6 +250,7 @@ public:
 	// The ring formation of group moves (session.gd group_offset): slot 0 is
 	// the clicked point, ring k holds 6k slots at 1.6k m. Centimetres.
 	static FVector2D GroupOffset(int32 Index);
+	static int32 FormationChecks;  // PAR-db92669: members whose formation point was tested
 	static FVector IssueGroundOrder(AEIUnit& Unit, const FVector& Center, int32 Slot, const ei::controls::Circle& Limit,
 		bool bRun, TOptional<int32> SwarmAim = {}, TSharedPtr<struct FEIGroupMove> Group = {});
 	// Game.block_refuses: a unit flagged by BlockUnit or a playing say_block
@@ -269,8 +270,8 @@ public:
 	virtual void SeatSelectedStates(TArray<TPair<uint64, bool>>& Out) const override;  // FieldStripCells' (CL-463)
 	virtual int32 SeatUnitScience(uint64 Unit) const override;  // FieldStripScienceLevel's (CL-472)
 	virtual void SeatSelectedGaits(std::vector<int>& Out) const override;  // FieldPadPageState's (CL-470)
-	virtual bool SeatSelectMember(int32 Index) override;
-	virtual void SeatSelectAll() override;
+	virtual bool SeatSelectMember(int32 Index, bool bAdd = false) override;
+	virtual bool SeatSelectAll(uint64& First, AActor*& FirstBody) override;
 	virtual void SeatCameraFollowSelected() override;
 	virtual int32 SeatOwnLiving() const override;
 	virtual AActor* SeatBirdHero() const override;
@@ -345,8 +346,9 @@ public:
 	virtual class SEIMessageBox* SeatLeaveBox() override;
 	virtual void SeatLeaveBoxOpened() override;
 	virtual void SeatLeaveAnswered(int32 Exit, bool bYes, bool bAsked) override;
-	virtual void SeatPadFeedback(TArray<TPair<uint64, bool>>& Party, uint64& Leader, float& Health, float& MaxHealth) const override;
+	virtual void SeatPadFeedback(TArray<TPair<uint64, bool>>& Party, uint64& Leader, float& Health, float& MaxHealth, int32& Level) const override;
 	virtual void SeatOwnLivingUnits(TArray<uint64>& Out) const override;
+	virtual AActor* SeatOwnBody(uint64 Unit) const override;
 	virtual void SeatOwnSelectedLiving(TArray<uint64>& Out) const override;
 	virtual void SeatSelectOnlySaid(uint64 Unit) override;
 	virtual bool SeatUnitFeet(uint64 Unit, FVector& Out) const override;
@@ -377,6 +379,8 @@ public:
 	virtual FEISeatHintTarget SeatDirectHintTarget() const override;
 	virtual FEISeatClick SeatPadClick() const override;
 	virtual bool SeatDirectPointer() const override { return bDirectPointer; }
+	virtual const TMap<FString, TArray<FKey>>* SeatDirectBindings() const override { return &DirectKeys; }
+	virtual bool SeatDirectCombatAction() const override;
 	virtual void SeatSetDirectPointer(bool bOn) override { bDirectPointer = bOn; bDirectPointerSeen |= bOn; }
 	virtual void SeatCancelFieldGesture() override { FieldGesture.cancel(); }
 	// This seat's direct control primitives (CL-358, CL-359; EIDirectControl.cpp, EIDirectGuide.cpp).
@@ -392,6 +396,7 @@ public:
 	virtual uint64 SeatDirectHeld() const override;
 	virtual AActor* SeatDirectHeldBody() const override;
 	virtual void SeatDirectHold(uint64 Leader, AActor* Body, float Heading, float Tilt) override;
+	virtual float SeatDirectTiltNow() const override { return DirectTilt; }
 	virtual void SeatDirectLetGo() override;
 	virtual void SeatDirectFollow(uint64 Leader, AActor* Body) override;
 	virtual bool SeatAimWheelPause() const override { return bAimWheelOpen && bAimWheelHoldsPause; }
@@ -589,9 +594,13 @@ public:
 	ei::controls::Circle VillageLimit() const;
 	ei::controls::Circle MoveOrderLimit(const FVector& Goal, bool bExitClick) const;
 	// Game._box_select: the living own units whose body meets the frame.
-	void BoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd);
+	AEIUnit* BoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd);  // the first own unit inside, or null
 	// Game._spell_shortcut: keys 1-8, with the double tap on a friendly spell.
 	bool IsLeaveBoxUp() const;
+	// PAR-acd7acc: the exit a move order armed (ExitWatch.armed, -1 none), which a save keeps; a load arms it again
+	// so the leave box opens when the party arrives (ei-rebuild ui_battle.cpp exitPending / pendingExit).
+	int32 ArmedExit() const { return ExitState.armed; }
+	void RestoreArmedExit(int32 Exit) { ExitState.armed = Exit; }
 	// The campaign driver: the leave box's check or cross (GameHUD._leave_box), the whole party selected.
 	void AnswerLeaveBox(bool bYes);
 	void SelectAllParty();
@@ -627,7 +636,7 @@ private:
 	virtual void SeatFollowClick(const FEIForcedTarget& On) override;
 	virtual void SeatFollowLeader(uint64 Leader) override;
 	virtual void SeatCastClick(const FEIForcedTarget& On, const FVector* Ground) override;
-	virtual void SeatBoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd) override { BoxSelect(A, B, bAdd); }
+	virtual bool SeatBoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd, uint64& First, AActor*& FirstBody) override;
 	// FieldForcedOn's host primitives (CL-333): its own orders.
 	virtual void SeatForcedMove(const FVector& To, bool bRun, bool bGround) override { OrderMove(To, bRun, bGround); }
 	virtual void SeatForcedAttack(const FEIForcedTarget& On, bool bRun, int32 Aim) override;

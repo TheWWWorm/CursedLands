@@ -57,3 +57,16 @@ EI_TEST_CASE(testWikiNavigationHistory,"wiki history preserves scroll variants b
  CHECK(history.size()==2 && history.step(-1,0)->scroll==0);
  history.clear();CHECK(!history.current() && history.size()==0);
 }
+
+EI_TEST_CASE(testWikiHistoryKeepsEachVisitsMark,"wiki history keeps a map mark with its own visit (PAR-6515777)") {
+ using namespace ei::wiki::browse;
+ History history;
+ history.navigate("creature/a","",0);
+ history.navigate("map/m","",0);history.mark("a");
+ history.navigate("item/x","",0);history.mark("");
+ history.navigate("map/m","",0);history.mark("");
+ CHECK(history.current()->highlight.empty());
+ history.step(-1,0);
+ const Visit* first=history.step(-1,0);
+ CHECK(first && first->key=="map/m" && first->highlight=="a");
+}

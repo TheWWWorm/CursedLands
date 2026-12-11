@@ -58,3 +58,84 @@ EI_TEST_CASE(testDlssFrameGenerationWatchdog, "DLSS-G watchdog: a hitch or a sil
     viewChanged(w, true);
     CHECK(!w.held && w.stalls == 0 && !failed(w));
 }
+
+EI_TEST_CASE(testDlssFrameGenerationWatchdogLoadHitch, "CL-556: a load hitch after generation starts is one frame of stall time, not 13 seconds") {
+    using namespace ei::dlssg;
+    // RTX 4090 Laptop, first launch: generation on at frame 8, then a 13 s map load and DLSS-G setup, then about 120
+    // fast frames before Streamline reports its first generated present.
+    Watch w;
+    start(w, 0.0);
+    CHECK(!observe(w, false, 13.0));
+    double now = 13.0;
+    for (int i = 0; i < StallFrames + 10; ++i) CHECK(!observe(w, false, now += 0.009));
+    CHECK(!w.held && w.stalls == 0);
+    // A real stall after the hitch is still one: StallSeconds of steady frames without a generated present.
+    bool stalled = false;
+    for (int i = 0; i < 1000 && !stalled; ++i) stalled = observe(w, false, now += 0.009);
+    CHECK(stalled && w.held && w.stalls == 1);
+}
+
+EI_TEST_CASE(testDlssFrameGenerationWatchdogForgetsRecoveredStalls, "CL-665: stalls that generation recovered from do not add up to a session failure") {
+    using namespace ei::dlssg;
+    Watch w;
+    double now = 0.0;
+    const auto stall = [&] {
+        start(w, now);
+        for (int i = 0; i < 400; ++i) if (observe(w, false, now += 0.025)) return true;
+        return false;
+    };
+    // Many stalls over a session, each retried and followed by working generation: never a failure.
+    for (int n = 0; n < StallsToFail * 2; ++n) {
+        CHECK(stall() && w.stalls == 1 && !failed(w));
+        CHECK(retryDue(w, now += RetrySeconds));
+        start(w, now);
+        for (int i = 0; i < StallFrames; ++i) CHECK(!observe(w, true, now += 0.025));
+        CHECK(w.stalls == 0);
+    }
+    // A few generated presents between stalls are no recovery.
+    CHECK(stall() && retryDue(w, now += RetrySeconds));
+    for (int i = 0; i < StallFrames - 1; ++i) CHECK(!observe(w, true, now += 0.025));
+    CHECK(stall() && w.stalls == 2);
+    // Turning the option off and on is a new attempt.
+    turnedOff(w);
+    CHECK(!w.held && w.stalls == 0);
+    for (int n = 1; n <= StallsToFail; ++n) {
+        CHECK(stall() && w.stalls == n);
+        if (n < StallsToFail) CHECK(retryDue(w, now += RetrySeconds));
+    }
+    CHECK(failed(w));
+}
+
+EI_TEST_CASE(testDlssFrameGenerationWatchdogStillViewRetries, "CL-643: a stall in a still view is retried after a while, and only repeated stalls fail") {
+    using namespace ei::dlssg;
+    // 4K path tracing on an RTX 4090 Laptop: about 40 rendered fps, and once no generated present for 5 s after a
+    // reload. The view stays still, so no gate block or resize comes.
+    Watch w;
+    double now = 0.0;
+    start(w, now);
+    bool stalled = false;
+    for (int i = 0; i < 400 && !stalled; ++i) stalled = observe(w, false, now += 0.025);
+    CHECK(stalled && w.held && w.stalls == 1);
+    // Held for a while, then retried without any view change.
+    CHECK(!retryDue(w, now + 1.0));
+    CHECK(w.held);
+    now += RetrySeconds;
+    CHECK(retryDue(w, now));
+    CHECK(!w.held && !failed(w));
+    // The retry generates: the count starts over and nothing is held.
+    start(w, now);
+    CHECK(!observe(w, true, now += 0.025));
+    CHECK(!w.held && w.stalls == 1);
+    // A view where Streamline never generates: each retry stalls again, and the third stall is the reported failure,
+    // after which nothing is retried.
+    for (int round = 2; round <= StallsToFail; ++round) {
+        start(w, now);
+        stalled = false;
+        for (int i = 0; i < 400 && !stalled; ++i) stalled = observe(w, false, now += 0.025);
+        CHECK(stalled && w.stalls == round);
+        if (round < StallsToFail) CHECK(retryDue(w, now += RetrySeconds));
+    }
+    CHECK(failed(w));
+    CHECK(!retryDue(w, now += 100.0));
+    CHECK(w.held);
+}

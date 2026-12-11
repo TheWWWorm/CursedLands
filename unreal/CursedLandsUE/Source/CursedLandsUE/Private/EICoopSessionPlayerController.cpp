@@ -1,4 +1,5 @@
 #include "EICoopSessionPlayerController.h"
+#include "EIMods.h"
 #include "EICoopZoneAhead.h"
 #include "EICoopDb.h"
 #include "EILmp.h"
@@ -74,6 +75,8 @@ void AEICoopSessionPlayerController::Tick(float DeltaSeconds)
     if(HasAuthority() && GetNetConnection() && DbOut.Num())EICoopDb::HostTick(this);
     if(HasAuthority() && GetNetConnection() && ProgressOut.Num())if(auto* Session=UEICoopSessionSubsystem::Get(this))Session->SendProgressParts(this);
     if(GetNetMode()!=NM_Client || !IsLocalController() || Failed || !ManifestReady || LocalName.IsEmpty() || ClientRoster.ready())return;
+    // GH-307: a connection made to fetch the host's packages asks for them and says no hello.
+    if(const auto* Fetching=UEICoopFrontend::Get(this);Fetching && !Fetching->HostFetchKeys().IsEmpty()){TickSessionFetch();return;}
     const double Now=GetWorld()->GetRealTimeSeconds();if(Now<NextHello)return;
     NextHello=Now+1;
     // CoopProgress.client_hello: the brought hero goes before the hello (once a session).
@@ -90,7 +93,9 @@ void AEICoopSessionPlayerController::ServerSessionHello_Implementation(const FEI
     auto Session=UEICoopSessionSubsystem::Get(this);
     const auto Reply=Session?Session->Hello(this,Manifest,Name,ResumeKey):EEICoopSessionReply::NotReady;
     if(Reply==EEICoopSessionReply::Accepted || Reply==EEICoopSessionReply::WaitingForHost || Reply==EEICoopSessionReply::NotReady)return;
-    ClientSessionRefused(uint8(Reply));if(auto Connection=GetNetConnection())Connection->Close();
+    if(Reply==EEICoopSessionReply::Mods)ClientSessionModsRefused(Session->HostModsConfig());
+    else ClientSessionRefused(uint8(Reply));
+    if(auto Connection=GetNetConnection())Connection->Close();
 }
 void AEICoopSessionPlayerController::ClientSessionResumeKey_Implementation(const FGuid& ResumeKey)
 {
@@ -115,11 +120,12 @@ void AEICoopSessionPlayerController::ClientSessionRoster_Implementation(const FE
     // Reject V3 manifest before copying/decoding its byte payload.
     // After a zone change the controller's first RPC can arrive before its BeginPlay.
     if(!ManifestReady){FString ManifestError;ManifestReady=EICoopSessionIdentity::Manifest(this,LocalManifest,ManifestError);}
-    if(!ManifestReady || Manifest.Protocol!=4 || !EICoopSessionIdentity::Match(LocalManifest,Manifest) || Encoded.Num()<=0 || Encoded.Num()>int32(ei::coopv4::MaxFrame))
+    if(!ManifestReady || Manifest.Protocol!=4 || !EICoopSessionIdentity::SameEdition(LocalManifest,Manifest) || Encoded.Num()<=0 || Encoded.Num()>int32(ei::coopv4::MaxFrame))
     {Failed=true;UE_LOG(LogTemp,Display,TEXT("Native session roster refused: manifest %d"),ManifestReady?1:0);return;}
     const std::vector<uint8_t> Bytes(Encoded.GetData(),Encoded.GetData()+Encoded.Num());ei::coopv4::Frame Frame;
     if(ei::coopv4::decode(Bytes,Frame)!=ei::coopv4::Error::None || Frame.epoch>uint64(MAX_int64) || Frame.revision>uint64(MAX_int64) ||
         ClientRoster.apply(Frame)!=ei::coopv4::Apply::Accepted){Failed=true;UE_LOG(LogTemp,Display,TEXT("Native session roster frame refused"));return;}
+    if(auto Frontend=UEICoopFrontend::Get(this))Frontend->HostLobby=Manifest.Lobby;  // PAR-fc398c1
     BeginDurableReceive(int64(Frame.epoch));
     ServerSessionReady(int64(Frame.epoch),int64(Frame.revision));
 }
@@ -127,6 +133,14 @@ void AEICoopSessionPlayerController::ClientSessionRefused_Implementation(uint8 R
 {
     Failed=true;UE_LOG(LogTemp,Display,TEXT("Native session refused code %u"),unsigned(Reason));
     if(auto Frontend=UEICoopFrontend::Get(this))Frontend->SessionRefused(EICoopSessionIdentity::RefusalText(Reason));
+}
+void AEICoopSessionPlayerController::ClientSessionModsRefused_Implementation(const FString& HostMods)
+{
+    // GH-307: the reason from the same rule the host refused with, this seat's setup against the host's.
+    Failed=true;UE_LOG(LogTemp,Display,TEXT("Native session refused: mods"));
+    FString Why=EIMods::JoinRefusal(HostMods,EIMods::CaptureConfig());
+    if(Why.IsEmpty())Why=EICoopSessionIdentity::RefusalText(uint8(EEICoopSessionReply::Mods));
+    if(auto Frontend=UEICoopFrontend::Get(this))Frontend->ModsRefused(Why,HostMods);
 }
 
 void AEICoopSessionPlayerController::ClientSessionWorldStatus_Implementation(int64 Epoch,uint8 Phase)

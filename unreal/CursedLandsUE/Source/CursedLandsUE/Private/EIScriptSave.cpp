@@ -408,6 +408,12 @@ bool UEIScriptSubsystem::RestoreScriptOrders(const UEISaveGame& Save)
 		}
 		if (Row.bMoving) RestoredMoves.Add({U, Row.Goal, Row.bGoalRuns});
 		if (Row.bMoving) RestoredMoveLog.Add({U, Row.Goal, Row.bGoalRuns});
+		// PAR-2d9d1fc: a story Follow (State 6 with its leader) is commanded again, as the original's AIBrain::Save keeps
+		// the Follow action and its target and Godot's vm.gd restore re-commands a saved "follow". The unit's saved calm is
+		// the one from before the Follow (SaveNpcBehavior), which BeginStoryFollow keeps to give back when it ends.
+		if (Row.State == 6 && !Row.bMoving && O.Steps.IsEmpty())
+			if (AEIUnit* Leader = O.Target.Get(); Leader && Leader != U && Leader->IsAlive())
+				if (AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController())) BeginStoryFollow(*U, *AI, *Leader, O);
 		++OrdersRestored;
 	}
 	return true;

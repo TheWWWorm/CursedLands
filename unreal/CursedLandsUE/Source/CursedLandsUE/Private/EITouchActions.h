@@ -36,6 +36,8 @@ public:
 	TArray<FString> EntryNames() const { return Names; }
 	// Carries out the entry with that English name (the popup's button), false if it is not shown.
 	bool Press(const FString& Name);
+	// The entry drawn lit: an aim part while it is the seat's armed part (touch_actions.gd set_pressed_no_signal).
+	bool EntryLit(const FString& Name) const;
 	FVector2D MenuButtonAt() const { return MenuAt; }
 	FVector2D AimButtonAt() const { return AimAt; }
 	float CellSize() const { return Cell; }
@@ -61,12 +63,14 @@ private:
 	FVector2D Size = FVector2D(1280, 720), MenuAt, AimAt, PopupAt;
 	TArray<FString> Names;
 	TArray<TFunction<void()>> Actions;
+	TArray<int32> EntryParts;  // each entry's aim part, -1 for a menu entry
 
-	TSharedRef<SWidget> Face(TAttribute<FText> Label, const FSlateBrush* Icon, TFunction<bool()> Pressed) const;
+	TSharedRef<SWidget> Face(TAttribute<FText> Label, const FSlateBrush* Icon, TFunction<bool()> Pressed, int32 Part = -1) const;
 	void Fill();
 
 	void Entry(const FString& Name, TFunction<void()> Action, int32 Aim = -1);
 	void LoadStrips();
 	int32 ArmedPart() const;  // the touch aim's part, the host's or the guest's
+	bool PartLit(int32 Part) const;  // an aim part's face drawn lit (EntryLit and Face)
 	const FSlateBrush* StripBrush(int32 Part, bool bAnimate);
 };

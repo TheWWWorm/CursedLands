@@ -86,4 +86,62 @@ bool FEIZoneMapKeepTest::RunTest(const FString& Parameters)
 	}
 	return !HasAnyErrors();
 }
+
+// AUD-9536530: the macro, detail, caustic, ripple and foam patterns depend only on their generator inputs, not on the
+// map, yet each map actor generated them again. TerrainPattern keeps them rooted for the process: a fresh load of a
+// zone after the previous world is gone and collected (a travel) asks for the same patterns and builds none.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIProceduralPatternsKeptTest, "CursedLands.Campaign.Load.ProceduralPatternsBuiltOnce",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIProceduralPatternsKeptTest::RunTest(const FString& Parameters)
+{
+	FString Root;
+	UGameInstance* GI = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (auto* Data = UEIGameDataSubsystem::Get(Context.World()); Data && Data->IsOpen() && Data->CampaignId() == TEXT("cursed_lands"))
+			{
+				Root = Data->CampaignRoot();
+				GI = Context.World()->GetGameInstance();
+				break;
+			}
+	if (!TestTrue(TEXT("the base campaign's data"), !Root.IsEmpty() && GI)) return false;
+	ON_SCOPE_EXIT { EIMapClearKeptMaps(); };
+	const auto Load = [&](const TCHAR* Name, int32& Asked, int32& Built) -> bool
+	{
+		EIMapClearKeptMaps();  // a fresh build of the map, not the kept one
+		const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+			.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+		if (!World) return false;
+		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+		World->SetGameInstance(GI);
+		ON_SCOPE_EXIT
+		{
+			World->DestroyWorld(false);
+			GEngine->DestroyWorldContext(World);
+			CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);  // the travel's collection
+		};
+		auto* Map = World->SpawnActor<AEIMapActor>();
+		if (!Map) return false;
+		Map->bWind = false;
+		FString Failure;
+		if (!Map->LoadMap(Root, Name, Name, false, false, Failure))
+		{
+			AddError(FString::Printf(TEXT("%s: %s"), Name, *Failure));
+			return false;
+		}
+		Asked = int32(Map->Stats.FindRef(TEXT("procedural_requests")));
+		Built = int32(Map->Stats.FindRef(TEXT("procedural_builds")));
+		AddInfo(FString::Printf(TEXT("%s: %d patterns asked, %d built (%.1f ms)"), Name, Asked, Built, Map->Stats.FindRef(TEXT("procedural_ms"))));
+		return true;
+	};
+	int32 Asked = 0, Built = 0;
+	if (!TestTrue(TEXT("zone1 loads"), Load(TEXT("zone1"), Asked, Built))) return false;
+	const int32 FirstAsked = Asked;
+	if (!TestTrue(TEXT("zone1 loads again after its world was collected"), Load(TEXT("zone1"), Asked, Built))) return false;
+	TestTrue(TEXT("the fresh load asks for its patterns"), Asked > 0 && Asked == FirstAsked);
+	TestEqual(TEXT("and builds none of them (each map built them again before the shared cache)"), Built, 0);
+	return !HasAnyErrors();
+}
 #endif

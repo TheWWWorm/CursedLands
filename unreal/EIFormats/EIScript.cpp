@@ -406,6 +406,12 @@ void applyAstralTrapJoins(Program& program) {
 void applyPrisonDamageJoins(Program& program) {
 	admitTrapJoin(program, "VTriger#0#76", {"VCheck#0#86", "VCheck#0#87", "VCheck#0#88", "VTriger#0#113"}, "");
 }
+// GH-305: zone1's ruins give each member of Heroes its own checks 6 s after the start (VTriger#0#205 -> VTriger#0#13:
+// the peasants' flight at the dragon, VCheck#0#1, and the quest steps VCheck#0#10 / #299); a guest who joined later
+// had none, so its hero at the dragon set nothing off. The same watcher arms each later participant once.
+void applyRuinsHeroJoins(Program& program) {
+	admitTrapJoin(program, "VTriger#0#13", {"VCheck#0#1", "VCheck#0#10", "VCheck#0#299"}, "");
+}
 
 // story_compat.gd compares the whole parsed definition: a changed radius, actor
 // or reward leaves a custom or modded script exactly as authored.
@@ -868,6 +874,76 @@ void applyTrapFamilies(Program& program, std::string_view zone, bool officialAst
 
 bool sameScript(const ScriptDef& a, const ScriptDef& b) { return sameDef(a, b); }
 
+namespace {
+constexpr const char* CoopHero = "Remake#CoopHero";
+bool mainHero(const Node& n) {
+	if (n.kind != Node::Call) return false;
+	if (n.text == "GetUnitOfPlayer")
+		return n.args.size() == 2 && n.args[0].kind == Node::Num && n.args[0].num == 0 && n.args[1].kind == Node::Num
+			&& n.args[1].num == 0;
+	if (n.text != "GetObjectByName" || n.args.size() != 1 || n.args[0].kind != Node::Str) return false;
+	std::string name = n.args[0].text;
+	for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
+	return name == "hero";
+}
+// 0: no read of the main hero; 1: only reads where another player's hero may stand in; -1: another read.
+int heroReads(const Node& n);
+int heroReadsOf(const std::vector<Node>& args, size_t from = 0) {
+	int out = 0;
+	for (size_t i = from; i < args.size(); ++i) {
+		const int r = heroReads(args[i]);
+		if (r < 0) return -1;
+		out = std::max(out, r);
+	}
+	return out;
+}
+// The hero as a direct argument of `n` (a position read), the other arguments without it.
+bool heroArgument(const Node& n) {
+	bool hero = false;
+	for (const Node& a : n.args) {
+		if (mainHero(a)) hero = true;
+		else if (heroReads(a) != 0) return false;
+	}
+	return hero;
+}
+int heroReads(const Node& n) {
+	if (mainHero(n)) return -1;  // a bare read: an identity, an action's subject
+	if (n.kind != Node::Call) return 0;
+	const bool distance = n.args.size() == 2 && n.args[0].kind == Node::Call
+		&& (n.args[0].text == "DistanceUnitPoint" || n.args[0].text == "DistanceUnitUnit");
+	const bool coordinate = n.args.size() == 2 && n.args[0].kind == Node::Call && (n.args[0].text == "GetX" || n.args[0].text == "GetY");
+	// Near something (a smaller distance), inside bounds (either side of a coordinate), in an area or blocked.
+	if (n.text == "IsLess" && (distance || coordinate) && heroArgument(n.args[0]))
+		return heroReads(n.args[1]) == 0 ? 1 : -1;
+	if (n.text == "IsGreater" && coordinate && heroArgument(n.args[0])) return heroReads(n.args[1]) == 0 ? 1 : -1;
+	if (n.text == "IsInArea" && n.args.size() == 3 && n.args[1].kind == Node::Call && n.args[1].text == "GetX"
+		&& n.args[2].kind == Node::Call && n.args[2].text == "GetY" && heroArgument(n.args[1]) && heroArgument(n.args[2]))
+		return heroReads(n.args[0]) == 0 ? 1 : -1;
+	if ((n.text == "UnitInSquare" || n.text == "IsUnitBlocked") && !n.args.empty() && mainHero(n.args[0]))
+		return heroReadsOf(n.args, 1) == 0 ? 1 : -1;
+	if (n.text == "Not") return heroReadsOf(n.args) == 0 ? 0 : -1;  // "not near" holds for whoever is away
+	return heroReadsOf(n.args);  // Any(i, G, near(i, hero)), And-like nesting
+}
+Node withCoopHero(Node n) {
+	if (mainHero(n)) return {Node::Var, 0, CoopHero, {}};
+	for (Node& a : n.args) a = withCoopHero(std::move(a));
+	return n;
+}
+}  // namespace
+
+void admitCoopHeroChecks(Program& program) {
+	program.coopHeroChecks = true;
+	for (auto& [name, def] : program.scripts)
+		for (Block& b : def.blocks) {
+			if (b.conds.empty() || (b.conds[0].kind == Node::Call && b.conds[0].text == "RemakeCoopAny")) continue;
+			if (heroReadsOf(b.conds) != 1) continue;
+			Node any{Node::Call, 0, "RemakeCoopAny", {Node{Node::Num, float(b.conds.size())}}};
+			for (const Node& c : b.conds) any.args.push_back(c);
+			for (const Node& c : b.conds) any.args.push_back(withCoopHero(c));
+			b.conds = {std::move(any)};
+		}
+}
+
 Program Program::parse(const std::string& text, std::string_view zone, bool officialAstral) {
 	Program out;
 	Parser ps(out);
@@ -886,6 +962,7 @@ Program Program::parse(const std::string& text, std::string_view zone, bool offi
 	if (officialAstral) astralscript::apply(out,std::string(zone));
 	if (officialAstral && zone == "gz13g" && out.errors.empty()) applyAstralTrapJoins(out);
 	applyTrapFamilies(out, zone, officialAstral);
+	if (!officialAstral && zone == "gz1g" && out.errors.empty()) applyRuinsHeroJoins(out);
 	gipatarrival::apply(out,zone,officialAstral);
 	if (officialAstral && zone == "gz1h") repairShelterWatch(out);
 	if (officialAstral && zone == "gz1h") repairShelterFailure(out);
@@ -1010,6 +1087,7 @@ std::vector<std::string> mergeScript(Program& base, std::string text, const std:
 		if (!sharedGlobals && base.globals.count(g.first))
 			text = renameWord(text, g.first, g.first + "_" + q, true);
 	Program extra = Program::parse(text);
+	if (base.coopHeroChecks) admitCoopHeroChecks(extra);  // GH-305: a side quest's or AddMob's checks too
 	for (auto& s : extra.scripts)
 		base.scripts.emplace(s.first, std::move(s.second));
 	for (const auto& g : extra.globals)
@@ -1941,6 +2019,30 @@ Value VM::call(const std::string& name, const std::vector<Node>& a, Instance& in
 		return {};
 	}
 	// Special forms with lazily evaluated arguments.
+	if (name == "RemakeCoopAny") {
+		// admitCoopHeroChecks: the authored conditions, then the same with each other player's hero as the host's.
+		const size_t n = a.empty() ? 0 : size_t(std::max(0.f, a[0].num));
+		if (a.size() != 1 + 2 * n) return Value::number(0.f);
+		const auto all = [&](size_t from) {
+			for (size_t k = from; k < from + n; ++k)
+				if (!truthy(eval(a[k], inst), host)) return false;
+			return true;
+		};
+		if (all(1)) return Value::number(1.f);
+		const std::vector<int64_t> others = host ? host->coopHeroes() : std::vector<int64_t>{};
+		if (others.empty()) return Value::number(0.f);
+		const auto previous = inst.locals.find("Remake#CoopHero");
+		const bool had = previous != inst.locals.end();
+		const Value saved = had ? previous->second : Value();
+		bool matched = false;
+		for (int64_t id : others) {
+			inst.locals["Remake#CoopHero"] = Value::object(id);
+			if ((matched = all(1 + n))) break;
+		}
+		inst.locals.erase("Remake#CoopHero");
+		if (had) inst.locals["Remake#CoopHero"] = saved;
+		return Value::number(matched ? 1.f : 0.f);
+	}
 	constexpr const char* EffectTarget = "Remake#EffectTarget";
 	if (name == "RemakeMatchExtra" || name == "RemakePartyAny") {
 		const bool any = name == "RemakePartyAny";

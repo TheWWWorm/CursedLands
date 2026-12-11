@@ -23,6 +23,7 @@ Bytes node(int id, const Bytes& body) {
 }
 Bytes cstr(const char* s) { return Bytes(s, s + std::strlen(s) + 1); }
 Bytes num(uint32_t v) { Bytes b; put32(b, v); return b; }
+Bytes flt(float v) { uint32_t u; std::memcpy(&u, &v, 4); return num(u); }
 
 // perks.pdb with its real layout: two three-rank families (costs 10 / 20 / 30
 // and 15 / 25 / 35) and an inactive first rank.
@@ -48,6 +49,50 @@ Database perksDb() {
 		"name,code,texture_type,required_perk,skill_type,skill_type_id,unknown,sl,str,dex,int,cost,modifier,multiplier,add,active,exclusive"}});
 	return db;
 }
+// PAR-8a7f111: Lost in Astral's floors (perks.pdb str/dex/int): Lift1 Str 21, Axe1 Str 30, Bow1 Dex 30, Fire1 Int 30.
+Database floorsDb() {
+	Bytes rows;
+	auto row = [&rows](const char* code, float str, float dex, float intel) {
+		Bytes b;
+		for (const Bytes& f : {node(0, cstr(code)), node(1, cstr(code)), node(10, cstr("none")), node(15, flt(str)), node(16, flt(dex)),
+				 node(17, flt(intel)), node(18, num(10)), node(19, num(5)), node(22, Bytes{uint8_t(1)})})
+			b.insert(b.end(), f.begin(), f.end());
+		const Bytes r = node(0, b);
+		rows.insert(rows.end(), r.begin(), r.end());
+	};
+	row("Lift1", 21, 0, 0);
+	row("Axe1", 30, 0, 0);
+	row("Bow1", 0, 30, 0);
+	row("Fire1", 0, 0, 30);
+	Database db;
+	db.parseFile(node(0, node(0, rows)), {{"perks", "SSI       SSIIIFFFIIIIBI",
+		"name,code,texture_type,required_perk,skill_type,skill_type_id,unknown,sl,str,dex,int,cost,modifier,multiplier,add,active,exclusive"}});
+	return db;
+}
+
+EI_TEST_CASE(testPerkFloors, "lia perk attribute floors") {
+	// game.exe UnitStats::CanLearn 0x5260a0: a rank whose Str/Dex/Int floor the hero misses is not learnable, so the
+	// camp never lists it. An untouched 25/25/25 LiA hero sees only Lift1; the clerk's warrior (Str 30, Dex 20) also
+	// Axe1; the mage (Str 20, Int 30) only Fire1; without the attributes every rank is offered, as before.
+	const Database db = floorsDb();
+	training::Perks perks(db);
+	play::Training t;
+	const std::array<float, 3> plain{25, 25, 25}, warrior{30, 20, 25}, mage{20, 25, 30};
+	CHECK((perks.available(t, &plain) == std::vector<std::string>{"lift1"}));
+	CHECK((perks.available(t, &warrior) == std::vector<std::string>{"lift1", "axe1"}));
+	CHECK((perks.available(t, &mage) == std::vector<std::string>{"fire1"}));
+	CHECK(perks.available(t).size() == 4);
+	float exp = 1000;
+	CHECK(!perks.learn(t, exp, "fire1", &warrior) && t.perks.empty() && near(exp, 1000));
+	CHECK(perks.learn(t, exp, "fire1", &mage) && (t.perks == std::vector<std::string>{"fire1"}));
+	play::Training w;
+	const camp::SkillsView v = camp::skillsView(perks, w, 1000, true, true, 0, 0, &warrior);
+	std::vector<std::string> offered;
+	for (const camp::SkillLine& l : v.lines)
+		if (l.kind == camp::SkillLine::Available) offered.push_back(l.code);
+	CHECK((offered == std::vector<std::string>{"lift1", "axe1"}) && v.availCount == 2);
+}
+
 // AUD-dd94b05: an edited table whose Fire2 requires Sword1 beside Sword2 (a fork at Sword1, same rank prices),
 // Fire3 under Fire2, and two ranks that require each other.
 Database forkDb() {
@@ -550,32 +595,82 @@ EI_TEST_CASE(testMercTravel, "mercenary travel farewell") {
 	CHECK(training::partyRecordArrives(true, false, false, true) && training::partyRecordArrives(true, true, true, true));
 }
 
-EI_TEST_CASE(testPartyQuestBags, "named parties' quest-item snapshots") {
-	// The remake probe's snippet (questbags3): HeroAlone made and deployed,
-	// the key given to it, back to the main party and again.
+EI_TEST_CASE(testPartyQuestBags, "named parties' quest items move between the live list and the party stores") {
+	// The original's Party::items (StorePlayerItems 0x590160 adds, RestorePlayerItems 0x590460 takes out): an item
+	// is live or stored, never both. HeroAlone made and deployed, the key given to it, back to the main party.
+	const auto all = [](const std::string&) { return true; };
 	training::QuestBags b;
 	std::map<std::string, int> live;
-	training::storeQuestBags(b, live, "HeroAlone");  // RedeployParty: the main party's (empty) bag stored
+	training::storeQuestBags(b, live);                 // RedeployParty: the main party's (empty) live list stored
+	training::restoreQuestBags(b, live, "HeroAlone", all);
 	CHECK(b.owner == "HeroAlone" && live.empty() && b.stored.count(""));
-	live["ambushkey00"] = 1;                         // GiveQuestItem: the live bag
-	// SetCurrentParty "" leaves the live bag (HaveItem still 1); AddLoot reads
-	// the snapshots, HeroAlone's still empty.
+	live["ambushkey00"] = 1;                           // GiveQuestItem: the live list
+	// SetCurrentParty "" leaves the live list (HaveItem still 1); AddLoot reads the stores, HeroAlone's empty.
 	training::moveQuestLoot(b, "HeroAlone", "", false);
 	CHECK(live.count("ambushkey00") && b.stored[""].empty());
-	training::storeQuestBags(b, live, "");            // RedeployParty: HeroAlone's stored, the main one's loaded
+	training::storeQuestBags(b, live);                 // RedeployParty: HeroAlone's key stored, the main one's loaded
+	training::restoreQuestBags(b, live, "", all);
 	CHECK(live.empty() && b.stored["HeroAlone"].count("ambushkey00") && b.owner.empty());
-	training::moveQuestLoot(b, "HeroAlone", "", false);  // AddLoot: the main snapshot, not the live bag
+	training::moveQuestLoot(b, "HeroAlone", "", false);  // AddLoot: into the main party's store, not the live list
 	CHECK(live.empty() && b.stored[""].count("ambushkey00"));
-	training::storeQuestBags(b, live, "HeroAlone");   // the live (empty) main bag overwrites that snapshot
-	CHECK(live.count("ambushkey00") && b.stored[""].empty());
-	training::moveQuestLoot(b, "HeroAlone", "", true);   // CopyLoot
-	training::storeQuestBags(b, live, "");
-	CHECK(live.count("ambushkey00") && b.stored["HeroAlone"].count("ambushkey00"));
+	// Q-138: storing adds to the main party's store (Godot's snapshot was overwritten by the empty live list here);
+	// HeroAlone's own key goes live.
+	training::storeQuestBags(b, live);
+	training::restoreQuestBags(b, live, "HeroAlone", all);
+	CHECK(live.count("ambushkey00") && b.stored[""].count("ambushkey00") && b.stored["HeroAlone"].empty());
+	training::moveQuestLoot(b, "HeroAlone", "", true);   // CopyLoot: HeroAlone's store (empty) replaces the main one's
+	CHECK(b.stored[""].empty());
+	training::storeQuestBags(b, live);
+	training::restoreQuestBags(b, live, "", all);
+	CHECK(live.empty() && b.stored["HeroAlone"].count("ambushkey00"));
 	// CopyLoot within one party clears and refills it; to an unknown party it makes one.
+	training::moveQuestLoot(b, "HeroAlone", "Pretty", false);
+	CHECK(b.stored.count("Pretty") && b.stored["Pretty"].count("ambushkey00"));
 	training::moveQuestLoot(b, "HeroAlone", "HeroAlone", true);
 	CHECK(b.stored["HeroAlone"].empty());
-	training::moveQuestLoot(b, "", "Pretty", false);  // the main snapshot still holds the CopyLoot's key
-	CHECK(b.stored.count("Pretty") && b.stored["Pretty"].count("ambushkey00"));
+	// Storing sums counts, as Party::AddItem stacks.
+	b.stored["x"]["coin"] = 1;
+	b.owner = "x";
+	live["coin"] = 2;
+	training::storeQuestBags(b, live);
+	CHECK(live.empty() && b.stored["x"]["coin"] == 3);
+}
+
+EI_TEST_CASE(testQuestItemsBetweenZones, "a battle zone gets back only its own quest items") {
+	// Q-138 / ACC-53f4846: game.exe TakeZoneQuestItems 0x5901e0 in a single-player battle zone (mode 1) gives back
+	// a stored quest item whose zone list names the zone (stricmp against the zone name) or whose quest id a usable
+	// object asks for; a base (mode 3) or a network game gives back all, an edge zone (mode 4) nothing.
+	CHECK(training::zoneKeyIds({{8, 52, 0}, {1, 0, 5}, {}, {0, 7, 0}, {9, 52, 0}}) == std::vector<int>({52, 0}));
+	training::QuestItemZone battle{"gz3g", "game", false, {52}};
+	CHECK(training::questItemReturns(battle, {"GZ3G", "gz5g"}, 7));      // map00: named for gz3g
+	CHECK(training::questItemReturns(battle, {}, 52));                   // a lever here asks for quest id 52
+	CHECK(!training::questItemReturns(battle, {"gz6g"}, 61));            // another zone's
+	CHECK(!training::questItemReturns(battle, {}, 0));                   // no key-less lock here
+	training::QuestItemZone locked{"gz3g", "game", false, training::zoneKeyIds({{1, 0, 5}})};
+	CHECK(training::questItemReturns(locked, {}, 0));                    // a skill lock asks for 0 (KeyId)
+	CHECK(training::questItemReturns({"bz2g", "brief", false, {}}, {"gz6g"}, 61));
+	CHECK(training::questItemReturns({"gz3g", "game", true, {}}, {"gz6g"}, 61));
+	CHECK(!training::questItemReturns({"world", "edge", false, {52}}, {}, 52));
+	CHECK(training::questItemsStoredOnLeaving("game") && training::questItemsStoredOnLeaving("brief"));
+	CHECK(!training::questItemsStoredOnLeaving("edge"));
+	// The trip: gz6g's dragon amulet is stored on leaving and stays stored in gz3g; map00 comes back; the base
+	// gives back everything; zone19's EraseQuestItem then can only reach the live list.
+	training::QuestBags b;
+	std::map<std::string, int> live = {{"dragonamulet", 1}, {"map00", 1}};
+	auto in = [](const training::QuestItemZone& z) {
+		return [z](const std::string& item) {
+			const std::vector<std::string> zones = item == "map00" ? std::vector<std::string>{"gz3g", "gz5g"}
+				: std::vector<std::string>{"gz6g"};
+			return training::questItemReturns(z, zones, item == "map00" ? 7 : 61);
+		};
+	};
+	training::storeQuestBags(b, live);
+	training::restoreQuestBags(b, live, "", in(battle));
+	CHECK(live == (std::map<std::string, int>{{"map00", 1}}) && b.stored[""] == (std::map<std::string, int>{{"dragonamulet", 1}}));
+	live.erase("map00");                                                 // EraseQuestItem in gz3g
+	training::storeQuestBags(b, live);
+	training::restoreQuestBags(b, live, "", in({"bz2g", "brief", false, {}}));
+	CHECK(live == (std::map<std::string, int>{{"dragonamulet", 1}}) && b.stored[""].empty());
 }
 
 EI_TEST_CASE(testMercBriefingsPerPlayer, "mercenary topics count each player's own companions") {
@@ -598,4 +693,31 @@ EI_TEST_CASE(testMercBriefingsPerPlayer, "mercenary topics count each player's o
 	// LiA's Kel stays with the host; an ordinary companion goes to whoever finished the conversation.
 	CHECK(training::followerOwner(true, 3) == 0 && training::followerOwner(false, 3) == 3);
 	CHECK(training::followerOwner(false, 0) == 0 && training::followerOwner(false, -1) == 0);
+}
+
+// PAR-0bd7aaa: the perk description prices the family's ranks from the training the rows show. With sword1 staged
+// (the preview), sword2's price is the row's plate (400); priced from the live hero (no ranks) it was not.
+EI_TEST_CASE(testPerkDescFollowsPreview, "the perk description prices ranks from the shown training") {
+	const Database db = perksDb();
+	training::Perks perks(db);
+	play::Training live;
+	live.skills = {50, 100, 0, 0, 0, 0};
+	play::Training staged = live;
+	staged.perks = {"sword1"};
+	const camp::SkillsView v = camp::skillsView(perks, staged, 500, true, true, 0, 0);
+	const camp::SkillLine& known = v.lines[6];
+	CHECK(known.code == "sword1" && known.target == "sword2" && known.cost == 400);
+	const std::vector<int64_t> shown = camp::perkDescCosts(perks, staged, "sword");
+	CHECK(shown.size() >= 2 && shown[0] == 0 && shown[1] == known.cost);  // the staged rank is known: no price
+	const std::vector<int64_t> before = camp::perkDescCosts(perks, live, "sword");
+	CHECK(before.size() >= 2 && before[0] != 0);  // the live hero's: sword1 still priced
+}
+
+// PAR-ccc3c34: the strip's science level, one rule for both seats: a trained (six-skill) list's science, else 0.
+EI_TEST_CASE(testTrainedSkillNeedsSix, "a trained skill needs the full six-skill list") {
+	const int six[6] = {10, 20, 30, 40, 50, 60};
+	CHECK(play::trainedSkill(six, 6, 2) == 30);
+	const int three[3] = {10, 20, 30};
+	CHECK(play::trainedSkill(three, 3, 2) == 0);  // a guest read 30 here
+	CHECK(play::trainedSkill(nullptr, 0, 2) == 0 && play::trainedSkill(six, 6, 6) == 0);
 }

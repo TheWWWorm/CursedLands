@@ -18,6 +18,7 @@
 #include "Rendering/SlateRenderer.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/App.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
 #include "UnrealClient.h"
@@ -85,8 +86,12 @@ public:
 // Godot's warm-up holds its effect materials from the zone load on. Here a spell's first
 // LoadObject would flush the async loader in play: load every material once, under the cover.
 TArray<TStrongObjectPtr<UObject>> GPreloaded;
+// AUD-993fe55: the preload's own time; it runs before the cover can first show.
+double GPreloadMs=0;
 void PreloadMaterials() {
  if(!GPreloaded.IsEmpty())return;
+ const double Start=FPlatformTime::Seconds();
+ ON_SCOPE_EXIT{GPreloadMs+=(FPlatformTime::Seconds()-Start)*1000.0;};
  TArray<FAssetData> Assets;
  FAssetRegistryModule::GetRegistry().GetAssetsByPath(FName(TEXT("/Game/EI")),Assets,true);
  for(const FAssetData& Asset:Assets)if(Asset.IsInstanceOf(UMaterialInterface::StaticClass()))if(UObject* Loaded=Asset.GetAsset())GPreloaded.Emplace(Loaded);
@@ -128,6 +133,9 @@ struct FWarmStats {
  int32 FinishDraws=0,FinishTicks=0,FinishRestarts=0;bool bTickFallback=false;
  // CL-574: the Arena's precached materials (each Arena world) and its worlds' peak pipeline requests.
  int32 ArenaMaterials=0,ArenaWorlds=0;
+ // CL-574 (2026-12-07): the engine's pending pipeline requests just before and after the last Arena world's
+ // PrecacheArena, so a cold match start tells its own fighter requests from the world's component ones.
+ int32 ArenaPendingBefore=0,ArenaPendingAfter=0;
  double LastMs=0,StartupMs=0;
  bool bPrecaching=false;
 } GWarmStats;
@@ -259,7 +267,13 @@ void WorldBegan(UWorld* World) {
  // messenger bird under the cover, where its figure and pipelines cost nothing a player sees (AUD-2919832). The
  // menu and the Arena have no quests.
  if(!World->GetAuthGameMode<AEIMenuGameMode>() && !World->GetAuthGameMode<AEIArenaGameMode>())AEIQuestBird::Prepare(World);
- if(World->GetAuthGameMode<AEIArenaGameMode>()){GWarmStats.ArenaMaterials=PrecacheArena();++GWarmStats.ArenaWorlds;}
+ if(World->GetAuthGameMode<AEIArenaGameMode>()){
+  GWarmStats.ArenaPendingBefore=int32(PipelineStateCache::NumActivePrecacheRequests());
+  GWarmStats.ArenaMaterials=PrecacheArena();++GWarmStats.ArenaWorlds;
+  GWarmStats.ArenaPendingAfter=int32(PipelineStateCache::NumActivePrecacheRequests());
+  UE_LOG(LogTemp,Display,TEXT("EI warmup: Arena world precached %d materials; pending pipeline requests %d before, %d after"),
+   GWarmStats.ArenaMaterials,GWarmStats.ArenaPendingBefore,GWarmStats.ArenaPendingAfter);
+ }
 }
 bool Active() {return Warm().Active();}
 void ReleaseZoneHold() {Warm().ReleaseZoneHold();}
@@ -279,6 +293,8 @@ void Fields(FJsonObject& Out) {
  Out.SetNumberField(TEXT("warmup_precache_peak"),GWarmStats.PeakPrecache);
  Out.SetNumberField(TEXT("warmup_arena_materials"),GWarmStats.ArenaMaterials);
  Out.SetNumberField(TEXT("warmup_arena_worlds"),GWarmStats.ArenaWorlds);
+ Out.SetNumberField(TEXT("warmup_arena_pending_before"),GWarmStats.ArenaPendingBefore);
+ Out.SetNumberField(TEXT("warmup_arena_pending_after"),GWarmStats.ArenaPendingAfter);
  Out.SetNumberField(TEXT("warmup_timeouts"),GWarmStats.Timeouts);
  Out.SetNumberField(TEXT("warmup_finish_draws"),GWarmStats.FinishDraws);
  Out.SetNumberField(TEXT("warmup_finish_ticks"),GWarmStats.FinishTicks);
@@ -287,6 +303,7 @@ void Fields(FJsonObject& Out) {
  Out.SetNumberField(TEXT("warmup_startup_ms"),GWarmStats.StartupMs);
  Out.SetNumberField(TEXT("warmup_last_ms"),GWarmStats.LastMs);
  Out.SetNumberField(TEXT("warmup_preloaded"),GPreloaded.Num());
+ Out.SetNumberField(TEXT("warmup_preload_ms"),GPreloadMs);
  FString Top;for(const FHitch& H:GTop)Top+=FString::Printf(TEXT("%.0f ms at %.1f s; "),H.Ms,H.At);
  Out.SetStringField(TEXT("visible_hitch_top"),Top);
 }

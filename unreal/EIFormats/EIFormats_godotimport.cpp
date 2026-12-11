@@ -687,10 +687,16 @@ void Mapper::simple() {
 					IslandPose p;
 					const Value* actor = pose.find("actor");
 					if (actor && actor->isList() && actor->size() >= 2) {
+						// PAR-a924f65: the host's (player 0) heroes only, as actorObject and refInto; another player's hero
+						// stays behind (before: a guest's slot 0 or a same-named guest hero overwrote the host's pose). A
+						// companion's slot with its name appended (actor_refs.gd: a shared role) is the same unit on
+						// every seat, so it maps whoever's party it was saved in.
 						const std::string kind = str(actor->at(0));
-						if (kind == "hero_slot" && size_t(i32(actor->at(2), -1)) < size_t(index_.heroes)) p.unit = a_.party[size_t(i32(actor->at(2)))].displayName;
-						else if (kind == "hero") p.unit = str(actor->at(1));
-						else if (kind == "merc") { auto it = index_.mercs.find(i32(actor->at(1), -1)); if (it != index_.mercs.end()) p.unit = a_.party[size_t(it->second)].displayName; }
+						const int slot = i32(actor->at(2), -1);
+						int party = -1, spawn = -1;
+						if (kind == "hero_slot" && actor->size() >= 4 && slot > 0 && slot < index_.heroes) party = slot;
+						else refInto(actor, party, spawn);
+						if (party >= 0 && size_t(party) < a_.party.size()) p.unit = a_.party[size_t(party)].displayName;
 					}
 					if (p.unit.empty()) continue;
 					p.x = float(pos->nums[0]);
@@ -1117,6 +1123,23 @@ bool Mapper::zone(const std::string& id, const Value& z, Zone& out) {
 			int64_t nid = 0;
 			if (keyId(k, nid)) rows[nid] = &row;
 		}
+	// What a unit carries and leaves (its bag, a dead unit's loot and blood pool, a player's control): the same for a
+	// zone's own unit and for one left there from elsewhere (PAR-0dd0c93: the detached ones came back without it).
+	const auto bagInto = [&](Unit& u, int64_t nid) {
+		if (carried && carried->isDict())
+			if (const Value* bag = carried->find(nid); bag && bag->isDict()) {
+				u.questItems = strings(bag->find("quest_items"));
+				if (const Value* pockets = bag->find("pockets")) { u.pocketsRolled = true; u.pockets = strings(pockets); }
+				// campaign_state.gd: a robbed unit still in the world keeps its robbed flag (AUD-974a661).
+				if (flag(bag->find("looted"))) { u.pocketsRolled = true; u.looted = true; }
+			}
+		if (u.dead) {
+			if (loot && loot->isDict()) u.loot = strings(loot->find(nid));
+			if (blood && blood->isDict())
+				if (const Value* pool = blood->find(nid); pool && pool->isDict() && !flag(pool->find("sent"))) u.poolLeft = f(pool->find("left"), -1.0f);
+		}
+		if (controls && controls->isDict() && controls->find(nid)) u.controlled = true;
+	};
 	for (size_t i = 0; i < records.size(); ++i) {
 		Unit& u = out.units[i];
 		const int64_t nid = records[i].nid;
@@ -1149,19 +1172,7 @@ bool Mapper::zone(const std::string& id, const Value& z, Zone& out) {
 		if (row.size() > 5) bodyInto(u, row.at(5), id);
 		u.running = u.gait == 3;
 		u.items = true;
-		if (carried && carried->isDict())
-			if (const Value* bag = carried->find(nid); bag && bag->isDict()) {
-				u.questItems = strings(bag->find("quest_items"));
-				if (const Value* pockets = bag->find("pockets")) { u.pocketsRolled = true; u.pockets = strings(pockets); }
-				// campaign_state.gd: a robbed unit still in the world keeps its robbed flag (AUD-974a661).
-				if (flag(bag->find("looted"))) { u.pocketsRolled = true; u.looted = true; }
-			}
-		if (u.dead) {
-			if (loot && loot->isDict()) u.loot = strings(loot->find(nid));
-			if (blood && blood->isDict())
-				if (const Value* pool = blood->find(nid); pool && pool->isDict() && !flag(pool->find("sent"))) u.poolLeft = f(pool->find("left"), -1.0f);
-		}
-		if (controls && controls->isDict() && controls->find(nid)) u.controlled = true;
+		bagInto(u, nid);
 		if (ai && ai->isDict())
 			if (const Value* st = ai->find(nid); st && st->isDict()) {
 				if (const Value* calm = st->find("calm"); calm && calm->isDict() && flag(calm->find("busy"))) {
@@ -1170,7 +1181,9 @@ bool Mapper::zone(const std::string& id, const Value& z, Zone& out) {
 					if (const Value* look = calm->find("look"); look && look->isList())
 						for (const Value& g : look->items) {
 							if (!g.isList() || g.size() < 3) continue;
-							u.calmLook.push_back({f(g.at(0)), f(g.at(1)), f(g.at(3)), flag(g.at(2))});
+							// PAR-51f014a: ai.gd keeps [EI radians, whole ticks, rest, turn per tick in radians]; the port's glance
+							// is Unreal degrees, seconds and degrees per second, as EIMapActor's patrol glances convert them.
+							u.calmLook.push_back({-f(g.at(0)) * RadToDeg, f(g.at(1)) * Tick, f(g.at(3)) * RadToDeg / Tick, flag(g.at(2))});
 						}
 				}
 				if (const Value* walk = st->find("walk"); walk && walk->isDict() && finite2(walk->find("to"))) {
@@ -1247,7 +1260,12 @@ bool Mapper::zone(const std::string& id, const Value& z, Zone& out) {
 					if (const Value* order = row.find("investigation_order"); order && order->isDict()) {
 						const std::string type = str(order->find("type"));
 						if (type == "move") w.orderKind = 2;
-						else if (type == "wait") { w.orderKind = 3; w.glanceYaw = f(order->find("angle")); w.glanceLeft = f(order->find("left")); }
+						else if (type == "wait") {
+							// PAR-8059286: ai.gd's suspicion wait is {t: seconds left, face: EI radians} (unit.gd "wait").
+							w.orderKind = 3;
+							w.glanceYaw = order->find("face") ? -f(order->find("face")) * RadToDeg : u.yaw;
+							w.glanceLeft = std::max(0.0f, f(order->find("t"), 1.0f));
+						}
 					}
 				}
 			}
@@ -1269,12 +1287,21 @@ bool Mapper::zone(const std::string& id, const Value& z, Zone& out) {
 			u.zoneUnit = true;
 			u.side = i32(rec.find("faction"), -1);
 			const int64_t nid = rec.find("nid") ? rec.find("nid")->integer() : 0;
-			if (units && units->isDict())
-				if (const Value* row = units->find(nid); row && row->isList() && row->size() >= 3) {
-					u.x = f(row->at(0)); u.y = f(row->at(1)); u.hp = f(row->at(2)); u.side = i32(row->at(3), u.side);
-					u.yaw = row->size() > 6 ? -f(row->at(6)) * RadToDeg : 0.0f;
-					if (row->size() > 5) bodyInto(u, row->at(5), id);
-				}
+			const Value* row = units && units->isDict() ? units->find(nid) : nullptr;
+			const bool bRow = row && row->isList() && row->size() >= 3;
+			// campaign_state.gd: a looted pet's body is kept in "detached" and "looted" with no units row, and comes
+			// back as an off-tree tombstone, never as a unit (PAR-0dd0c93: it stood up with 0 health).
+			if (lootedSet.count(nid) && !bRow) { note("A looted body left in a zone was dropped."); continue; }
+			if (bRow) {
+				u.x = f(row->at(0)); u.y = f(row->at(1)); u.hp = f(row->at(2)); u.side = i32(row->at(3), u.side);
+				u.scriptHidden = flag(row->at(4));
+				u.yaw = row->size() > 6 ? -f(row->at(6)) * RadToDeg : 0.0f;
+				if (row->size() > 5) bodyInto(u, row->at(5), id);
+			}
+			// A dead one comes over dead, with its loot and its blood pool (restore_zone kills it again).
+			u.dead = deadSet.count(nid) != 0;
+			u.looted = u.looted || lootedSet.count(nid) != 0;
+			bagInto(u, nid);
 			out.detached.push_back(std::move(u));
 		}
 	// CampaignState.store_zone "bodies": an LMP hero's body {rec, facing, loot, owner, conn} lies where it fell, its
@@ -1303,6 +1330,8 @@ bool Mapper::zone(const std::string& id, const Value& z, Zone& out) {
 			u.dead = true;
 			u.hp = 0;
 			u.lmpOwner = 0;
+			// store_zone's "blood_pool": the pool still to come under the body, as a hero's (PAR-1c0f2f3: before, dropped).
+			if (const Value* pool = b.find("blood_pool"); pool && pool->isDict() && !flag(pool->find("sent"))) u.poolLeft = f(pool->find("left"), -1.0f);
 			// Session._lmp_respawn: "money[n]" and one "bag:<item>" per copy; the port's specs are "<item>[count]".
 			std::vector<std::pair<std::string, int>> bag;
 			for (const std::string& item : strings(b.find("loot"))) {

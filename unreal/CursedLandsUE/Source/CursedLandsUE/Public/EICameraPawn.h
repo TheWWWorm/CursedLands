@@ -169,6 +169,11 @@ public:
 		bStyleKnown = true;
 		bWasModern = !SavedAngleIsPitch(SavedTilt);
 	}
+	// CameraRig.set_pose on a load: the saved view back, kept by the first tick, and the run's view now set, so the
+	// next village entry keeps it unless village_start_view is on (PAR-1c36fa8: before, the flag stayed unset).
+	void RestoreSavedPose(const FVector& At, float InYaw, float InDistance, float InTilt);
+	// The first tick started the view's style (the original style's start puts the camera at 30 m and 45 degrees).
+	bool StyleStarted() const { return bStyleKnown; }
 	void SetPose(const FVector& At, float InYaw, float InDistance, float InTilt)
 	{
 		SetActorLocation(At);
@@ -184,7 +189,17 @@ public:
 		bFocusHeightSet = false;
 	}
 
+	// PAR-8b08698: a zone arrival (game.exe Redeploy 0x590700 -> the player's camera placement): the heading the
+	// entrance's #view gives (ei::camera::arrivalYaw), after the distance and angle the seat kept when it last left a
+	// battle zone (Saved, in its style; RestoreView 0x4108d0), or gz20g's fixed 23 m at 30 degrees (bFixed). The
+	// view's style counts as started, so the first tick keeps it.
+	void ApplyArrivalView(float HeadingDegrees, bool bFixed, const struct FEIZoneView* Saved);
+	// The zone kind the seat stands in (a battle zone keeps its view as the world ends, LeaveZone's SaveView 7).
+	bool bInBattleZone = false;
+	int32 ArrivalViews = 0;
+
 	virtual void Tick(float DeltaSeconds) override;
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
 	void SetDirectTarget(AEIUnit* Unit, int32 Mode, float Heading, float Pitch);
 	// A co-op guest's direct view: its replica (an actor standing on its feet) and that actor's figure.
@@ -223,6 +238,13 @@ private:
 	void SwitchStyle(bool bModern);
 	void TickOriginal(float Dt);
 	void FinishView(float Depression);
+	// PAR-8b51549: the Original style's eye over terrain and objects (0x40e4c0 / 0x40f8b0).
+	void ClampOriginalEye();
+public:
+	// The last Original-style update lifted the eye (1) and by how many metres.
+	int32 EyeLifts = 0;
+	float EyeLift = 0.0f;
+private:
 	void SetEyeFigure(class UEIFigureComponent* Figure);
 	FEIOriginalCameraInput Original;
 	bool bWasModern = true, bStyleKnown = false;
@@ -230,6 +252,8 @@ private:
 	FVector2D OrigPanV = FVector2D::ZeroVector;
 	float OrigYawV = 0.0f, OrigPitchV = 0.0f, OrigZoomV = 0.0f, OrigYawT = 0.0f, OrigPitchT = 0.0f;
 	friend class FEICameraRecallTest;  // CursedLands.Campaign.Camera.ShortcutRecallStopsAndKeepsLimits (AUD-d9e950d)
+	friend class FEICameraOriginalEyeTest;  // CursedLands.Campaign.Camera.OriginalEyeOverHill (PAR-8b51549)
+	friend class FEICameraSeeThroughSeatTest;  // CursedLands.Campaign.Camera.SeeThroughFollowsTheSeat (PAR-32bd440)
 	TWeakObjectPtr<class UEIFigureComponent> EyeFigure;
 	bool bSeeThroughActive = false;
 	float LookAtHeight(const FVector& At) const;

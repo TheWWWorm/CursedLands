@@ -175,6 +175,9 @@ bool AEICoopSessionPlayGameMode::AllowsCampaignPersistence() const {
     // The first session gameplay slice has no durable ownership save schema.
     // Lmp: "No saving"; the characters keep what they earn.
     if(EILmp::Active(this))return false;
+    // GitHub #314 stage 2 (owner, Q-86): nothing is saved while a guest is away at the base on its own (autosaves
+    // skip, the menu's save is locked; QuickSave tells why).
+    if(auto* Session=UEICoopSessionSubsystem::Get(this);Session && !Session->AwayAtBase().IsEmpty())return false;
     return !EICoopSessionIdentity::GameplayRequested() || EICoopSessionIdentity::MenuSession();
 }
 bool AEICoopSessionPlayGameMode::AllowsCampaignLoad() const {

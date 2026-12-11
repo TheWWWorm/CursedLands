@@ -236,10 +236,16 @@ bool FEICoopGuestFollowersTest::RunTest(const FString& Parameters)
     Session->GuestClick(*Mode, 1, *Guest, Hero, false, {Guest});
     TestEqual(TEXT("a field interaction with the host's hero moves the guest to it"), GuestAI->MoveOrderSerial(), BeforeForeign + 1);
     const uint32 BeforeGroup = MercAI->MoveOrderSerial();
+    // PAR-db92669: the campaign formation is game.exe's FormationOffsets (1 m out from the movers' centre, or the click
+    // when no route reaches that point), no longer Godot's 1.6 m ring slot.
+    const FVector MoversCentre = (EILogicAt(Guest) + EILogicAt(Merc)) * 0.5;
+    const FVector Away = (EILogicAt(Merc) - MoversCentre).GetSafeNormal2D();
     Session->GuestClick(*Mode, 1, *Guest, Hero, false, {Guest, Merc});
     TestEqual(TEXT("friendly unit click orders the whole guest selection"), MercAI->MoveOrderSerial(), BeforeGroup + 1);
-    TestTrue(TEXT("friendly unit click uses the campaign formation"), MercAI->ScriptMoveGoal().Equals(
-        Hero->GetActorLocation() + FVector(160,0,0), 0.1));
+    const FVector MercGoal = MercAI->ScriptMoveGoal();
+    TestTrue(TEXT("friendly unit click uses the campaign formation (PAR-db92669: 1 m on its side, or the click)"),
+        FVector::Dist2D(MercGoal, Hero->GetActorLocation() + Away * 100.0) < 1.0 || FVector::Dist2D(MercGoal, Hero->GetActorLocation()) < 1.0);
+    TestFalse(TEXT("PAR-db92669: not Godot's ring slot"), FVector::Dist2D(MercGoal, Hero->GetActorLocation() + FVector(160,0,0)) < 1.0);
     MercAI->ScriptStop();
     const uint32 BeforeOwn = GuestAI->MoveOrderSerial();
     Session->GuestClick(*Mode, 1, *Guest, Merc, false, {Guest});
@@ -537,6 +543,15 @@ bool FEICoopGuestFollowersTest::RunTest(const FString& Parameters)
         ++Shift.Sequence;
         Session->GuestOrder(GuestController, Shift);
         TestEqual(TEXT("its plain click orders the revive"), A.RevivesOrdered, Revives + 1);
+        // PAR-c5d33d8: an order the host refuses (here a text over its bounds) is still read: its sequence is
+        // acknowledged, so the guest's next views are not dropped as older than its last order.
+        FEICoopGuestOrder Dropped = Shift;
+        Dropped.A = FString::ChrN(300, TEXT('x'));
+        ++Dropped.Sequence;
+        Session->GuestOrder(GuestController, Dropped);
+        const auto* Record = A.Guests.Find(1);
+        TestTrue(TEXT("a refused order is acknowledged (before: the guest's views stayed stale)"), Record && Record->LastOrder == Dropped.Sequence);
+        TestEqual(TEXT("and orders nothing"), A.RevivesOrdered, Revives + 1);
         GuestAI->ScriptStop();
     }
     Hero->Rise(Hero->Stats.MaxHP);

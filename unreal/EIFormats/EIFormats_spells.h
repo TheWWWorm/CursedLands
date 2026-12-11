@@ -103,19 +103,23 @@ struct Sums {
 	double complex = 0, mana = 0;
 };
 Sums constrSums(const Database& db, const std::string& key, const std::vector<std::string>& runes);
-// Spells.party_limits: over the party, the best round(knowledge) of the
-// spell's school and the best whole maximum stamina, from 0; each hero as
-// {knowledge, maximum stamina}.
+// The constructor's party limits (0x60ffe0 over the roster): the best round(knowledge) of the spell's school and the
+// best stamina in mana units, each hero's trunc(maximum stamina / (25 / Int)) (523cd0's factor, the one the cast cost
+// uses), from 0 (PAR-ca6c316: the whole maximum stamina was compared, ignoring Int).
 struct Limits {
 	int know = 0, stamina = 0;
 };
-Limits partyLimits(const std::vector<std::pair<double, float>>& heroes);
+struct PartyHero {
+	double know = 0;
+	float maxStamina = 0, intel = 0;
+};
+Limits partyLimits(const std::vector<PartyHero>& heroes);
 // Who of a player's party counts toward its constructor limits, on every seat (CL-350): its heroes and
 // companions, not a pet and not a unit its script steers (the port's IsPartyHero; Godot's party_units also
 // counts a steered one: owner question Q-58).
 inline bool constrMember(bool pet, bool scriptControlled) { return !pet && !scriptControlled; }
-// Spells.constr_buildable: the party knows at least the built spell's
-// complexity and has at least its whole stamina cost.
+// The constructor's check (0x612250): the party knows at least the built spell's complexity and its stamina limit is
+// at least the built spell's whole mana (the 'm' runes' scaling included, 68bf20).
 bool constrBuildable(const Database& db, const Limits& party, const std::string& spell);
 
 // --- Casting (unit.gd _do_cast / _cast_plan, Spells.apply / _spell_damage).
@@ -217,6 +221,10 @@ struct Lasting {
 	bool hit = false;
 };
 Lasting lastingStart(const std::string& code, int duration);
+// PAR-b7f5d71 (decompile 0x5927c0, the zone's object loader): a flame standing on the ground, its object's height above
+// the ground plus the flame's offset under 0.7 m, is a lasting "campfire" cast at the flame with no caster, which burns
+// whoever stands in it. A torch on a wall or a post is only drawn.
+inline bool mapCampfire(float objectHeight, float flameOffsetHeight) { return std::abs(objectHeight + flameOffsetHeight) < 0.7f; }
 // One tick: false when the spell has ended (nothing more happens). On true,
 // `strike` says whether the area is struck this tick (counter & 3 == 0) and
 // `ownerOnly` whether that strike names no attacker.
@@ -319,6 +327,9 @@ struct Buff {
 	float detectAdd = 0.0f;
 	float value = 0.0f;     // MapEffect::value, the spell's effect power: the kind's stats come from the strongest
 	float strength = 0.0f;  // MapEffect::strength, the spell's radius (the renewal rule compares it)
+	// MapEffect::ending (SpellEffect::silentEnd): an item's constant "ic" copy, 1 there (combat_update.cpp:481). The
+	// renewal rule replaces only a copy with the same flag (PAR-040ab49).
+	bool ending = false;
 	// The kind's other live copies (each with no copies of its own). The Buff itself is the strongest copy, whose
 	// fields every reader uses; each copy counts down and ends on its own (addBuff, tickBuffs).
 	std::vector<Buff> held;
@@ -326,7 +337,8 @@ struct Buff {
 using Buffs = std::map<std::string, Buff>;
 // MapObject::AddEffect + RemoveOutdatedEffects (rebuild objects/map_object.cpp:38-56, :110-123): every cast adds
 // its own copy of the effect. When the new copy lasts more than one tick, an older copy of the same kind is
-// dropped only if it lasts no longer, its value is not above the new one's, and its strength is within 0.001.
+// dropped only if it lasts no longer, its value is not above the new one's, its strength is within 0.001 and its
+// end flag is the same (a cast never replaces an item's constant copy, nor that copy a cast; PAR-040ab49).
 // The kind then acts with its strongest copy (ActiveEffectStats::Of: the largest value; the newest among equals),
 // so a weaker or shorter recast no longer discards a stronger effect.
 void addBuff(Buffs& b, const std::string& name, const Buff& copy);

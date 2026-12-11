@@ -309,16 +309,37 @@ EI_TEST_CASE(testShopGenerate, "trader goods") {
 	const shops::Lists l = shops::lists(db, 2, sold);
 	CHECK(l.idx == 1 && l.protos.size() == 2 && l.mods.size() == 3 && l.weapons.empty());
 	CHECK(shops::lists(db, 2, {}, shops::Edition::Astral).mods.size() == 2 && shops::lists(db, 2, {}).protos.size() == 1);
-	// Goods: up to ten tries of the template (one draw each: taken unless
-	// < 50), the keystones rand(1..3), the runes rand(20..50) each, in
-	// that order; the template fits a healing knowledge of 5 (3 + 2).
+	// Goods: ten passes of the template (one draw each: taken unless < 50;
+	// one template never fills a list as long as the two keystones), the
+	// last pass's list kept (GH-323, game.exe 0x69abe0: before, any pass's
+	// spell was kept and a pass without the skip followed an empty run), the
+	// keystones rand(1..3), the runes rand(20..50) each, in that order; the
+	// template fits a healing knowledge of 5 (3 + 2).
+	for (uint64_t seed = 1; seed <= 40; ++seed) {
+		shops::Pcg rng(seed), mirror(seed);
+		const shops::Goods goods = shops::generate(db, 2, sold, {{"healing", 5.0}}, rng);
+		bool taken = false;
+		for (int t = 0; t < 10; ++t) taken = mirror.range(0, 100) >= 50;
+		shops::Goods want;
+		if (taken) shops::addGoods(want, "spell:heal{e1}", 1);
+		for (const char* k : {"keystone:heal", "keystone:bolt"}) shops::addGoods(want, k, mirror.range(1, 3));
+		for (const char* r : {"rune:e1", "rune:r1", "rune:ic"}) shops::addGoods(want, r, mirror.range(20, 50));
+		CHECK(goods == want);
+	}
+	// Round half to even (0x69a740 FISTP): 4.5 is a budget of 4, below the template's 5; 5.5 is 6.
+	int half = 0, above = 0;
+	for (uint64_t seed = 1; seed <= 40; ++seed) {
+		shops::Pcg a(seed), b(seed);
+		half += shops::goodsCount(shops::generate(db, 2, sold, {{"healing", 4.5}}, a), "spell:heal{e1}");
+		above += shops::goodsCount(shops::generate(db, 2, sold, {{"healing", 5.5}}, b), "spell:heal{e1}");
+	}
+	CHECK(half == 0 && above > 0);
 	shops::Pcg rng(5), mirror(5);
 	const shops::Goods goods = shops::generate(db, 2, sold, {{"healing", 5.0}}, rng);
 	bool taken = false;
-	for (int t = 0; t < 10; ++t) taken = mirror.range(0, 100) >= 50 || taken;
-	if (!taken) mirror.range(0, 100);
+	for (int t = 0; t < 10; ++t) taken = mirror.range(0, 100) >= 50;
 	shops::Goods want;
-	shops::addGoods(want, "spell:heal{e1}", 1);
+	if (taken) shops::addGoods(want, "spell:heal{e1}", 1);
 	for (const char* k : {"keystone:heal", "keystone:bolt"}) shops::addGoods(want, k, mirror.range(1, 3));
 	for (const char* r : {"rune:e1", "rune:r1", "rune:ic"}) shops::addGoods(want, r, mirror.range(20, 50));
 	CHECK(goods == want);
@@ -641,6 +662,51 @@ EI_TEST_CASE(testShopConstruct, "trader item constructor") {
 	// GitHub #324: the cells left empty are the needed ones (before: no count, drawn as nothing).
 	CHECK(camp::constrView(db, c, 3).needed == 1 && camp::constrView(db, c, 9).needed == 0 && camp::constrView(db, c, 0).needed == 4 && v.needed == 0);
 	CHECK(camp::constrView(db, {"", "bp:sword", "", ""}).needed == 4 && camp::constrView(db, camp::ConstrPile{}).needed == 0);
+	// GitHub #326: a blueprint piled with no material yet: its 4 cells are needed and the other 4 unused (before: the
+	// view counted 4 filled cells, so the pulse lit cells 4..7, the ones the sword does not use).
+	{
+		const camp::ConstrView e = camp::constrView(db, {"", "bp:sword", "", ""});
+		CHECK(e.mats == 0);
+		for (int i = 0; i < camp::ConstrMatCells; ++i)
+			CHECK(camp::constrCellState(e, i) == (i < 4 ? camp::ConstrCell::Needed : camp::ConstrCell::Unused));
+		// 3 units held: 3 filled, 1 needed, 4 unused; all held: 4 filled, 4 unused; no blueprint: plain.
+		const camp::ConstrView h = camp::constrView(db, c, 3);
+		CHECK(camp::constrCellState(h, 2) == camp::ConstrCell::Filled && camp::constrCellState(h, 3) == camp::ConstrCell::Needed
+			&& camp::constrCellState(h, 4) == camp::ConstrCell::Unused && camp::constrCellState(h, 7) == camp::ConstrCell::Unused);
+		const camp::ConstrView f = camp::constrView(db, c, 9);
+		CHECK(camp::constrCellState(f, 3) == camp::ConstrCell::Filled && camp::constrCellState(f, 4) == camp::ConstrCell::Unused);
+		const camp::ConstrView n = camp::constrView(db, camp::ConstrPile{});
+		CHECK(camp::constrCellState(n, 0) == camp::ConstrCell::Plain && camp::constrCellState(n, 7) == camp::ConstrCell::Plain
+			&& camp::constrCellState(e, -1) == camp::ConstrCell::Plain && camp::constrCellState(e, 8) == camp::ConstrCell::Plain);
+		// The pulse goes smoothly between 130/255 and 240/255 (before: a small sine on a red fill): no step over
+		// 1/60 s is larger than the slope allows.
+		CHECK(std::fabs(camp::constrPulse(0.0).alpha - 240.0f / 255.0f) < 1e-4f);
+		CHECK(std::fabs(camp::constrPulse(3.14159265358979 / 5.0).alpha - 130.0f / 255.0f) < 1e-4f);
+		float worst = 0.0f, lo = 1.0f, hi = 0.0f;
+		for (int k = 1; k < 600; ++k) {
+			const float a = camp::constrPulse(k / 60.0).alpha, b = camp::constrPulse((k - 1) / 60.0).alpha;
+			worst = std::max(worst, std::fabs(a - b));
+			lo = std::min(lo, a);
+			hi = std::max(hi, a);
+		}
+		CHECK(worst < 0.04f && lo < 0.52f && hi > 0.93f);
+		CHECK(std::fabs(camp::constrPulse(1e6).alpha - camp::constrPulse(1e6 + 2.0 * 3.14159265358979 / 5.0).alpha) < 1e-3f);
+		// GitHub #326 item 3, the stall: Windows' FPlatformTime::Seconds (Slate's GetCurrentTime) starts at 2^24 s, where
+		// the old pulse's float(time) moves in 2 s steps, so it stood still for 2 s and jumped. constrPulse takes the
+		// double: at the real clock a frame's step stays small and the pulse moves every frame.
+		constexpr double Clock = 16777216.0;
+		int stuck = 0, oldStuck = 0;
+		worst = 0.0f;
+		for (int k = 1; k < 240; ++k) {
+			const double t = Clock + 37.25 + k / 60.0, u = Clock + 37.25 + (k - 1) / 60.0;
+			const float d = std::fabs(camp::constrPulse(t).alpha - camp::constrPulse(u).alpha);
+			worst = std::max(worst, d);
+			stuck += d == 0.0f ? 1 : 0;
+			oldStuck += float(t) == float(u) ? 1 : 0;  // the old cast: the same time on most frames
+		}
+		CHECK(worst < 0.04f && stuck < 5);
+		CHECK(oldStuck > 200);
+	}
 	CHECK(!camp::constrTake(db, c, "spell:heal", true) && c.spell.empty());
 	// GitHub #324 item 5: a trader's item is piled to be bought and taken apart (before: refused from the goods).
 	CHECK(camp::constrTake(db, c, "sword.bronze", false) && c.ready == "sword.bronze" && c.readyFromShop && c.bp.empty());
@@ -846,8 +912,15 @@ EI_TEST_CASE(testSpellConstruct, "trader spell constructor") {
 	CHECK(spells::constrRuneFits(db, "heal", 7, "m1") && !spells::constrRuneFits(db, "heal", 8, "m1") && !spells::constrRuneFits(db, "heal", 0, "zz"));
 	const spells::Sums sums = spells::constrSums(db, "heal", {"rune:e1", "r1"});
 	CHECK(sums.complex == 6 && sums.mana == 7);
-	const spells::Limits party = spells::partyLimits({{5.6, 20.9f}, {3.0, 30.0f}});
+	const spells::Limits party = spells::partyLimits({{5.6, 20.9f, 25.0f}, {3.0, 30.0f, 25.0f}});
 	CHECK(party.know == 6 && party.stamina == 30 && spells::partyLimits({}).know == 0);
+	// PAR-ca6c316 (0x60ffe0): each hero's stamina counts in mana units, maximum x Int / 25. A mage of Int 40 and 50
+	// maximum builds a 70-mana spell (80 units; before: 50, refused); one of Int 15 does not reach 40 (30 units;
+	// before: 50, accepted, and then no hero could cast it). Int 0 gives nothing.
+	CHECK(spells::partyLimits({{0, 50.0f, 40.0f}}).stamina == 80);
+	CHECK(spells::partyLimits({{0, 50.0f, 15.0f}}).stamina < 40 && spells::partyLimits({{0, 50.0f, 15.0f}}).stamina >= 29);
+	CHECK(spells::partyLimits({{0, 50.0f, 0.0f}, {0, 10.0f, 25.0f}}).stamina == 10);
+	CHECK(spells::partyLimits({{0, 50.0f, 15.0f}, {0, 40.0f, 50.0f}}).stamina == 80);
 	// CL-350: the constructor's party is one rule on every seat: a pet and a script-steered unit are left out.
 	CHECK(spells::constrMember(false, false) && !spells::constrMember(true, false) && !spells::constrMember(false, true));
 	CHECK(spells::constrBuildable(db, party, "heal{e1;r1}") && !spells::constrBuildable(db, {5, 30}, "heal{e1;r1}") && !spells::constrBuildable(db, {6, 6}, "heal{e1;r1}"));

@@ -38,6 +38,10 @@ void AEIPlayerController::DirectEscapeSmoke()
 	if (!bOn || GEscape.bDone || Selected.IsEmpty() || !Selected[0].IsValid()) return;
 	AEIUnit* U = Selected[0].Get();
 	// After zone1's opening (Zak wakes on the floor, uspecial25: an action lock, as Godot's _anim_lock).
+	// The zone's opening story blocks the hero while its line plays (a SCENARIO_BLOCK ack). The Russian voice's opening
+	// outlasts the whole run, so the walk never began (no prints, test_unreal_footprint_size). Once he is up from the
+	// floor the smoke clears it, as the aim wheel's and the click smokes do (CL-639).
+	if (!GEscape.bStarted && !U->InAction()) U->bScriptBlocked = false;
 	if (U->bScriptBlocked || !DirectUsable() || (!GEscape.bStarted && U->InAction())) return;
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (!GEscape.bStarted)

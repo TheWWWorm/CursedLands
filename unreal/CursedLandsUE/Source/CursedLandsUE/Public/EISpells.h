@@ -40,7 +40,10 @@ public:
 
 	// Spells.cast_after: the effect Seconds from now, by a living caster; a
 	// unit spell also needs its living target then.
-	void CastAfter(AEIUnit* Caster, const FString& Spell, AEIUnit* Target, const FVector& Point, float Seconds, bool bRequireTarget = false);
+	// Cost / Item / Slot: what the cast still owes, paid at its release (PAR-5f4ba87: game.exe 0x54ee10 pays a learned
+	// spell's stamina, or a wand's charge, at the cast's fire, right before CastSpell). None for a cast already paid.
+	void CastAfter(AEIUnit* Caster, const FString& Spell, AEIUnit* Target, const FVector& Point, float Seconds, bool bRequireTarget = false,
+		float Cost = 0.0f, const FString& Item = FString(), int32 Slot = INDEX_NONE);
 	// Spells.apply (cast_unit's direct path) for the ported spells.
 	void Apply(AEIUnit* Caster, const FString& Spell, AEIUnit* Target, const FVector& Point);
 	// Spells.cast_unit: one unfiltered target goes straight to Apply; a spell
@@ -62,6 +65,11 @@ public:
 	// bSourceHeight: From.Z is the authored source height (a trap's terrain plus its MOB offset, as 0x4b6760 forwards
 	// it); otherwise the source stands on the terrain under From (a script's cast passes no height). AUD-cd5b691.
 	void CastFrom(const FString& Spell, const FVector& From, AEIUnit* Target, const FVector& Point, bool bSourceHeight = false);
+	// PAR-b7f5d71: the zone loader's campfires (ei::spells::mapCampfire), one lasting "campfire" at each ground flame of
+	// the mob, with no caster. Quiet: the torch already draws its fire (0x2001, the campfire's own effect) and the
+	// loader plays no cast sound. The authority calls it for the zone and for a mob a script adds.
+	void LightMapCampfires(const class AEIMapActor& Map, const ei::Mob& Mob);
+	int32 MapCampfires = 0;
 	FVector LastCastFromSource = FVector::ZeroVector;  // tests: the source the last CastFrom used
 	// Smoke: casterless casts, the spells they applied and the first units they went to.
 	int32 CastsFrom = 0, CastsFromApplied = 0;
@@ -106,6 +114,11 @@ public:
 	// sees, a translucent ground overlay for its caster's player, redrawn every
 	// 0.3 s; a new cast replaces the old one.
 	void StartVisionFog(AEIUnit* Caster, AEIUnit* Target, float Seconds);
+	// The overlay of one player (PAR-1f034e1): 0 the host's, else the guest owner it is drawn for. A player's new
+	// cast replaces only that player's overlay; StartVisionFog picks the caster's player.
+	void StartVisionFogFor(int64 Seat, AEIUnit* Caster, AEIUnit* Target, float Seconds);
+	int32 VisionFogsOpen() const { return VisionFogs.Num(); }
+	bool VisionFogOpenFor(int64 Seat) const { return VisionFogs.Contains(Seat); }
 	int32 VisionFogsStarted = 0, VisionFogsEnded = 0, VisionFogCells = 0, VisionFogPeakCells = 0;
 	// -EIPlayProgress (EISpellProgressSmoke.cpp): the spell, item and progression rules driven in play.
 	void ProgressFields(class FJsonObject& J) const;
@@ -251,9 +264,12 @@ public:
 		float Elapsed = 0.0f, Until = 0.0f, Next = 0.0f;
 		bool bOn = false;
 		int64 GuestOwner = -1;  // a guest's caster: drawn on that guest only
-	} VisionFog;
+	};
+	// One per player: game.gd opens a VisionFog only on the caster's player's screen (spells.gd "to").
+	TMap<int64, FVisionFogState> VisionFogs;
 	void VisionFogTick(float DeltaTime);
-	void EndVisionFog();
+	void TickVisionFog(int64 Seat, float DeltaTime);
+	void EndVisionFog(int64 Seat);
 	// A co-op host's cast cue for its guests (CastFx part 1, CastSound part 2): every peer shows the cast
 	// (spells.gd "spellfx"). A guest presents it with no caster from the host's points and runs only the
 	// visual ticks (flights, lights, bolts, rings, moving sounds); never an effect (AUD-773184c).
@@ -269,12 +285,17 @@ public:
 	static class UProceduralMeshComponent* SpawnVisionMesh(UWorld& World, AActor* Owner, AActor*& OutActor);
 
 	int32 CuesSent = 0, CuesPresented = 0, VisionFogsSent = 0;
+	// The last cast CastFx drew on this seat: its spell, its wall direction (EI) and the bodies it knew (tests).
+	FString LastFxCode;
+	FVector2D LastFxDir = FVector2D::ZeroVector;
+	bool bLastFxCaster = false, bLastFxTarget = false;
 	// A presented heal cue: the replicas that carried it, and heal cues that found none (CL-138).
 	int32 HealCarried = 0, HealUncarried = 0;
 	int32 MissilesInFlight() const { return Missiles.Num(); }
 
 private:
 	friend class FEIEquipmentPhaseBuffTest;  // CursedLands.Campaign.Spells.EquipmentPhaseKeepsFullCounter (AUD-044e0d8)
+	friend class FEIFireballBlastNoiseTest;  // CursedLands.Campaign.Spells.FireballBlastNoise (PAR-2103cfa)
 	friend class FEIMagicFxRecastTest;  // CursedLands.Campaign.Spells.MagicFxRecastReplaces (AUD-8a3af50)
 	friend class FEIQuietEffectSaveTest;  // CursedLands.Campaign.Save.AutomaticEffectStaysQuiet (AUD-cdcb969)
 	friend class FEICoopWorldRolesTest;
@@ -302,6 +323,9 @@ private:
 		FString Spell;
 		FVector Point = FVector::ZeroVector;
 		float Left = 0.0f;
+		float Cost = 0.0f;  // the stamina it still owes (PAR-5f4ba87)
+		FString Item;       // the belt item it still uses (a wand's charge, an aimed potion)
+		int32 Slot = INDEX_NONE;
 	};
 	struct FMissile
 	{
@@ -344,7 +368,8 @@ private:
 	struct FArenaDanger { TWeakObjectPtr<AEIUnit> Caster; ei::play::Danger Value; };
 	TArray<FArenaDanger> ArenaDangers;
 	// The lasting spells' visuals (ParticleFx spell_cast) and loop for Ticks.
-	void LastingFx(const ei::spells::Spell& P, const FVector& At, const ei::Vec3& Dir, int32 Ticks);
+	// AgeTicks: a loaded spell's ticks already run; its emitter starts there (GitHub #327).
+	void LastingFx(const ei::spells::Spell& P, const FVector& At, const ei::Vec3& Dir, int32 Ticks, int32 AgeTicks = 0);
 	void LastingSound(const ei::spells::Spell& P, const FVector& Point, int32 Ticks);
 	// inv_lit's second bolt (spell_cast _pending_bolts), EI space.
 	struct FBoltLater
@@ -456,6 +481,11 @@ private:
 	bool StepTimed(FTimedSpell& T);
 	void TimedTick();
 	void ReleasePending(float Seconds);  // the casts due within Seconds, in their queue order
+public:
+	// CL-652: the caster's cast was cut (AEIUnit::AbortCast); its spells still waiting for their fire are dropped
+	// unpaid. Returns how many.
+	int32 DropPending(const AEIUnit* Caster);
+private:
 	void TeleportArrive(AEIUnit* C, const FVector& Dest, int32 StunTicks);
 	void TimedFx(AActor* Caster, const ei::spells::Spell& P, const ei::Vec3& Gp, float S);
 	void TimedSound(const ei::spells::Spell& P, const FVector& At);
@@ -522,6 +552,11 @@ private:
 	// Spells._area_hit: the units within the radius of At (with a direction,
 	// only within 0.5 m of the wall line); returns how many it struck.
 	int32 AreaHit(AEIUnit* Caster, const ei::spells::Spell& P, const FVector& At, const FVector2D& Dir = FVector2D::ZeroVector, bool bOwnerOnly = false);
+	// An area spell lands (at once or after its flight): AreaHit, then a fireball's blast noise.
+	int32 LandArea(AEIUnit* Caster, const ei::spells::Spell& P, const FVector& At);
+public:
+	int32 BlastNoises = 0;
+private:
 	void ImpactTick();
 	void LastingTick();
 	// particle_system.gd spell_cast: the spell's visuals at its apply.
@@ -531,6 +566,7 @@ private:
 	float BuffClock = 0.0f;
 	// CastFrom's source on the ground (Unreal) while it applies, for a cast with no caster.
 	bool bHasSource = false;  // CastFrom's ownerless source (Source) is in force
+	bool bQuietCast = false;  // LightMapCampfires: no cast effect or sound
 	FVector Source = FVector::ZeroVector;
 	// PresentCue: a guest's copy of the host's cast; CastFx starts it at the host's cast point.
 	bool bPresentingCue = false;

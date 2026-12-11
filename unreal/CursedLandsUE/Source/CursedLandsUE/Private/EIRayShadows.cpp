@@ -1,4 +1,8 @@
 #include "EIRayShadows.h"
+#include "EIPlayerController.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
+#include "EILightRadius.h"
 #include "EIHeroLights.h"
 #include "EIMapActor.h"
 #include "EIOptions.h"
@@ -212,7 +216,7 @@ void AEIRayShadows::ShowTwin(UPointLightComponent* L, FSaved& Saved, float Energ
 	}
 	UPointLightComponent* T = Saved.Twin;
 	T->SetIntensity(Energy);
-	T->SetAttenuationRadius(L->AttenuationRadius);
+	EISetLightRadius(*T, L->AttenuationRadius);  // the light's radius follows the daylight
 	T->SetLightFalloffExponent(L->LightFalloffExponent);
 	T->SetLightColor(L->GetLightColor());
 	T->SetLightingChannels(L->LightingChannels.bChannel0, L->LightingChannels.bChannel1, L->LightingChannels.bChannel2);
@@ -433,6 +437,10 @@ void AEIRayShadows::Scan(UWorld* World)
 		ById.Add(R.id, L);
 	}
 	Candidates = int32(Records.size());
-	Budget.assign(Records, Metres(Cam), Metres(FocusAt), Planes);
+	// CL-552: a direct view keeps every light in reach eligible as its look turns (shadowBudgetView); the seat's view is
+	// its primitive (FieldDirectView, as AEIHeroLights reads it). -EIShadowsViewAlways keeps the frustum test there too.
+	static const bool bViewAlways = FParse::Param(FCommandLine::Get(), TEXT("EIShadowsViewAlways"));
+	const auto* Seat = Cast<AEICampaignViewController>(PC);
+	Budget.assign(Records, Metres(Cam), Metres(FocusAt), ei::gfx::shadowBudgetView(Planes, Seat && Seat->FieldDirectView(), bViewAlways));
 	++Selections;
 }

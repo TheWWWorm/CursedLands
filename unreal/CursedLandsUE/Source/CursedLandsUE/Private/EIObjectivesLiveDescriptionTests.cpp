@@ -2,6 +2,8 @@
 // AUD-d866fb5: with the objectives page open on a co-op guest, the host's quest updates reached the parent row at once
 // but the selected description only on reselection: q0g's row read completed while its description had no completed
 // label. The description now follows its objectives' states while the page is open.
+#include "Algo/Reverse.h"
+#include "EIFormats.h"
 #include "EIGameData.h"
 #include "EIScriptSubsystem.h"
 #include "EIZoneObjectives.h"
@@ -58,6 +60,44 @@ bool FEIObjectivesLiveDescriptionTest::RunTest(const FString& Parameters)
 	Page->Tick(FGeometry(), 0.0, 0.05f);
 	TestTrue(TEXT("the description shows the completion at once (before: only after reselecting)"), Says(Done));
 	TestEqual(TEXT("the same row stays selected"), Page->Sel, Row);
+	return !HasAnyErrors();
+}
+
+// PAR-0648c19: a zone's quests are listed by the quest record's order, the latest first (before: by their ids).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIObjectivesStoryOrderTest, "CursedLands.UI.ObjectivesQuestsInStoryOrder",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEIObjectivesStoryOrderTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* GI = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (auto* Data = UEIGameDataSubsystem::Get(Context.World()); Data && Data->IsOpen()) { GI = Context.World()->GetGameInstance(); break; }
+	if (!TestNotNull(TEXT("a game instance with an open campaign"), GI)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->SetGameInstance(GI);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+	// No level script here: the variables are a guest's, as the host sends them.
+	UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(World);
+	if (!TestNotNull(TEXT("the seat's script state"), Script)) return false;
+	const auto& Db = *UEIGameDataSubsystem::Get(World)->Game().db;
+	TArray<FString> Wanted = {TEXT("q0g"), TEXT("q1g"), TEXT("q2g")};
+	const auto Order = [&Db](const FString& Quest)
+	{
+		const ei::DbRow* Row = Db.find("quests", TCHAR_TO_UTF8(*Quest));
+		return Row ? ei::Database::number(*Row, "record", 0.0f) : -1.0f;
+	};
+	if (!TestTrue(TEXT("the story's order is the ids'"), Order(TEXT("q0g")) >= 0.0f && Order(TEXT("q0g")) < Order(TEXT("q1g")) && Order(TEXT("q1g")) < Order(TEXT("q2g")))) return false;
+	for (const FString& Quest : Wanted) Script->SetGuestVar("q.gz1g." + std::string(TCHAR_TO_UTF8(*Quest)), 1.0f);
+	const TSharedRef<SEIZoneObjectives> Page = SNew(SEIZoneObjectives);
+	Page->Setup(World);
+	Page->Open(SEIZoneObjectives::EMode::Field, TEXT("gz1g"), {}, {}, nullptr);
+	ON_SCOPE_EXIT { Page->Close(); };
+	Algo::Reverse(Wanted);
+	TestEqual(TEXT("the latest quest first (before: q0g)"), FString::Join(Page->Quests, TEXT(" ")), FString::Join(Wanted, TEXT(" ")));
 	return !HasAnyErrors();
 }
 #endif

@@ -132,6 +132,16 @@ inline bool engaged(Id unit, Id unitTarget, const std::vector<PartyLink>& party,
         if ((ally.enemyToUnit || ally.unitEnemyTo) && (unit == aimed || ally.target == unit || (unitTarget >= 0 && unitTarget == ally.id))) return true;
     return false;
 }
+// enemy_bars.gd fighting: some own unit is the unit's enemy, or the unit its (w.is_enemy either way).
+inline bool hostileToParty(const std::vector<PartyLink>& party) {
+    for (const PartyLink& ally : party)
+        if (ally.enemyToUnit || ally.unitEnemyTo) return true;
+    return false;
+}
+// enemy_bars.gd fighting on every peer (CL-651): fighting one of the player's units (engaged without an aim), or the
+// unit the seat's direct leader aims at while it fires, attacks or casts, when the party is hostile to it either way.
+// engaged(unit, target, party, aimed) == fighting(engaged(unit, target, party), unit == aimed, hostileToParty(party)).
+inline bool fighting(bool engagedUnaimed, bool aimed, bool partyHostile) { return engagedUnaimed || (aimed && partyHostile); }
 inline double fraction(const Unit& u) { return std::clamp(u.hp / std::max(u.maxHp, 0.01), 0.0, 1.0); }
 inline bool approximately(double a, double b) { return std::abs(a-b) < std::max(0.00001, std::abs(a)*0.00001); }
 struct Health { Identity instance = 0; double value = 0, from = 0, target = 0, elapsed = HealthSeconds; };

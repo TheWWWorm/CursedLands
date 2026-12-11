@@ -608,13 +608,14 @@ void AEIPlayerController::SeatOwnUnitStates(TArray<TPair<uint64, bool>>& Out) co
 		if (W.IsValid()) Out.Add({uint64(W->GetUniqueID()), W->IsAlive()});
 }
 
-void AEIPlayerController::SeatPadFeedback(TArray<TPair<uint64, bool>>& Out, uint64& Leader, float& Health, float& MaxHealth) const
+void AEIPlayerController::SeatPadFeedback(TArray<TPair<uint64, bool>>& Out, uint64& Leader, float& Health, float& MaxHealth, int32& Level) const
 {
 	SeatOwnUnitStates(Out);
 	const AEIUnit* L = DirectLeader();
 	Leader = L ? uint64(L->GetUniqueID()) : 0;
 	Health = L ? L->HP : 0.0f;
 	MaxHealth = L ? L->Stats.MaxHP : 0.0f;
+	Level = L ? FMath::Max(0, L->Level()) : 0;  // as the view row carries it to a guest (EIUnitView)
 }
 
 bool AEIPlayerController::SeatTutorialCovered() const
@@ -640,20 +641,20 @@ AActor* AEIPlayerController::SeatBirdHero() const
 
 int32 AEIPlayerController::SeatOwnLiving() const
 {
-	int32 Living = 0;
-	for (const TWeakObjectPtr<AEIUnit>& U : Party) Living += U.IsValid() && U->IsAlive();
-	return Living;
+	// Game.my_units().size(): the faces' and the pad cycle's one list, SeatOwnLivingUnits (PAR-53f3a69: a
+	// script-hidden member counted here, not in a guest's list).
+	TArray<uint64> Mine;
+	SeatOwnLivingUnits(Mine);
+	return Mine.Num();
 }
 
 bool AEIPlayerController::SeatSelectFirstOwn()
 {
-	for (const TWeakObjectPtr<AEIUnit>& U : Party)
-		if (U.IsValid() && U->IsAlive())
-		{
-			SelectOnly(U.Get());
-			return !Selected.IsEmpty();
-		}
-	return false;
+	TArray<uint64> Mine;
+	SeatOwnLivingUnits(Mine);
+	if (Mine.IsEmpty()) return false;
+	SelectOnly(PartyUnitById(Mine[0]));
+	return !Selected.IsEmpty();
 }
 
 void AEIPlayerController::FollowWithCamera(AEIUnit* Unit)
@@ -788,19 +789,13 @@ void AEIPlayerController::PlayerTick(float DeltaTime)
 	SyncClock();
 	TickExits(DeltaTime);
 	ControlsSmoke();
-	// The direct views hold their own input, stopped with the game as before. A held view under a screen is every
-	// seat's covered view (FieldDirectCovered, FieldCoverDirect, CL-451: the pointer freed, the buffered strike dropped,
-	// the walk stopped, the stick waiting for neutral). The pause alone keeps the view and its mouse look on every seat,
-	// as Godot's usable() (Q-56, owner 2026-11-29); strikes and uses wait for the clock (FieldDirectControlAllowed).
-	// Authority: the host's own world stops, so TickDirectView's cycle, smokes and feedback wait for it (a guest's
-	// world never stops: its TickGuestDirect covers the view by the same rule).
-	if (IsPaused() && DirectMode > 1)
-	{
-		if (FieldDirectCovered()) FieldCoverDirect();
-        PostureHeld=-1;
-		if (bShowMouseCursor) UpdateGameCursor();
-		return;
-	}
+	// The direct views hold their own input. A held view under a screen is every seat's covered view (FieldDirectCovered,
+	// FieldCoverDirect, CL-451: the pointer freed, the buffered strike dropped, the walk stopped, the stick waiting for
+	// neutral). The pause alone keeps the view, its mouse look and its view changes on every seat, as Godot's usable()
+	// and can_switch() (Q-56, owner 2026-11-29); strikes and uses wait for the clock (FieldDirectControlAllowed) and the
+	// legs for the world (FieldDirectPaused in TickDirectView). CL-554: the host had returned here under its own pause,
+	// before TickDirectView, so its look stood still and F6 did nothing while a guest's TickGuestDirect, run every frame,
+	// turned and cycled.
 	const bool bDirect = TickDirectView(DeltaTime);
 	if (bShowMouseCursor) UpdateGameCursor();
 	if (bDirect) return;
@@ -846,13 +841,17 @@ AEIUnit* AEIPlayerController::UnitUnderCursor() const
 	return UnitAtScreen(FVector2D(MX, MY), Skip ? Cast<AEIUnit>(SeatDirectBody(Skip)) : nullptr);
 }
 
-AEIUnit* AEIPlayerController::UnitAtScreen(const FVector2D& Pointer, const AEIUnit* Exclude) const
+namespace
 {
-	// game.pick_unit(p, exclude): the drawn unit at a screen point (its shown parts), Exclude never picked (CL-445: the
-	// cursor's pick and the pad ring's crosshair).
-    FEIFigurePick Pick(*this, Pointer, true);
+// Each host controller's pick this frame (AUD-ad01898). Here rather than on the controller so its widely included
+// header does not change.
+TMap<FObjectKey, TEIPickMemo<TWeakObjectPtr<AEIUnit>>> GHostPicks;
+
+// The pick itself: the figures ranked by their shown parts, then a figureless unit's capsule.
+AEIUnit* PickUnitAt(const APlayerController& PC, FEIFigurePick& Pick, const FVector2D& Pointer, const AEIUnit* Exclude)
+{
     AEIUnit* Best = nullptr;
-    for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
+    for (TActorIterator<AEIUnit> It(PC.GetWorld()); It; ++It)
     {
         AEIUnit* U = *It;
         if (!U->Figure || U->IsHidden() || U->bScriptHidden || U->bFogged || U == Exclude) continue;
@@ -861,7 +860,7 @@ AEIUnit* AEIPlayerController::UnitAtScreen(const FVector2D& Pointer, const AEIUn
     if (Best) return Best;
 	// A figure without drawn parts: its capsule.
 	FHitResult Hit;
-	if (GetHitResultAtScreenPosition(Pointer, TArray<TEnumAsByte<EObjectTypeQuery>>{UEngineTypes::ConvertToObjectType(ECC_Pawn)}, false, Hit))
+	if (PC.GetHitResultAtScreenPosition(Pointer, TArray<TEnumAsByte<EObjectTypeQuery>>{UEngineTypes::ConvertToObjectType(ECC_Pawn)}, false, Hit))
 	{
 		if (AEIUnit* U = Cast<AEIUnit>(Hit.GetActor()); U && !U->Figure && !U->IsHidden() && !U->bScriptHidden && !U->bFogged
 			&& U != Exclude)  // AUD-f5daa0a
@@ -870,6 +869,21 @@ AEIUnit* AEIPlayerController::UnitAtScreen(const FVector2D& Pointer, const AEIUn
 		}
 	}
 	return nullptr;
+}
+}
+
+AEIUnit* AEIPlayerController::UnitAtScreen(const FVector2D& Pointer, const AEIUnit* Exclude) const
+{
+	// game.pick_unit(p, exclude): the drawn unit at a screen point (its shown parts), Exclude never picked (CL-445: the
+	// cursor's pick and the pad ring's crosshair).
+    FEIFigurePick Pick(*this, Pointer, true);
+    TEIPickMemo<TWeakObjectPtr<AEIUnit>>& Memo = GHostPicks.FindOrAdd(FObjectKey(this));
+    const uint64 Skip = uint64(UPTRINT(Exclude));
+    TWeakObjectPtr<AEIUnit> Kept;
+    if (Memo.Find(Pick, Skip, Kept) && !Kept.IsStale()) return Kept.Get();
+    AEIUnit* Picked = PickUnitAt(*this, Pick, Pointer, Exclude);
+    Memo.Store(Pick, Skip, Picked);
+    return Picked;
 }
 
 void AEIPlayerController::ClearSelection()
@@ -921,27 +935,32 @@ void AEIPlayerController::AddMember(AEIUnit* Unit)
 void AEIPlayerController::RemoveMember(AEIUnit* Unit)
 {
 	Party.Remove(Unit);
-	Selected.Remove(Unit);
+	// PAR-54f4b75: a selected unit that leaves the party (dismissed, released, handed to a guest) is deselected too,
+	// as SeatSelectClicked pairs them; its flag kept it drawn selected (white, outline, triangle, minimap) for good.
+	if (Selected.Remove(Unit) > 0 && Unit) Unit->SetSelected(false);
 }
 
 void AEIPlayerController::SelectMember(int32 Index)
 {
-	SelectMemberKey(Index);  // the seats' shared select1..3 (EIFieldSeat.cpp)
+	SelectMemberKey(Index, FieldShiftHeld());  // the seats' shared select1..3 (EIFieldSeat.cpp)
 }
 
-bool AEIPlayerController::SeatSelectMember(int32 Index)
+bool AEIPlayerController::SeatSelectMember(int32 Index, bool bAdd)
 {
-	// Game.my_units: the n-th living member (the roster order, the dead left out).
-	std::vector<bool> Living;
-	for (const TWeakObjectPtr<AEIUnit>& U : Party)
+	// Game.my_units: the n-th of SeatOwnLivingUnits (the roster order; the dead and the script-hidden left out, as
+	// a guest's list, PAR-53f3a69).
+	TArray<uint64> Mine;
+	SeatOwnLivingUnits(Mine);
+	AEIUnit* Member = Mine.IsValidIndex(Index) ? PartyUnitById(Mine[Index]) : nullptr;
+	if (!Member) return false;
+	// bAdd: toggled as a Shift-click on the unit (SeatSelectClicked); one taken out says nothing.
+	if (bAdd)
 	{
-		Living.push_back(U.IsValid() && U->IsAlive());
+		if (!SeatSelectClicked(0, Member, true)) return false;
 	}
-	const int32 Member = ei::controls::livingMember(Living, Index);
-	if (Member < 0) return false;
-	SelectOnly(Party[Member].Get());
+	else SelectOnly(Member);
 	++SelectAcks;
-	UEIAudioSubsystem::Ack(Party[Member].Get(), ei::acks::SELECTED);
+	UEIAudioSubsystem::Ack(Member, ei::acks::SELECTED);
 	return true;
 }
 
@@ -1018,8 +1037,10 @@ void AEIPlayerController::SeatFollowLeader(uint64 Id)
 {
 	AEIUnit* Leader = PartyUnitById(Id);
 	if (!Leader) return;
+	// The leader key is a formation follow: the leader itself keeps its own orders (a guest's FormationFollow skips it
+	// alike); only the clicked Follow releases a selected unit's own leader (PAR-f32faf8). IssueFollow skips the dead.
 	for (const TWeakObjectPtr<AEIUnit>& W : Selected)
-		IssueFollowOrder(W.Get(), Leader, false);  // IssueFollow skips the leader itself and the dead
+		if (W.Get() != Leader) IssueFollowOrder(W.Get(), Leader, false);
 }
 
 void AEIPlayerController::SeatCastClick(const FEIForcedTarget& On, const FVector* Ground)
@@ -1067,6 +1088,8 @@ void AEIPlayerController::SeatCancelPendingChoice()
 	PendingBelt.Reset();
 }
 
+int32 AEIPlayerController::FormationChecks = 0;
+
 FVector2D AEIPlayerController::GroupOffset(int32 Index)
 {
 	const ei::Vec2 O = ei::play::groupOffset(Index);
@@ -1103,7 +1126,27 @@ FVector AEIPlayerController::IssueGroundOrder(AEIUnit& Unit, const FVector& Cent
 {
 	// CL-566: a player's order to a unit standing still steps it in this frame (every seat's one order path).
 	UEIGridNav::FFirstStepNow FirstStep(UEIGridNav::Get(&Unit));
-	const FVector2D Offset = GroupOffset(Slot);
+	FVector2D Offset = FVector2D::ZeroVector;
+	{
+		// PAR-db92669 (Q-180, owner 2026-12-09): a move order's member heads 1 m from the click in the direction it stands
+		// from the click's movers' centre (game.exe FormationOffsets 0x66fd30), so the party keeps its arrangement; the
+		// shifted point only when a path from the click reaches it within twice its distance (0x5d37e0), else the click.
+		// Before: Godot's 1.6 m hex ring by selection order. One rule for a move and a swarm on every seat: a guest's
+		// click has the same group.
+		if (Group && Group->Members.Num() >= 2)
+		{
+			const FVector At = EILogicAt(&Unit);
+			const ei::Vec2 O = ei::play::formationOffset({float(At.X / 100.), float(-At.Y / 100.)},
+				{float(Group->Centre.X / 100.), float(-Group->Centre.Y / 100.)}, Group->Members.Num());
+			const FVector Shifted = Center + FVector(O.x * 100., -O.y * 100., 0.);
+			EINavQuery::FPathOptions Options;
+			Options.LimitM = ei::play::formationLimit(O);
+			EINavQuery::FPath Route;
+			if (Options.LimitM > 0.0 && EINavQuery::FindPath(&Unit, &Unit, Center, Shifted, Options, Route) && Route.bFits)
+				Offset = FVector2D(O.x, O.y) * 100.0f;
+			++FormationChecks;
+		}
+	}
 	FVector To = Center + FVector(Offset.X, -Offset.Y, 0);
 	float EX = float(To.X / 100.), EY = float(-To.Y / 100.);
 	ei::controls::clampToCircle(Limit, EX, EY);
@@ -1154,7 +1197,8 @@ int32 AEIPlayerController::ApplyGroundSelection(const TArray<TWeakObjectPtr<AEIU
 	// its members, the click's group and each member's order.
 	const auto Limit = MoveOrderLimit(Goal, bExitClick);
 	TSharedPtr<FEIGroupMove> Group;
-	if (!SwarmAim.IsSet()) Group = EICoopCommand::GroundGroup(Units);
+	// PAR-db92669: a swarm's movers are a group too, for their formation points only (OrderSwarm takes no group).
+	Group = EICoopCommand::GroundGroup(Units, SwarmAim.IsSet());
 	int32 Slot = 0;
 	for (const auto& U : Units)
 	{
@@ -1219,7 +1263,8 @@ int32 AEIPlayerController::SeatUnitScience(uint64 Unit) const
 	// FieldStripScienceLevel's host primitive (CL-472): the selected unit with that id (SeatSelectedStates' key), its
 	// trained science skill.
 	for (const TWeakObjectPtr<AEIUnit>& W : Selected)
-		if (const AEIUnit* U = W.Get(); U && uint64(U->GetUniqueID()) == Unit) return U->HasTraining() ? U->Skills[2] : 0;
+		if (const AEIUnit* U = W.Get(); U && uint64(U->GetUniqueID()) == Unit)
+			return ei::play::trainedSkill(U->Skills.GetData(), size_t(U->Skills.Num()), 2);  // PAR-ccc3c34: the seats' one rule
 	return 0;
 }
 AEICameraPawn* AEIPlayerController::SeatCamera() const { return CameraPawn(); }

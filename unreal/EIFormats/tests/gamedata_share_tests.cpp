@@ -149,6 +149,43 @@ EI_TEST_CASE(testDatabaseLoadItemsMatchesFullLoad, "databaselmp's quest items co
 		CHECK(Database::text(full.table("quest_items")[i], "name") == Database::text(only.table("quest_items")[i], "name"));
 }
 
+EI_TEST_CASE(testDatabaseMultiplayerQuestItemsTakeTheModsCopy, "the campaign's multiplayer quest items follow a mod's databaselmp.res") {
+	// GH-308: loadDatabase appends databaselmp.res's quest items the campaign's database lacks; a mounted mod's items.idb
+	// for that archive replaces the original's there, and without the mod the original's are read again.
+	using namespace gamedata_share_tests;
+	namespace fs = std::filesystem;
+	const fs::path root = fs::temp_directory_path() / "ei lmp quest items test";
+	fs::create_directories(root / "res");
+	const auto items = [](const std::vector<Bytes>& quest) {
+		Out o;
+		o.bytes(tableOf({})).bytes(tableOf({})).bytes(tableOf({})).bytes(tableOf({})).bytes(tableOf(quest));
+		return field(0, o.b);
+	};
+	const auto write = [](const fs::path& path, const Bytes& bytes) {
+		std::ofstream out(path, std::ios::binary);
+		out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+	};
+	const auto utf8 = [](const fs::path& path) { const auto u = path.u8string(); return std::string(u.begin(), u.end()); };
+	write(root / "res/databaselmp.res", res({{"items.idb", items({named("Lmp Key")})}}));
+	write(root / "mod items.idb", items({named("Mod Rune")}));
+	GameData game;
+	game.root = utf8(root);
+	game.database = ResArchive::fromBytes(res({{"items.idb", items({named("Campaign Key")})}}));
+	CHECK(game.database != nullptr);
+	if (!game.database) return;
+	game.loadDatabase();
+	CHECK(game.db && game.db->find("quest_items", "campaign key") && game.db->find("quest_items", "lmp key") && !game.db->find("quest_items", "mod rune"));
+	game.multiplayerDatabaseOverrides = std::make_shared<const std::map<std::string, std::string>>(
+		std::map<std::string, std::string>{{"items.idb", utf8(root / "mod items.idb")}});
+	game.loadDatabase();
+	CHECK(game.db && game.db->find("quest_items", "campaign key") && game.db->find("quest_items", "mod rune") && !game.db->find("quest_items", "lmp key"));
+	game.multiplayerDatabaseOverrides = nullptr;
+	game.loadDatabase();
+	CHECK(game.db && game.db->find("quest_items", "lmp key") && !game.db->find("quest_items", "mod rune"));
+	std::error_code ignored;
+	fs::remove_all(root, ignored);
+}
+
 EI_TEST_CASE(testGameDataReadFileWholeFile, "a game file is read whole in one read, and a missing one is empty") {
 	using namespace ei;
 	namespace fs = std::filesystem;

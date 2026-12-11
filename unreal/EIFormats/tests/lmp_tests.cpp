@@ -174,6 +174,8 @@ EI_TEST_CASE(lmpToll, "lmp death toll follows the original's numbers") {
     // oracle: Lost Money and Lost XP are .05 in the LMP database.
     const Toll t = toll(533, 0.05f, 0.05f, tollBase(1500, 100, true, 500));
     CHECK(t.moneyLost == 27);
+    // PAR-ab7abd7: exact halves round to even, as 66f480's FISTP (before: 1 and 3).
+    CHECK(toll(10, 0.05f, 0, 0).moneyLost == 0 && toll(50, 0.05f, 0, 0).moneyLost == 2 && toll(30, 0.05f, 0, 0).moneyLost == 2);
     CHECK(std::fabs(t.debtAdded - 45.0f) < 0.001f);
     CHECK(tollBase(400, 0, true, 500) == 0);  // the starting experience is never lost
     CHECK(tollBase(400, 0, false, 500) == 400);
@@ -231,6 +233,15 @@ EI_TEST_CASE(lmpAccept, "lmp server refuses a foreign face and clamps a client's
     c.name = std::string(80, 'a');
     CHECK(accept(c, isFace));
     CHECK(c.money == 0 && c.exp == 0 && c.expTotal == 0 && c.str == 500 && c.name.size() == 64);
+    // PAR-dcc24e4: the experience debt is clamped with the experience (before: a negative debt was kept).
+    c.debt = -1.0e6f;
+    CHECK(accept(c, isFace) && c.debt == 0);
+    c.debt = NAN;
+    CHECK(accept(c, isFace) && c.debt == 0);
+    c.debt = 5e9f;
+    CHECK(accept(c, isFace) && c.debt == 1.0e9f);
+    c.debt = 250.0f;
+    CHECK(accept(c, isFace) && c.debt == 250.0f);
 }
 
 EI_TEST_CASE(lmpMergedMap, "lmp map text joins the base map and the quest maps") {
@@ -273,6 +284,11 @@ EI_TEST_CASE(lmpHandInPayees, "an LMP hand-in pays connected guests and credits 
     const HandInPayees p = handInPayees({2, 3, 4}, {2, 5}, {4});
     CHECK((p.live == std::vector<long long>{2, 5}) && (p.atBase == std::vector<long long>{4}));
     CHECK(handInPayees({3}, {}, {}).live.empty() && handInPayees({3}, {}, {}).atBase.empty());
+    // PAR-94b7f79: the reward is shared by the players (game.exe CompleteZone): 1000 gold and 2000 exp give two
+    // players 500 and 1000 each, three players 333 and 666.67; alone (or a count of 0) the whole.
+    CHECK(handInShare(1000, 2000.0f, 2).money == 500 && handInShare(1000, 2000.0f, 2).exp == 1000.0f);
+    CHECK(handInShare(1000, 2000.0f, 3).money == 333 && std::abs(handInShare(1000, 2000.0f, 3).exp - 2000.0f / 3.0f) < 0.001f);
+    CHECK(handInShare(1000, 2000.0f, 1).money == 1000 && handInShare(1000, 2000.0f, 0).exp == 2000.0f);
     Character c;
     c.money = 100; c.exp = 50; c.expTotal = 900;
     applyCredit(c, {25, 700});
@@ -370,6 +386,12 @@ EI_TEST_CASE(lmpOwnersGenerations, "LmpTravel owners: one guest's departure adva
 	// A disconnected player leaves the table; its orders are refused.
 	o.leave(3);
 	CHECK(!o.has(3) && !o.accepts(3, "bz1mpg", 3) && o.request(3, "z3q2").empty());
+	// GitHub #314 stage 2: split while a placed guest is in a zone other than the host's; together it is not.
+	CHECK(o.zoneOf(0) == "z3q2" && o.zoneOf(2) == "bz1mpg" && o.split());
+	CHECK(o.perform(2, "z3q2", 2, 3) == 4 && !o.split());
+	CHECK(o.perform(2, "bz1mpg", 1, 4) == 5 && o.split());
+	o.leave(2);
+	CHECK(!o.split());
 }
 
 EI_TEST_CASE(lmpOwnersHeldQuest, "LmpTravel owners: a quest held for its players is never replaced, an empty one is dropped") {

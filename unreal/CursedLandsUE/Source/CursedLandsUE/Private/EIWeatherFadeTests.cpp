@@ -1,5 +1,4 @@
 #if WITH_DEV_AUTOMATION_TESTS
-#if WITH_EDITOR
 #include "EIRainSnow.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -14,9 +13,9 @@ bool FEIWeatherFadeFollowsTheHostTest::RunTest(const FString& Parameters)
 {
     const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
         .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
-    UWorld* World = UWorld::CreateWorld(EWorldType::PIE, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
     if (!TestNotNull(TEXT("isolated weather world"), World)) return false;
-    GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT {World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
     auto* Host = World->SpawnActor<AEIRainSnow>();
     auto* Guest = World->SpawnActor<AEIRainSnow>();
@@ -40,5 +39,4 @@ bool FEIWeatherFadeFollowsTheHostTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("a view repeating the same weather starts no new change"), Guest->Changes, Changes);
     return true;
 }
-#endif
 #endif

@@ -6,12 +6,23 @@
 #include "EICoopReplica.h"
 #include "EIGameData.h"
 #include "EIFormats_fog.h"
+#include "EIUnitFog.h"
 #include "EIFormats_wounds.h"
 #include "Components/CapsuleComponent.h"
 #include "EngineUtils.h"
 
 namespace EIUnitView
 {
+namespace
+{
+// CL-660: a party unit's vision range by the light (UEIUnitFogSubsystem::SightReachOf), in quarter metres so the record
+// does not change with every step of the dusk; 0 without the authority's fog.
+float SightReach(const AEIUnit& Unit)
+{
+    const UEIUnitFogSubsystem* Fog = UEIUnitFogSubsystem::Get(&Unit);
+    return Fog ? FMath::RoundToFloat(FMath::Max(0.f, Fog->SightReachOf(&Unit)) * 4.f) / 4.f : 0.f;
+}
+}
 int32 ApplyWoundLevels(const ei::unitview::Record& View, UEIFigureComponent& Figure)
 {
     ei::play::Body Body{};
@@ -176,6 +187,14 @@ void BodyBox(const AActor* Actor, FVector& OutCentre, FVector& OutExtent)
     Actor->GetActorBounds(true, OutCentre, OutExtent);
 }
 
+FString RigName(const FString& Template)
+{
+    FString Rig = Template.ToLower();
+    int32 Slash = INDEX_NONE;
+    if (Rig.FindLastChar(TEXT('/'), Slash)) Rig.RightChopInline(Slash + 1);
+    return Rig;
+}
+
 bool CastPoint(const AActor* Actor, FVector& OutLocation)
 {
     struct FCastPart
@@ -192,12 +211,17 @@ bool CastPoint(const AActor* Actor, FVector& OutLocation)
         {TEXT("unmori"), TEXT("rh3.staff00"), FVector(0, -1, 0)}, {TEXT("unmodr"), TEXT("rh3.tube00"), FVector(0, 1, 0)},  // the rig's dotted names (AUD-a78cd8c)
         {TEXT("unmosu"), TEXT("rh3"), FVector::ZeroVector}, {TEXT("unmomi"), TEXT("lh3"), FVector::ZeroVector},
         {TEXT("unmocu"), TEXT("rh4"), FVector(-1, 0, 0)}, {TEXT("unmowi"), TEXT("bd01"), FVector::ZeroVector},
+        // CL-546: the deer (Lost in Astral's undead stag) casts from its antlers on its head, not from its body's
+        // pivot on its back.
+        {TEXT("unanwide"), TEXT("hd"), FVector(0, 0, 1)},
     };
     Presentation View;
     if (!ReadPresentation(const_cast<AActor*>(Actor), View)) return false;
     if (const UEIFigureComponent* Figure = View.Figure)
     {
-        const FString Rig = Figure->Template().ToLower();
+        // The rig's own name: an expansion figure's template carries its asset prefix ("arena-lia/unanwide", CL-546),
+        // as unit_model.gd keeps the prefix in _asset_template and the bare name in template.
+        const FString Rig = RigName(Figure->Template());
         for (const FCastPart& P : Parts)
         {
             if (Rig == P.Rig && Figure->PartBoxPoint(P.Part, P.Extent, OutLocation))
@@ -300,6 +324,9 @@ bool ReadPresentation(AActor* Actor, Presentation& Out)
         Out.Moving = Unit->GetVelocity().Size2D() > 10.0;
         Out.Silenced = ei::spells::buffSilenced(Unit->Buffs);
         Out.BodyOwner = Unit->LmpBodyOwner;
+        Out.FogHidden = Unit->IsHidden() && Unit->bFogged && !Unit->bScriptHidden;
+        Out.Sight = Unit->bPlayerUnit ? SightReach(*Unit) : 0.f;
+        Out.Conspicuity = Unit->VisFactor();
         Out.Ground = {Unit->Stats.LegSegment,Unit->Stats.FootprintType,Unit->Stats.bFirstStepRight,Unit->Stats.Detonation};
         return true;
     }
@@ -311,6 +338,9 @@ bool ReadPresentation(AActor* Actor, Presentation& Out)
         // Read shown transforms, not the newest received pose ahead of playback.
         Out.Feet = Replica->GetActorLocation();Out.HalfHeight = Replica->VisualHalfHeight();
         Out.Alive = View->alive;Out.Visible = View->visible && !Replica->IsHidden();
+        Out.FogHidden = Replica->IsHidden() && Replica->bFogShownFogged;
+        // The host's sight reach on the record; the walker's visibility by the same stance rule (a walker casts nothing).
+        Out.Sight = View->sight;Out.Conspicuity = ei::play::visFactor(View->stance, false);
         Out.PlayerUnit = View->party || View->identity.owner >= 0;
         Out.Radius = View->radius;Out.Stance = View->stance;Out.Ground = View->ground;
         Out.Moving = Replica->IsMoving();
@@ -378,6 +408,8 @@ ei::unitview::Record ReadUnit(const AEIUnit& Unit, ei::unitview::Identity Identi
     View.targetTraits = (Unit.IsLootable()?trait(TargetTrait::Lootable):0)
         | (Unit.IsPartyHero()?trait(TargetTrait::PartyHero):0);
     View.bodyOwner = Unit.LmpBodyOwner >= 0 ? Unit.LmpBodyOwner : -1;
+    View.level = FMath::Max(0, Unit.Level());
+    View.sight = Unit.bPlayerUnit ? SightReach(Unit) : 0.f;
     View.alive = Unit.IsAlive();
     // Camera/render-only hiding must not remove an owned hero's HUD portrait.
     // World hit tests separately respect render visibility; this is knowledge.

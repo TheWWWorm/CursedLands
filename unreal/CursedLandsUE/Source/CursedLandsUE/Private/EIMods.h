@@ -8,7 +8,7 @@
 #include "EIFormats_modstore.h"
 
 class UEISaveGame;
-namespace ei { class GameData; class ResArchive; }
+namespace ei { class Database; class GameData; class ResArchive; }
 
 namespace EIMods
 {
@@ -34,6 +34,10 @@ void ApplyMounted(ei::GameData& Game);
 // formulas stay this run's (AUD-2267e38). False, with nothing patched, when the profile cannot be resolved or a patch
 // does not fit.
 bool MountCopy(const FString& Campaign, ei::GameData& Game);
+// ModStore.patch_database(db, multiplayer_db): the packages' field patches of one database, the campaign's or the
+// original multiplayer one ("database": "multiplayer"), every one checked before any is applied. The message names
+// the first that does not fit; nothing is changed then.
+ei::modstore::Msg PatchDatabase(const ei::modstore::Mounted& Mounted, ei::Database& Db, bool bMultiplayer);
 const ei::modstore::Mounted& Current();
 // Changes at each Mount and ApplyMounted: the only runtime writers of a game database (load audit LDP keys the
 // Arena's merged database on it).
@@ -78,6 +82,38 @@ std::map<std::string, double> EffectiveValues();
 bool ApplyRunValues(const std::map<std::string, double>& Values, UWorld* World, FString& Error);
 FString ModeError(const char* Mode);
 bool AllowsMultiplayer(bool bOriginalMultiplayer);
+// When AllowsMultiplayer is false: a mod's own reason (the mods could not start, a package does not support the
+// mode) in the player's language; "" when the profile itself is refused (sandbox, unsupported rules).
+FString MultiplayerProblem(bool bOriginalMultiplayer);
+// GH-307, session.gd's hello: a joining seat's setup (its CaptureConfig) against the host's: "" when they may play
+// together, else the reason in the player's language (the host's gameplay packages, or the options' values).
+// The host refuses with it and the guest words the refusal with it (ei::modstore::joinError).
+FString JoinRefusal(const FString& HostConfig, const FString& GuestConfig);
+// GH-307: for a guest refused for its mods whose every one of the host's gameplay packages is installed here as the
+// host has it (ei::modstore::planJoin): the question that offers the host's setup, naming the packages; else "".
+// When the host's packages missing here are all in the catalog (planJoin's downloadable), the question offers to
+// download them first, naming each with its size and source and saying that mods are other players' work.
+// The packages the catalog does not offer come from the host (planJoin's obtainable), named "(from the host)".
+FString HostSetupQuestion(const FString& HostConfig, bool* bDownloads = nullptr);
+// GH-307: starts the catalog downloads of the host's packages missing here (PackageJobs().StartJoinDownloads);
+// "" when started, else the reason.
+// bStarted: there was a catalog download to start (none: the host sends everything missing).
+FString StartHostSetupDownloads(const FString& HostConfig, bool& bStarted);
+// GH-307: the host's packages missing here that the catalog does not offer, with the host's digests (planJoin's missing).
+void HostTransferKeys(const FString& HostConfig, TArray<FString>& Keys, TArray<FString>& Digests);
+// The host sending them ("Receiving the host's mods, 1 of 2: 40%"), with the question that stops it when bAskToStop.
+FString HostTransferProgress(int32 Package, int32 Count, float Fraction, bool bAskToStop);
+// GH-307, the host: one of its mounted gameplay packages, or a package one of them needs, as a package archive for a
+// guest that lacks it ("" or the reason; ei::modstore::joinRequired). Any other cosmetic choice, another version or an
+// unmounted package is refused.
+FString PackForGuest(const FString& Key, TArray<uint8>& Out);
+// The join downloads' progress in the player's language ("Downloading the host's mods, 1 of 2: ... 40%"), with the
+// question that stops them when bAskToStop.
+FString HostSetupDownloadProgress(bool bAskToStop);
+// GH-307: takes the host's setup into a new game profile ("Modded game", as enabling a gameplay mod makes one; an
+// existing profile is left as it is): the host's gameplay packages, this seat's cosmetic ones and the host's option
+// values. A restart mounts them (Restart). False with the reason in the player's language.
+bool AdoptHostSetup(const FString& HostConfig, FString& Error);
 // The new profile about to be seeded (ModStore.create_profile's initial packages).
 FString ConfigForNewProfile(const FString& ProfileId);
 // Writes the new profile's packages before the profile is published (AUD-07558f2: ModStore.create_profile writes
@@ -86,6 +122,8 @@ bool RecordNewProfile(const FString& ProfileId, FString& Error);
 
 // Saves
 FString CaptureConfig();
+// GH-307: CaptureConfig's gameplay packages and their options as one digest (ei::modstore::multiplayerSignature).
+FString MultiplayerSignature();
 FString SavedError(const FString& Config);
 void RestoreRun(const FString& Config);
 void EndRun();
@@ -106,6 +144,16 @@ public:
 	~FPackageJobs();
 	FString StartDownload(const FString& Id);
 	FString StartImport(TArray<FString> Files);
+	// GH-307: the catalog packages a refused guest needs for the host's setup, one after another. Each is checked
+	// against the host's content digest before it is published: one that differs leaves nothing installed.
+	FString StartJoinDownloads(TArray<FString> Ids, TArray<FString> Digests);
+	// The packages the host sent (archives at Files, Keys id@version), installed one after another the same way.
+	FString StartJoinImports(TArray<FString> Files, TArray<FString> Keys, TArray<FString> Digests);
+	bool Joining() const { return !JoinIds.IsEmpty(); }
+	// The join downloads once they end: true, once, with "" or the reason in the player's language.
+	bool TakeJoinResult(FString& Error);
+	int32 JoinStep() const { return JoinIndex; }
+	int32 JoinSteps() const { return JoinIds.Num(); }
 	void Cancel();
 	bool Busy() const { return Worker.IsValid(); }
 	bool Importing() const { return !Imports.IsEmpty(); }
@@ -115,6 +163,10 @@ public:
 	TOptional<float> Progress() const;
 private:
 	void StartImportFile();
+	FString BeginDownload(const FString& Id);
+	FString BeginJoinStep();
+	FString BeginJoinFile(const FString& File, const FString& Key);
+	void FinishJoinStep(const FString& Error);
 	void StartTicker();
 	void Tick();
 	void Shutdown();
@@ -128,6 +180,10 @@ private:
 	TArray<FString> Imports;
 	TArray<FString> ImportErrors;
 	int32 ImportIndex = 0, InstalledCount = 0;
+	TArray<FString> JoinIds, JoinDigests, JoinFiles;
+	int32 JoinIndex = 0;
+	FString ExpectedDigest, JoinError;
+	bool bJoinDone = false;
 	FString Work;
 	FString Completion;
 };
@@ -139,5 +195,7 @@ bool HttpAvailable();
 
 // The system's file dialogs. -EIFilePick=<a>|<b> answers them in a test.
 TArray<FString> PickFiles(const FString& Kind, const FString& Patterns, bool bMultiple);
+// The file dialog's filter: "Kind NUL Patterns NUL NUL" (OPENFILENAMEW lpstrFilter), Len() + 1 characters of "Kind|Patterns|".
+TArray<TCHAR> PickFilter(const FString& Kind, const FString& Patterns);
 FString PickFolder();
 }

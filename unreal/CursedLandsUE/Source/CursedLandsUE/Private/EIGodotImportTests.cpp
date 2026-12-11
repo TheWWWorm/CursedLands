@@ -1,6 +1,10 @@
 // The Godot save import's copy into the UObjects (EIGodotImport.cpp); the decoder and the
 // mapping have native tests (EIFormats/tests/godotimport_tests.cpp).
 #include "EIGodotImport.h"
+#include "Misc/Paths.h"
+#include "Misc/FileHelper.h"
+#include "HAL/FileManager.h"
+#include "EIText.h"
 #include "EISaveGame.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
@@ -263,6 +267,18 @@ bool FEIGodotImportPetProgressTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("next award uses the imported XP intelligence"), Arrived->GainExperience(50.0f), Expected);
     TestEqual(TEXT("next pool growth uses the imported strength and perk"), Arrived->Stats.MaxHP,
         ei::play::experiencePool(Next.total, Pet.petXp.strength, Pet.petXp.healthPerk));
+    // CL-638: a record's own spells come back with the pet (before: the prototype's after each load or journey).
+    FEISavedUnit CastingRecord = Imported->Party[2];
+    CastingRecord.bImportSpells = true;
+    CastingRecord.ImportSpells = {TEXT("lightning{e2}")};
+    auto* Casting = Mode->DeployPet(CastingRecord, FVector(6000, 0, 0), true);
+    if (!TestNotNull(TEXT("a pet with its own spells deploys"), Casting)) return false;
+    TestTrue(TEXT("it casts its record's spells"), Casting->Stats.ProtoSpells == CastingRecord.ImportSpells);
+    TArray<FEISavedUnit> PetRecords;
+    Mode->AppendPetRecords(PetRecords);
+    const FEISavedUnit* CastingSaved = PetRecords.FindByPredicate([](const FEISavedUnit& S) {return S.bImportSpells;});
+    TestTrue(TEXT("its save keeps them"), CastingSaved && CastingSaved->ImportSpells == CastingRecord.ImportSpells);
+    TestTrue(TEXT("an older record keeps the prototype's"), Older->Stats.ProtoSpells != CastingRecord.ImportSpells);
     return !HasAnyErrors();
 }
 #endif
@@ -349,4 +365,64 @@ bool FEIGodotImportWallNormalTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("the point in Unreal axes"), Save->RunningSpells[0].Point.Equals(FVector(4000.0, -6000.0, 0.0), 1e-3));
     return !HasAnyErrors();
 }
+// PAR-9a45d29: a Godot quick or auto save moved to a new slot keeps its shown name, written into its .info.sav. Before,
+// a save of the campaign that is not open, or any save while the game data was closed, got the English literal
+// ("QUICK SAVE", "Autosave (when entering)") whatever the player's language. Now the open game's own line names it
+// (both campaigns' archives are one language edition), else the remake's translation.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGodotImportProtectedNameTest, "CursedLands.GodotImport.ProtectedNameTranslated",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIGodotImportProtectedNameTest::RunTest(const FString& Parameters)
+{
+    const FString Was = EIText::Language();
+    ON_SCOPE_EXIT {EIText::SetLanguage(Was);};
+    EIText::SetLanguage(TEXT("ru"));
+    TestEqual(TEXT("no game data: the quick save is named in the player's language (before: English)"),
+        EIGodotImport::ProtectedSlotName(TEXT("quick"), TEXT("lost_in_astral"), nullptr), EIText::T(TEXT("QUICK SAVE")));
+    TestNotEqual(TEXT("the Russian name is not the English literal"), EIText::T(TEXT("QUICK SAVE")), FString(TEXT("QUICK SAVE")));
+    TestEqual(TEXT("no game data: the auto save too"),
+        EIGodotImport::ProtectedSlotName(TEXT("autosave"), TEXT("lost_in_astral"), nullptr), EIText::T(TEXT("Autosave (when entering)")));
+    TestTrue(TEXT("another slot keeps no protected name"), EIGodotImport::ProtectedSlotName(TEXT("save3"), TEXT("lost_in_astral"), nullptr).IsEmpty());
+    UEIGameDataSubsystem* Data = nullptr;
+    if (GEngine) for (const auto& Context : GEngine->GetWorldContexts())
+        if (UGameInstance* GI = Context.OwningGameInstance; GI && (Data = GI->GetSubsystem<UEIGameDataSubsystem>())) break;
+    if (Data && Data->IsOpen())
+    {
+        const FString Line = Data->TextLine(TEXT("string save_quick"));
+        const FString Other = Data->CampaignId() == TEXT("lost_in_astral") ? TEXT("evil_islands") : TEXT("lost_in_astral");
+        if (!Line.IsEmpty())
+            TestEqual(TEXT("the other campaign's save takes the open game's line (before: the literal)"),
+                EIGodotImport::ProtectedSlotName(TEXT("quick"), Other, Data), Line);
+    }
+    else
+    {
+        AddWarning(TEXT("no open game data: only the translated fallback is checked"));
+    }
+    return !HasAnyErrors();
+}
+
+// PAR-c15fd71: the Load screen's "look again for Godot saves" button shows when the import run would find a save. A
+// rules profile keeps its saves in saves[/lost_in_astral]/mods/<id>/ (mod_store.gd save_directory), which the run reads
+// (FindSources) but the button's check did not, so a player whose Godot saves were all in a profile never got it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGodotImportProfileSavesFoundTest, "CursedLands.GodotImport.ProfileSavesFound",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIGodotImportProfileSavesFoundTest::RunTest(const FString& Parameters)
+{
+    const FString User = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Automation"), TEXT("GodotProfileSaves"));
+    IFileManager& Files = IFileManager::Get();
+    Files.DeleteDirectory(*User, false, true);
+    ON_SCOPE_EXIT {IFileManager::Get().DeleteDirectory(*User, false, true);};
+    Files.MakeDirectory(*FPaths::Combine(User, TEXT("saves")), true);
+    TestFalse(TEXT("an empty saves folder: no button"), EIGodotImport::GodotSavesFound({User}));
+    const FString Profile = FPaths::Combine(User, TEXT("saves"), TEXT("lost_in_astral"), TEXT("mods"), TEXT("hardcore"));
+    Files.MakeDirectory(*Profile, true);
+    if (!TestTrue(TEXT("a profile's save written"), FFileHelper::SaveStringToFile(TEXT("save"), *FPaths::Combine(Profile, TEXT("save1.sav"))))) return false;
+    TestTrue(TEXT("saves only in a rules profile: the button shows (before: hidden)"), EIGodotImport::GodotSavesFound({User}));
+    Files.Delete(*FPaths::Combine(Profile, TEXT("save1.sav")));
+    FFileHelper::SaveStringToFile(TEXT("info"), *FPaths::Combine(Profile, TEXT("save1.info.sav")));
+    TestFalse(TEXT("only a save's info file: none"), EIGodotImport::GodotSavesFound({User}));
+    FFileHelper::SaveStringToFile(TEXT("save"), *FPaths::Combine(User, TEXT("saves"), TEXT("quick.sav")));
+    TestTrue(TEXT("a plain save still shows it"), EIGodotImport::GodotSavesFound({User}));
+    return !HasAnyErrors();
+}
+
 #endif

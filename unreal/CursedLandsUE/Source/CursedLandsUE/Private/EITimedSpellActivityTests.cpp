@@ -148,6 +148,24 @@ bool FEITimedSpellActivityTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Clairvoyance stops after the last valid update"), Spells->ClairvoyanceTicks, 3);
 	TestTrue(TEXT("expired Clairvoyance leaves a newly present NPC asleep"), Activity->IsFrozen(AfterExpiry));
 
+	// PAR-a9395ab: a caster killed while his Clairvoyance runs keeps revealing until its duration ends.
+	if (auto* Dying = Spawn(810, true))
+	{
+		Dying->Stats.MaxHP = 10;
+		Dying->HP = 10;
+		Clairvoyance.duration = 3;
+		const int32 TicksBefore = Spells->ClairvoyanceTicks;
+		TestTrue(TEXT("a second Clairvoyance starts"), Spells->StartTimed(Dying, Clairvoyance, Spot(368)));
+		Dying->TakeDamage(1000.0f, FDamageEvent(), nullptr, nullptr);
+		TestFalse(TEXT("its caster is dead"), Dying->IsAlive());
+		Spells->Tick(ei::play::LogicTick);
+		TestEqual(TEXT("it keeps updating after the death (before: it ended)"), Spells->ClairvoyanceTicks, TicksBefore + 2);
+		TArray<FVector> Areas;
+		Spells->ClairvoyanceAreas([](const AEIUnit* C) { return C->bPlayerUnit; }, Areas);
+		TestEqual(TEXT("and its circle still reveals"), Areas.Num(), 1);
+		Clairvoyance.duration = 2;
+	}
+
 	// AUD-1312a78: repeated Fireworks keep their diagnostics bounded (before: both strings grew with every cast).
 	const int32 SuspectsBefore = Spells->FireworkSuspects;
 	for (int32 Cast = 0; Cast < 400; ++Cast)

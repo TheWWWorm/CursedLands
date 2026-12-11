@@ -59,6 +59,9 @@ struct FieldHover {
 // The tests that cost a pick, asked only when the rule reaches them.
 struct FieldProbes {
 	std::function<bool()> anyExit, openExit, lever, pendingValid;
+	// PAR-2baef0c: a lever a plain hover may use (not flagged 0xBBAC0007, game.exe 0x63a0a5); the Use-skill aim
+	// asks `lever`. Unset, the plain hover asks `lever`.
+	std::function<bool()> directLever;
 };
 
 // Game.pending_cursor on a party portrait. Use/Steal targets the field only.
@@ -84,7 +87,9 @@ inline Kind field(const FieldHover& h, const FieldProbes& p) {
 	switch (h.pending) {
 	case FieldHover::Pending::Follow:
 	case FieldHover::Pending::Spell: return portrait(h.pending, h.selected, living, p.pendingValid);
-	case FieldHover::Pending::Science: return living ? (h.unitSelected ? Cancel : Steal) : (ask(p.lever) ? Use : Cancel);
+	// PAR-ace709f: over any party member, selected or not, the cancel hand (ei-rebuild ui_battle.cpp:1253-1260
+	// HoverUnit; the click refuses a party member too, FieldScienceChoice).
+	case FieldHover::Pending::Science: return living ? (h.unitSelected || h.unitOwn ? Cancel : Steal) : (ask(p.lever) ? Use : Cancel);
 	case FieldHover::Pending::None: break;
 	}
 	if (h.revive) return Use;
@@ -95,7 +100,7 @@ inline Kind field(const FieldHover& h, const FieldProbes& p) {
 	if (h.unit && h.unitOwn) return Default;
 	if (h.unit && h.unitDead) return h.selected ? Use : Default;
 	if (h.unit) return h.selected && h.unitHostile ? Attack : Default;
-	if (h.selected && ask(p.lever)) return Use;
+	if (h.selected && ask(p.directLever ? p.directLever : p.lever)) return Use;
 	if (h.selected && ask(p.openExit)) return Move;
 	return Default;
 }

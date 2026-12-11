@@ -10,13 +10,15 @@ namespace ei { class Database; }
 
 class AEIUnit;
 
-// A line of the field's message log (game_hud.gd log_msg: white unless
-// coloured), at real time.
+// A line of the field's message log, at real time. PAR-d88fda5: unless coloured, in the text window's colour
+// 0xE4D7A7 (ei-rebuild ui.h:346 kUiTextColour, the UiScrollText default; EIUIFont::TextColor), as the Collected
+// Items tab; before, white (game_hud.gd log_msg).
+inline FLinearColor EIFieldLogColor() { return FLinearColor(FColor(0xe4, 0xd7, 0xa7)); }
 struct FEIMessage
 {
 	FString Text;
 	double Time = 0.0;
-	FLinearColor Color = FLinearColor::White;
+	FLinearColor Color = EIFieldLogColor();
 };
 
 // The party's shared campaign state in the playable slice: the purse, the
@@ -61,14 +63,16 @@ public:
 	// then the money), and the corpse is removed whether or not it carried anything.
 	// False when nothing was collected (no body, a living one, or another LMP player's body): AUD-06e4492.
 	bool TakeLoot(AEIUnit* Looter, AEIUnit* Corpse);
-	void AddMessage(const FString& Text, const FLinearColor& Color = FLinearColor::White);
+	void AddMessage(const FString& Text, const FLinearColor& Color = EIFieldLogColor());
+	// AddMessage for a line about the owner's own things: during a guest's order only that guest's log shows it.
+	void AddOwnerMessage(const FString& Text, const FLinearColor& Color = EIFieldLogColor());
 	// AddMessage on this seat only: a line every peer shows for itself (a "say" text), never routed to the
 	// player whose order is running.
-	void AddSeatMessage(const FString& Text, const FLinearColor& Color = FLinearColor::White);
+	void AddSeatMessage(const FString& Text, const FLinearColor& Color = EIFieldLogColor());
 	// vm.gd "say": "<speaker>:" and texts.res "say <line>" on this seat's log and running conversation, when the
 	// line has text (CL-353: the host's script and a guest's Speech event both show it here). Returns the line.
 	static FString ShowSaid(const UObject* Context, const FString& Speaker, const FString& Said);
-	void AddFieldMessage(const FString& Text, const FLinearColor& Color = FLinearColor::White);
+	void AddFieldMessage(const FString& Text, const FLinearColor& Color = EIFieldLogColor());
 	// Session.steal at the steal clip's hit frame: with the thief's value above
 	// the target's, one theft from its pockets (ei::play::stealFrom: one item, carried then belt, else all) goes to the
 	// party with the pickup lines; otherwise the target hates the thief's side.
@@ -89,7 +93,7 @@ public:
 	// theft) and the whole party's after a won fight (ei::smiles, checked every
 	// 0.25 s of world time); the faces as the Kill acknowledgement's.
 	void Smile(const AEIUnit* Unit);
-	void SmileParty();
+	void SmileParty(int64 Player = -1);
 	ei::smiles::Tracker SmileFights;
 	TSet<TWeakObjectPtr<AEIUnit>> SmileFightUnits;
 	float SmileClock = 0.0f;

@@ -284,6 +284,7 @@ void UEIMusicSubsystem::StartPlayback()
 	Component = UGameplayStatics::CreateSound2D(this, Wave, 1.0f, 1.0f, 0.0f, nullptr, true, false);
 	if (Component)
 	{
+		Component->SetUISound(true);  // PAR-7f714db: not held by the world's pause (a movie still pauses it)
 		Component->SetVolumeMultiplier(FMath::Max(Volume, 0.001f));
 		Component->Play();
 		if (bMoviePaused)
@@ -391,8 +392,19 @@ void UEIMusicSubsystem::DeckSeek(int64 At)
 
 bool UEIMusicSubsystem::PlayerInCombat(const AEIUnit& Runner) const
 {
-	if (!EILmp::Active(this)) return CombatFlag == 2;
-	return OwnInCombat(GetWorld(), EICoopCommand::Commander(&Runner), [](const AEIUnit* U) { return int64(EICoopCommand::Commander(U)); });
+	return CombatFlagFor(EICoopCommand::Commander(&Runner)) == 2;
+}
+
+int32 UEIMusicSubsystem::CombatFlagFor(int64 Owner) const
+{
+	return CombatFlagOf(GetWorld(), EILmp::Active(this), CombatFlag, Owner, [](const AEIUnit* U) { return int64(EICoopCommand::Commander(U)); });
+}
+
+int32 UEIMusicSubsystem::CombatFlagOf(const UWorld* World, bool bLmp, int32 SharedFlag, int64 Owner, TFunctionRef<int64(const AEIUnit*)> CommanderOf)
+{
+	// Campaign and co-op share every party member's eyes (the sampled flag); LMP lists stay per player.
+	if (!bLmp) return SharedFlag;
+	return OwnInCombat(World, Owner, CommanderOf) ? 2 : 0;
 }
 
 bool UEIMusicSubsystem::OwnInCombat(const UWorld* World, int64 Owner, TFunctionRef<int64(const AEIUnit*)> CommanderOf)
@@ -438,7 +450,8 @@ int32 UEIMusicSubsystem::ComputeCombatFlag() const
 	// does not change the music): a living unit relevant to the party that
 	// attacks. Relevant: the party's own units and those a party unit sees, or
 	// whose target is one of those. The same scan as each co-op owner's, with
-	// every player unit as the one owner.
+	// every player unit as the one owner. LMP: this seat's own, the host's (owner 0; PAR-3b115c9).
+	if (EILmp::Active(this)) return CombatFlagFor(0);
 	return OwnInCombat(GetWorld(), 0, [](const AEIUnit*) { return int64(0); }) ? 2 : 0;
 }
 
@@ -472,6 +485,12 @@ void UEIMusicSubsystem::Tick(float DeltaTime)
 	{
 		return;
 	}
+	// PAR-7f714db: in a pause the frame rules (map, shop, switch points, loop, fader, end) run on real time; the world
+	// ticks (combat flag, the zone's hold) wait with the world, as game_sound.gd's _world_tick.
+	const double RealNow = GetWorld()->GetRealTimeSeconds();
+	const bool bPaused = GetWorld()->IsPaused();
+	const float FrameDelta = !bPaused ? DeltaTime : LastRealTime < 0.0 ? 0.0f : float(FMath::Clamp(RealNow - LastRealTime, 0.0, 0.5));
+	LastRealTime = RealNow;
 	if (auto Arena = AEIArenaGameMode::Get(this))
 	{
 		auto S = Arena->State(); auto Run = Arena->Run();
@@ -530,7 +549,7 @@ void UEIMusicSubsystem::Tick(float DeltaTime)
 	{
 		if (bVirtual)
 		{
-			VirtualAt += double(DeltaTime) * Stream->Rate;
+			VirtualAt += double(FrameDelta) * Stream->Rate;
 			Stream->Ended = VirtualAt >= double(Stream->Frames());
 		}
 		if (Stream->Ended)
@@ -540,8 +559,11 @@ void UEIMusicSubsystem::Tick(float DeltaTime)
 			Music.onEnd();
 		}
 	}
-	Music.process(DeltaTime);
-	WorldTicksFor(DeltaTime);
+	Music.process(FrameDelta);
+	if (!bPaused)
+	{
+		WorldTicksFor(DeltaTime);
+	}
 }
 
 void UEIMusicSubsystem::WorldTicksFor(float DeltaTime)

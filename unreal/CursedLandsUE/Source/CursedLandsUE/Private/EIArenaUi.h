@@ -229,3 +229,6 @@ private:
 	FLinearColor Glow = FLinearColor::Transparent;
 	mutable FSlateBrush Brush;
 };
+// CL-549: figures painted with no size this session. A HUD tree drawn before its layout paints every figure at zero
+// size, which clears the figure's picture for that frame (the reserves blinked).
+namespace EIArenaUi { int32 UnlaidFigurePaints(); }

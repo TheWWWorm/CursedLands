@@ -1,11 +1,14 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EIEquipmentView.h"
 #include "EIUnit.h"
+#include "EIFormats_hud.h"
 #include "EISaveGame.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "EIPlayGameMode.h"
+#include "EIPlayerController.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIEquipmentViewTest,"CursedLands.Coop.Architecture.EquipmentView",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -56,4 +59,46 @@ bool FEIEquipmentViewTest::RunTest(const FString& Parameters)
 
     return true;
 }
+// PAR-adec57d: the belt's top row is the seat's own hero's (ui_hud_slots.cpp:557-580 IsLeader; Godot belt_strip.gd: not a
+// mercenary). The view read on each seat says whether the shown unit is its own hero (the host: SeatBirdHero, its
+// player's Party[0]; a guest: its owned entity), and ei::hud::beltQuestItems shows the quest items only then. Before,
+// every selected party unit (a hired mercenary too) showed them.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIBeltQuestRowOwnHeroTest,"CursedLands.Coop.Architecture.BeltQuestRowOwnHero",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIBeltQuestRowOwnHeroTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI=nullptr;
+    if(GEngine)for(const auto& Context:GEngine->GetWorldContexts())if(auto* W=Context.World();W && W->GetGameInstance()){GI=W->GetGameInstance();break;}
+    if(!TestNotNull(TEXT("loaded native game instance"),GI))return false;
+    const auto Init=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+    if(!TestTrue(TEXT("isolated belt world"),World && GEngine))return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT{World->DestroyWorld(false);if(GEngine->GetWorldContextFromWorld(World))GEngine->DestroyWorldContext(World);};
+    const FURL URL(nullptr,TEXT("/Engine/Maps/Entry?game=/Script/CursedLandsUE.EIPlayGameMode"),TRAVEL_Absolute);
+    if(!TestTrue(TEXT("native campaign mode installed"),World->SetGameMode(URL)))return false;
+    auto* Mode=World->GetAuthGameMode<AEIPlayGameMode>();
+    FActorSpawnParameters Spawn;Spawn.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto* Host=World->SpawnActor<AEIPlayerController>();
+    auto* Hero=World->SpawnActor<AEIUnit>(FVector(0,0,100),FRotator::ZeroRotator,Spawn);
+    auto* Merc=World->SpawnActor<AEIUnit>(FVector(300,0,100),FRotator::ZeroRotator,Spawn);
+    if(!TestTrue(TEXT("mode, seat, hero and a mercenary"),Mode && Host && Hero && Merc))return false;
+    ON_SCOPE_EXIT{Mode->Party.Reset();};
+    Hero->bPlayerUnit=Merc->bPlayerUnit=true;Hero->HP=Merc->HP=20;Merc->MercNumber=1;
+    Mode->Party={Hero,Merc};
+    Host->SelectOnly(Hero);
+    const auto HeroView=EIEquipmentView::Read(Host);
+    TestTrue(TEXT("host: its own hero's view says so"),HeroView.Ready && HeroView.OwnHero);
+    Host->SelectOnly(Merc);
+    const auto MercView=EIEquipmentView::Read(Host);
+    TestTrue(TEXT("host: a mercenary's view is ready"),MercView.Ready);
+    TestFalse(TEXT("host: a mercenary is not its own hero (before: the quest row showed for it)"),MercView.OwnHero);
+    const std::vector<std::string> Bag{"key1","key2","key3","key4","key5"};
+    TestTrue(TEXT("its own hero: the four newest quest items"),
+        ei::hud::beltQuestItems(Bag,HeroView.OwnHero)==std::vector<std::string>{"key5","key4","key3","key2"});
+    TestTrue(TEXT("a mercenary: none"),ei::hud::beltQuestItems(Bag,MercView.OwnHero).empty());
+    return !HasAnyErrors();
+}
+
 #endif

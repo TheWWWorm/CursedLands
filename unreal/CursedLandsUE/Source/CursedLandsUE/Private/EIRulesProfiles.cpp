@@ -54,7 +54,7 @@ bool RulesProfilesSeedDefaultSaves(const std::string& Id,const EIRulesProfiles::
   const FString Slot=FPaths::GetBaseFilename(File);
   const FString SourceSlot=RulesProfilesState()->Campaign=="lost_in_astral"?FPaths::Combine(TEXT("lost_in_astral"),Slot):Slot;
   auto* Save=Cast<UEISaveGame>(UGameplayStatics::LoadGameFromSlot(SourceSlot,0));
-  if(!Save||Save->Version!=UEISaveGame::CurrentVersion||Save->Map.IsEmpty()||RulesProfilesUtf8(Save->CampaignId)!=RulesProfilesState()->Campaign)continue;
+  if(!Save||!UEISaveGame::Readable(Save->Version)||Save->Map.IsEmpty()||RulesProfilesUtf8(Save->CampaignId)!=RulesProfilesState()->Campaign)continue;
   ei::ruleprofiles::Snapshot Snapshot;
   if(!ei::ruleprofiles::compatible(RulesProfilesUtf8(Save->RulesSnapshot),RulesProfilesState()->Campaign,"default",Snapshot))continue;
   if(Save->RulesSnapshot.IsEmpty()){Snapshot={RulesProfilesState()->Campaign,"default",Rules};Snapshot.rules["difficulty"]=FMath::Clamp(Save->Difficulty,0,1);}
@@ -187,7 +187,7 @@ bool Compatible(const UEISaveGame& Save){if(!RulesProfilesState()||!Ready()||Rul
  const FString ModProblem=EIMods::SavedError(Save.ModConfig);if(!ModProblem.IsEmpty()){EIMods::KeepSaveError(ModProblem);return false;}return true;}
 bool RestoreReadableSave(const UEISaveGame& Save,FString& Error){
  Error.Reset();
- if(Save.Version!=UEISaveGame::CurrentVersion||Save.Map.IsEmpty())return RulesProfilesRefuse(Error);
+ if(!UEISaveGame::Readable(Save.Version)||Save.Map.IsEmpty())return RulesProfilesRefuse(Error);
  return Restore(Save,Error);
 }
 bool Restore(const UEISaveGame& Save,FString& Error){Error.Reset();if(!Compatible(Save))return RulesProfilesRefuse(Error);ei::ruleprofiles::Snapshot S;

@@ -217,8 +217,10 @@ private:
 	friend class FEIGridReplanKeepsStrideTest;
 	friend class FEIDirectIdleOnDeckTest;
 	friend class FEICampaignDeferredMoveTest;
+	friend class FEIShortHitReactionTest;
 	friend class FEITacticalVillageExitTest;
 	friend class FEICampaignMechanismCastTest;
+	friend class FEIBriefingWalkBackTest;  // CL-654
 	friend class FEICastSightTest;
 	friend class FEIScriptUnitFloorTest;
 	friend class FEICampaignEntryPlacementTest;
@@ -231,6 +233,7 @@ private:
 	friend class FEIGridCasterQueueTest;  // CursedLands.Campaign.Movement.CastersQueueOnSharedTarget (AUD-9d50b8d)
 	friend class FEIGridHandleRowsTest;  // CursedLands.Campaign.Movement.RowsByHandle (AUD-7388ed7)
 	friend class FEIPadLineWalkTest;  // CursedLands.Campaign.Movement.PadStickLine (AUD-1627236)
+	friend class FEIGridDirectWaterSpeedTest;  // CursedLands.Campaign.Navigation.GridDirectWaterOnce (AUD-3963a30)
 #endif
 	struct FRow
 	{

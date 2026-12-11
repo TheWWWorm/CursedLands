@@ -110,7 +110,11 @@ EI_TEST_CASE(coopHudSwarmAndFollowRequests,"Coop guest HUD respects the script-b
     CHECK(follow && follow->target==10);
     const auto formation=ui.request(own,ei::coop::Action::FormationFollow,&other);
     CHECK(formation && formation->action==ei::coop::Action::FormationFollow && formation->target==10);
-    CHECK(!ui.request(own,ei::coop::Action::Follow,nullptr));CHECK(!ui.request(own,ei::coop::Action::Follow,&own));
+    CHECK(!ui.request(own,ei::coop::Action::Follow,nullptr));
+    // PAR-f32faf8: Follow on the unit itself is the leader release game.exe sends the clicked selected unit (0x5d3de0);
+    // a formation follow still needs another unit.
+    const auto release=ui.request(own,ei::coop::Action::Follow,&own);
+    CHECK(release && release->target==20);CHECK(!ui.request(own,ei::coop::Action::FormationFollow,&own));
     // A script block disables Move and Swarm but permits Follow.
     own.enabledActions=0;
     CHECK(!ui.request(own,ei::coop::Action::Swarm,nullptr,4,5));

@@ -98,6 +98,36 @@ bool FEITrapFrameStepsTest::RunTest(const FString& Parameters)
 	Step(9.7f, 103);
 	Walker->SetActorLocation(Ue(10.0f, 10.1f), false, nullptr, ETeleportType::TeleportPhysics);
 	TestEqual(TEXT("a displacement after the last step wins"), Walker->LogicAtStep(103).X, double(Ue(10.0f, 10.1f).X));
+
+	// AUD-1608db6: a unit exactly on an entry trap's circle was let in, then forgotten as outside, every tick.
+	const auto Hold = [&](AEIUnit* U, const FVector& At)
+	{
+		U->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+		U->SetLogicSpot(At);
+		U->NoteLogicDrawn(U->GetActorLocation());
+	};
+	AEIUnit* Inside = Spawn(Ue(34.0f, 30.0f));
+	AEIUnit* Rim = Spawn(Ue(35.0f, 30.0f));
+	if (!TestTrue(TEXT("two more units"), Inside && Rim)) return false;
+	Hold(Inside, Ue(34.0f, 30.0f));
+	Hold(Rim, Ue(35.0f, 30.0f));
+	Traps->Traps = {MakeTrap(920, 30.0f, 30.0f, 5.0f, 0)};
+	TMap<int64, int32> Hits;
+	Traps->TestFire = [&](UEITrapSubsystem::FTrap& F, const std::vector<int64_t>& Ids)
+	{
+		for (const int64_t Hit : Ids) ++Hits.FindOrAdd(int64(Hit));
+		ei::traps::fired(F.T);
+	};
+	for (int32 I = 0; I < 3; ++I) Traps->TickAuthority(ei::play::LogicTick);
+	TestEqual(TEXT("the unit inside is hit once"), Hits.FindRef(int64(Inside->GetUniqueID())), 1);
+	const int32 OnRim = Hits.FindRef(int64(Rim->GetUniqueID()));
+	TestTrue(FString::Printf(TEXT("the unit on the circle is not hit every tick (before: 3 times; now %d)"), OnRim), OnRim <= 1);
+	Hold(Rim, Ue(37.0f, 30.0f));
+	Traps->TickAuthority(ei::play::LogicTick);
+	Hold(Rim, Ue(34.0f, 30.0f));
+	Traps->TickAuthority(ei::play::LogicTick);
+	TestEqual(TEXT("stepping in hits it once more"), Hits.FindRef(int64(Rim->GetUniqueID())), OnRim + 1);
+	Traps->TestFire = nullptr;
 	return !HasAnyErrors();
 }
 #endif

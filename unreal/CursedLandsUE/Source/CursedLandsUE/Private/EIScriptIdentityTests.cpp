@@ -51,10 +51,10 @@ bool FEIScriptIdentityAcceptance::RunTest(const FString& Parameters) {
  const FString Slot=TEXT("Tests/ScriptIdentity-")+FGuid::NewGuid().ToString(EGuidFormats::Digits);
  if(!TestFalse(TEXT("owned disk fixture absent"),UGameplayStatics::DoesSaveGameExist(Slot,0)))return false;
  ON_SCOPE_EXIT {if(!HasAnyErrors())UGameplayStatics::DeleteGameInSlot(Slot,0);else UE_LOG(LogTemp,Display,TEXT("ScriptIdentity failed fixture retained in slot %s"),*Slot);};
- if(!TestTrue(TEXT("actual version1 identity save written"),UGameplayStatics::SaveGameToSlot(Save,Slot,0)))return false;
+ if(!TestTrue(TEXT("actual current-version identity save written"),UGameplayStatics::SaveGameToSlot(Save,Slot,0)))return false;
  auto* Disk=Cast<UEISaveGame>(UGameplayStatics::LoadGameFromSlot(Slot,0));
  if(!TestNotNull(TEXT("actual identity save read from disk"),Disk))return false;
- TestTrue(TEXT("disk keeps optional IDs and raw Obj64 reference"),Disk->Version==1&&Disk->Party[1].ScriptIdentity==High&&Disk->ScriptGlobals[TEXT("subject")].Obj==Dynamic);
+ TestTrue(TEXT("disk keeps optional IDs and raw Obj64 reference"),Disk->Version==UEISaveGame::CurrentVersion&&Disk->Party[1].ScriptIdentity==High&&Disk->ScriptGlobals[TEXT("subject")].Obj==Dynamic);
  if(!TestTrue(TEXT("legacy loader default ID assignment remains available"),After->Start(Map2,{}, {B2,A2})))return false;
  const TArray<FEIScriptIdentityBinding> ExactBindings={{A2,&Disk->Party[0]},{B2,&Disk->Party[1]}};
  if(!TestTrue(TEXT("exact record bindings restore atomically without guessing names"),After->RestoreUnitIdentities(ExactBindings)))return false;

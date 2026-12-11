@@ -124,9 +124,19 @@ public:
 	int32 SkyCaptures = 0;
 	// The skylight leaking last given to the post volumes (ei::gfx::LumenSkyLeaking under the raster light).
 	float AppliedSkyLeaking = -1.0f;
+	// The raster light's sky leaking as tuned without a build: the console variable ei.SkyLeaking (0..1; from the
+	// console, -ExecCmds or [ConsoleVariables] in an ini) when it is set, else Default (ei::gfx::LumenSkyLeaking).
+	// The value was rebuilt for twice (0 -> 0.5 -> 1, GitHub #178). One rule for the play scene's daylight and the
+	// bare map mode's post volume.
+	static float TunedSkyLeaking(float Default);
+	// The tuning the last Apply saw (-1: none), so Tick applies a change made in the console at once.
+	float AppliedSkyTuning = -1.0f;
 	// AUD-ac192ee: the storm (ei::gfx::cloudStorm of the weather's rain and snow) the last Apply dimmed the sampled
 	// palette by (ei::gfx::overcast); 0 under the raster light or in a cave.
 	float AppliedStorm = 0.0f;
+	// CL-145: the linear share of the diffuse light that storm left (1 with none). The quest's additive colour on the
+	// sampled land shares it, or in a storm it stood on the darkened ground at the clear day's strength.
+	float AppliedDiffuseShare = 1.0f;
 	// The storm now, from this seat's weather (the authority's state on a guest).
 	float StormNow() const;
 	// CL-547: the sand storm's haze the fog shows now (AEISandStorm::ShownStrength, 0..1), and the fog the component
@@ -145,7 +155,9 @@ private:
     friend class FEICloudSheetShadowTest;  // CursedLands.Rendering.Clouds.SheetShadowWithLandSun (AUD-ecd4155)
     friend class FEITimedSpellActivityTest;
     friend class FEIFrozenBuffExpiryWakeTest;  // AUD-5b1480d
+    friend class FEIAlarmWakesAlwaysActiveTest;  // PAR-47bbadd
     friend class FEIDaylightMissingLightsTest;  // AUD-9554195
+    friend class FEISkyLeakingTuneTest;  // ei.SkyLeaking
 #endif
     bool StartImpl(const FString& MapName);
     TOptional<FEIDaylightScene> SceneOverride;

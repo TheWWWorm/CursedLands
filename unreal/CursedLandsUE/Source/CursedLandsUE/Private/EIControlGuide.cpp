@@ -43,7 +43,10 @@ bool CampaignFieldOpen(const AEIPlayerController& PC)
     const UWorld* World=PC.GetWorld();
     const AEIPlayGameMode* Mode=World?World->GetAuthGameMode<AEIPlayGameMode>():nullptr;
     if(!Mode || PC.GetViewTarget()!=PC.GetPawn()) return false;
-    if(Mode->bEscLoading || Mode->IsGameOver() || !Mode->EndingStage.IsEmpty() || Mode->HasPendingTravel()
+    // CL-555: a defeat closes the field only where its box does (GameOverBlocksField: not in co-op, whose notice
+    // leaves the camera, clicks and Esc free). IsGameOver here kept the host's F6 and aim wheel dead after a co-op
+    // defeat that a revive did not lift (a scripted one stays until a load), while the guest's seat had no such gate.
+    if(Mode->bEscLoading || Mode->GameOverBlocksField() || !Mode->EndingStage.IsEmpty() || Mode->HasPendingTravel()
         || Mode->IsEscMenuOpen() || Mode->IsObjectivesOpen()
         || (Mode->TravelMap && Mode->TravelMap->IsOpen())
         || (Mode->OptionsPanel.IsValid() && Mode->OptionsPanel->IsUp())

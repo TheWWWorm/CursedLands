@@ -526,6 +526,11 @@ ViewPlanes viewPlanes(Vec3 eye, Vec3 forward, Vec3 right, Vec3 up, float tanWide
 		plane(combine(up, 1.0f, forward, -tanHigh)), plane(combine(up, -1.0f, forward, -tanHigh))};
 }
 
+ViewPlanes shadowBudgetView(const ViewPlanes& view, bool directView, bool viewAlways) {
+	// Zero normals at distance 0: no sphere is ever beyond one of them.
+	return directView && !viewAlways ? ViewPlanes{} : view;
+}
+
 bool sphereInView(const ViewPlanes& planes, Vec3 c, float radius) {
 	for (const ViewPlane& p : planes) {
 		if (p.normal.x * c.x + p.normal.y * c.y + p.normal.z * c.z - p.d > radius) {

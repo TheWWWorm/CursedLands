@@ -8,6 +8,7 @@
 #include "EIDiagnostics.h"
 #include "EIGameEngine.h"
 #include "GameFramework/WorldSettings.h"
+#include "HAL/PlatformProcess.h"
 #include "EIHostilitySubsystem.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -23,7 +24,12 @@ namespace
 struct FEICountTick : public FTickFunction
 {
 	int32 Runs = 0;
-	virtual void ExecuteTick(float, ELevelTick, ENamedThreads::Type, const FGraphEventRef&) override { ++Runs; }
+	float Cost = 0.0f;  // real seconds each run takes: a world whose steps are really that dear
+	virtual void ExecuteTick(float, ELevelTick, ENamedThreads::Type, const FGraphEventRef&) override
+	{
+		++Runs;
+		if (Cost > 0.0f) FPlatformProcess::Sleep(Cost);
+	}
 	virtual FString DiagnosticMessage() override { return TEXT("EIWorldStepsTest count"); }
 };
 }
@@ -187,21 +193,24 @@ bool FEIWorldStepsCostTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("cheap steps are not held"), UEIGameEngine::StepCost.holding);
 	// A world whose steps cost 40 ms (more than the 27 ms a tick takes at 2x): the next slow frames play no early
 	// step, one world tick each (the step completing the next tick), and the game slows instead of the frames growing.
+	// Every RetrySeconds of held time (CL-669) one early step is played to measure again; the steps really cost 40 ms
+	// here, so the hold returns: at 9 fps the third, sixth and ninth frames measure, the other seven play no early step.
 	UEIGameEngine::StepCost = ei::play::StepCostGuard();
 	UEIGameEngine::StepCost.cost = 0.040f;
+	Count.Cost = 0.040f;
 	const int32 RunsBefore = Count.Runs;
 	const double Start = Clock->SimTimeNow();
 	int32 Early = 0;
 	for (int32 I = 0; I < 10; ++I) Early += Frame(1.0f / 9.0f);
-	TestEqual(TEXT("dear steps: no early step in ten 9 fps frames (before: 2-3 a frame)"), Early, 0);
-	TestEqual(TEXT("one world tick a frame"), Count.Runs - RunsBefore, 10);
+	Count.Cost = 0.0f;
+	TestEqual(TEXT("dear steps: one measuring step a quarter second in ten 9 fps frames (before: 2-3 a frame)"), Early, 3);
+	TestEqual(TEXT("one world tick a frame, and the measuring steps"), Count.Runs - RunsBefore, 10 + Early);
 	const double Ticks = (Clock->SimTimeNow() - Start) / 0.055;
 	TestTrue(FString::Printf(TEXT("a logic tick a frame (%.2f ticks in 10 frames; unheld: about %.0f)"), Ticks, 10.0 / 9.0 * Rate / 0.055),
-		FMath::Abs(Ticks - 10.0) <= 1.01);
-	TestTrue(TEXT("held and counted"), UEIGameEngine::StepCost.holding && UEIGameEngine::StepCost.heldFrames == 10
+		FMath::Abs(Ticks - (10.0 + Early)) <= 1.01);
+	TestTrue(TEXT("held and counted"), UEIGameEngine::StepCost.holding && UEIGameEngine::StepCost.heldFrames == 10 - Early
 		&& UEIGameEngine::StepCost.droppedTicks >= 10);
-	// After RetryFrames held frames one step is played to measure again; in this cheap world it is cheap, so the
-	// split returns.
+	// A measuring step in the now cheap world is cheap, so the split returns.
 	for (int32 I = 0; I < ei::play::StepCostGuard::RetryFrames; ++I) Frame(1.0f / 9.0f);
 	TestFalse(TEXT("a cheap measured step lifts the hold"), UEIGameEngine::StepCost.holding);
 	TestTrue(TEXT("the split returns"), Frame(1.0f / 9.0f) >= 2);
@@ -248,4 +257,49 @@ bool FEISimClockSpeedTest::RunTest(const FString& Parameters)
 		Fast.Value > 1.9 && FMath::Abs(Fast.Key - Fast.Value) <= 0.056);
 	return !HasAnyErrors();
 }
+// CL-553: Streamline frees a view's DLSS-G once the engine's frame counter has passed the frame that last set its
+// constants by more than 5; an early world step advances that counter, and a 400 ms frame at 2x held 6 of them, so
+// after a hitch every frame freed and rebuilt frame generation (30 -> 10 fps at 2x). While it runs, a frame plays at
+// most ei::play::FrameGenerationEarlySteps early steps and moves the counter by 5 at most.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIWorldStepsFrameGenerationTest, "CursedLands.Campaign.Combat.FrameGenerationKeepsTheFrameCounterSlack",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+bool FEIWorldStepsFrameGenerationTest::RunTest(const FString& Parameters)
+{
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).RequiresHitProxies(false)
+		.ShouldSimulatePhysics(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->InitializeActorsForPlay(FURL());
+	World->BeginPlay();
+	const double OldDelta = FApp::GetDeltaTime();
+	ON_SCOPE_EXIT
+	{
+		FApp::SetDeltaTime(OldDelta);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	if (AWorldSettings* Settings = World->GetWorldSettings()) Settings->TimeDilation = 55.0f / 27.0f;  // the 2x speed
+	const ei::play::StepCostGuard OldGuard = UEIGameEngine::StepCost;
+	ON_SCOPE_EXIT { UEIGameEngine::StepCost = OldGuard; };
+	// One 400 ms frame (a reload's rebuild) as the engine plays it: its loop's counter, the early steps, its own tick.
+	const auto Advance = [&](int32 MaxEarly, int32& Steps)
+	{
+		UEIGameEngine::StepCost = ei::play::StepCostGuard();
+		const uint64 Before = GFrameCounter;
+		++GFrameCounter;
+		const float Last = UEIGameEngine::RunEarlySteps(*World, 0.4f, Steps, MaxEarly);
+		World->Tick(LEVELTICK_All, Last);
+		return GFrameCounter - Before;
+	};
+	int32 Free = 0, Capped = 0;
+	const uint64 Unlimited = Advance(MAX_int32, Free);
+	TestTrue(FString::Printf(TEXT("without frame generation the frame keeps worldSteps' budget (%d early steps, counter +%llu)"), Free, Unlimited),
+		Free >= 4 && Unlimited > 5);
+	const uint64 Kept = Advance(int32(ei::play::FrameGenerationEarlySteps), Capped);
+	TestEqual(TEXT("with frame generation: three early steps"), Capped, int32(ei::play::FrameGenerationEarlySteps));
+	TestTrue(FString::Printf(TEXT("with frame generation the counter moves by 5 at most (+%llu; Streamline frees a view past 5)"), Kept), Kept <= 5);
+	return !HasAnyErrors();
+}
+
 #endif

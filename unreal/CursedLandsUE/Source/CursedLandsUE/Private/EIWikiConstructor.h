@@ -19,6 +19,7 @@ class SEIWikiConstructor : public SCompoundWidget
 public:
  SLATE_BEGIN_ARGS(SEIWikiConstructor){}
   SLATE_EVENT(FSimpleDelegate,OnCancel)
+  SLATE_EVENT(FSimpleDelegate,OnCopyLink)  // the draft's link, with craft=1 (PAR-56b7772)
   SLATE_EVENT(FWikiConstructorApplied,OnApplied)
   SLATE_EVENT(FWikiConstructorApplied,OnPlan)
   SLATE_EVENT(FWikiConstructorApplied,OnSave)
@@ -45,6 +46,7 @@ public:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
  friend class FEIWikiConstructorSavedSpellsTest;
+ friend class FEIWikiConstructorCopyLinkTest;
 #endif
  struct FChoice{FString Id,Title;bool Enabled=true;};
  TWeakObjectPtr<UWorld> World;
@@ -52,7 +54,7 @@ private:
  ei::wiki::Catalog Pages;
  ei::wiki::constructor::Draft Draft;
  ei::wiki::constructor::Inspection Snapshot,Original;
- FSimpleDelegate Cancelled;
+ FSimpleDelegate Cancelled,LinkCopied;
  FWikiConstructorApplied Applied,Planned,ContextChanged,Saved;
  TAttribute<FText> PlanLabel;
  TArray<TSharedPtr<FChoice>> MaterialChoices,SpellChoices,RuneChoices,RuneOptions;

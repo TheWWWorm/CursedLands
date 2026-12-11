@@ -39,6 +39,12 @@ Interaction InteractionTarget(const APlayerController& PC, const EIUnitView::Pre
     bool bVillage, bool bNearby, const FVector* CrosshairFeet, bool bUsable, TFunctionRef<void(TArray<FVector>&)> GatherLoot);
 float SceneFraction(UWorld* World, AActor* Source, const FVector& Start, const FVector& End);
 AActor* ShownBody(UWorld* World,AActor* Source,const FVector& Start,const FVector& End,float& Fraction);
+// direct_combat.gd melee_target: the nearest body in the swing's contact (ei::direct::meleeContact, reach both radii +
+// max(Range, 0.6 m / 0.2 m)) with a clear line from muzzle to muzzle (SceneFraction: through CROWN and EMPTY parts).
+// The one rule of the authority's strike and every seat's reticle (CL-655, PAR-6b00257); Eligible: which bodies count.
+AActor* MeleePick(UWorld* World,const EIUnitView::Presentation& Source,const FVector& Direction,float Range,
+    TFunctionRef<bool(const EIUnitView::Presentation&)> Eligible);
+// A seat's reticle preview: MeleePick over the living bodies it shows, at its combat range.
 AActor* ShownMelee(UWorld* World,const EIUnitView::Presentation& Source,const FVector& Direction);
 AEIUnit* RayBody(UWorld* World, AEIUnit* Source, const FVector& Start, const FVector& End, float& Fraction, bool bShownOnly=false);
 bool GroundPoint(UWorld* World, const FVector& Eye, const FVector& Direction, FVector& Out);

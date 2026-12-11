@@ -35,7 +35,11 @@ struct FEIFrozenFrame
 	TArray<FColor> Pixels;
 	int32 W = 0, H = 0;
 	TStrongObjectPtr<UTexture2D> Grey;
-	TStrongObjectPtr<UTexture2D> Shot;  // 256 x 192
+	TStrongObjectPtr<UTexture2D> Shot;  // ei::saves::shotSize: up to 1024 x 768
+	// The shot's pixels, resized once by Prepare on a worker (LDP-783ef41: a manual save resized the frame again on
+	// the game thread for its picture).
+	TArray<FColor> ShotPixels;
+	int32 ShotW = 0, ShotH = 0;
 	// The next rendered viewport or window with Slate. Done also runs if the
 	// originating viewport is gone or no pixels are available.
 	static void Request(const TSharedPtr<FEIFrozenFrame>& Frame, TFunction<void()> Done = nullptr, bool bWithUI = false);
@@ -56,7 +60,7 @@ struct FEIFrozenFrame
 	// Scene reads that waited on the GPU on the game thread (the -EIFrozenSync path); the default path makes none.
 	static int32 BlockingReads();
 	bool IsValid() const { return W > 0 && H > 0 && Pixels.Num() == W * H; }
-	// The frame stretched to 256 x 192 (SaveInfo.SHOT_SIZE), as PNG bytes.
+	// The save picture (ShotPixels, the frame at shotSize), as PNG bytes.
 	bool ShotPng(TArray64<uint8>& Out) const;
 };
 
@@ -126,8 +130,11 @@ FString AllodText(const UObject* Context, const FEISaveEntry& E);
 FString ZoneText(const UObject* Context, const FEISaveEntry& E);
 FString DayText(const UObject* Context, const FEISaveEntry& E);
 // The free space check (LoadPanel._disk_ok): the drive's free bytes against
-// 1 000 000 + Needed; true when the drive cannot be asked.
-bool DiskOk(int64 Needed);
+// 1 000 000 + Needed; true when the drive cannot be asked. Needed is asked only when the room is below
+// 1 000 000 + RoomyBytes (LDP-260985c: the estimate builds and serialises the whole save, and the write builds it again).
+constexpr uint64 RoomyBytes = 512ull * 1024 * 1024;  // far beyond any save (the largest seen: about 46 MB)
+bool DiskRoom(uint64 Free, TFunctionRef<int64()> Needed);
+bool DiskOk(TFunctionRef<int64()> Needed);
 }
 
 // The original's Load / Save screen (ui/load_panel.gd LoadPanel) over the

@@ -205,6 +205,8 @@ void AEIPlayGameMode::AppendDetached(TArray<FEISavedUnit>& Out, TMap<const AEIUn
 			S.bZoneUnit = false;
 			S.FollowParty = S.FollowSpawn = S.FollowRow = -1;
 			S.ImportStats = U->SpawnRecord.ImportStats;
+			S.bImportSpells = U->SpawnRecord.bImportSpells;
+			S.ImportSpells = U->SpawnRecord.ImportSpells;
 		}
 	}
 }
@@ -224,6 +226,8 @@ void AEIPlayGameMode::RestoreDetached(const UEISaveGame& Save,TFunction<void(AEI
 		M.Complexion = P.LookComplexion;
 		M.Side = P.Side;
 		M.ImportStats = P.ImportStats;
+		M.bImportSpells = P.bImportSpells;
+		M.ImportSpells = P.ImportSpells;
 		M.Location = P.Location;
 		AEIUnit* U = SpawnUnit(M, false);
 		if (!U)

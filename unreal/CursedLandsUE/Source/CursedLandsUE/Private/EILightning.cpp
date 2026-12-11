@@ -1,4 +1,5 @@
 #include "EILightning.h"
+#include "EIMods.h"
 #include "EIUnitView.h"
 #include "EIArenaHooks.h"
 
@@ -51,8 +52,9 @@ AEILightning* AEILightning::Get(UWorld* World)
 	{
 		// _load_tables: gfx.res lightning.dat, 32 x 400 float32 noise rows.
 		const ei::GameData& G = Data->Game();
-		if (const std::unique_ptr<ei::ResArchive> Gfx = ei::ResArchive::open(G.root + "/res/gfx.res"))
+		if (const std::unique_ptr<ei::ResArchive> Gfx = ei::ResArchive::open(G.findFile("res/gfx.res")))
 		{
+			EIMods::Overlay("gfx.res", *Gfx);  // GH-308: a mod's lightning.dat
 			const ei::Bytes Raw = Gfx->read(ei::lightning::TablesEntry);
 			L->Tables = ei::lightning::decodeTables(Raw);
 			L->bTables = !Raw.empty();
@@ -164,7 +166,7 @@ void AEILightning::Tick(float DeltaSeconds)
 }
 
 void AEILightning::RibbonEdges(const FVector& Eye, const FRotator& Rotation, double TanX, double TanY, const FVector2D& Viewport,
-	const TArray<FVector>& Points, double Width, TArray<FVector>& OutEdges)
+	const TArray<FVector>& Points, double Width, TArray<FVector>& OutEdges, bool bOrtho)
 {
 	const int32 Count = Points.Num();
 	OutEdges.Reset(Count * 2);
@@ -185,14 +187,18 @@ void AEILightning::RibbonEdges(const FVector& Eye, const FRotator& Rotation, dou
 			bFront = false;
 			break;
 		}
-		const double X = HalfW * (1.0 + FVector::DotProduct(D, Right) / (Depth * TanX));
-		const double Y = HalfH * (1.0 - FVector::DotProduct(D, Up) / (Depth * TanY));
+		// An orthographic view's extents do not grow with the depth (CL-550).
+		const double Spread = bOrtho ? 1.0 : Depth;
+		const double X = HalfW * (1.0 + FVector::DotProduct(D, Right) / (Spread * TanX));
+		const double Y = HalfH * (1.0 - FVector::DotProduct(D, Up) / (Spread * TanY));
 		Screen.push_back({float(X), float(Y), float(Depth), float(ei::lightning::rhw(Depth / EIUnreal::Scale))});
 	}
 	if (!bFront)
 	{
-		// The strip's fixed pixel width as world units (the view depth cancels).
-		const double Half = ei::lightning::halfWidthWorld(Width, TanX, Viewport.X) * EIUnreal::Scale;
+		// The strip's fixed pixel width as world units (the view depth cancels). An orthographic view's TanX is its half
+		// width in cm: the pixel width of a strip 1 m deep.
+		const double Half = bOrtho ? ei::lightning::halfWidthPixels(Width, 1.0) * 2.0 * TanX / Viewport.X
+			: ei::lightning::halfWidthWorld(Width, TanX, Viewport.X) * EIUnreal::Scale;
 		for (int32 I = 0; I < Count; ++I)
 		{
 			const FVector Side = WorldSide(I) * Half;
@@ -203,7 +209,8 @@ void AEILightning::RibbonEdges(const FVector& Eye, const FRotator& Rotation, dou
 	}
 	const std::vector<ei::lightning::ScreenPoint> Strip = ei::lightning::projectedStrip(Screen, Width);
 	const auto Lift = [&](const ei::lightning::ScreenPoint& P, double Depth) {
-		return Eye + Forward * Depth + Right * ((double(P.x) / HalfW - 1.0) * TanX * Depth) + Up * ((1.0 - double(P.y) / HalfH) * TanY * Depth);
+		const double Spread = bOrtho ? 1.0 : Depth;
+		return Eye + Forward * Depth + Right * ((double(P.x) / HalfW - 1.0) * TanX * Spread) + Up * ((1.0 - double(P.y) / HalfH) * TanY * Spread);
 	};
 	for (int32 I = 0; I < Count; ++I)
 	{
@@ -242,6 +249,7 @@ void AEILightning::Draw(float Frac)
 	// The tangents the renderer projects with (AUD-ff2106b), for the ribbons' pixel width.
 	double TanX = 1.0, TanY = 1.0;
 	EIViewTangents::ForPlayer(PC, Cam->GetCameraCacheView(), TanX, TanY);
+	const bool bOrtho = Cam->GetCameraCacheView().ProjectionMode == ECameraProjectionMode::Orthographic;
 	const FVector Eye = Cam->GetCameraLocation();
 	const FRotator EyeRotation = Cam->GetCameraRotation();
 	TArray<FVector> Points, Edges;
@@ -273,7 +281,7 @@ void AEILightning::Draw(float Frac)
 			++Ribbons;
 			Points.Reset(Count);
 			for (int32 I = 0; I < Count; ++I) Points.Add(EIUnreal::PosD(R.points[I].position));
-			RibbonEdges(Eye, EyeRotation, TanX, TanY, Viewport, Points, R.width, Edges);
+			RibbonEdges(Eye, EyeRotation, TanX, TanY, Viewport, Points, R.width, Edges, bOrtho);
 			const int32 Base = S.Positions.Num();
 			for (int32 I = 0; I < Count; ++I)
 			{

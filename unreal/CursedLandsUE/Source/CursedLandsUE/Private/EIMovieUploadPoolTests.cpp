@@ -26,14 +26,19 @@ bool FEIMovieUploadPoolTest::RunTest(const FString& Parameters)
 	if (!TestNotNull(TEXT("the game's movie subsystem"), Movies)) return false;
 	Movies->Play(TEXT("intro"));
 	if (!TestTrue(TEXT("the data's intro plays with its picture"), Movies->IsPlaying() && Movies->Texture && Movies->Movie)) return false;
+	// The pool lives as long as the subsystem: a film an earlier test played left its buffers counted (3 after
+	// Movies.PeerWait in one run). Count only what these 12 frames make.
+	FlushRenderingCommands();
+	const int32 Before = Movies->UploadPool.IsValid() ? EIMovieUploadsMade(*Movies->UploadPool) : 0;
 	for (int32 I = 0; I < 12; ++I)
 	{
 		Movies->Upload();
 		FlushRenderingCommands();  // the render thread has copied it and given it back
 	}
-	const int32 Made = Movies->UploadPool.IsValid() ? EIMovieUploadsMade(*Movies->UploadPool) : -1;
-	AddInfo(FString::Printf(TEXT("%d buffers for 12 frames"), Made));
-	TestTrue(TEXT("frames reuse their buffers (before: one new buffer and copy each)"), Made >= 1 && Made <= 2);
+	const int32 Total = Movies->UploadPool.IsValid() ? EIMovieUploadsMade(*Movies->UploadPool) : -1;
+	const int32 Made = Total - Before;
+	AddInfo(FString::Printf(TEXT("%d new buffers for 12 frames (%d made before)"), Made, Before));
+	TestTrue(TEXT("frames reuse their buffers (before: one new buffer and copy each)"), Total >= 1 && Made >= 0 && Made <= 2);
 	Movies->Skip();
 	return !HasAnyErrors();
 }

@@ -25,6 +25,10 @@ struct Presentation
     bool Moving = false;  // walking now: a unit's own velocity, a replica's between its last two poses
     bool Silenced = false;  // under Silence: its steps are not heard (AUD-a9542e1)
     int64 BodyOwner = -1;  // an LMP body's player (AEIUnit::LmpBodyOwner, the replica's record), else -1
+    // CL-660: hidden only by the fog (a fogged unit walks on and leaves hidden footprints), a party unit's vision range
+    // by the light in metres (the record's sight), and its visibility (conspicuity[0], AEIUnit::VisFactor).
+    bool FogHidden = false;
+    float Sight = 0.f, Conspicuity = 1.f;
     FVector Centre() const { return Feet + FVector::UpVector * HalfHeight; }
     // Over the head, where the flying numbers start (CL-521: one anchor for a unit and a replica; the host had
     // computed it from the capsule centre, a guest from the replica's feet).
@@ -53,6 +57,9 @@ CURSEDLANDSUE_API bool FigureBonePoint(const UEIFigureComponent* Figure, int32 R
 CURSEDLANDSUE_API bool BonePoint(const AActor* Actor, int32 Bone, FVector& OutLocation, float* OutRadiusM = nullptr);
 // The authored animated mouth or casting hand, with bone zero as the fallback.
 CURSEDLANDSUE_API bool CastPoint(const AActor* Actor, FVector& OutLocation);
+// The rig's own name for CastPoint's table: lower case, without an expansion figure's asset prefix
+// ("arena-lia/unanwide" is "unanwide", CL-546).
+CURSEDLANDSUE_API FString RigName(const FString& Template);
 // The shown body's feet (a unit's FeetLocation, a replica's root); the actor's location for anything else.
 CURSEDLANDSUE_API FVector FeetOf(const AActor* Actor);
 // The shown body's box, centre and half extent (cm): a unit's capsule, and for a guest's replica the same capsule

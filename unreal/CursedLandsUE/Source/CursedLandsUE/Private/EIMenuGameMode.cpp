@@ -200,13 +200,18 @@ TArray<FString> AEIMenuGameMode::IniMovies(const char* Section) const
 	return Out;
 }
 
-void AEIMenuGameMode::StartPlay()
+void AEIMenuGameMode::EndRunState()
 {
 	// ModStore.detach: back at the menu no campaign's difficulty is in force.
 	EISetDifficultyLevel(-1);
 	EISetNetworkDifficulty(false);
- EIRulesProfiles::EndRun();
+	EIRulesProfiles::EndRun();
 	EIMods::ClearFormulaStop();  // "Return to the main menu and load a valid save."
+}
+
+void AEIMenuGameMode::StartPlay()
+{
+	EndRunState();
 	EIModDriver::Start();  // a test's script: a first run has no game open to mount
 	const TCHAR* Cmd = FCommandLine::Get();
 	FParse::Value(Cmd, TEXT("EIPlayLog="), PlayLog);
@@ -657,16 +662,23 @@ void AEIMenuGameMode::SwitchCampaignTo(const FString& Root, const FString& Campa
 
 void AEIMenuGameMode::CampaignSmoke()
 {
-	// -EIMenuCampaign=<id>:<folder>: the campaign's folder known, its button pressed once
-	// (the second menu then opens on it).
+	// -EIMenuCampaign=<id>:<folder>[,<id>:<folder>...]: the campaign's folder known, its button pressed; each menu
+	// that opens presses the next entry (LDP-cf62fef: base -> Lost in Astral -> base in one process, timed by the
+	// "EI campaign switch" and "EI data open" lines).
 	static FString Spec;
 	static const bool bOn = FParse::Value(FCommandLine::Get(), TEXT("EIMenuCampaign="), Spec, false);
-	static bool bDone = false;
+	static TArray<FString> Steps;
+	static int32 Step = 0;
+	static int32 PressedIn = -1;
+	if (bOn && Steps.IsEmpty()) Spec.ParseIntoArray(Steps, TEXT(","));
 	FString Id, Root;
-	if (bOn && !bDone && Elapsed >= PlaySeconds * 0.4f && Spec.Split(TEXT(":"), &Id, &Root))
+	const int32 Menu = GetWorld() ? GetWorld()->GetUniqueID() : 0;
+	if (bOn && Step < Steps.Num() && PressedIn != Menu && Elapsed >= PlaySeconds * 0.4f && Steps[Step].Split(TEXT(":"), &Id, &Root))
 	{
-		bDone = true;
+		PressedIn = Menu;
+		++Step;
 		if (!Root.IsEmpty()) KeepCampaignRoot(Id, Root);
+		UE_LOG(LogTemp, Display, TEXT("EI campaign switch %d: %s at %.3f s"), Step, *Id, FPlatformTime::Seconds());
 		PressCampaign(Id);
 	}
 }
@@ -1048,6 +1060,14 @@ void AEIMenuGameMode::OpenDataFolder(const FString& Initial, const FString& Erro
 	if (!Viewport || !FSlateApplication::IsInitialized()) return;
 	const UEIGameDataSubsystem* OpenData = UEIGameDataSubsystem::Get(this);
 	const bool bFromGame = OpenData && OpenData->IsOpen();
+	// PAR-92ffecb: with no edition open the screen is all there is, so it speaks the language its errors use
+	// (FolderError: the system language, -EILang= over it); the edition's own language follows once its data opens.
+	// Before, it was built in English and showed a Russian or German error line under English labels. From the
+	// menu of an open edition it keeps that edition's language (AUD-79a38b4).
+	if (!bFromGame)
+	{
+		MenuLanguage(FInternationalization::Get().GetCurrentLanguage()->GetTwoLetterISOLanguageName());
+	}
 	SAssignNew(DataFolder, SEIDataFolder)
 		.InitialFolder(Initial).Locked(bLocked)
 		.Campaign(bFromGame ? OpenData->CampaignId() : FString(TEXT("cursed_lands")))
@@ -1184,6 +1204,21 @@ void AEIMenuGameMode::CloseDataFolder()
 		GetWorld()->GetGameViewport()->RemoveViewportWidgetContent(DataFolder.ToSharedRef());
 	}
 	DataFolder.Reset();
+}
+
+void AEIMenuGameMode::OptionsClosed()
+{
+	if (const UEICoopFrontend* Frontend = UEICoopFrontend::Get(this); Frontend && Frontend->ScreenUp())
+	{
+		bBusy = true;  // NetworkScreenClosed frees the menu
+		if (FSlateApplication::IsInitialized())
+		{
+			FSlateApplication::Get().SetKeyboardFocus(Frontend->Screen(), EFocusCause::SetDirectly);
+		}
+		return;
+	}
+	bBusy = false;
+	RestoreMenuInput();
 }
 
 void AEIMenuGameMode::RestoreMenuInput()
@@ -1615,7 +1650,7 @@ void AEIMenuGameMode::OpenSetup()
             TWeakPtr<SWidget> WeakOverlay=Overlay;
             auto Close=[Self,WeakOverlay]{if(auto* Menu=Self.Get())if(auto O=WeakOverlay.Pin();O&&Menu->RulesOverlay==O){if(auto* V=Menu->GetWorld()->GetGameViewport())V->RemoveViewportWidgetContent(O.ToSharedRef());
                 Menu->RulesOverlay.Reset();Menu->Setup->bProfilesOpen=false;Menu->Setup->RefreshProfile();FSlateApplication::Get().SetKeyboardFocus(Menu->Setup.ToSharedRef());}};
-            Panel->OnClose=Close;Panel->OnApply=[Self,Close](const EIRulesProfiles::Rules& Draft){if(auto* Menu=Self.Get()){Menu->Setup->Draft=Draft;Menu->Setup->Level=Draft.at("difficulty");}Close();};
+            Panel->OnClose=Close;Panel->OnApply=[Self,Close](const EIRulesProfiles::Rules& Draft){if(auto* Menu=Self.Get();Menu && Menu->Setup.IsValid())Menu->Setup->RulesApplied(Draft);Close();};
             M->RulesOverlay=Overlay;VP->AddViewportWidgetContent(Overlay,1008);Panel->FocusFirst();
         };
 	}
@@ -1678,6 +1713,13 @@ void AEIMenuGameMode::StartCampaign(int32 Level)
 	};
 	if (UEIMovieSubsystem* Movie = UEIMovieSubsystem::Get(this))
 	{
+		// LDP-e42b6a8 (owner, Q-92): the start zone's land atlas is prepared on a worker while the film plays; the
+		// world, its scripts and its clock start only when the level opens after it. A skip waits under the cover.
+		if (UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this); Data && Data->IsOpen())
+		{
+			const auto Start = ei::campaignprofile::newCampaignStart(ei::daylight::parseCampaign(Data->Game().text("map.txt")));
+			if (Start.valid()) AEIMapActor::PrefetchStartAtlas(this, UTF8_TO_TCHAR(Start.map.c_str()));
+		}
 		Movie->PlayList({TEXT("intro")}, Go);
 	}
 	else

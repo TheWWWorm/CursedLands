@@ -97,6 +97,15 @@ void AEIMenuGameMode::PadPathSmoke()
     // On the smoke's own clock, before it writes the result (0.6 of the run): from 10 % to 55 %.
     if (PadPathStep >= Steps.Num() || Elapsed < PlaySeconds * (0.1f + 0.45f * PadPathStep / FMath::Max(1, Steps.Num())))
         return;
+    // The first step snaps from the pointer; the smoke starts it at the window's centre, so the desktop cursor's
+    // place (over the offscreen window's corner, its footer button) does not decide the run.
+    if (PadPathStep == 0)
+        if (APlayerController* Start = GetWorld()->GetFirstPlayerController())
+        {
+            int32 W = 0, H = 0;
+            Start->GetViewportSize(W, H);
+            Start->SetMouseLocation(W / 2, H / 2);
+        }
     const FString Step = Steps[PadPathStep++].ToLower();
     const FKey Key = Step == TEXT("up") ? EKeys::Up : Step == TEXT("down") ? EKeys::Down : Step == TEXT("left") ? EKeys::Left
         : Step == TEXT("right") ? EKeys::Right : Step == TEXT("shot") ? EKeys::Invalid : EKeys::Enter;

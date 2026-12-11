@@ -108,6 +108,7 @@ struct FOp
 	FString GoExit;
 	int32 Failures = 0;
 	bool bGoDecided = false, bGoJump = false, bUnlessRuns = false;
+	bool bArrived = false;  // a leave's target zone was the current one on some tick
 };
 
 struct FDriver
@@ -921,6 +922,10 @@ bool FDriver::OpLeave(AEIPlayGameMode& M, const FString& To, const FString& Dest
 	const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(&M);
 	AEIPlayerController* PC = Cast<AEIPlayerController>(M.GetWorld()->GetFirstPlayerController());
 	const FString Wanted = (Destination.IsEmpty() ? To : Destination).ToLower();
+	if (Op.Stage >= 1 && Op.bArrived && Ready(M))
+	{
+		return true;  // reached, maybe already sent on by the zone's own script
+	}
 	if (Op.Stage == 0)
 	{
 		int32 Number = -1;
@@ -1510,6 +1515,18 @@ bool FDriver::OnTick(float Dt)
 		const UEIScriptSubsystem* S = UEIScriptSubsystem::Get(M);
 		AttachTicks = S ? S->Ticks : 0;
 		M->GodMode = 1;
+	}
+	// A leave under way notes every tick its target is the current zone, before any gate below: a cutscene zone
+	// (LiA cz2h) can show its briefing and send the party on within ten frames, before the step's own checks ran
+	// (line 64 of the LiA route failed "zone cz2h not reached (in gz1h)").
+	if (Op.Stage >= 1 && !Op.bArrived && Route.IsValidIndex(At))
+	{
+		TArray<FString> L;
+		Route[At].ParseIntoArrayWS(L);
+		if (L.Num() >= 2 && L[0] == TEXT("leave") && M->CurrentZone.Equals(L.Num() >= 3 && !L[2].StartsWith(TEXT("#")) ? L[2] : L[1], ESearchCase::IgnoreCase))
+		{
+			Op.bArrived = true;
+		}
 	}
 	if (bAwaitWorld)
 	{

@@ -15,6 +15,7 @@
 {TEXT("Select FSR 3.1 or FSR 4 upscaling first."), TEXT("Сначала выберите масштабирование FSR 3.1 или FSR 4."), TEXT("Wählen Sie zuerst FSR-3.1- oder FSR-4-Skalierung.")},
 {TEXT("%d FPS rendered"), TEXT("%d FPS отрисовано"), TEXT("%d FPS gerendert")},
 {TEXT("%d FPS presented"), TEXT("%d FPS выведено"), TEXT("%d FPS ausgegeben")},
+{TEXT("≈%d FPS presented"), TEXT("≈%d FPS выведено"), TEXT("≈%d FPS ausgegeben")},
 {TEXT("Presented FPS: …"), TEXT("Вывод FPS: …"), TEXT("Ausgegebene FPS: …")},
 {TEXT("FSR upscaling and frame generation for the campaign view on Windows with Direct3D 12. Upscaling and frame generation are off by default."), TEXT("Масштабирование и генерация кадров FSR для кампании в Windows с Direct3D 12. По умолчанию масштабирование и генерация кадров выключены."), TEXT("FSR-Skalierung und Frame-Generierung für die Kampagne unter Windows mit Direct3D 12. Skalierung und Frame-Generierung sind zunächst aus.")},
 {TEXT("AMD FSR requires Direct3D 12."), TEXT("Для AMD FSR нужен Direct3D 12."), TEXT("AMD FSR benötigt Direct3D 12.")},

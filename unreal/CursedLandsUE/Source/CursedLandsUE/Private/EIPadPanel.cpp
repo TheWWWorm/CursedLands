@@ -4,9 +4,12 @@
 
 namespace
 {
+// CL-317: the list is never destroyed. As a function-local static its destructor ran in the C runtime's exit, after
+// the engine had shut its allocator down; freeing the array there faulted, the engine's crash-reporting thread faulted
+// in turn and ended the process with 777003 after a clean shutdown (about one exit in 13 after frame generation ran).
 TArray<IEIPadPanel*>& Panels()
 {
-	static TArray<IEIPadPanel*> List;
+	static TArray<IEIPadPanel*>& List = *new TArray<IEIPadPanel*>();
 	return List;
 }
 }

@@ -127,6 +127,23 @@ inline std::string removeArguments(int port) {
     return "<NewRemoteHost></NewRemoteHost><NewExternalPort>"+std::to_string(port)+"</NewExternalPort><NewProtocol>UDP</NewProtocol>";
 }
 // UpnpPort.public_address: not private, carrier NAT, loopback or link local.
+// upnp_port.gd _why: the UPnP error code of a refused SOAP action (<errorCode>), 0 when there is none.
+inline int soapErrorCode(const std::string& body) {
+    const std::string c=tagged(body,"errorCode");
+    int v=0; bool any=false;
+    for(char ch:c){ if(ch>='0' && ch<='9'){v=v*10+(ch-'0');any=true;} else if(ch!=' ' && ch!='\t' && ch!='\r' && ch!='\n') return 0; }
+    return any?v:0;
+}
+// The English key naming a refusal (the caller translates it), or nullptr for an unknown code ("error %d").
+inline const char* refusalKey(int code) {
+    switch(code){
+    case 718: return "the port is mapped to another computer";  // ConflictInMappingEntry
+    case 606: return "not authorised";                          // Action not authorized
+    case 501: return "action failed";
+    case 729: return "conflict";                                // ConflictWithOtherMechanisms
+    default: return nullptr;
+    }
+}
 inline bool publicAddress(const std::string& ip) {
     int v[4];if(!netmenu::ipv4(ip,v))return false;
     const int a=v[0],b=v[1];

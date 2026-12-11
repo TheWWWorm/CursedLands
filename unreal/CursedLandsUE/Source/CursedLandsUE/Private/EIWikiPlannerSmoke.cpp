@@ -195,11 +195,13 @@ void EIWikiPlannerSmoke::Start(UWorld* World) {
   case 2:Set(TEXT("planner_opened"),C && C->IsUp());Set(TEXT("planner_actions_fit"),WikiPlannerProbeActionFits(Tag(TEXT("WikiPlanBack")),State->Report,TEXT("back_metrics")) & WikiPlannerProbeActionFits(Tag(TEXT("WikiPlanCopy")),State->Report,TEXT("copy_metrics")) & WikiPlannerProbeActionFits(Tag(TEXT("WikiPlanImport")),State->Report,TEXT("import_metrics")));Check(TEXT("empty_values"),0);Shot(TEXT("empty"));Next();break;
   case 3:Click(TEXT("WikiPlanBack"));Next();break;
   case 4:P->OpenContext(Selected->GetStringField(TEXT("item")));Next();break;
-  case 5:Set(TEXT("article_add_clicked"),Click(TEXT("WikiAddToPlan")));Next();break;
+  // PAR-41e1b90: an article's Add to plan stays on the article (WikiPanel._add_current_to_plan); the planner is opened
+  // as a player does, by its own button.
+  case 5:Set(TEXT("article_add_clicked"),Click(TEXT("WikiAddToPlan")) && Click(TEXT("WikiPlannerOpen")));Next();break;
   case 6:Check(TEXT("article_weapon_values"),1);Shot(TEXT("article-weapon"));Next();break;
   case 7:Click(TEXT("WikiPlanBack"));Next();break;
   case 8:P->OpenContext(TEXT("spell:arrow{e1}"));Next();break;
-  case 9:Click(TEXT("WikiAddToPlan"));Next();break;
+  case 9:Click(TEXT("WikiAddToPlan"));Click(TEXT("WikiPlannerOpen"));Next();break;
   case 10:Check(TEXT("article_spell_values"),2);Shot(TEXT("article-spell"));Next();break;
   case 11:if(Type(TEXT("WikiPlanSearch"),ExpectedState(1)->GetObjectField(TEXT("totals"))->GetArrayField(TEXT("rows"))[0]->AsObject()->GetStringField(TEXT("title"))))Next();break;
   case 12:if(Choose(TEXT("WikiPlanItem"),Selected->GetStringField(TEXT("key"))))Next();break;

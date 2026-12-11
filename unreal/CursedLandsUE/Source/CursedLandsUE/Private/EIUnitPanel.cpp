@@ -58,15 +58,20 @@ FEICoopPanelAttributes BuildPanelAttributes(const AEIUnit& Unit, bool bParty)
 			: Unit.Stance == 1 ? (Unit.Stats.bStanceSpeeds ? Unit.Stats.RaceSneak : Walk) : Unit.bGaitRun ? Run : Walk;  // AUD-e355c89
 	}
 	Out.Speed = ei::hud::panelSpeed(Race, Unit.Stats.TuningMove, Unit.LegFactor()) * 7.5f;
-	Out.bFlying = Unit.Stats.Altitude > 0.0f;
+	Out.Locomotion = Unit.Stats.Locomotion;
 	Out.Sight = FMath::RoundToInt(Unit.Stats.Sight / 100.0f * Unit.SightFactor());
 	const int32 Level = EIDifficultyLevel();
 	Out.Attack = Unit.AttackRating(Level);
 	Out.Defence = Unit.DefenceRating(Level);
-	Out.DamageMin = int32(Unit.Stats.DamageMin);
-	Out.DamageMax = int32(Unit.Stats.DamageMax);
+	// PAR-274086e: the range a blow samples, the held item's for a named unit, scaled by Strength / Weakness as the
+	// blow is (the original's GetAttackParams); before, the prototype's unbuffed stats.
+	float ShownMin = 0, ShownMax = 0;
+	TArray<float> ShownTypes;
+	Unit.ShownDamageRange(ShownMin, ShownMax, ShownTypes);
+	Out.DamageMin = int32(ShownMin);
+	Out.DamageMax = int32(ShownMax);
 	std::vector<float> Types;
-	for (const float Type : Unit.Stats.DamageTypes)
+	for (const float Type : ShownTypes)
 	{
 		Types.push_back(Type);
 	}
@@ -151,10 +156,12 @@ bool IsDetailTab(ei::hud::PanelTab Tab)
 }
 }  // namespace
 
-FEICoopPanelDetails EIBuildPanelDetails(const AEIUnit& Unit, bool bParty)
+FEICoopPanelDetails EIBuildPanelDetails(const AEIUnit& Unit, bool bParty, const AEIUnit* Viewer)
 {
 	FEICoopPanelDetails Details;
 	Details.Attributes = BuildPanelAttributes(Unit, bParty);
+	Details.Attributes.Level = Unit.Level();
+	if (Viewer) Details.Attributes.ViewerLevel = Viewer->Level();
 	if (const auto* Db = UEIGameDataSubsystem::Db(&Unit))
 	{
 		Details.Effects = BuildPanelEffects(Unit, Db);
@@ -455,8 +462,10 @@ void AEIHUD::DrawPanelDetails(const FEICoopPanelDetails& Details, bool bParty, b
 		TArray<FString> Lines;
 		Lines.Add(FString::Printf(TEXT("%s %d/%d"), *Txt(TEXT("string infounit_0")), A.Health, A.MaxHealth));
 		Lines.Add(FString::Printf(TEXT("%s %d/%d"), *Txt(TEXT("string infounit_1")), A.Stamina, A.MaxStamina));
-		Lines.Add(FString::Printf(TEXT("%s %.1f %s"), *Txt(TEXT("string infounit_2")), A.Speed,
-			A.bFlying ? *Txt(TEXT("string move_3")) : TEXT("")).TrimEnd());
+		// PAR-f3da802: 0x647000 adds "move_<kind - 1>" for a locomotion over 1: "(Levitates)" for a flier, "(Stands)"
+		// for a rooted Fungus (before: move_3 "(Flies)" by altitude, nothing for a rooted unit).
+		const FString Move = A.Locomotion > 1 ? Txt(FString::Printf(TEXT("string move_%d"), A.Locomotion - 1)) : FString();
+		Lines.Add(FString::Printf(TEXT("%s %.1f %s"), *Txt(TEXT("string infounit_2")), A.Speed, *Move).TrimEnd());
 		Lines.Add(FString::Printf(TEXT("%s %d%s"), *Txt(TEXT("string infounit_6")), A.Sight, *Txt(TEXT("string infounit_13"))));
 		Lines.Add(FString::Printf(TEXT("%s %d"), *Txt(TEXT("string infounit_3")), A.Attack));
 		Lines.Add(FString::Printf(TEXT("%s %d"), *Txt(TEXT("string infounit_4")), A.Defence));
@@ -495,7 +504,7 @@ void AEIHUD::DrawPanelDetails(const FEICoopPanelDetails& Details, bool bParty, b
 			if (bCompare)
 			{
 				Lines.Add(Txt(TEXT("string infounit_16")) + TEXT(" ")
-					+ Txt(UTF8_TO_TCHAR(ei::hud::panelConsiderKey(A.BaseLevel, 1).c_str())));
+					+ Txt(UTF8_TO_TCHAR(ei::hud::panelConsiderKey(A.Level, A.ViewerLevel).c_str())));
 			}
 		}
 		for (int32 I = 0; I < Lines.Num(); ++I)
@@ -702,7 +711,9 @@ void AEIHUD::DrawUnitPanel(AEIPlayerController* PC)
 		}
 		if (PanelWantsDetails())
 		{
-			Details = EIBuildPanelDetails(*U, PU.party);
+			// The host seat's first own unit (its party list's first, 0x647000).
+			const AEIUnit* Viewer = PC->PartyUnits().IsEmpty() ? nullptr : PC->PartyUnits()[0].Get();
+			Details = EIBuildPanelDetails(*U, PU.party, Viewer);
 			Seat.Details = &Details;
 		}
 		Seat.Figure = [U](AEIPortraits& Stage, float K, float Shade) { return Stage.PanelFigure(U, K, Shade); };

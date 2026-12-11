@@ -3,6 +3,7 @@
 #include "EICoopSessionState.h"
 #include "EICoopSessionGameplayState.h"
 #include "EICoopSessionIdentity.h"
+#include "EIMods.h"
 #include "EICoopCommandFacade.h"
 #include "EIPlayGameMode.h"
 #include "EIUnit.h"
@@ -27,11 +28,6 @@ bool CoopSessionLocalIdentity(const APlayerController* Controller,const UGameIns
     return Controller && Controller->GetWorld()==World && Controller->HasAuthority() && Controller->IsLocalController() &&
         !Controller->GetNetConnection() && Local && Local->PlayerController==Controller && Local->GetPlayerController(World)==Controller &&
         Local->GetGameInstance()==Instance && Local->ViewportClient && Local->ViewportClient->GetGameInstance()==Instance;
-}
-bool CoopSessionManifestEqual(const FEICoopManifest& A,const FEICoopManifest& B)
-{
-    return A.Protocol==4 && B.Protocol==4 && !A.Campaign.IsEmpty() && !A.Content.IsEmpty() && !A.Rules.IsEmpty() &&
-        A.Campaign==B.Campaign && A.Content==B.Content && A.Rules==B.Rules;
 }
 ei::cooprost::Name CoopSessionName(const FString& Display)
 {
@@ -89,7 +85,7 @@ FString UEICoopSessionSubsystem::LocalIdentity(const ULocalPlayer* Local) const
 bool UEICoopSessionSubsystem::ConfigureServer(UWorld* World,const FEICoopManifest& Manifest,const ei::cooprost::Document& Roster,int32 Capacity,FString& Error)
 {
     if(!World || World->GetGameInstance()!=GetGameInstance() || World->GetNetMode()==NM_Client ||
-        (Authority && (Authority->World.IsValid() || Authority->WorldLease.phase()==ei::coopworld::Phase::Loading)) || !CoopSessionManifestEqual(Manifest,Manifest) || Capacity<1 || Capacity>6 ||
+        (Authority && (Authority->World.IsValid() || Authority->WorldLease.phase()==ei::coopworld::Phase::Loading)) || !EICoopSessionIdentity::SameEdition(Manifest,Manifest) || Capacity<1 || Capacity>6 ||
         !ei::cooprost::validDocument(Roster) || !CoopSessionNextScope || CoopSessionNextScope==MAX_uint64)
     {Error=TEXT("invalid native session authority configuration");return false;}
     auto Next=MakeShared<FEICoopSessionAuthority>();Next->World=World;Next->Manifest=Manifest;Next->Capacity=Capacity;
@@ -129,8 +125,9 @@ bool UEICoopSessionSubsystem::RegisterRemote(AEICoopSessionPlayerController* Con
     Peer->Handle=ei::cooprost::Connection{Authority->NextConnection++};Peer->Delivery=MakeUnique<ei::coopv4::PeerFence>(Peer->Handle);
     Peer->PendingSince=Authority->World->GetRealTimeSeconds();Authority->Peers.Add(MoveTemp(Peer));return true;
 }
-EEICoopSessionReply UEICoopSessionSubsystem::Hello(AEICoopSessionPlayerController* Controller,const FEICoopManifest& Manifest,const FString& Name,const FGuid& ResumeKey)
+EEICoopSessionReply UEICoopSessionSubsystem::Gate(AEICoopSessionPlayerController* Controller,const FEICoopManifest& Manifest,FEICoopSessionPeerRef*& Out)
 {
+    Out=nullptr;
     // Strict version rejection precedes name normalization, roster allocation
     // or any attempt to interpret the old protocol's unit/readmodel fields.
     if(Manifest.Protocol!=4)return EEICoopSessionReply::Protocol;
@@ -144,7 +141,41 @@ EEICoopSessionReply UEICoopSessionSubsystem::Hello(AEICoopSessionPlayerControlle
         Authority->WorldLease.phase()==ei::coopworld::Phase::Loading && Controller->GetWorld()!=Authority->World.Get())
         return EEICoopSessionReply::NotReady;
     if(!Peer || !CoopSessionRemoteIdentity(*Authority,*Peer,Controller))return EEICoopSessionReply::Unauthenticated;
-    if(!CoopSessionManifestEqual(Authority->Manifest,Manifest))return EEICoopSessionReply::Compatibility;
+    if(!EICoopSessionIdentity::SameEdition(Authority->Manifest,Manifest))return EEICoopSessionReply::Compatibility;
+    Out=Peer;
+    return EEICoopSessionReply::Accepted;
+}
+EEICoopSessionReply UEICoopSessionSubsystem::Fetch(AEICoopSessionPlayerController* Controller,const FEICoopManifest& Manifest,const FString& Name,
+    const TArray<FString>& Keys,TArray<TArray<uint8>>& Packages)
+{
+    Packages.Reset();
+    FEICoopSessionAuthority::FPeer* Peer=nullptr;
+    if(const auto Gated=Gate(Controller,Manifest,Peer);Gated!=EEICoopSessionReply::Accepted)return Gated;
+    if(Authority->BannedNames.Contains(Name.TrimStartAndEnd().ToLower()))return EEICoopSessionReply::Banned;
+    if(Peer->Admitted || Keys.IsEmpty() || Keys.Num()>16)return EEICoopSessionReply::Mods;
+    for(const FString& Key:Keys)
+    {
+        TArray<uint8> Bytes;
+        if(!EIMods::PackForGuest(Key,Bytes).IsEmpty()){Packages.Reset();return EEICoopSessionReply::Mods;}
+        Packages.Add(MoveTemp(Bytes));
+    }
+    Peer->FetchUntil=Controller->GetWorld()->GetRealTimeSeconds()+60;
+    return EEICoopSessionReply::Accepted;
+}
+bool UEICoopSessionSubsystem::FetchContinues(AEICoopSessionPlayerController* Controller)
+{
+    auto* Peer=Authority?CoopSessionPeer(*Authority,Controller):nullptr;
+    if(!Peer || Peer->Admitted || Peer->Closing || Peer->FetchUntil<=0)return false;
+    Peer->FetchUntil=Controller->GetWorld()->GetRealTimeSeconds()+60;
+    return true;
+}
+EEICoopSessionReply UEICoopSessionSubsystem::Hello(AEICoopSessionPlayerController* Controller,const FEICoopManifest& Manifest,const FString& Name,const FGuid& ResumeKey)
+{
+    FEICoopSessionAuthority::FPeer* Peer=nullptr;
+    if(const auto Gated=Gate(Controller,Manifest,Peer);Gated!=EEICoopSessionReply::Accepted)return Gated;
+    // GH-307 (session.gd hello): the host's gameplay packages and their options; the guest is sent the host's setup
+    // and words the reason with the same rule (AEICoopSessionPlayerController::ClientSessionModsRefused).
+    if(!EIMods::JoinRefusal(Authority->Manifest.Mods,Manifest.Mods).IsEmpty())return EEICoopSessionReply::Mods;
     if(!Authority->Host.IsValid())return EEICoopSessionReply::WaitingForHost;
     if(Authority->BannedNames.Contains(Name.TrimStartAndEnd().ToLower()))return EEICoopSessionReply::Banned;
     // A controller replaced by a zone change asks until its first roster arrives.
@@ -254,11 +285,39 @@ void UEICoopSessionSubsystem::RemovePeer(int32 Index,bool bReplaced)
     const bool bSwapChanged=Admitted && RefundSessionSwaps(Human);
     if(Admitted && !bReplaced)if(auto Leaving=Peer.Controller.Get())AnnouncePlayer(Leaving->SessionDisplayName(),Peer.Departure);
     if(auto Game=A.Gameplay) {
+        ReleasePeerGameplay(Handle.value,Human);
+        // LmpTravel: a guest gone to a base of its own takes its hero out of the quest; it comes
+        // back with the character that base sent, not the one left here.
+        if(auto* Lmp=UEILmpSubsystem::Get(this);Lmp && Lmp->TakeDeparted(Human)) {
+            A.CarriedHeroes.Remove(Human);A.ArrivingHeroes.Remove(Human);
+            if(const int64 Entity=Game->OwnerEntity.FindRef(Human))if(auto Left=Game->Entities.FindRef(Entity).Get())
+            {Game->Metadata.Remove(Entity);Game->EntityIds.Remove(uint64(Entity));Game->Entities.Remove(Entity);Game->EntityForUnit.Remove(Left);Left->Destroy();}
+            Game->OwnerEntity.Remove(Human);
+        }
+    }
+    // CoopProgress._on_peer_gone: no story credit while the player is away. PAR-62a3932: nor a trader screen
+    // (net_status.gd keys _trading by the peer, and a returning controller never sends its "not trading").
+    if(Admitted)if(auto* G=A.Guests.Find(Human)){ei::coopguest::detach(G->Joiner);G->LastPackage=0;G->bTrading=false;}
+    A.Roster->disconnect(Handle);A.Peers.RemoveAt(Index);
+    if(Admitted && !bReplaced)PublishRoster();
+    if(bSwapChanged)PublishSwapChanges();
+}
+void UEICoopSessionSubsystem::ReleasePeerGameplay(uint64 Handle,int64 Human)
+{
+    if(!Authority)return;
+    auto& A=*Authority;
+    // Before: only the session's world's context; a guest that dropped out at the base it visits alone stayed a
+    // peer of the held zone, its connection current there, its hero still under its direct control (GitHub #314).
+    TArray<TSharedPtr<FEICoopSessionGameplayState>> Contexts;
+    if(A.Gameplay)Contexts.Add(A.Gameplay);
+    if(const auto Own=EICoopOwnerContext(A,Human);Own && Own!=A.Gameplay)Contexts.Add(Own);
+    for(const auto& Game:Contexts)
+    {
         // A hero left behind stays in the world, alive or fallen, as the player's one record for its return
         // (Session._on_peer_disconnected keeps the orphan unit). No copy is taken beside it (CL-36): saves and
         // travel read the actor; an LMP login brings the character its own game sent (session.gd erases heroes).
-        if(Game->Core)Game->Core->disconnect(Handle.value);
-        Game->Peers.Remove(Handle.value);Game->PendingReceipts.Remove(Handle.value);Game->CoreAdmitted.Remove(Handle.value);
+        if(Game->Core)Game->Core->disconnect(Handle);
+        Game->Peers.Remove(Handle);Game->PendingReceipts.Remove(Handle);Game->CoreAdmitted.Remove(Handle);
         if(auto Unit=Game->Entities.FindRef(Game->OwnerEntity.FindRef(Human)).Get())
             if(auto AI=Cast<AEIUnitAI>(Unit->GetController()))
             {
@@ -270,20 +329,7 @@ void UEICoopSessionSubsystem::RemovePeer(int32 Index,bool bReplaced)
                 }
                 AI->ScriptStop();
             }
-        // LmpTravel: a guest gone to a base of its own takes its hero out of the quest; it comes
-        // back with the character that base sent, not the one left here.
-        if(auto* Lmp=UEILmpSubsystem::Get(this);Lmp && Lmp->TakeDeparted(Human)) {
-            A.CarriedHeroes.Remove(Human);
-            if(const int64 Entity=Game->OwnerEntity.FindRef(Human))if(auto Left=Game->Entities.FindRef(Entity).Get())
-            {Game->Metadata.Remove(Entity);Game->EntityIds.Remove(uint64(Entity));Game->Entities.Remove(Entity);Game->EntityForUnit.Remove(Left);Left->Destroy();}
-            Game->OwnerEntity.Remove(Human);
-        }
     }
-    // CoopProgress._on_peer_gone: no story credit while the player is away.
-    if(Admitted)if(auto* G=A.Guests.Find(Human)){ei::coopguest::detach(G->Joiner);G->LastPackage=0;}
-    A.Roster->disconnect(Handle);A.Peers.RemoveAt(Index);
-    if(Admitted && !bReplaced)PublishRoster();
-    if(bSwapChanged)PublishSwapChanges();
 }
 void UEICoopSessionSubsystem::ServiceLobby(UWorld* World)
 {
@@ -312,7 +358,7 @@ void UEICoopSessionSubsystem::ServiceLobby(UWorld* World)
                 }
             if(!bTransferring)RemovePeer(Index);
         }
-        else if(!Peer->Closing && ((!Peer->Admitted && Now-Peer->PendingSince>15) ||
+        else if(!Peer->Closing && ((!Peer->Admitted && Now-Peer->PendingSince>15 && !(Peer->FetchUntil>Now)) ||
             (Peer->Admitted && !Peer->Delivery->canPose(Authority->Epoch,Authority->Revision) && Now-Peer->LastRosterAt>30)))
         {Peer->Closing=true;if(auto Transport=Peer->Transport.Get())Transport->Close();}
     }
@@ -434,6 +480,8 @@ bool UEICoopSessionSubsystem::RestoreTravelController(uint64 Ticket,APlayerContr
                 // The replaced controller keeps the player's name for chat and the hero.
                 if(const auto Label=S.KnownLabels.find(Peer.Owner.value);Peer.Admitted && Label!=S.KnownLabels.end())Endpoint->AcceptServerIdentity(UTF8_TO_TCHAR(Label->second.c_str()),FString());
                 if(Peer.Admitted)SendRoster(Endpoint,true);
+                // PAR-62a3932: the new controller starts not trading (bGuestTradingSent false), so the host forgets it too.
+                if(Peer.Admitted)if(auto* G=S.Guests.Find(Peer.Owner.value))G->bTrading=false;
                 Endpoint->ClientSessionWorldStatus(int64(S.Epoch),uint8(WorldPhase()));return true;
             }
         }
@@ -446,4 +494,9 @@ bool UEICoopSessionSubsystem::RestoreTravelController(uint64 Ticket,APlayerContr
         return false;
     }
     return false;
+}
+
+FString UEICoopSessionSubsystem::HostModsConfig() const
+{
+    return Authority?Authority->Manifest.Mods:FString();
 }

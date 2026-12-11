@@ -1,4 +1,7 @@
 #include "EIAudioSubsystem.h"
+#include "EIFormats_audio_sectors.h"
+#include "EIFormats_mp3.h"
+#include "Async/Async.h"
 #include "EICoopReplica.h"
 #include "EIFigureComponent.h"
 #include "EIFormats_coopguest.h"
@@ -27,6 +30,7 @@
 #include "EIUnit.h"
 #include "EIUnitAI.h"
 #include "EICoopSessionSubsystem.h"
+#include "EICoopCommandFacade.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
@@ -61,8 +65,21 @@ bool UEIAudioSubsystem::HoldsSpeechBlock(const AEIUnit* Unit) const
 	return V && V->BlockUntil >= 0.0;
 }
 
+namespace
+{
+// Each world's ambient sector counts, kept for its terrain (AUD-7f154e5). Here rather than on the subsystem so the
+// widely included header does not change.
+TMap<const UEIAudioSubsystem*, ei::ambient::SectorCountCache> GAmbientCounts;
+// Each world's speech request: a decode that finishes after its line was stopped or replaced is dropped (AUD-cabb7c9).
+TMap<const UEIAudioSubsystem*, uint64> GSpeechRequests;
+}
+// AUD-cabb7c9 (the speech tests read them): lines decoded on a worker, on the game thread, and started.
+int32 GEISpeechWorkerDecodes = 0, GEISpeechGameThreadDecodes = 0, GEISpeechStarted = 0, GEISpeechDropped = 0;
+
 void UEIAudioSubsystem::Deinitialize()
 {
+	GAmbientCounts.Remove(this);
+	GSpeechRequests.Remove(this);
 	if (bSubmixes)
 	{
 		if (SubmixDevice.IsValid())
@@ -326,6 +343,21 @@ void UEIAudioSubsystem::React(AEIUnit* Unit, int32 Code)
 		return;
 	}
 	++Self->ReactsRequested;
+	// PAR-dcfa2e9: the remark is raised on the unit's AI (0x5aea60) and said at its next voice step, unless a nearby
+	// ally is already saying the same or a higher one (before: every unit of a group said it).
+	if (AEIUnitAI* AI = Cast<AEIUnitAI>(Unit->GetController()))
+	{
+		ei::acks::raiseRemark(AI->Remarks, ei::acks::remarkLevel(Code));
+	}
+}
+
+void UEIAudioSubsystem::SayRemark(AEIUnit* Unit, int32 Code)
+{
+	UEIAudioSubsystem* Self = Unit && !Unit->bPlayerUnit && Unit->IsAlive() && Code ? Get(Unit) : nullptr;
+	if (!Self)
+	{
+		return;
+	}
 	bool bNoticed = false;
 	for (TActorIterator<AEIUnitAI> It(Unit->GetWorld()); It && !bNoticed; ++It)
 	{
@@ -415,7 +447,7 @@ void UEIAudioSubsystem::Queue(AActor* Unit, int32 Code, const FString& Wav)
 		return;
 	}
 	FVoice& V = Voices.FindOrAdd(Unit);
-	const double Now = Unit->GetWorld()->GetTimeSeconds();
+	const double Now = VoiceNow();
 	// ACK_REPLACES: the superseded lines stop and leave the queue.
 	AcksReplaced += V.Pending.RemoveAll([Code](const TPair<int32, FString>& P) { return ei::acks::replaces(Code, P.Key); });
 	if (Now < V.Until && ei::acks::replaces(Code, V.Code))
@@ -443,12 +475,6 @@ void UEIAudioSubsystem::Queue(AActor* Unit, int32 Code, const FString& Wav)
 	Play(Unit, Code, Wav);
 }
 
-FString UEIAudioSubsystem::SayScenario(AEIUnit* Unit, const FString& Id, bool bBlock)
-{
-	UEIAudioSubsystem* Self = Unit && Unit->IsAlive() ? Get(Unit) : nullptr;
-	return Self ? Self->ScenarioLine(Unit, Unit->Prototype, Id, bBlock) : FString();
-}
-
 FString UEIAudioSubsystem::ScenarioLine(AActor* Voice, const FString& Prototype, const FString& Id, bool bBlock)
 {
 	if (!EnsureOpen())
@@ -469,7 +495,7 @@ FString UEIAudioSubsystem::ScenarioLine(AActor* Voice, const FString& Prototype,
 	return UTF8_TO_TCHAR(Line->id.c_str());
 }
 
-FString UEIAudioSubsystem::SayRemote(const UObject* WorldContext, AActor* Voice, const FString& Prototype, const FString& Id, bool bBlock)
+FString UEIAudioSubsystem::SayScenario(const UObject* WorldContext, AActor* Voice, const FString& Prototype, const FString& Id, bool bBlock)
 {
 	UEIAudioSubsystem* Self = Get(WorldContext);
 	return Self ? Self->ScenarioLine(Voice, Prototype, Id, bBlock) : FString();
@@ -483,11 +509,12 @@ void UEIAudioSubsystem::Play(AActor* Unit, int32 Code, const FString& Wav)
 		return;
 	}
 	FVoice& V = Voices.FindOrAdd(Unit);
-	const double Now = GetWorld()->GetTimeSeconds();
+	const double Now = VoiceNow();
+	const double GameNow = GetWorld()->GetTimeSeconds();  // the units' attack channel runs on world time
 	// AUD-e71294b: the attack lines (2, 0x1c) are not said over the unit's attack sound, as game_sound.gd _ack_play.
 	const bool bAttackChannel = ei::acks::usesAttackChannel(Code);
 	if (const FUnitVoice* Channel = bAttackChannel ? UnitStates.Find(Unit) : nullptr;
-		Channel && ei::unitsound::voiceWaits(Now, Channel->AttackUntil))
+		Channel && ei::unitsound::voiceWaits(GameNow, Channel->AttackUntil))
 	{
 		++AcksAttackBusy;
 		return;
@@ -539,7 +566,7 @@ void UEIAudioSubsystem::Play(AActor* Unit, int32 Code, const FString& Wav)
 			Channel->bFar = true;
 		}
 		Channel->Attack = V.Sound;
-		Channel->AttackUntil = V.Until;
+		Channel->AttackUntil = GameNow + Pcm->seconds();
 	}
 }
 
@@ -588,10 +615,56 @@ float UEIAudioSubsystem::Speech(const UObject* WorldContext, const FString& Brie
 		return 0.0f;
 	}
 	const ei::Bytes Bytes = Archive->read(Key);
-	const TArray<uint8> Data(Bytes.data(), int32(Bytes.size()));
+	TArray<uint8> Data(Bytes.data(), int32(Bytes.size()));
+	const uint64 Request = ++GSpeechRequests.FindOrAdd(Self);
+	// AUD-cabb7c9: the whole line decoded on the game thread when it opened (5.8 ms for a median 9 s line, 29 ms for
+	// the longest, 40 s). Its length comes from the frame headers (the same samples as the decode for every line of
+	// speech.res) and the samples decode on a worker, as the music's do; a line stopped or replaced meanwhile is
+	// dropped. A stream the headers do not describe still decodes here.
+	ei::mp3::Length Length;
+	if (ei::mp3::length(Data.GetData(), size_t(Data.Num()), Length) && Length.rate > 0 && Length.channels > 0)
+	{
+		++Self->SpeechPlayed;
+		Self->LastSpeech = UTF8_TO_TCHAR(Key.c_str());
+		// Pcm::seconds of the decoded samples.
+		Self->LastSpeechSeconds = float(Length.samples * Length.channels) / float(Length.channels * Length.rate);
+		++GEISpeechWorkerDecodes;
+		Self->bSpeechPending = true;
+		TWeakObjectPtr<UEIAudioSubsystem> Weak(Self);
+		Async(EAsyncExecution::ThreadPool, [Weak, Request, Data = MoveTemp(Data)]()
+			{
+				TSharedRef<ei::audio::Pcm> Pcm = MakeShared<ei::audio::Pcm>();
+				TArray<int16> Samples;
+				int32 Channels = 1, Rate = 22050;
+				const double T0 = FPlatformTime::Seconds();
+				const bool bOk = UEIMusicSubsystem::DecodeMp3(Data, Samples, Channels, Rate);
+				const float Ms = float((FPlatformTime::Seconds() - T0) * 1000.0);
+				Pcm->channels = Channels;
+				Pcm->rate = Rate;
+				Pcm->samples.assign(Samples.GetData(), Samples.GetData() + Samples.Num());
+				AsyncTask(ENamedThreads::GameThread, [Weak, Request, Pcm, bOk, Ms]()
+					{
+						UEIAudioSubsystem* Me = Weak.Get();
+						const uint64* Current = Me ? GSpeechRequests.Find(Me) : nullptr;
+						if (!Me || !Current || *Current != Request || !bOk)
+						{
+							// A line that failed to decode is over; a stopped or replaced one leaves the newer state.
+							if (Me && Current && *Current == Request) Me->bSpeechPending = false;
+							++GEISpeechDropped;
+							return;
+						}
+						Me->bSpeechPending = false;
+						Me->SpeechDecodeMs = Ms;
+						++GEISpeechStarted;
+						Me->SpeechSound = UGameplayStatics::SpawnSound2D(Me, Me->MakeWave(*Pcm), 1.0f);
+					});
+			});
+		return Self->LastSpeechSeconds;
+	}
 	TArray<int16> Samples;
 	int32 Channels = 1, Rate = 22050;
 	const double T0 = FPlatformTime::Seconds();
+	++GEISpeechGameThreadDecodes;
 	if (!UEIMusicSubsystem::DecodeMp3(Data, Samples, Channels, Rate))
 	{
 		++Self->SpeechMissing;
@@ -605,6 +678,7 @@ float UEIAudioSubsystem::Speech(const UObject* WorldContext, const FString& Brie
 	++Self->SpeechPlayed;
 	Self->LastSpeech = UTF8_TO_TCHAR(Key.c_str());
 	Self->LastSpeechSeconds = Pcm.seconds();
+	++GEISpeechStarted;
 	Self->SpeechSound = UGameplayStatics::SpawnSound2D(Self, Self->MakeWave(Pcm), 1.0f);
 	return Self->LastSpeechSeconds;
 }
@@ -616,12 +690,30 @@ void UEIAudioSubsystem::StopSpeech(const UObject* WorldContext)
 	{
 		return;
 	}
+	++GSpeechRequests.FindOrAdd(Self);  // a line still decoding is not started (AUD-cabb7c9)
 	if (Self->SpeechSound.IsValid())
 	{
 		Self->SpeechSound->Stop();
 		++Self->SpeechStopped;
 	}
 	Self->SpeechSound.Reset();
+	Self->bSpeechPending = false;
+}
+
+bool UEIAudioSubsystem::SpeechHeld(const UObject* WorldContext)
+{
+	const UEIAudioSubsystem* Self = Get(WorldContext);
+	if (!Self) return false;
+	const UAudioComponent* Sound = Self->SpeechSound.Get();
+	return Self->bSpeechPending || (Sound && Sound->IsPlaying());
+}
+
+bool UEIAudioSubsystem::FollowsSpeech(const UObject* WorldContext)
+{
+	const UEIAudioSubsystem* Self = Get(WorldContext);
+	const UWorld* World = Self ? Self->GetWorld() : nullptr;
+	// The master volume is the device's primary volume, applied after the sounds: a line under master 0 still plays.
+	return World && World->GetAudioDevice().IsValid() && EIOptions::Gain(EIOptions::ESound::Voice) > 0.0f;
 }
 
 void UEIAudioSubsystem::At(const UObject* WorldContext, const FString& Path, const FVector& Location)
@@ -777,13 +869,23 @@ FString UEIAudioSubsystem::VoicePreview(const UObject* WorldContext, const FStri
 	{
 		return FString();
 	}
-	const FString Wav = UTF8_TO_TCHAR((*Lines)[size_t(FMath::RandRange(0, int32(Lines->size()) - 1))].wav.c_str());
-	if (const ei::audio::Pcm* Pcm = Self->Sfx(Wav))
+	// The audition says one of the lines the data can play: an acknowledgement may name a sound its archive lacks (the GOG
+	// English sfx.res has no Acks\HMKT\Move\5.wav), and choosing the voice then said nothing one time in six. In play an
+	// unreadable line stays silent, as in the original.
+	TArray<TPair<FString, const ei::audio::Pcm*>> Readable;
+	for (const ei::acks::Line& L : *Lines)
 	{
+		const FString Wav = UTF8_TO_TCHAR(L.wav.c_str());
+		if (const ei::audio::Pcm* Pcm = Self->Sfx(Wav)) Readable.Emplace(Wav, Pcm);
+	}
+	if (!Readable.IsEmpty())
+	{
+		const auto& [Wav, Pcm] = Readable[FMath::RandRange(0, Readable.Num() - 1)];
 		UGameplayStatics::PlaySound2D(Self, Self->MakeWave(*Pcm, true), 1.0f);
 		Self->LastVoicePreview = Wav;
 		return Wav;
 	}
+	UE_LOG(LogEIAudio, Warning, TEXT("voice preview: no line of %s can be read"), *Voice);
 	return FString();
 }
 
@@ -958,7 +1060,7 @@ void UEIAudioSubsystem::TickBored()
 	}
 	const UEIDaylightSubsystem* Day = GetWorld()->GetSubsystem<UEIDaylightSubsystem>();
 	const UEIMusicSubsystem* Music = UEIMusicSubsystem::Get(this);
-	const int32 Flag = Music ? Music->CombatFlag : 0;
+	TMap<int64, int32> Flags;  // per player: game_sound.gd _sent_flags[u.controller] (PAR-3b115c9)
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
 	// GitHub #249: the original's server sends Bored (ack 0x29, CUnitServer::RunTick 0x552300) in a village too, but
 	// the client hands unit speech only to the screen on top (CInterface3D::OnUnitSpeech 0x5f82a0): the battle screen
@@ -977,7 +1079,9 @@ void UEIAudioSubsystem::TickBored()
 		Held.Split(TEXT("@"), &Held, nullptr);
 		ei::acks::Bored& B = BoredStates.FindOrAdd(U);
 		const int32 Roll = bBoredSmoke ? 0 : int32(FMath::Rand());
-		if (ei::acks::boredStep(B, U->Gait(), TCHAR_TO_UTF8(*Held.ToLower()), AI->IsIdle(), Roll, Flag))
+		const int64 Owner = EICoopCommand::Commander(U);
+		if (!Flags.Contains(Owner)) Flags.Add(Owner, Music ? Music->CombatFlagFor(Owner) : 0);
+		if (ei::acks::boredStep(B, U->Gait(), TCHAR_TO_UTF8(*Held.ToLower()), AI->IsIdle(), Roll, Flags[Owner]))
 		{
 			// GitHub #249: 0x6d83f0 drops the due line unless the shown clip is a run, walk or idle (the counter
 			// is reset all the same). A hero standing in a village shows its special idle there.
@@ -1290,8 +1394,27 @@ void UEIAudioSubsystem::StartZone()
 	}
 }
 
+void UEIAudioSubsystem::SilenceForGameOver(const UObject* WorldContext)
+{
+	UEIAudioSubsystem* Self = Get(WorldContext);
+	if (!Self) return;
+	StopSpeech(WorldContext);
+	Self->bGameOverSilent = true;
+	for (const TObjectPtr<UAudioComponent>& L : Self->ZoneLoops)
+	{
+		if (!IsValid(L)) continue;
+		L->Stop();
+		L->DestroyComponent();
+		++Self->GameOverLoopsStopped;
+	}
+	Self->ZoneLoops.Reset();
+	Self->AmbientSlots.Reset();
+	for (FTorch& T : Self->Torches) T.Loop.Reset();
+}
+
 void UEIAudioSubsystem::TickZoneAmbience(double TerrainDelta, double RealDelta)
 {
+	if (bGameOverSilent) return;  // PAR-14f779f: terrain->StopAmbience() behind the game-over box
 	// Terrain votes every 55 ms. Original random emitters poll a real-time clock every 100 ms.
 	AmbientAcc = FMath::Min(AmbientAcc + TerrainDelta, 0.5);
 	for (; AmbientAcc >= 0.055; AmbientAcc -= 0.055) TickAmbient();
@@ -1310,7 +1433,7 @@ void UEIAudioSubsystem::TickAmbient()
 	++AmbientTicks;
 	const float Lx = float(ListenerAt.X / 100.0), Ly = float(-ListenerAt.Y / 100.0), Lz = float(ListenerAt.Z / 100.0);
 	const ei::ambient::Vote V = ei::ambient::vote(Lx, Ly, Lz,
-		[T](int Sx, int Sy) { return ei::ambient::sectorCounts(*T, Sx, Sy); },
+		[T, &Counts = GAmbientCounts.FindOrAdd(this)](int Sx, int Sy) { return Counts(*T, Sx, Sy); },
 		[M](float X, float Y) { return M->HeightAtEI(X, Y); });
 	const UEIDaylightSubsystem* Day = GetWorld()->GetSubsystem<UEIDaylightSubsystem>();
 	const float Hour = Day ? Day->ShownHourOr(12.0f) : 12.0f;
@@ -1675,7 +1798,7 @@ void UEIAudioSubsystem::SilenceForDialogue()
 		Stop(St.Attack);
 		St.AttackUntil = St.IdleUntil = 0.0;
 	}
-	const double Now = GetWorld()->GetTimeSeconds();
+	const double Now = VoiceNow();
 	for (auto& [Unit, V] : Voices)
 	{
 		V.Pending.RemoveAll([](const TPair<int32, FString>& P) { return !Scenario(P.Key); });
@@ -1715,6 +1838,9 @@ void UEIAudioSubsystem::Tick(float DeltaTime)
 	{
 		UpdateListener();
 		TickZoneAmbience(RealDelta, RealDelta);
+		// PAR-63936ce: the voice queue keeps time through a pause.
+		VoicePause += RealDelta;
+		TickVoices(VoiceNow());
 		return;
 	}
 	// The submixes' effects made on the audio render thread: the settings once
@@ -1744,7 +1870,7 @@ void UEIAudioSubsystem::Tick(float DeltaTime)
 	{
 		StartZone();
 	}
-	if (bZoneStarted)
+	if (bZoneStarted && !bGameOverSilent)
 	{
 		TickZoneAmbience(DeltaTime, RealDelta);
 		BoredAcc = FMath::Min(BoredAcc + DeltaTime, 0.5);
@@ -1754,7 +1880,7 @@ void UEIAudioSubsystem::Tick(float DeltaTime)
 			TickBored();
 		}
 	}
-	TickVoices(GetWorld()->GetTimeSeconds());
+	TickVoices(VoiceNow());
 }
 
 void UEIAudioSubsystem::PruneLoops()

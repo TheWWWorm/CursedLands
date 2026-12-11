@@ -21,8 +21,10 @@
 #include "Engine/GameViewportClient.h"
 #include "GameFramework/GameUserSettings.h"
 #include "Widgets/SWindow.h"
+#include "Framework/Application/SlateApplication.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "UnrealClient.h"
 #include "Misc/CommandLine.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -129,14 +131,37 @@ const FDelayedAutoRegisterHelper GammaHook(EDelayedRegisterRunPhase::PreObjectSy
 	});
 });
 
-// The monitor's refresh rate (fps_limit "Display refresh"): the highest the RHI lists at the desktop size.
+// CL-637: the screen the game window is on becomes the settings' display (ei::options::screenAt; Godot's
+// window_get_current_screen). UGameUserSettings sizes GetDesktopResolution and names r.SetRes's monitor from its
+// DisplayID/DisplayIndex, which nothing set: both meant the primary. With the window on a second, landscape screen,
+// exclusive fullscreen took a portrait primary's 2160 x 3840, and with that screen's size it was checked against the
+// primary's modes and fell back to their first (400 x 720). The size list and the refresh lookup followed the primary
+// too. Before the window exists, the saved display stays (StageLaunchDisplayMode opens the window there).
+UGameUserSettings* OnWindowScreen()
+{
+	UGameUserSettings* U = UGameUserSettings::GetGameUserSettings();
+	const TSharedPtr<SWindow> Window = GEngine && GEngine->GameViewport ? GEngine->GameViewport->GetWindow() : nullptr;
+	if (!U || !Window.IsValid() || !FSlateApplication::IsInitialized()) return U;
+	FDisplayMetrics Metrics;
+	FSlateApplication::Get().GetCachedDisplayMetrics(Metrics);
+	std::vector<ei::options::ScreenRect> Screens;
+	for (const FMonitorInfo& M : Metrics.MonitorInfo)
+		Screens.push_back({M.DisplayRect.Left, M.DisplayRect.Top, M.DisplayRect.Right, M.DisplayRect.Bottom});
+	const FVector2D Centre = Window->GetPositionInScreen() + Window->GetSizeInScreen() * 0.5;
+	const int32 I = ei::options::screenAt(Screens, Centre.X, Centre.Y);
+	if (I >= 0) U->SetDisplayProperties(Metrics.MonitorInfo[I].ID, I);
+	return U;
+}
+
+// The monitor's refresh rate (fps_limit "Display refresh"): the highest the RHI lists at the window's screen size.
 float DisplayRefresh()
 {
 	FScreenResolutionArray Modes;
 	float Best = 60.0f;
 	if (RHIGetAvailableResolutions(Modes, false))
 	{
-		const FIntPoint Desktop = UGameUserSettings::GetGameUserSettings() ? UGameUserSettings::GetGameUserSettings()->GetDesktopResolution() : FIntPoint::ZeroValue;
+		const UGameUserSettings* U = OnWindowScreen();
+		const FIntPoint Desktop = U ? U->GetDesktopResolution() : FIntPoint::ZeroValue;
 		for (const FScreenResolutionRHI& M : Modes)
 		{
 			if ((Desktop.X <= 0 || (int32(M.Width) == Desktop.X && int32(M.Height) == Desktop.Y)) && float(M.RefreshRate) > Best)
@@ -154,7 +179,12 @@ namespace EIOptions
 #if WITH_DEV_AUTOMATION_TESTS
 // A test's failing options write (AUD-48e2bae): Commit refuses as when the file cannot be written.
 bool GCommitFailsForTest = false;
+// PAR-139de0d: the file write fails after the new upscaler was applied.
+bool GWriteFailsForTest = false;
+// The renderer takes a new upscaler without being asked (a runner where DLSS and FSR cannot run).
+bool GUpscalerAcceptsForTest = false;
 #endif
+int32 UpscalerRestores = 0;  // PAR-139de0d: the previous upscaler put back after a failed Apply
 int32 UpscalerRefusals = 0;  // UPS-a4ac929: Applies a refused upscaler failed
 FString Path()
 {
@@ -402,13 +432,24 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
     // row's own check (DLSS unavailable at this output size, a different effective quality, FSR's runtime) fails the
     // Apply with its reason and leaves the settings, the file and the previous upscaler as they were. Before, the
     // refusal was dropped: the file and the row said DLSS while it was off, and FSR was blocked by that value.
+    const bool NewDlss = S.Values["rtx_upscaling"] > 0 && (S.Values["rtx_upscaling"] != Old.at("rtx_upscaling")
+        || S.Values["pt_ray_reconstruction"] != Old.at("pt_ray_reconstruction")) && !EIDlss::CommandLineOwnsSettings();
+    const bool NewFsr = S.Values["fsr_upscaling"] > 0 && S.Values["rtx_upscaling"] == 0
+        && (S.Values["fsr_upscaling"] != Old.at("fsr_upscaling") || S.Values["fsr_quality"] != Old.at("fsr_quality"));
+    // The previous upscaler back, after a refusal or a failed write (PAR-139de0d: the write's failure kept the new one).
+    const auto RestoreUpscaler = [&]
     {
-        const bool NewDlss = S.Values["rtx_upscaling"] > 0 && (S.Values["rtx_upscaling"] != Old.at("rtx_upscaling")
-            || S.Values["pt_ray_reconstruction"] != Old.at("pt_ray_reconstruction")) && !EIDlss::CommandLineOwnsSettings();
-        const bool NewFsr = S.Values["fsr_upscaling"] > 0 && S.Values["rtx_upscaling"] == 0
-            && (S.Values["fsr_upscaling"] != Old.at("fsr_upscaling") || S.Values["fsr_quality"] != Old.at("fsr_quality"));
-        const bool Refused = (NewDlss && !EIDlss::Apply(S.Values["rtx_upscaling"], S.Values["pt_ray_reconstruction"]))
-            || (NewFsr && !EIFsr::ApplyUpscaling(S.Values["fsr_upscaling"], S.Values["fsr_quality"]));
+        if (NewDlss || NewFsr) ++UpscalerRestores;
+        if (NewDlss) EIDlss::Apply(Old.at("rtx_upscaling"), Old.at("pt_ray_reconstruction"));
+        if (NewFsr) EIFsr::ApplyUpscaling(Old.at("rtx_upscaling") == 0 ? Old.at("fsr_upscaling") : 0, Old.at("fsr_quality"));
+    };
+    {
+        bool bAccepts = false;
+#if WITH_DEV_AUTOMATION_TESTS
+        bAccepts = GUpscalerAcceptsForTest;
+#endif
+        const bool Refused = !bAccepts && ((NewDlss && !EIDlss::Apply(S.Values["rtx_upscaling"], S.Values["pt_ray_reconstruction"]))
+            || (NewFsr && !EIFsr::ApplyUpscaling(S.Values["fsr_upscaling"], S.Values["fsr_quality"])));
         if (Refused)
         {
             S.Values = Old;
@@ -416,14 +457,17 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
             S.Written = OldWritten;
             if (PathChanged) PathChange.Rollback();
             if (ChangeLighting) EIRenderLighting::ApplyPlayerMode(PreviousLighting);
-            if (NewDlss) EIDlss::Apply(Old.at("rtx_upscaling"), Old.at("pt_ray_reconstruction"));
-            if (NewFsr) EIFsr::ApplyUpscaling(Old.at("rtx_upscaling") == 0 ? Old.at("fsr_upscaling") : 0, Old.at("fsr_quality"));
+            RestoreUpscaler();
             ++UpscalerRefusals;
             S.LastCommitError = TEXT("The upscaler could not be turned on at this output size. The previous settings were kept.");
             return false;
         }
     }
-    const bool Saved=FFileHelper::SaveStringToFile(FString(UTF8_TO_TCHAR(Text.c_str())), *Path(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+    bool Saved=true;
+#if WITH_DEV_AUTOMATION_TESTS
+    if(GWriteFailsForTest)Saved=false;
+#endif
+    Saved=Saved && FFileHelper::SaveStringToFile(FString(UTF8_TO_TCHAR(Text.c_str())), *Path(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
     if(Saved){if(PathChanged)PathChange.Keep();}
     else if(PathChanged){
      if(!PathChange.Rollback())S.LastCommitError=TEXT("Renderer settings changed elsewhere. Close options and try again.");
@@ -436,6 +480,7 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
         S.Keys = OldKeys;
         S.Written = OldWritten;
         if (ChangeLighting) EIRenderLighting::ApplyPlayerMode(PreviousLighting);
+        RestoreUpscaler();
         return false;
     }
     const bool DlssChanged = S.Values["rtx_upscaling"] != Old.at("rtx_upscaling")
@@ -575,7 +620,7 @@ void ApplyScreen()
 
 void ApplyDisplayMode(int32 Mode)
 {
-	UGameUserSettings* U = UGameUserSettings::GetGameUserSettings();
+	UGameUserSettings* U = OnWindowScreen();
 	if (!U)
 	{
 		return;
@@ -596,11 +641,42 @@ void ApplyDisplayMode(int32 Mode)
 	U->SaveSettings();
 }
 
+void StageLaunchDisplayMode()
+{
+	// A game process only, and only before its window exists: the editor's own viewport is not the player's window.
+	if (GIsEditor || !GEngine || GEngine->GameViewport) return;
+	// A launch that names its window (every smoke and test run: -windowed -ResX/-ResY -ForceRes) keeps it. CL-636's
+	// first version staged over it: smokes opened borderless at the primary display's size (steep_look's 1920 x 1080
+	// shots came out 2160 x 3840 on a portrait primary).
+	const TCHAR* Cmd = FCommandLine::Get();
+	int32 Ignored = 0;
+	if (FParse::Param(Cmd, TEXT("windowed")) || FParse::Param(Cmd, TEXT("fullscreen")) || FParse::Param(Cmd, TEXT("ForceRes"))
+		|| FParse::Value(Cmd, TEXT("ResX="), Ignored) || FParse::Value(Cmd, TEXT("ResY="), Ignored)
+		|| FParse::Value(Cmd, TEXT("WinX="), Ignored) || FParse::Value(Cmd, TEXT("WinY="), Ignored))
+	{
+		return;
+	}
+	UGameUserSettings* U = UGameUserSettings::GetGameUserSettings();
+	if (!U) return;
+	const int32 Window = ei::options::windowMode(Get("display_mode"), HoldsBorderless(Get("rtx_frame_generation")));
+	const EWindowMode::Type M = Window == 0 ? EWindowMode::Windowed : Window == 1 ? EWindowMode::Fullscreen : EWindowMode::WindowedFullscreen;
+	FIntPoint Size = M == EWindowMode::Windowed ? U->GetScreenResolution() : U->GetDesktopResolution();
+	if (Size.X <= 0 || Size.Y <= 0) Size = U->GetDesktopResolution();
+	if (Size.X <= 0 || Size.Y <= 0) return;
+	U->SetFullscreenMode(M);
+	U->SetScreenResolution(Size);
+	// GSystemResolution is what CreateGameWindow reads: its r.SetRes sink runs at once. The saved display (CL-637) is
+	// the monitor it opens on, the screen GetDesktopResolution measured.
+	UGameUserSettings::RequestResolutionChange(Size.X, Size.Y, M, false, U->GetClosestMonitorIndex());
+	IConsoleManager::Get().CallAllConsoleVariableSinks();
+	UE_LOG(LogTemp, Display, TEXT("EIOptions: the game window opens in display mode %d (window %d), %dx%d"), Get("display_mode"), Window, Size.X, Size.Y);
+}
+
 namespace
 {
 ei::options::Size NativeSize()
 {
-	const UGameUserSettings* U = UGameUserSettings::GetGameUserSettings();
+	const UGameUserSettings* U = OnWindowScreen();
 	const FIntPoint D = U ? U->GetDesktopResolution() : FIntPoint::ZeroValue;
 	return D.X > 0 && D.Y > 0 ? ei::options::Size{D.X, D.Y} : ei::options::Size{1920, 1080};
 }
@@ -620,7 +696,7 @@ TArray<FIntPoint> Resolutions()
 
 void ApplyResolution()
 {
-	UGameUserSettings* U = UGameUserSettings::GetGameUserSettings();
+	UGameUserSettings* U = OnWindowScreen();
 	if (!U)
 	{
 		return;

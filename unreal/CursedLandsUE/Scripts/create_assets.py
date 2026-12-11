@@ -75,6 +75,15 @@ def mobile_pick(material, desktop, desktop_pin, mobile, mobile_pin, x, y):
     return switch
 
 
+def land_marks(material, x, y):
+    """The ground marks' DBuffer A under this pixel (rgb the mark's colour x its cover, a one minus the cover), none on
+    phones: the land's emission is made from the marked ground (GitHub #293)."""
+    marks = MEL.create_material_expression(material, unreal.MaterialExpressionDBufferTexture, x, y)
+    bare = MEL.create_material_expression(material, unreal.MaterialExpressionConstant4Vector, x, y + 60)
+    bare.set_editor_property("constant", unreal.LinearColor(0, 0, 0, 1))
+    return mobile_pick(material, marks, "", bare, "", x + 200, y)
+
+
 def texture_sample(material, x, y):
     node = MEL.create_material_expression(material, unreal.MaterialExpressionTextureSampleParameter2D, x, y)
     node.set_editor_property("parameter_name", "Tex")
@@ -144,42 +153,51 @@ def arena_filmic():
 # under the pointer, 2 selected, 3 a village character with something to say; AEILever::SetOutline 1). A pixel outside a marked figure within Width pixels (at 1080 lines, scaled with the
 # view) of one takes the mark's colour, strongest at the edge; where the marked figure is hidden behind scenery the
 # ring shows at a third. PPI 14 is PostProcessInput0, 13 CustomDepth, 1 SceneDepth, 25 CustomStencil.
+# CL-551 (owner: the ring shimmered and looked pixelated): it was drawn after tonemapping, behind TSR / DLSS, from a
+# stencil rendered at the jittered internal resolution, so its edge jumped every frame and was upscaled in steps; and
+# it was the strongest of three bands. It is drawn before depth of field now, ahead of the temporal upscaler that
+# resolves it with the scene, and falls off in six steps instead of three: each of 16 directions finds its nearest
+# mark among 6 steps, and the nearest of them sets the ring's strength.
 OUTLINE_HLSL = """
 float2 uv = GetDefaultSceneTextureUV(Parameters, 14);
 float3 scene = SceneTextureLookup(uv, 14, false).rgb;
 if (SceneTextureLookup(uv, 25, false).r > 0.5) return scene;
 float2 inv = View.BufferSizeAndInvSize.zw;
 float w = max(1.0, Width * View.ViewSizeAndInvSize.y / 1080.0);
-float best = 0.0;
+float ring = 0.0;
 float mark = 0.0;
 float seen = 0.0;
+float hits = 0.0;
 [unroll] for (int i = 0; i < 16; ++i)
 {
-    float a = i * 0.39269908;
+    float a = (i + 0.5) * 0.39269908;
     float2 d = float2(cos(a), sin(a));
-    [unroll] for (int k = 1; k <= 3; ++k)
+    float found = 0.0;
+    [unroll] for (int k = 1; k <= 6; ++k)
     {
-        float2 at = uv + d * (w * k / 3.0) * inv;
+        float2 at = uv + d * (w * k / 6.0) * inv;
         float s = SceneTextureLookup(at, 25, false).r;
-        float f = 1.0 - (k - 1) / 3.0;
-        if (s > 0.5 && f > best)
+        if (s > 0.5 && found < 0.5)
         {
-            best = f;
-            mark = s;
-            seen = SceneTextureLookup(at, 13, false).r <= SceneTextureLookup(at, 1, false).r * 1.002 + 2.0 ? 1.0 : 0.35;
+            found = 1.0;
+            ring = max(ring, 1.0 - (k - 1) / 6.0);
+            mark = max(mark, s);
+            seen += SceneTextureLookup(at, 13, false).r <= SceneTextureLookup(at, 1, false).r * 1.002 + 2.0 ? 1.0 : 0.35;
+            hits += 1.0;
         }
     }
 }
-if (best <= 0.0) return scene;
+if (hits <= 0.0) return scene;
 float3 c = mark < 1.5 ? Hover.rgb : mark < 2.5 ? Selected.rgb : Talk.rgb;
-return lerp(scene, c, saturate(best * seen * Strength));
+return lerp(scene, c, saturate(ring * (seen / hits) * Strength));
 """
 
 
 def outline():
     m = fresh_material("M_EIOutline")
     m.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
-    m.set_editor_property("blendable_location", unreal.BlendableLocation.BL_SCENE_COLOR_AFTER_TONEMAPPING)
+    # CL-551: ahead of the temporal upscaler, which resolves the ring with the scene.
+    m.set_editor_property("blendable_location", unreal.BlendableLocation.BL_SCENE_COLOR_BEFORE_DOF)
     # The scene textures the HLSL reads, wired in so the material binds them.
     pins = {}
     for i, (name, tid) in enumerate((("In", unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0), ("Stencil", unreal.SceneTextureId.PPI_CUSTOM_STENCIL),
@@ -304,8 +322,11 @@ def arena_collection():
     existing = {str(p.get_editor_property("parameter_name")) for p in params}
     missing = [name for name in names if name not in existing]
     scalars = list(c.get_editor_property("scalar_parameters"))
-    has_rr = any(str(p.get_editor_property("parameter_name")) == "ReconstructedFigureNormals" for p in scalars)
-    if not missing and has_rr:
+    # Scalars with their defaults: ObjectsLightingCoeff is the figure lighting coefficient (GitHub #293, Q-95).
+    wanted_scalars = (("ReconstructedFigureNormals", 0.0), ("ObjectsLightingCoeff", OBJECTS_LIGHTING_COEFF))
+    have_scalars = {str(p.get_editor_property("parameter_name")) for p in scalars}
+    missing_scalars = [(n, v) for n, v in wanted_scalars if n not in have_scalars]
+    if not missing and not missing_scalars:
         return c
     # Keep the GUIDs of the daylight parameters referenced by existing materials.
     for name in missing:
@@ -315,11 +336,13 @@ def arena_collection():
         params.append(v)
     if missing:
         c.set_editor_property("vector_parameters", params)
-    if not has_rr:
-        rr = unreal.CollectionScalarParameter()
-        rr.set_editor_property("parameter_name", "ReconstructedFigureNormals")
-        rr.set_editor_property("default_value", 0.0)
-        c.set_editor_property("scalar_parameters", [*scalars, rr])
+    if missing_scalars:
+        for scalar_name, default in missing_scalars:
+            sp = unreal.CollectionScalarParameter()
+            sp.set_editor_property("parameter_name", scalar_name)
+            sp.set_editor_property("default_value", default)
+            scalars.append(sp)
+        c.set_editor_property("scalar_parameters", scalars)
     ASSETS.save_loaded_asset(c)
     return c
 
@@ -827,12 +850,13 @@ return dot(n, V) < 0.0 ? -n : n;
 # every light on a unit or map-object figure (the sun and the point lights, not the ambient or the emission) the
 # product coeff x material diffuse x light colour before 3dfpfpu's max and clamp. The original CD 1.06 installer
 # wrote 2.0 (CL-258, GitHub #285, owner decision Q-17); game.exe's own default, 1.0, is the GOG release's. The land
-# never reads it, and grass keeps 1.
+# never reads it, and grass keeps 1. The figures read it from MPC_EIArena ObjectsLightingCoeff (default this value), so
+# the figure_lighting option can choose 1.0 at run time (GitHub #293, owner Q-95).
 OBJECTS_LIGHTING_COEFF = 2.0
 
 # ei::gfx::arenaLight on a figure: Godot's light_code shows lin(max(ambient, sun x n.l)), unoccluded, while the engine
 # sums its sky, its sun and the fill. The albedo takes the ratio, the emission the fill. Campaign worlds: Fill 0.
-# EI_OBJECTS_COEFF: OBJECTS_LIGHTING_COEFF on figures, 1 on grass (figure_response, grass_response).
+# EI_OBJECTS_COEFF: the collection's ObjectsLightingCoeff on figures (input Coeff), 1 on grass (figure_response, grass_response).
 ARENA_FIGURE_RESPONSE_HLSL = """
 Glow = float3(0, 0, 0);
 if (Fill.a <= 0.0) {
@@ -872,7 +896,7 @@ const float3 lit = min(max(day, EI_OBJECTS_COEFF * HeroColour.rgb * strongest), 
 return (EI_HERO_LINEAR(lit) - EI_HERO_LINEAR(day)) * HeroColour.a;
 #undef EI_HERO_LINEAR
 """.replace("HERO_LIGHT_POSITIONS", ", ".join(CLASSIC_HERO_POSITIONS)).replace(
-    "HERO_LIGHT_COUNT", str(len(CLASSIC_HERO_POSITIONS))).replace("EI_OBJECTS_COEFF", repr(OBJECTS_LIGHTING_COEFF))
+    "HERO_LIGHT_COUNT", str(len(CLASSIC_HERO_POSITIONS))).replace("EI_OBJECTS_COEFF", "Coeff")
 
 
 def classic_hero_figure(material, colour, arena_set):
@@ -883,6 +907,7 @@ def classic_hero_figure(material, colour, arena_set):
         "ToSun": (collection_param(material, arena_set, "ToSun", -1000, 2000), ""),
         "Sun": (collection_param(material, arena_set, "SunLight", -1000, 2100), ""),
         "Ambient": (collection_param(material, arena_set, "AmbientLight", -1000, 2200), ""),
+        "Coeff": (collection_param(material, arena_set, "ObjectsLightingCoeff", -1000, 1600), ""),
     }
     for index, name in enumerate(CLASSIC_HERO_POSITIONS):
         inputs[name] = (collection_param(material, arena_set, name, -1000, 2300 + index * 100), "")
@@ -1150,10 +1175,11 @@ def figure(name, masked, collection=None, stealth=False, fade=False, still=False
     snow_color = custom_node(m, "return lerp(Col, float3(0.82,0.89,0.95), saturate(On) * smoothstep(0.42,0.82,normalize(N).z) * 0.94);", unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
         "Col": (mul, ""), "On": (arena_snow, ""), "N": normal}, -150, 1100, "EI arena snow caps")
     arena_set = arena_collection()
-    arena_lit = custom_node(m, ARENA_FIGURE_RESPONSE_HLSL.replace("EI_OBJECTS_COEFF", repr(OBJECTS_LIGHTING_COEFF)), unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
+    arena_lit = custom_node(m, ARENA_FIGURE_RESPONSE_HLSL.replace("EI_OBJECTS_COEFF", "Coeff"), unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
         "Col": (snow_color, ""), "N": normal, "Fill": (collection_param(m, arena_set, "Fill", -300, 1300), ""),
         "ToSun": (collection_param(m, arena_set, "ToSun", -300, 1400), ""), "SunC": (collection_param(m, arena_set, "SunLight", -300, 1500), ""),
-        "Amb": (collection_param(m, arena_set, "AmbientLight", -300, 1600), "")}, 0, 1200, "EI arena figure light",
+        "Amb": (collection_param(m, arena_set, "AmbientLight", -300, 1600), ""),
+        "Coeff": (collection_param(m, arena_set, "ObjectsLightingCoeff", -300, 1700), "")}, 0, 1200, "EI arena figure light",
         (("Glow", unreal.CustomMaterialOutputType.CMOT_FLOAT3),))
     glow_sum = MEL.create_material_expression(m, unreal.MaterialExpressionAdd, 100, -350)
     MEL.connect_material_expressions(glow, "", glow_sum, "A")
@@ -2183,12 +2209,14 @@ return Col;
 # being in the sun's map. A sunward slope asks for more than the base colour's 1: the rest is emission.
 LAND_RASTER_HLSL = """
 Over = float3(0.0, 0.0, 0.0);
+// The quest lights' additive colour on this pixel: the table's rows after the LandLampRows lamp rows.
+float3 questPeak = float3(0.0, 0.0, 0.0);
 // Only the primary terrain surface receives the original quest highlight.
 // A secondary ray hitting the ground must not light the nearby wagon or tent.
 #if FEATURE_LEVEL >= FEATURE_LEVEL_SM5 && PIXELSHADER && !RAYHITGROUPSHADER
 if (QuestRadiance > 0.0) {
 	float3 peak = 0.0;
-	for (int row = 0; row < int(VillageLightCount); ++row) {
+	for (int row = int(LandLampRows); row < int(VillageLightCount); ++row) {
 		float4 source = VillageLightTable.Load(int3(0, row, 0));
 		float3 delta = source.xyz - W;
 		float d2 = dot(delta, delta);
@@ -2196,12 +2224,13 @@ if (QuestRadiance > 0.0) {
 		float facing = saturate(1.0 + dot(normalize(G), delta * rsqrt(max(d2, 0.01))));
 		peak = max(peak, VillageLightTable.Load(int3(1, row, 0)).rgb * attenuation * facing);
 	}
-	// Fixed-function specular adds in stored colour space after the terrain texture.
-	float3 linearTile = saturate(Col);
+	// Fixed-function specular adds in stored colour space after the terrain texture (and the marks drawn on it).
+	float3 linearTile = saturate(Col * Mark.a + Mark.rgb);
 	float3 tile = select(linearTile <= 0.0031308, linearTile * 12.92, 1.055 * pow(linearTile, 1.0 / 2.4) - 0.055);
 	float3 marked = saturate(tile + peak);
 	float3 linearMarked = select(marked <= 0.04045, marked / 12.92, pow((marked + 0.055) / 1.055, 2.4));
 	Over = max(linearMarked - linearTile, 0.0) * QuestRadiance;
+	questPeak = peak;
 }
 #endif
 if (ToSun.w <= 0.0) {
@@ -2230,8 +2259,8 @@ EILandLocalLight localLight;
 float3 lamp = float3(0.0, 0.0, 0.0);
 float3 surfaceNormal = normalize(N);
 #if FEATURE_LEVEL >= FEATURE_LEVEL_SM5
-[branch] if (VillageLightCount > 0.0) {
-	[loop] for (int row = 0; row < int(VillageLightCount); ++row) {
+[branch] if (LandLampRows > 0.0) {
+	[loop] for (int row = 0; row < int(LandLampRows); ++row) {
 		float4 at = VillageLightTable.Load(int3(0, row, 0));
 		float3 colour = VillageLightTable.Load(int3(1, row, 0)).rgb;
 		lamp = max(lamp, localLight.contribution(at, colour, W, surfaceNormal));
@@ -2260,18 +2289,30 @@ float3 lit = EI_LIN(albedo * dx) / max(engine, 0.001);
 // which the engine's shadow would have stopped anyway only at a slope; a part for a pool, or bright ground in the
 // shade of a pool glows green. Godot halves it there.
 float3 sunLit = EI_LIN(albedo * dsun * lerp(Amb.a, 1.0, facing)) / max(engine, 0.001);
-float3 poolOver = max(lit - max(sunLit, 1.0), 0.0);
-// With no sun to speak of no shadow would halve it: the lamps' pool at night keeps all its light.
-float sunOverAmbient = max(SunC.r, max(SunC.g, SunC.b)) * ToSun.w / max(max(Amb.r, max(Amb.g, Amb.b)), 0.01);
-Over = (max(min(lit, sunLit) - 1.0, 0.0) + poolOver * lerp(1.0, PoolOver, smoothstep(0.45, 0.75, sunOverAmbient))) * engine * Radiance;
+// GitHub #293: the ground marks (blood, footprints, scorches) are decals the engine draws into the base colour after
+// this node (DBuffer A: Mark.rgb the mark's colour x its cover, Mark.a one minus the cover). The emission comes from
+// the marked texel, as the original lights the mark with the ground: from the bare sand the hero's night pool
+// stood yellow where the blood lay. The base colour stays the bare ground's, which the engine marks itself.
 // At night (HALO_SHADER's night: the sun's mean colour under 0.45 to 0.78; the moon is the sun then, above the ambient)
 // the base colour keeps the ground as the night lights it and the pool's whole addition is emission. Below 1 in the
 // base the engine's blue moon multiplied the pool per channel: in the moon's shadow the blue went and a warm pool
 // stood olive on dark paving, and at 0.25 of its rest the pool on snow stood half the remake's (GitHub #169).
 float night = 1.0 - smoothstep(0.45, 0.78, (SunC.r + SunC.g + SunC.b) / 3.0);
+float3 base = lerp(lit, min(lit, sunLit), night);
+float3 markedAlbedo = EI_SRGB(saturate(Col * Mark.a + Mark.rgb));
+lit = EI_LIN(markedAlbedo * dx) / max(engine, 0.001);
+sunLit = EI_LIN(markedAlbedo * dsun * lerp(Amb.a, 1.0, facing)) / max(engine, 0.001);
+float3 poolOver = max(lit - max(sunLit, 1.0), 0.0);
+// With no sun to speak of no shadow would halve it: the lamps' pool at night keeps all its light.
+float sunOverAmbient = max(SunC.r, max(SunC.g, SunC.b)) * ToSun.w / max(max(Amb.r, max(Amb.g, Amb.b)), 0.01);
+Over = (max(min(lit, sunLit) - 1.0, 0.0) + poolOver * lerp(1.0, PoolOver, smoothstep(0.45, 0.75, sunOverAmbient))) * engine * Radiance;
 float3 ground = min(lit, sunLit);
 Over = lerp(Over, (max(ground - 1.0, 0.0) + lit - ground) * engine * Radiance, night);
-return lerp(lit, ground, night);
+// GitHub #293: the quest light's fixed-function specular on the raster land too, added in stored colour space to the
+// lit tile, srgb(albedo) x d + s (gfx.gd ei_draw_colour); the display-linear difference is emission like the pools'.
+float3 shown = saturate(markedAlbedo * dx);
+Over += max(EI_LIN(saturate(shown + questPeak)) - EI_LIN(shown), 0.0) * Radiance;
+return base;
 """
 
 
@@ -2405,7 +2446,8 @@ def terrain(weather):
         "L2": (vector_param(m, "LandLight2", -1300, 5300), "RGBA"), "L3": (vector_param(m, "LandLight3", -1300, 5400), "RGBA"),
         "C0": (vector_param(m, "LandLightC0", -1300, 5500), "RGBA"), "C1": (vector_param(m, "LandLightC1", -1300, 5600), "RGBA"),
         "C2": (vector_param(m, "LandLightC2", -1300, 5700), "RGBA"), "C3": (vector_param(m, "LandLightC3", -1300, 5800), "RGBA"),
-        "VillageLightTable": (texture_object("VillageLightTable", 5900), ""), "VillageLightCount": (scalar("VillageLightCount", 0.0, 6000), "")},
+        "VillageLightTable": (texture_object("VillageLightTable", 5900), ""), "VillageLightCount": (scalar("VillageLightCount", 0.0, 6000), ""),
+        "LandLampRows": (scalar("LandLampRows", 0.0, 6050), ""), "Mark": (land_marks(m, -1300, 6100), "")},
         120, 0, "EI land raster light",
         (("Over", unreal.CustomMaterialOutputType.CMOT_FLOAT3),))
     # Phones (records/android-rp5-2026-11-08.md): the plain tile colour lit by the engine, no emission, matte. The
@@ -3817,6 +3859,10 @@ float tabs[33] = {T0.x, T0.y, T0.z, T1.x, T1.y, T1.z, T2.x, T2.y, T2.z, T3.x, T3
 	T5.x, T5.y, T5.z, T6.x, T6.y, T6.z, T7.x, T7.y, T7.z, T8.x, T8.y, T8.z, T9.x, T9.y, T9.z, T10.x, T10.y, T10.z};
 #define EI_ROUND_EVEN(v) ((floor((v) + 0.5) - (v) == 0.5 && fmod(floor((v) + 0.5), 2.0) != 0.0) ? floor((v) + 0.5) - 1.0 : floor((v) + 0.5))
 #define EI_UE(e) (float3((e).x, -(e).y, (e).z) * 100.0)
+// AUD-e950d67: in front of the eye and inside the view's tangents (RightS, UpS: the camera axes scaled by them), as a
+// projected corner inside the clip box (game.exe 4e4240's vertex flags, rain_snow.gd inside_clip).
+#define EI_IN_VIEW_AT(v, d) ((d) > 0.0 && abs(dot(v, RightS)) <= d * dot(RightS, RightS) && abs(dot(v, UpS)) <= d * dot(UpS, UpS))
+#define EI_IN_VIEW(p) EI_IN_VIEW_AT((EI_UE(p) - camUE), dot(EI_UE(p) - camUE, Forward))
 float vz = Wind.z - (rain ? 0.5 : 0.1);
 float f13 = (Cam.z - 40.0) / vz;
 int ix = int(EI_ROUND_EVEN((Cam.x - Wind.x * f13) * 2.0)) + ox;
@@ -3857,8 +3903,10 @@ if (rain) {
 	}
 	float wl = length(float3(Wind.xy, vz));
 	float3 p2 = float3(x - Wind.x / wl, y - Wind.y / wl, z + 1.0);
-	// The original skips drops nearer than 4 m (view depth).
+	// The original skips drops nearer than 4 m (view depth), and draws a streak only when its three corners are in
+	// view; the GPU's clipping drew a streak leaving the frame cut short along its edge (AUD-e950d67).
 	on = on && dot(EI_UE(p0) - camUE, Forward) >= 400.0;
+	on = on && EI_IN_VIEW(p0) && EI_IN_VIEW(p1) && EI_IN_VIEW(p2);
 	if (k == 2) {
 		target = EI_UE(p2);
 		TexUV = float2(fr + 0.125, 1.0);

@@ -145,5 +145,9 @@ Field build(const LandGrid& land, const std::vector<int32_t>& tileTypes, const s
 	int textureSize = 512, int tileSize = 64);
 // _build(terrain, verified) with landGrid(terrain).
 Field build(const Terrain& terrain, const std::map<int, Signatures>& atlasRules);
+// The tile grid alone, as build starts: width / height, landTile and tileGround, nothing classified. The terrain's
+// tile info (ground traits, cliff albedo) without the transition field (Original terrain, the mobile shader).
+Field tiles(const LandGrid& land, const std::vector<int32_t>& tileTypes);
+Field tiles(const Terrain& terrain);
 
 }  // namespace ei::transitions

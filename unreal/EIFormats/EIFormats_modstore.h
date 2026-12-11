@@ -57,7 +57,7 @@ bool textArchive(const std::string& archive);
 // levers.ldb, prints.db, acks.db ...), by its extension. A package that replaces one is a gameplay package.
 bool databaseEntry(const std::string& entry);
 // GH-308: the game's loose folders a mod may replace or add files in ("maps": MOB, MPR and MQ files; "config": the
-// lighting files lights*.ini and the AI settings ai.reg, a gameplay file; "camera": CAM camera paths), and whether an entry fits its folder. looseOverrides gives the mounted ones by their
+// lighting files lights*.ini and the AI settings ai.reg, a gameplay file; "camera": CAM camera paths; "stream": MP3 music tracks; "res": the music table music.reg and its markers streamsn.reg), and whether an entry fits its folder. looseOverrides gives the mounted ones by their
 // path in the game folder ("maps/zone1.mob").
 bool looseFolder(const std::string& archive);
 bool looseEntry(const std::string& archive, const std::string& entry);
@@ -96,10 +96,15 @@ struct Staged {
 	Msg error;
 	Json manifest;
 };
+// GH-307: an installed package's folder as a package archive (stored ZIP: mod.json and the declared files it
+// holds, sorted; PAR-d00fb05), for a guest that lacks it: what stagePackage reads back to the same content digest. At most 4096 files and
+// MaxPackage bytes; links and unreadable files refuse it.
+Msg packInstalled(const std::filesystem::path& folder, Bytes& out);
 // ModZip.inspect, then one member at a time into `staging`. `installed`: the store's root,
-// refused if this version is already there.
+// refused if this version is already there. `tolerateMissingOverrides`: a host's package for a guest, which may
+// lack a file only an override names (PAR-d00fb05); an import still needs every declared file.
 Staged stagePackage(const std::filesystem::path& zip, const std::filesystem::path& staging,
-	const std::filesystem::path& installed, const std::atomic<bool>* cancel = nullptr);
+	const std::filesystem::path& installed, const std::atomic<bool>* cancel = nullptr, bool tolerateMissingOverrides = false);
 
 class Store {
 public:
@@ -205,7 +210,16 @@ bool patchFieldWhole(const std::string& table, const std::string& field);
 Json snapshot(const Catalog& catalog, const std::vector<std::string>& order, const std::map<std::string, double>& values,
 	const std::string& campaign, const std::string& profile);
 std::string contentSignature(const Json& config);
+// mod_store.gd progress_signature: the content signature and the options' values.
+std::string progressSignature(const Json& config);
 std::string requiredSummary(const Json& config);
+// GH-307, session.gd's hello: a joining seat's setup (`guest`, its snapshot) against the host's (`host`, canonical
+// snapshot JSON): the host's gameplay packages (the message names them), then the options' values. One rule for both
+// seats: the host refuses with it and the guest words the refusal with it. Empty when they match; cosmetic packages
+// and the profile's name do not count.
+Msg joinError(const std::string& host, const std::string& guest, const std::vector<OptionDef>& definitions);
+// The same match as one digest (the gameplay packages and their options' values), for a manifest compared whole.
+std::string multiplayerSignature(const Json& config);
 // GH-306: a save's record names no gameplay package (cosmetic rows are fine); an unreadable record is not unmodded.
 bool unmoddedRecord(const Json& config);
 // ModStore.saved_error: empty `saved` means a save from before mods, which needs no gameplay package.
@@ -232,6 +246,29 @@ struct CatalogEntry {
 };
 const std::vector<CatalogEntry>& catalogEntries();
 const CatalogEntry* findCatalogEntry(const std::vector<CatalogEntry>& entries, const std::string& id);
+
+// GH-307: what a guest refused for its mods has of the host's setup (`host`, its snapshot): each of the host's
+// gameplay packages (id@version) installed here with the host's content, installed under that version with other
+// content, offered by the catalog (that id and version), or nowhere; and the host's values of their options.
+struct JoinPlan {
+	Msg error;  // an unreadable setup
+	std::vector<std::string> keys, installed, differ, catalog, missing;
+	std::map<std::string, std::string> digests;  // each key's content digest on the host
+	std::map<std::string, double> values;
+	// What is missing here is all offered by the catalog: the guest can download it, then take the setup.
+	bool downloadable() const { return !error && !catalog.empty() && differ.empty() && missing.empty(); }
+	// What is missing here can all be had: from the catalog where it offers that version, the rest from the host.
+	bool obtainable() const { return !error && differ.empty() && (!catalog.empty() || !missing.empty()); }
+	// Every one of the host's gameplay packages is here as the host has it: the guest can take the setup now.
+	bool ready() const { return !error && !keys.empty() && installed.size() == keys.size(); }
+};
+JoinPlan planJoin(const std::string& host, const Catalog& installed, const std::vector<CatalogEntry>& entries);
+// GH-307: a package (id@version) a joining seat must have of this setup (`config`, a snapshot): a gameplay package or
+// one a gameplay package needs. The host sends only these.
+bool joinRequired(const Json& config, const std::string& key);
+// The packages a guest turns on for the host's setup: the host's gameplay packages, then its own cosmetic ones from
+// `current` (each seat's own choice).
+std::vector<std::string> adoptedPackages(const JoinPlan& plan, const Catalog& installed, const std::vector<std::string>& current);
 // allowed_url: HTTPS, on a reviewed host, no user info, port, fragment or backslash.
 bool allowedUrl(const std::string& url, const std::vector<std::string>& hosts);
 // Only for a stand-in entry: http://127.0.0.1:<port>/...

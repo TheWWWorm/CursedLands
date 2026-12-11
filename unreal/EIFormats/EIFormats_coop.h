@@ -210,7 +210,8 @@ public:
             }
             const auto members=std::move(command.additionalActors);
             command.moveMembers.clear();
-            const bool groupMove = command.action == Action::Move && !members.empty();
+            // PAR-db92669: a swarm's members are collected as a move's, so its formation has the click's group.
+            const bool groupMove = (command.action == Action::Move || command.action == Action::Swarm) && !members.empty();
             const Entity leader=command.actor;
             command.formationSlot=0;
             auto applyMember=[&](Entity entity) {
@@ -224,7 +225,8 @@ public:
                 if (command.action==Action::DirectLook && !command.hasView) { reject(Reject::Position); return; }
                 if (command.hasView && (!isDirect(command.action) || !ei::direct::validView(command.viewOffset,command.viewDirection))) { reject(Reject::Position); return; }
                 if (isDirect(command.action) && !directAim(command.action,command.aim)) { reject(Reject::Aim); return; }
-                if ((command.action==Action::Attack || isFollow(command.action)) && (!command.target || command.target==command.actor)) { reject(Reject::Target); return; }
+                // PAR-f32faf8: Follow on the unit itself is game.exe's leader release (0x5d3de0), sent for a clicked selected unit.
+                if ((command.action==Action::Attack || isFollow(command.action)) && (!command.target || (command.target==command.actor && command.action!=Action::Follow))) { reject(Reject::Target); return; }
                 if ((command.action==Action::Attack || command.action==Action::Swarm) && (command.aim < -1 || command.aim > 5)) { reject(Reject::Aim); return; }
                 if (command.action==Action::Cast && command.spell.empty()) { reject(Reject::Spell); return; }
                 if ((command.action==Action::Move || command.action==Action::Swarm || command.action==Action::Cast) && !bounds_.contains(command.x,command.y)) { reject(Reject::Position); return; }

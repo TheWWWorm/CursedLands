@@ -1,4 +1,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EIAudioSubsystem.h"
+#include "EICoopCommandFacade.h"
+#include "EIPlayerController.h"
+#include "EIFormats_audio.h"
 #include "EIFormats_arena_terrain.h"
 #include "EIFormats_spells.h"
 #include "EIFigureComponent.h"
@@ -323,9 +327,95 @@ bool FEIRaisedGridTeleportTest::RunTest(const FString& Parameters)
     CheckArrive(TEXT("dry ground"), Dry, 0.0);
     const FVector Before = Caster->GetActorLocation();
     const int32 Failed = Fixture.Spells->TeleportsFailed;
+    // PAR-0061ca8: a hero's failed teleport says its "can't teleport" line (ack 0x10); before, nothing was said.
+    Caster->bPlayerUnit = true;
+    UEIAudioSubsystem* Audio = UEIAudioSubsystem::Get(Caster);
+    if (!TestNotNull(TEXT("the audio subsystem"), Audio)) return false;
+    const int32 Refusals = Audio->AcksByCode.FindRef(ei::acks::CANT_TELEPORT);
     Cast(Pond);
+    Caster->bPlayerUnit = false;
     TestEqual(TEXT("blocked pond records one failed cast"), Fixture.Spells->TeleportsFailed, Failed + 1);
+    TestEqual(TEXT("PAR-0061ca8: the hero says it cannot teleport (before: silent)"),
+        Audio->AcksByCode.FindRef(ei::acks::CANT_TELEPORT), Refusals + 1);
     TestTrue(TEXT("blocked pond preserves the caster's current position"), Caster->GetActorLocation().Equals(Before));
+    return !HasAnyErrors();
+}
+
+// PAR-db92669 (Q-180): a move order's members head 1 m from the click in the direction each stands from their centre
+// (game.exe FormationOffsets 0x66fd30), when a path from the click reaches that point within 2 m; the party keeps its
+// arrangement. Before: the first selected on the click, the next on Godot's ring slot 1.6 m east, whatever their places.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIFormationOffsetsTest, "CursedLands.Campaign.Navigation.FormationOffsets",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIFormationOffsetsTest::RunTest(const FString& Parameters)
+{
+    FRaisedSpellWorld Fixture;
+    if (!TestTrue(TEXT("campaign grid fixture"), Fixture.Init(false))) return false;
+    // West stands west, east stands east, and the selection lists the east one first.
+    auto* East = Fixture.Unit(TEXT("east"), At(32.25, 30.25, 150));
+    auto* West = Fixture.Unit(TEXT("west"), At(28.25, 30.25, 150));
+    TArray<AEIUnitAI*> AIs;
+    for (AEIUnit* U : {East, West})
+    {
+        auto* AI = Fixture.World->SpawnActor<AEIUnitAI>();
+        if (!TestTrue(TEXT("unit and AI"), U && AI)) return false;
+        AI->Possess(U);
+        U->bPlayerUnit = true;
+        AIs.Add(AI);
+    }
+    const TArray<TWeakObjectPtr<AEIUnit>> Selection{East, West};
+    const TSharedPtr<FEIGroupMove> Group = EICoopCommand::GroundGroup(Selection);
+    if (!TestTrue(TEXT("one group of both"), Group.IsValid() && Group->Members.Num() == 2)) return false;
+    TestTrue(TEXT("the group's centre is between them"), FVector::Dist2D(Group->Centre, At(30.25, 30.25)) < 1.0);
+    const FVector Click = At(30.25, 40.25);
+    const FVector EastTo = AEIPlayerController::IssueGroundOrder(*East, Click, 0, {}, false, {}, Group);
+    const FVector WestTo = AEIPlayerController::IssueGroundOrder(*West, Click, 1, {}, false, {}, Group);
+    TestTrue(TEXT("PAR-db92669: the east one heads 1 m east of the click (before: onto the click)"),
+        FVector::Dist2D(EastTo, Click + FVector(100, 0, 0)) < 1.0);
+    TestTrue(TEXT("PAR-db92669: the west one heads 1 m west of it (before: 1.6 m east, crossing over)"),
+        FVector::Dist2D(WestTo, Click - FVector(100, 0, 0)) < 1.0);
+    for (AEIUnitAI* AI : AIs) AI->ScriptStop();
+    // The swarm (Ctrl / aimed ground click) by the same rule: its movers' group, the same points (before: the ring).
+    const TSharedPtr<FEIGroupMove> Swarm = EICoopCommand::GroundGroup(Selection, true);
+    if (!TestTrue(TEXT("the swarm's movers are one group"), Swarm.IsValid() && Swarm->Members.Num() == 2)) return false;
+    const FVector EastSwarm = AEIPlayerController::IssueGroundOrder(*East, Click, 0, {}, false, 0, Swarm);
+    const FVector WestSwarm = AEIPlayerController::IssueGroundOrder(*West, Click, 1, {}, false, 0, Swarm);
+    TestTrue(TEXT("PAR-db92669: the swarm's east one heads 1 m east"), FVector::Dist2D(EastSwarm, EastTo) < 1.0);
+    TestTrue(TEXT("PAR-db92669: the swarm's west one heads 1 m west (before: the ring slot)"), FVector::Dist2D(WestSwarm, WestTo) < 1.0);
+    // A lone mover goes to the click itself.
+    const FVector LoneTo = AEIPlayerController::IssueGroundOrder(*West, Click, 0, {}, false, {}, nullptr);
+    TestTrue(TEXT("a lone mover heads to the click"), FVector::Dist2D(LoneTo, Click) < 1.0);
+    for (AEIUnitAI* AI : AIs) AI->ScriptStop();
+    return !HasAnyErrors();
+}
+
+// PAR-ea82e4a: a scripted follower (logic model 6) whose leader stands 6 m above it and half a metre aside sets off (3D
+// beyond FollowMaxDist), but the grid's MoveTo has it already at the goal on the ground and finishes nothing. It stood
+// in Walking for good; it is idle again and keeps looking.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIFollowLeaderOverheadTest, "CursedLands.Campaign.AI.FollowLeaderOverhead",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIFollowLeaderOverheadTest::RunTest(const FString& Parameters)
+{
+    FRaisedSpellWorld Fixture;
+    if (!TestTrue(TEXT("campaign grid fixture"), Fixture.Init(false))) return false;
+    auto* Follower = Fixture.Unit(TEXT("follower"), At(28.25, 28.25, 150));
+    auto* Leader = Fixture.Unit(TEXT("leader"), At(28.75, 28.25, 750));
+    auto* AI = Fixture.World->SpawnActor<AEIUnitAI>();
+    if (!TestTrue(TEXT("units and AI"), Follower && Leader && AI)) return false;
+    AI->Possess(Follower);
+    if (!TestTrue(TEXT("the follower walks on the grid"), Follower->GetController() == AI && Follower->bGridMotored)) return false;
+    Follower->Side = Leader->Side = 1;
+    AI->ScriptCalm(6, Follower->GetActorLocation(), 0.0f, 0.0f, Leader);
+    AI->StartCalm();
+    TestEqual(TEXT("the leader 3D beyond FollowMaxDist is followed"), AI->FollowWalks, 1);
+    TestTrue(TEXT("PAR-ea82e4a: reached on the ground, the follower is not left walking (before: Walking for good)"),
+        AI->State != AEIUnitAI::EState::Walking);
+    TestTrue(TEXT("it is idle and looks again soon"), AI->State == AEIUnitAI::EState::Idle && AI->RetryIn > 0.0f);
+    // The leader walks off: the next look (the idle retry's StartCalm) takes it up again.
+    Leader->SetActorLocation(At(40.25, 28.25, 150));
+    AI->StartCalm();
+    TestEqual(TEXT("it follows the leader when it leaves"), AI->FollowWalks, 2);
     return !HasAnyErrors();
 }
 

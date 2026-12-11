@@ -24,6 +24,8 @@ float sightFactor(float dark, float nightSight, float weather) {
 // sends, a superset; the remake drew that, about 2.4 times the sight.
 float range(float sight, float factor, float lifeSense) { return std::max(sight * factor, lifeSense); }
 
+bool outOfSightRange(float distance, float sightRange) { return distance > sightRange * 1.05f; }
+
 float reach(float sightReach, float targetVisibility, float targetDetect, float lifeSense) {
 	return std::max(sightReach * targetVisibility * targetDetect, lifeSense);
 }

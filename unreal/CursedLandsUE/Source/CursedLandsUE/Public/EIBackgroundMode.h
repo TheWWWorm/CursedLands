@@ -28,5 +28,7 @@ private:
 	FDelegateHandle ActivationHandle;
 	bool bCapped = false, bPaused = false;
 	float SavedMaxFps = 0.0f;
+	// The cap this put on the engine; a different one found later was set by someone else (the options' limit).
+	float AppliedMaxFps = 0.0f;
 	TWeakObjectPtr<APlayerController> PausedBy;
 };

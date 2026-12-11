@@ -301,3 +301,16 @@ EI_TEST_CASE(testReviveWire, "a revival's progress reaches co-op peers in steps"
 	CHECK(play::reviveFromWire(0) < 0.0f && play::reviveFromWire(22) < 0.0f);
 	CHECK(near(play::reviveFromWire(play::reviveWire(0.35f)), 0.35f));
 }
+
+// PAR-b0996f1: with Save and Load locked, Down from nothing (or from Options) gave board 0, refused by the hover, so
+// the next Down gave board 0 again; the step skips the locked boards.
+EI_TEST_CASE(testEscStepSkipsLocked, "the Esc menu's arrow keys skip locked boards") {
+	const bool locked[5] = {true, true, false, false, false};
+	CHECK(esc::stepBoard(-1, 1, 5, locked) == 2);  // before: 0, the locked Save board
+	CHECK(esc::stepBoard(4, 1, 5, locked) == 2);   // Options wraps past Save and Load
+	CHECK(esc::stepBoard(2, -1, 5, locked) == 4);  // Up from Resume wraps to Options
+	CHECK(esc::stepBoard(-1, -1, 5, locked) == 4);
+	CHECK(esc::stepBoard(-1, 1, 5, nullptr) == 0 && esc::stepBoard(0, 1, 5, nullptr) == 1);  // unlocked: as before
+	const bool all[2] = {true, true};
+	CHECK(esc::stepBoard(-1, 1, 2, all) == -1);
+}

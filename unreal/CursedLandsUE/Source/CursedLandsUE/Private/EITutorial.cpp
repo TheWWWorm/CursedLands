@@ -536,6 +536,12 @@ void AEIHUD::RequestTutorial(const FString& Id)
 	EITutorial::Save();
 }
 
+void AEIHUD::ShowHelp(const FString& Id)
+{
+	Tutorial.last = ei::tutorial::canonical(TCHAR_TO_UTF8(*Id));
+	OpenGuide();  // guide/<last>, recorded as read
+}
+
 void AEIHUD::ShowLastTutorial()
 {
 	Tutorial.showLast(EITutorial::Progress());
@@ -706,8 +712,9 @@ void AEIHUD::SampleTutorial(float Dt)
 		const auto& View = Guest->GuestRecord();
 		const auto Epoch = Guest->HUDContext().epoch;
 		const int64 Own = Guest->GuestOwnEntity();
-		const auto* Hero = Guest->HUDView(Own);
-		if (!Hero || !Hero->alive || !View.bHero || View.TutorialEpoch != int64(Epoch) || View.TutorialHero != Own) return;
+		// Its facts are the host's for this player's living units (game.my_units()), its fallen hero or not: before
+		// (PAR-2b4b436) a downed hero stopped the guest's sampling while the host's went on. Only stale facts wait.
+		if (!View.bHero || View.TutorialEpoch != int64(Epoch) || View.TutorialHero != Own) return;
 		// The host's facts for this player arrive in its view; the units are the ones shown here.
 		const auto& Selected = Guest->HUDSelection().selected();
 		EITutorial::FillSample(S, View.TutorialRows, View.TutorialOpponents, TutorialObserver.tracked(),

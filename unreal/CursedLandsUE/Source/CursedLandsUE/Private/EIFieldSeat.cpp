@@ -6,12 +6,15 @@
 #include "EIAudioSubsystem.h"
 #include "EIBriefings.h"
 #include "EICameraPawn.h"
+#include "EICampaignSubsystem.h"
 #include "EIFormats_controls.h"
 #include "EIFormats_lmp.h"
 #include "EIFormats_spells.h"
 #include "EIFormats_shops.h"
 #include "EIEquipmentView.h"
 #include "EIOptions.h"
+#include "EIFormats_smiles.h"
+#include "EIPortraits.h"
 #include "EIDirectInput.h"
 #include "EITouchActions.h"
 #include "Engine/GameViewportClient.h"
@@ -79,6 +82,11 @@ bool AEICampaignViewController::FieldModifierHeld() const
 		|| IsInputKeyDown(EKeys::LeftAlt) || IsInputKeyDown(EKeys::RightAlt);
 }
 
+bool AEICampaignViewController::FieldShiftHeld() const
+{
+	return IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift);
+}
+
 void AEICampaignViewController::FieldClock(int32 Sector)
 {
 	// game.gd set_speed (CL-355): one gate, one notice and one click for every seat. The seat answers only its own menu,
@@ -106,6 +114,21 @@ void AEICampaignViewController::FieldPadSpeedHold()
 	const int32 Dial = SeatClockDial();
 	if (Dial <= 0) return;
 	FieldClock(Dial == 1 ? 2 : 1);
+}
+
+bool AEICampaignViewController::FieldTravelKey(const FString& Action, bool bNoCamp)
+{
+	if (Action == TEXT("tutorial_script"))
+	{
+		++FieldTravelHelps;
+		if (AEIHUD* Hud = Cast<AEIHUD>(GetHUD())) Hud->ShowHelp(bNoCamp ? TEXT("global_map_nocamp") : TEXT("global_map"));
+		return true;
+	}
+	if (Action != TEXT("quicksave") && Action != TEXT("quickload")) return false;
+	if (EICoopSessionIdentity::MenuSession()) return true;  // _travel_quick: single player only (the original's too)
+	++FieldTravelQuicks;
+	SeatQuick(Action == TEXT("quicksave"));
+	return true;
 }
 
 bool AEICampaignViewController::FieldKeyAction(const FString& Action)
@@ -149,7 +172,7 @@ bool AEICampaignViewController::FieldAction(const FString& Action, bool bModifie
 	AEIHUD* Hud = Cast<AEIHUD>(GetHUD());
 	FString Stem;
 	const int32 N = FieldKeyIndex(Action, Stem);
-	if (Stem == TEXT("select") && N >= 0) SelectMemberKey(N);
+	if (Stem == TEXT("select") && N >= 0) SelectMemberKey(N, FieldShiftHeld());
 	else if (Action == TEXT("select_all")) SelectAllKey();
 	else if (Stem == TEXT("camera") && N >= 0)
 	{
@@ -267,12 +290,13 @@ bool AEICampaignViewController::PadFieldAction(const FString& Action, int32 Inde
 	return true;
 }
 
-void AEICampaignViewController::SelectMemberKey(int32 Index)
+void AEICampaignViewController::SelectMemberKey(int32 Index, bool bAdd)
 {
 	// Cases 0x37-0x39: on_off.wav, the n-th living own unit says "Selected"; with Ctrl / Alt, or in the modern
 	// camera style, the camera goes to it.
 	UEIAudioSubsystem::Ui(this, TEXT("buttons\\battle\\on_off.wav"));
-	if (SeatSelectMember(Index) && ei::controls::selectMemberFollows(FieldModifierHeld(), AEICameraPawn::ModernStyle()))
+	// With Shift the member toggles (game.exe 0x6379a0 ToggleMember, PAR-5ed02a7); the camera goes only to one added.
+	if (SeatSelectMember(Index, bAdd) && ei::controls::selectMemberFollows(FieldModifierHeld(), AEICameraPawn::ModernStyle()))
 		SeatCameraFollowSelected();
 }
 
@@ -282,13 +306,19 @@ void AEICampaignViewController::SelectAllKey()
 	// "select_all": not session.multiplayer_game, the pad's up-hold too), on either seat.
 	if (EICoopSessionIdentity::MenuSession()) return;
 	UEIAudioSubsystem::Ui(this, TEXT("buttons\\battle\\on_off.wav"));
-	SeatSelectAll();
+	// PAR-67988e6: and the first of them says "Selected" (ei-rebuild ui_battle.cpp:1023-1031 SelectAll: Speech(party[0],
+	// Selected)); before, silent.
+	uint64 First = 0;
+	AActor* FirstBody = nullptr;
+	if (SeatSelectAll(First, FirstBody)) FieldSaySelected(First, FirstBody);
 }
 
 void AEICampaignViewController::SelectAllTouch()
 {
 	// TouchActions "Select all": game.selected = my_units(), in any game, without a sound.
-	SeatSelectAll();
+	uint64 First = 0;
+	AActor* FirstBody = nullptr;
+	SeatSelectAll(First, FirstBody);
 }
 
 void AEICampaignViewController::CancelTouchTarget()
@@ -309,7 +339,7 @@ bool AEICampaignViewController::CancelArmedAim()
 	return true;
 }
 
-EIFaceClick AEICampaignViewController::FieldFaceClick(uint64 Unit, AActor* Body, bool bOwn)
+EIFaceClick AEICampaignViewController::FieldFaceClick(uint64 Unit, AActor* Body, bool bOwn, bool bAdd)
 {
 	// party_faces.gd:203-226 on every seat (CL-335).
 	if (SeatPortraitArmed())
@@ -327,8 +357,20 @@ EIFaceClick AEICampaignViewController::FieldFaceClick(uint64 Unit, AActor* Body,
 		if (bOwn) FieldDirectFocusPortrait(Body);
 		return bFollowed ? EIFaceClick::Follow : EIFaceClick::Click;
 	}
-	// An own cell: selected = [u] (no "Selected" line); another player's face only starts a double click.
-	if (bOwn) SeatSelectFace(Unit, Body);
+	// An own cell: selected = [u]; another player's face only starts a double click.
+	// PAR-5ed02a7: with Shift the unit toggles in or out of the selection instead, as game.exe's portrait release
+	// (0x641de0 -> 0x638eb0 -> 0x6379a0 ToggleMember: Shift held toggles chosen[i], else clears all and sets it).
+	// party_faces.gd replaced the selection either way.
+	// PAR-67988e6: 0x638eb0 plays on_off.wav and 0x6379a0 has the clicked member say "Selected" when it ends chosen
+	// (party_faces.gd, and the port before, said nothing).
+	if (bOwn)
+	{
+		UEIAudioSubsystem::Ui(this, TEXT("buttons\\battle\\on_off.wav"));
+		bool bChosen = true;
+		if (bAdd) bChosen = SeatSelectClicked(Unit, Body, true);
+		else SeatSelectFace(Unit, Body);
+		if (bChosen) FieldSaySelected(Unit, Body);
+	}
 	FieldLastFace = Unit;
 	FieldLastFaceTime = Now;
 	// Remake (touch, TouchInput.enabled): one tap also makes the camera follow the unit, an own one or another
@@ -344,6 +386,16 @@ bool AEICampaignViewController::FieldSpellCellClick(int32 Cell)
 	const bool bDouble = Cell == FieldLastSpellCell && Now - FieldLastSpellTime < 0.35;
 	FieldLastSpellCell = bDouble ? -1 : Cell;
 	FieldLastSpellTime = Now;
+	if (bDouble)
+	{
+		// PAR-4ed969f: the first press already refused a spell the hero cannot use (its line and nomagic.wav); the
+		// double press says nothing more. Before, the refusal came twice.
+		FString Spell;
+		bool bUsable = false;
+		std::vector<ei::unitview::SpellNeed> Needs;
+		const uint64 Caster = FieldDirectLeader();
+		if (Caster && SeatSpellSlot(Caster, Cell, Spell, bUsable, Needs) && !Spell.IsEmpty() && !bUsable) return true;
+	}
 	FieldUseSpell(Cell, bDouble);
 	return bDouble;
 }
@@ -478,9 +530,24 @@ bool AEICampaignViewController::FieldPadCastPending()
 	if (!SeatChoiceArmed()) return false;
 	UEIGamepadSubsystem* Pad = UEIGamepadSubsystem::Get(this);
 	const FVector* Point = Pad && Pad->SpellPoint().IsSet() ? &Pad->SpellPoint().GetValue() : nullptr;
+	++FieldPadCasts;
+	// pad_field.gd act(): has_spell_target() and not pending_in_range(pending_target(u, reticle)) does nothing and
+	// keeps the pick (a potion at any unit but its holder, a friendly spell at a foe). CL-641: the host's primitive
+	// refused such a soft target and kept its pick, a guest's sent its belt order as a field click and dropped it.
+	// The seat's Game.pending_target test on that unit (SeatPadPendingTargetOk, as FieldPadCandidates asks it).
+	FEISeatPadMark T;
+	if (!Point && SeatPadTargetShown(T) && T.Unit)
+	{
+		FVector From;
+		TArray<FEISeatPadUnit> Units;
+		const uint64 Leader = FieldDirectLeader();
+		const FEISeatPadUnit* Target = nullptr;
+		if (Leader && SeatPadUnits(Leader, From, Units))
+			Target = Units.FindByPredicate([&T](const FEISeatPadUnit& U) { return U.Unit == T.Unit; });
+		if (!Target || !SeatPadPendingTargetOk(*Target)) return true;
+	}
 	const bool bMade = SeatPadCastPick(Point);
 	if (bMade && Pad) Pad->ClearSpellPoint();
-	++FieldPadCasts;
 	FieldPadCastsMade += bMade ? 1 : 0;
 	return true;
 }
@@ -703,10 +770,14 @@ AActor* AEICampaignViewController::FieldDirectViewTarget(AActor* Leader)
 
 bool AEICampaignViewController::FieldTabIsPointer() const
 {
-	// direct_control.gd handle_input: in a direct view (active()) the key bound to direct_pointer is taken. Before, the
-	// host asked the literal Tab whatever the binding, the guest only while it drove a unit.
-	return FieldDirectView() && AEIPlayerController::OptionKeysNow(TEXT("direct_pointer")).Contains(EKeys::Tab)
-		&& IsInputKeyDown(EKeys::Tab);
+	// direct_control.gd handle_input: in a direct view (active()) the key bound to direct_pointer is taken, and only
+	// `and can_switch()` (FieldDirectSwitchReady); otherwise the key goes on to Game._key_action. Before, the host
+	// asked the literal Tab whatever the binding, the guest only while it drove a unit; then (PAR-3b189a7) a Tab-bound
+	// pointer still took the key when the view could not switch, and a pointer on another key let "obj" run as well.
+	if (!FieldDirectView() || !FieldDirectSwitchReady()) return false;
+	for (const FKey& Key : AEIPlayerController::OptionKeysNow(TEXT("direct_pointer")))
+		if (IsInputKeyDown(Key)) return true;
+	return false;
 }
 
 void AEICampaignViewController::FieldPadInteract()
@@ -806,6 +877,12 @@ bool AEICampaignViewController::FieldAimWheelTick()
 		if (!bDirect) Keys = {EKeys::LeftAlt, EKeys::RightAlt};
 		bool bPressed = false;
 		for (const FKey& K : Keys) bPressed |= WasInputKeyJustPressed(K);
+		// CL-555 (-EIAimTrace): each press and what the opening asked, so a refused one names its reason.
+		static const bool bTrace = FParse::Param(FCommandLine::Get(), TEXT("EIAimTrace"));
+		if (bTrace && bPressed)
+			UE_LOG(LogTemp, Display, TEXT("EI aim press: frame=%llu selected=%d leader=%d takes_input=%d field=%d local_ui=%d attack=%d"),
+				uint64(GFrameCounter), SeatSelectedCount(), FieldDirectLeader() != 0, FieldTakesInput(), SeatFieldOpen(), EIControlGuide::LocalUIAvailable(*this),
+				ei::controls::commandAllowed(SeatVillage(), ei::controls::Command::Attack));
 		if (bPressed && FieldAimWheelMayOpen())
 		{
 			AimWheelKeys = Keys;
@@ -815,6 +892,8 @@ bool AEICampaignViewController::FieldAimWheelTick()
 	}
 	if (!FieldAimWheelMayShow())
 	{
+		if (FParse::Param(FCommandLine::Get(), TEXT("EIAimTrace")))
+			UE_LOG(LogTemp, Display, TEXT("EI aim close: frame=%llu leader=%d takes_input=%d"), uint64(GFrameCounter), FieldDirectLeader() != 0, FieldTakesInput());
 		SeatCloseAimWheel();
 		return false;
 	}
@@ -887,6 +966,24 @@ void AEICampaignViewController::FieldAttachWorld()
 		else if (Cam->IsCentring()) Cam->Focus(Cam->CentringGoal());
 	}
 	++WorldAttaches;
+}
+
+void AEICampaignViewController::FieldZoneView(const FString& Zone, int32 Entrance)
+{
+	AEICameraPawn* Cam = SeatCamera();
+	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
+	if (!Cam || !Data || !Data->IsOpen()) return;
+	const ei::daylight::Campaign C = ei::daylight::parseCampaign(Data->Game().text("map.txt"));
+	const ei::daylight::Zone* Z = C.zone(TCHAR_TO_UTF8(*Zone.ToLower()));
+	if (!Z)
+		for (const ei::daylight::Zone& Each : C.zones)
+			if (FString(UTF8_TO_TCHAR(Each.id.c_str())).Equals(Zone, ESearchCase::IgnoreCase)) Z = &Each;
+	Cam->bInBattleZone = Z && Z->type == "game";
+	// A battle zone's arrival only: a village keeps its own start view (VillageStartView, the zone's .cam).
+	if (!Cam->bInBattleZone || Entrance < 1 || Entrance > int32(Z->exits.size())) return;
+	const UEICampaignSubsystem* Campaign = UEICampaignSubsystem::Get(this);
+	Cam->ApplyArrivalView(Z->exits[size_t(Entrance - 1)].viewDegrees, Zone.Equals(TEXT("gz20g"), ESearchCase::IgnoreCase),
+		Campaign ? &Campaign->LeftBattleView : nullptr);
 }
 
 bool AEICampaignViewController::FieldBeltItem(int32 Slot, FString& Item, uint64& Holder)
@@ -1179,18 +1276,37 @@ void AEICampaignViewController::FieldSeatQuestNote(const FString& Label, const F
 	ei::play::QuestVar Var;
 	Var.objective = Objective;
 	const FString Line = Data->TextLine(Label).TrimStartAndEnd() + TEXT(" ") + UTF8_TO_TCHAR(Title.c_str());
-	// game.exe 636990 writes the line only while the text window shows the messages (its mode 0); the dial's pulse and
-	// the sound's priority are set either way (game_hud.gd _quest_note: the collected-items tab discards the line).
-	// AUD-6fc8677: the line went into the messages under the Collected Items tab too.
-	const AEIHUD* Hud = Cast<AEIHUD>(GetHUD());
-	if (!Hud || Hud->MessageLog().mode == 0)
-	{
-		FieldSeatMessage(Line, FLinearColor(FColor::FromHex(FString::Printf(TEXT("%06X"), ei::play::questNoteColor(Var)))));
-	}
+	// game.exe 636990 adds the line to the messages page's text (700d0c) whichever tab the text window shows, and to the
+	// visible log (65cef0) only while it shows the messages (its mode 0); ei-rebuild ui_battle.cpp: pageTexts[0] +=,
+	// then AddText on page 0. The field log draws the messages only on that tab, so the line is stored either way: hidden
+	// under Collected Items, in the history back on Messages (as pickup lines, Q-84). PAR-747bc60: AUD-6fc8677 had
+	// dropped the line under Collected Items for good. The dial's pulse and the sound's priority are set either way.
+	FieldSeatMessage(Line, FLinearColor(FColor::FromHex(FString::Printf(TEXT("%06X"), ei::play::questNoteColor(Var)))));
 	Script->JournalNoteLines.Add(Line);
 	++Script->JournalNotes;
 }
 
+void AEICampaignViewController::FieldSeatSmile(const AActor* Body)
+{
+	// SmileFaces.show {"uid"}: the receiving seat's own option decides; its faces show the smile when the body is one of
+	// theirs (the Kill acknowledgement's face, 4 s).
+	if (!Body || EIOptions::Get("smile_faces") == 0) return;
+	++SeatSmiles;
+	if (AEIPortraits* Faces = AEIPortraits::Find(GetWorld())) Faces->AcknowledgeView(Body, ei::smiles::Code);
+}
+void AEICampaignViewController::FieldSeatSmileParty(int64 Party)
+{
+	// SmileFaces.show {"to"}: this seat's living units (game.my_units()) when the party is its own or every player's.
+	if (Party >= 0 && Party != SeatLocalPlayer()) return;
+	TArray<uint64> Units;
+	SeatOwnLivingUnits(Units);
+	for (const uint64 Unit : Units) FieldSeatSmile(SeatOwnBody(Unit));
+}
+void AEICampaignViewController::FieldSeatSmileCopy()
+{
+	// SmileFaces.copy: a shared loot copy's taker is this seat's own living hero.
+	FieldSeatSmile(SeatBirdHero());
+}
 void AEICampaignViewController::FieldSeatPickedUp(const TArray<FString>& Ids, const TArray<int32>& Counts, int32 Money)
 {
 	// The one rule for a find's lines on every seat (CL-218: the host's and the guest's copies had drifted apart).
@@ -1205,9 +1321,9 @@ void AEICampaignViewController::FieldSeatPickedUp(const TArray<FString>& Ids, co
 	const FString Label = Data->TextLine(TEXT("string combat_picked_up"));
 	for (int32 I = 0; I < Ids.Num(); ++I)
 	{
-		FString Line = Data->ItemLogText(Ids[I]);
-		if (Counts.IsValidIndex(I) && Counts[I] > 1) Line = FString::Printf(TEXT("%s x%d"), *Line, Counts[I]);  // RemakeText "%s x%d"
-		FieldSeatMessage(Label + TEXT(" ") + Line);
+		// PAR-c7239fd: a stack is the localised format_item2 '%s "%s" (%d)' (item_texts.cpp:137-142), as the
+		// Collected Items tab shows it (before: an English " x%d" suffix).
+		FieldSeatMessage(Label + TEXT(" ") + Data->ItemLogText(Ids[I], Counts.IsValidIndex(I) ? FMath::Max(1, Counts[I]) : 1));
 	}
 	if (Money > 0)
 	{
@@ -1292,7 +1408,8 @@ void AEICampaignViewController::FieldCycleParty(int32 Step)
 	TArray<TPair<uint64, bool>> Units;
 	uint64 Leader = 0;
 	float Health = 0, MaxHealth = 0;
-	SeatPadFeedback(Units, Leader, Health, MaxHealth);  // the pad's leader (direct control or the first living selected)
+	int32 Level = 0;
+	SeatPadFeedback(Units, Leader, Health, MaxHealth, Level);  // the pad's leader (direct control or the first living selected)
 	const int32 I = Mine.IndexOfByKey(Leader);
 	const uint64 Next = Mine[I >= 0 ? ((I + Step) % Mine.Num() + Mine.Num()) % Mine.Num() : 0];
 	GamepadStopSteering();
@@ -1338,7 +1455,8 @@ bool AEICampaignViewController::FieldOrderOn(uint64 Unit, AActor* Body, bool bAd
 	SeatClickFacts(Unit, Body, C);
 	C.unit = Unit != 0;
 	C.add = bAdd;
-	AEILever* Lever = C.village || !bPointer ? nullptr : SeatPointerLever();
+	// PAR-2baef0c: a lever flagged 0xBBAC0007 is no plain click's target (game.exe 0x63923a: the click moves).
+	AEILever* Lever = C.village || !bPointer ? nullptr : EIDirectUseLever(SeatPointerLever());
 	C.lever = Lever != nullptr;
 	FVector Ground;
 	const bool bGround = bPointer && SeatPointerGround(Ground);
@@ -1362,9 +1480,13 @@ bool AEICampaignViewController::FieldOrderOn(uint64 Unit, AActor* Body, bool bAd
 
 void AEICampaignViewController::FieldWorldClick(const FVector2D& A, const FVector2D& B, bool bBox, bool bAdd)
 {
-	// game.gd _unhandled_input's release, _cast_at and _click on every seat (CL-494).
+	// game.gd _unhandled_input's release, _cast_at and _click on every seat (CL-494). The click spends the armed and
+	// wheel aims; a frame is no click and leaves them for the next one (PAR-6abb653: game.gd's framed release runs only
+	// _box_select, pad_field.gd finish_keyboard_aim "Only the next world click consumes it").
+	bool bSpendsAim = true;
 	ON_SCOPE_EXIT
 	{
+		if (!bSpendsAim) return;
 		ArmedAim = -1;
 		WheelAim = -1;
 	};
@@ -1399,7 +1521,12 @@ void AEICampaignViewController::FieldWorldClick(const FVector2D& A, const FVecto
 	}
 	if (bBox)
 	{
-		SeatBoxSelect(A, B, bAdd);
+		// PAR-67988e6: the first own unit inside the frame says "Selected" (ei-rebuild ui_battle.cpp:677-703 box
+		// LeftUp: Speech(unitAt(first), Selected)); before, silent.
+		uint64 First = 0;
+		AActor* FirstBody = nullptr;
+		if (SeatBoxSelect(A, B, bAdd, First, FirstBody)) FieldSaySelected(First, FirstBody);
+		bSpendsAim = false;
 		return;
 	}
 	const bool bDouble = SeatClickDouble();
@@ -1430,13 +1557,15 @@ void AEICampaignViewController::FieldSelectClicked(uint64 Unit, AActor* Body, bo
 		SeatFollowFace(Unit, Body);  // the first click selected it
 		return;
 	}
-	if (SeatSelectClicked(Unit, Body, bAdd)) SeatSaySelected(Unit, Body);
+	if (SeatSelectClicked(Unit, Body, bAdd)) FieldSaySelected(Unit, Body);
 }
 
 int32 AEICampaignViewController::FieldExitShown(int32 Exit) const
 {
-	if (!SeatLabelExitOpen(Exit)) return 1;
-	return SeatLeadsExits() ? 0 : 2;
+	// Open for this seat (white); open but not for this seat (amber); closed by the story (red). A guest's way back
+	// from the base leads whatever the base's lock (GitHub #314 stage 2).
+	if (SeatLeadsExit(Exit)) return 0;
+	return SeatLabelExitOpen(Exit) ? 2 : 1;
 }
 
 uint64 AEICampaignViewController::FieldDirectLeader() const
@@ -1548,7 +1677,7 @@ void AEICampaignViewController::FieldKeepRevivedFocus()
 	if (bRisen) FieldRevived();
 }
 
-void AEICampaignViewController::FieldAskLeave(int32 Exit)
+void AEICampaignViewController::FieldAskLeave(int32 Exit, const FString& Note)
 {
 	// GameHUD._show_leave_box on either seat: "leave_zone" / "leave_zone_msg", not over the seat's Esc menu, its
 	// end-of-game notice or another box (ONE-leave). A refusal still answers (a guest's host waits for it).
@@ -1562,7 +1691,8 @@ void AEICampaignViewController::FieldAskLeave(int32 Exit)
 	const auto Text = [Data](const char* Key) { return FString(UTF8_TO_TCHAR(Data->Game().text(std::string("string ") + Key).c_str())).TrimStartAndEnd(); };
 	SeatLeaveBoxOpened();
 	TWeakObjectPtr<AEICampaignViewController> Self(this);
-	Box->Ask(Text("leave_zone"), Text("leave_zone_msg"), false, [Self, Exit](bool bYes)
+	const FString Message = Note.IsEmpty() ? Text("leave_zone_msg") : Text("leave_zone_msg") + TEXT("\n\n") + Note;
+	Box->Ask(Text("leave_zone"), Message, false, [Self, Exit](bool bYes)
 	{
 		AEICampaignViewController* Seat = Self.Get();
 		if (!Seat) return;

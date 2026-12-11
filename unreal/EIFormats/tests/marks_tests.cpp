@@ -313,3 +313,22 @@ EI_TEST_CASE(testGhostDotsWalkTheRouteOnce, "marks a long polyline ghost walks i
     CHECK(std::sqrt(dist2(dots.back(), route.back())) < 1e-3f);
     CHECK(ghostDots({}, -1.0f).empty());
 }
+
+EI_TEST_CASE(testHiddenFootprints, "an unseen walker's prints are made hidden and revealed by the party's sight (PAR-719e62a)") {
+    using ei::marks::StepPrint;
+    // A seen walker: shown, on screen or not (before: none off screen).
+    CHECK(ei::marks::stepPrint(true, true, true, true) == StepPrint::Shown);
+    CHECK(ei::marks::stepPrint(true, false, true, true) == StepPrint::Shown);
+    // An unseen walker the client knows: hidden (before: none).
+    CHECK(ei::marks::stepPrint(false, false, true, true) == StepPrint::Hidden);
+    CHECK(ei::marks::stepPrint(false, true, true, true) == StepPrint::Hidden);
+    // Beyond the relevance radius, or with no eyes: as before.
+    CHECK(ei::marks::stepPrint(false, false, false, true) == StepPrint::None);
+    CHECK(ei::marks::stepPrint(true, true, false, false) == StepPrint::Shown);
+    CHECK(ei::marks::stepPrint(true, false, true, false) == StepPrint::None);
+    CHECK(ei::marks::stepPrint(false, true, true, false) == StepPrint::None);
+    // Revealed within scale x range, inclusive.
+    CHECK(ei::marks::printRevealed(3, 4, 0.5f, 10));
+    CHECK(!ei::marks::printRevealed(3, 4.1f, 0.5f, 10));
+    CHECK(ei::marks::printRevealed(0, 0, 0, 0));
+}

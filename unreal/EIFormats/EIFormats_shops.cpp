@@ -165,7 +165,9 @@ std::vector<std::string> templateSpells(const Database& db, const std::vector<Te
 		const auto any = schoolMax.find("*");
 		const auto own = schoolMax.find(proto.subtype);
 		const double cap = own != schoolMax.end() ? own->second : any != schoolMax.end() ? any->second : 0.0;
-		const long long limit = std::llround(cap);
+		// game.exe 0x69a740 (0x69a828 FISTP, no FLDCW): the FPU's round half to even, as spells::schoolSkill
+		// (GH-323: a budget of 4.5 stocked complexity-5 spells the hero cannot cast).
+		const long long limit = (long long)(std::nearbyint(cap));
 		long long cx = (long long)(num(*proto.proto, "complex", 0));
 		const double baseMana = num(*proto.proto, "mana", 0);
 		double mana = baseMana;
@@ -1092,20 +1094,17 @@ Goods generate(const Database& db, int id, const Sold& sold, const std::map<std:
 		for (const DbRow* m : mats) addGoods(goods, "material." + lc(Database::text(*m, "name")), rand(rng, 20, 50));
 	}
 	if (sellsSpells(id, e)) {
-		// Ready spells from the templates (up to ten tries until there are as
-		// many as keystones, else one try taking every fitting one), then the
-		// keystones rand(1..3) and the runes rand(20..50) each.
+		// Ready spells from the templates, then the keystones rand(1..3) and the
+		// runes rand(20..50) each. game.exe 0x69abe0 (GH-323): each pass clears
+		// the list and builds it anew (0x69a740, a template skipped below 50),
+		// up to ten passes until it holds as many as there are keystones; the
+		// last pass's list is kept, also when short. No pass without the skip.
 		const std::vector<Template> ts = templates(db, "spell_templates", l);
 		std::vector<std::string> ready;
-		auto keep = [&ready](const std::vector<std::string>& sp) {
-			for (const std::string& s : sp)
-				if (std::find(ready.begin(), ready.end(), s) == ready.end()) ready.push_back(s);
-		};
 		for (int t = 0; t < 10; ++t) {
-			keep(templateSpells(db, ts, runes, schoolMax, 50, rng));
+			ready = templateSpells(db, ts, runes, schoolMax, 50, rng);
 			if (ready.size() >= l.protos.size()) break;
 		}
-		if (ready.empty()) keep(templateSpells(db, ts, runes, schoolMax, 0, rng));
 		for (const std::string& s : ready) addGoods(goods, "spell:" + s, 1);
 		for (const DbRow* row : l.protos) addGoods(goods, "keystone:" + lc(Database::text(*row, "code")), rand(rng, 1, 3));
 		for (const DbRow* row : l.mods) addGoods(goods, "rune:" + lc(Database::text(*row, "code")), rand(rng, 20, 50));

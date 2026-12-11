@@ -491,6 +491,10 @@ void AEIPlayerController::AimWheelSmoke()
 		if (Foe)
 		{
 			if (AI) AI->ScriptStop();
+			// The zone's opening story blocks the hero while its line plays (a SCENARIO_BLOCK ack, EIAudioSubsystem), and
+			// a blocked unit refuses the attack (Obeys): the Russian voice's line outlasts these first steps, so the
+			// click was spent with no order (click_target=0). As EIPlayerControls' click smoke clears it.
+			U->bScriptBlocked = false;
 			Foe->SetFogged(false);
 			if (AEICameraPawn* Cam = CameraPawn())
 			{

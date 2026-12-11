@@ -14,6 +14,7 @@
 #include "EIPlayGameMode.h"
 #include "EIPlayGameState.h"
 #include "EIText.h"
+#include "EITextKeyed.h"
 #include "EITravelMap.h"
 #include "EIUnit.h"
 #include "Engine/GameInstance.h"
@@ -408,18 +409,30 @@ void UEICoopSessionSubsystem::SwapCommand(int64 Owner, int32 Sub, int64 Arg, con
 	auto& SwapOffers = A.SwapOffers;
 	FSwapPurses Purses{*this, A, Mode, GS};
 	Purses.KeyOf = [this](int64 Who) {return PurseKey(Who);};
-	const bool bPlace = UEIBriefingSubsystem::IsVillage(Mode) || (Mode->TravelMap && Mode->TravelMap->IsOpen());
-	Purses.Present = [this, bPlace](int64 Who)
+	// PAR-d63a308: player_swap.gd _place_for(player) is the player's own world (lmp_travel.owner_world): an LMP
+	// party in a held zone trades by its own place, not the host's. Outside LMP every player's context is the
+	// session's world, as before.
+	const auto PlaceFor = [&A](int64 Who)
 	{
-		if (Who == 0) return bPlace;
+		const auto Context = EICoopOwnerContext(A, Who);
+		const AEIPlayGameMode* At = Context ? Context->Mode.Get() : nullptr;
+		return At && (UEIBriefingSubsystem::IsVillage(At) || (At->TravelMap && At->TravelMap->IsOpen()));
+	};
+	Purses.Present = [this, PlaceFor](int64 Who)
+	{
+		if (Who == 0) return PlaceFor(0);
 		const uint8* St = PlayerStates.Find(Who);
-		return bPlace && St && *St != uint8(ei::netstatus::State::Connect);
+		return PlaceFor(Who) && St && *St != uint8(ei::netstatus::State::Connect);
 	};
 	const ei::swap::Purses P = Purses.Make();
 	ei::swap::Result R;
 	switch (Sub)
 	{
-	case 0: R = ei::swap::request(SwapOffers, P, Owner, Arg); break;
+	case 0:
+		// _request: players_same_zone(player, to); a request to a player in another zone is ignored.
+		if (EICoopOwnerContext(A, Owner) != EICoopOwnerContext(A, Arg)) return;
+		R = ei::swap::request(SwapOffers, P, Owner, Arg);
+		break;
 	case 1: R = ei::swap::withdraw(SwapOffers, P, Owner); break;
 	case 2:
 	{
@@ -447,10 +460,10 @@ void UEICoopSessionSubsystem::SwapCommand(int64 Owner, int32 Sub, int64 Arg, con
 		const FString Who = N.who >= 0 ? OwnerLabelOf(N.who) : FString();
 		const FString Text = N.key == "lmp_trade_requested" ? EIPlayerSwap::LmpText(this, TEXT("lmp_trade_requested"), Who, TEXT("Player %s is offering you a swap"))
 			: N.key == "lmp_trade_canceled" ? EIPlayerSwap::LmpText(this, TEXT("lmp_trade_canceled"), Who, TEXT("Player %s refused to swap"))
-			: EIText::T(TEXT("The swap was cancelled."));
+			: EIText::Keyed(TEXT("The swap was cancelled."));
 		if (N.to == 0)
 		{
-			if (auto* Fe = UEICoopFrontend::Get(this)) Fe->Notice(Text);
+			if (auto* Fe = UEICoopFrontend::Get(this)) Fe->Notice(Text);  // Notice shows a keyed line (EIText::Shown)
 		}
 		else
 		{
@@ -617,21 +630,30 @@ void UEICoopSessionSubsystem::TickStatus(AEIPlayGameMode& Mode, bool bForce)
 			if (Peer->Admitted && !Peer->Closing) PublishGuest(*Peer, true);
 	const auto& SwapOffers = A.SwapOffers;
 	auto& Game = *A.Gameplay;
-	const bool bBrief = UEIBriefingSubsystem::IsVillage(&Mode);
+	// PAR-d63a308: net_status.gd per player: base or zone by the player's own zone (player_zone), "connect" only
+	// while the peer has not loaded its own; its context's delivery (EICoopOwnerContext). Before: the host's zone and
+	// the session world's peers for everyone, so a guest playing in a held LMP zone showed as connecting.
+	const auto BriefFor = [&A](int64 Owner)
+	{
+		const auto Context = EICoopOwnerContext(A, Owner);
+		const AEIPlayGameMode* At = Context ? Context->Mode.Get() : nullptr;
+		return At && UEIBriefingSubsystem::IsVillage(At);
+	};
 	TMap<int64, uint8> States;
 	TMap<int64, int64> Keys;
 	TMap<int64, int64> Heroes;
 	// The host's trading is SetTrading's, as each guest's is (CL-374: BaseStrip._process through the shared TickSwap).
-	States.Add(0, uint8(ei::netstatus::state(true, bBrief, true, true, 0, bHostTrading)));
+	States.Add(0, uint8(ei::netstatus::state(true, BriefFor(0), true, true, 0, bHostTrading)));
 	Keys.Add(0, PurseKey(0));
 	Heroes.Add(0, Game.OwnerEntity.FindRef(0));
 	for (const auto& Peer : A.Peers)
 	{
 		if (!Peer->Admitted || Peer->Closing) continue;
 		const int64 Owner = Peer->Owner.value;
-		const auto* Delivery = Game.Peers.Find(Peer->Handle.value);
+		const auto Context = EICoopOwnerContext(A, Owner);
+		const auto* Delivery = Context ? Context->Peers.Find(Peer->Handle.value) : nullptr;
 		const auto* G = A.Guests.Find(Owner);
-		States.Add(Owner, uint8(ei::netstatus::state(false, bBrief, true, Delivery && Delivery->Ready, PeerPing(Owner), G && G->bTrading)));
+		States.Add(Owner, uint8(ei::netstatus::state(false, BriefFor(Owner), true, Delivery && Delivery->Ready, PeerPing(Owner), G && G->bTrading)));
 		Keys.Add(Owner, PurseKey(Owner));
 		Heroes.Add(Owner, Game.OwnerEntity.FindRef(Owner));
 	}

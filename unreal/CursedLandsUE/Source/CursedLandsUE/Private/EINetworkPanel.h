@@ -23,6 +23,7 @@ class SEINetworkPanel : public SLeafWidget, public IEIPadPanel
 {
 	friend class FEIUiDriver;  // the UI state comparison opens the character screens
 	friend class FEINetworkCharPadTest;
+	friend class FEICoopOptionsReturnTest;  // PAR-5054f9c
 public:
 	// mp_char_panel.gd pad_active / pad_targets / pad_press (AUD-217aef0): on the character list, creation and kit
 	// screens every painted target (buttons, rows, faces, the attribute and height steps, voices, the name field, kit
@@ -66,6 +67,8 @@ public:
 	bool InternetOpen() const {return bInternet;}
 	void OpenInternet();
 	float LongestOverflow() const {return Overflow;}
+	// The message over the page: an Autochess session's own (connecting, why a join failed) on its pages (CL-673).
+	FString StatusLine() const;
 
 	virtual FVector2D ComputeDesiredSize(float) const override {return FVector2D(800, 600);}
 	virtual int32 OnPaint(const FPaintArgs&, const FGeometry&, const FSlateRect&, FSlateWindowElementList&, int32, const FWidgetStyle&, bool) const override;
@@ -175,6 +178,9 @@ private:
 	bool bUp = false, bInternet = false, bDrag = false;
 	FString Hover, Focus, BookSelected, Tip;
 	int32 Selected = -1, BookTop = 0, SortColumn = 0, InternetSelected = -1, InternetTop = 0;
+	// PAR-8c65a74: each list's items and place as last drawn, so a wheel or an arrow clamps to them, only over the list.
+	mutable int32 BookCount = 0, InternetCount = 0;
+	mutable FVector4f BookRect = FVector4f(0, 0, 0, 0), InternetRect = FVector4f(0, 0, 0, 0);
 	bool bSortDescending = false, bNameEdited = false;
 	int32 CharMode = 0;  // 0 the page, 1 the selection, 2 creation, 3 equipment and skills, 4 View (skills only), 5 View on the camp screen
 	int32 CharSelected = -1, FaceIndex = 0, VoiceIndex = 0, WeaponIndex = 0, BeltIndex = 0, SpellIndex = 0;
@@ -205,6 +211,7 @@ private:
 	bool bFemale = false, bEditClan = false;
 	TArray<FString> CharFaces;
 	TArray<FString> CharVoices;
+	FString PreviewedVoice;  // the voice whose line ChooseVoice last played (AUD-68f66d0 report field)
 	FString CharName, CharClan;
 	std::vector<std::string> KitWeapons, KitBelt, KitSpells;
 	ei::lmp::Character Draft;

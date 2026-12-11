@@ -89,6 +89,11 @@ struct Record {
     // An LMP body's player (-1: not a player's body). Every seat asks ei::lmp::bodyLootable of it for its own player
     // before offering Loot (AUD-2f31b03).
     HumanOwner bodyOwner=-1;
+    // Game.unit_level: a hero's level, else its prototype's base level (the pad's level-up pulse, PAR-740417a).
+    int32_t level=0;
+    // A party unit's vision range by the light, in metres (the fog's sight reach; 0 for the others): every seat's
+    // eyes for the hidden footprints (ei::marks::printRevealed, CL-660).
+    float sight=0;
     std::array<Part,6> body{};
     std::vector<KnownSpell> spells;
     std::vector<std::string> belt;
@@ -101,7 +106,7 @@ inline bool valid(const Record& view) {
         || !std::isfinite(view.stamina) || !std::isfinite(view.maxStamina)
         || !std::isfinite(view.radius) || !std::isfinite(view.yaw)
         || view.health<0 || view.maxHealth<=0 || view.stamina<0 || view.maxStamina<0 || view.radius<0
-        || view.stance>2 || view.targetTraits>3 || view.bodyOwner < -1 || !valid(view.ground) || !valid(view.combat)
+        || view.stance>2 || view.targetTraits>3 || view.bodyOwner < -1 || view.level < 0 || !std::isfinite(view.sight) || view.sight < 0 || !valid(view.ground) || !valid(view.combat)
         || view.spells.size()>8 || view.belt.size()>8) return false;
     if(view.hasPanelScale && (!std::isfinite(view.infoScale) || view.infoScale<=0 || !std::isfinite(view.altitude)))return false;
     for (double coordinate:view.feet) if(!std::isfinite(coordinate))return false;

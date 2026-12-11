@@ -375,9 +375,14 @@ int headingIndex(double facing) {
 	const int64_t turns = roundAway(facing / (NavPi / 4.0));
 	return table[size_t(((turns % 8) + 8) % 8)];
 }
+// PAR-10f8d59: ei-rebuild ai_path.cpp:240-243 / ai_path_smooth.cpp:170, in float as game.exe: the goal's offset from
+// the nearest cell edge on each axis (a = |x - RoundEven(x)|, b the same for y, in cells), fraction = min(2a, 2b),
+// and a diagonal end pays RoundEven((1 - fraction) x 2048). Before, only the x offset counted (rounded half away).
 int turnEndCost(Vec2 end) {
-	const double x = double(end.x) / CellMetres;
-	return int(roundAway((1.0 - 2.0 * std::abs(x - std::round(x))) * 2048.0));
+	const float x = end.x * 2.0f, y = end.y * 2.0f;  // cells of 0.5 m
+	const float a = std::abs(x - float(roundEven(x))), b = std::abs(y - float(roundEven(y)));
+	const float fraction = std::min(a + a, b + b);
+	return int(roundEven((1.0f - fraction) * 2048.0f));
 }
 
 CellSource cellSource(const Terrain& t, const reg::File& tiledesc) {
@@ -388,8 +393,11 @@ CellSource cellSource(const Terrain& t, const reg::File& tiledesc) {
 	out.maxAltitude = t.maxAltitude;
 	out.heights = t.heights;
 	const double scale = double(t.maxAltitude) / 65535.0;
+	// PAR-e2b513d: game.exe's vertex height (ei-rebuild ai_map_load.cpp:185-198 VertexHeight), in float in this order:
+	// altitude x maxZ x the altitude unit 32769 / 2^31 (1 / 65534 as a float, not 1 / 65535).
 	if (t.heightSamples.size() == t.heights.size())
-		for (size_t i = 0; i < out.heights.size(); ++i) out.heights[i] = float(double(t.heightSamples[i]) * scale);
+		for (size_t i = 0; i < out.heights.size(); ++i)
+			out.heights[i] = navVertexHeight(t.heightSamples[i], float(t.maxAltitude));
 	out.water = t.water;
 	if (scale > 0)
 		for (float& level : out.water)
@@ -767,11 +775,13 @@ void Grid::buildCells(const CellSource& s) {
 		for (int cx = 0; cx < width_; ++cx) {
 			const int qx = cx >> 1, qy = cy >> 1, nx = cx & 1, ny = (cy & 1) ? gw : 0;
 			const size_t vi = size_t(qy) * gw + qx;
-			const double gz = double(s.heights[vi + ny + nx]) * 0.5 +
-				(double(s.heights[vi + ny + 1 - nx]) + double(s.heights[vi + gw - ny + nx])) * 0.25;
+			// PAR-e2b513d: LandHeights / HeightUnits (ai_map_load.cpp:218-231, :256) in float: the cell's own corner x
+			// 0.5 plus the two beside it x 0.25, then RoundEven(height x float(511 / maxZ)).
+			const float gzf = navCellHeight(s.heights[vi + ny + nx], s.heights[vi + ny + 1 - nx], s.heights[vi + gw - ny + nx]);
+			const double gz = double(gzf);
 			const size_t i = size_t(cy) * width_ + cx, q = size_t(qy) * s.quadsX + qx;
-			baseMetres_[i] = float(gz);
-			baseSteps_[i] = int(roundAway(gz * altitude_));
+			baseMetres_[i] = gzf;
+			baseSteps_[i] = navHeightUnits(gzf, float(s.maxAltitude));
 			baseCost_[i] = hasGround ? s.costOf[s.ground[q] & 31] : 2;
 			if (!hasWater) continue;
 			setCellWater(i, q, std::max(0.0, double(s.water[q]) - gz));
@@ -931,7 +941,11 @@ std::vector<uint8_t> Grid::fixedSet(int cls) const {
 		const uint8_t st = steep_[size_t(i)];
 		if (st) {
 			if (st == 2 || group != 0) out[size_t(i)] = 1;
-			paint(i, around);
+			if (group == 5 && originalSteep_) {
+				if (const int taken = originalSteepClosed(i); taken >= 0) out[size_t(taken)] = 1;
+			} else {
+				paint(i, around);
+			}
 		}
 		const int x = i % width_, y = i / width_;
 		if (x < Border || y < Border || x >= width_ - Border || y >= height_ - Border) out[size_t(i)] = 1;
@@ -999,11 +1013,39 @@ void Grid::buildLayers(const std::vector<int>& classes, unsigned threads) {
 	for (size_t i = 0; i < wanted.size(); ++i) layers_[size_t(wanted[i])] = std::move(built[i]);
 }
 
+int Grid::originalSteepClosed(int index) const {
+	const size_t i = size_t(index);
+	if (i >= steep_.size() || !steep_[i]) return -1;
+	const int x = index % width_, y = index / width_;
+	if (steep_[i] == 2) {
+		// The scan's order and its stop: the first neighbour past the 60-degree climb (the small classes' table).
+		static constexpr int Dx[4] = {1, -1, 0, 0}, Dy[4] = {0, 0, 1, -1};
+		const int z = steps_[i];
+		for (int k = 0; k < 4; ++k) {
+			const int qx = x + Dx[k], qy = y + Dy[k];
+			if (qx < 0 || qy < 0 || qx >= width_ || qy >= height_) continue;
+			const int d = std::abs(steps_[size_t(qy * width_ + qx)] - z);
+			if (d > SlopeMid || slopes_[0][size_t(d + SlopeMid)] < 0) return qy * width_ + qx;
+		}
+		return -1;
+	}
+	// 40-60 degrees: the scan ran out, the index is 4: table entry 4 is (dy 0, dx 2).
+	return x + 2 < width_ ? index + 2 : -1;
+}
+
 int Grid::closedAt(CellPos c, int group, const std::vector<uint8_t>& raw) const {
 	if (c.x < Border || c.y < Border || c.x >= width_ - Border || c.y >= height_ - Border) return 1;
 	const size_t i = size_t(indexOf(c));
 	if (steep_[i] == 2 || (steep_[i] != 0 && group != 0)) return 1;
-	if (group == 5 || group == 7) {
+	if (group == 5 && originalSteep_) {
+		// The steep cells whose one taken cell this is: a 4-neighbour over 60 degrees, or the cell two to -x.
+		static constexpr int Dx[5] = {1, -1, 0, 0, -2}, Dy[5] = {0, 0, 1, -1, 0};
+		const int here = indexOf(c);
+		for (int k = 0; k < 5; ++k) {
+			const CellPos q{c.x + Dx[k], c.y + Dy[k]};
+			if (in(q) && originalSteepClosed(indexOf(q)) == here) return 1;
+		}
+	} else if (group == 5 || group == 7) {
 		for (const ShapeOffset& d : steepNeighbours(group)) {
 			const CellPos q{c.x + d.x, c.y + d.y};
 			if (in(q) && steep_[size_t(indexOf(q))] != 0) return 1;

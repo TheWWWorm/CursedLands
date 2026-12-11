@@ -356,7 +356,8 @@ void szNumber(Bytes& b, uint64_t v) {
 	b.push_back(0xff);
 	put64(b, v);
 }
-Bytes build7z(const std::vector<std::pair<std::string, Bytes>>& files, uint64_t method = 0, const Bytes& props = {}, bool badCrc = false, uint32_t attribute = 0) {
+Bytes build7z(const std::vector<std::pair<std::string, Bytes>>& files, uint64_t method = 0, const Bytes& props = {}, bool badCrc = false, uint32_t attribute = 0,
+	const std::vector<uint64_t>& substreams = {}) {
 	Bytes pack, header;
 	for (const auto& [name, data] : files) pack.insert(pack.end(), data.begin(), data.end());
 	header.push_back(1);  // header
@@ -375,6 +376,14 @@ Bytes build7z(const std::vector<std::pair<std::string, Bytes>>& files, uint64_t 
 	header.push_back(10); header.push_back(1);
 	for (const auto& [name, data] : files) put32(header, ei::codec::crc32(data) ^ (badCrc ? 1u : 0u));
 	header.push_back(0);
+	if (!substreams.empty()) {
+		// SubStreamsInfo: each folder's count of files, the first count - 1 one byte each (the last takes the rest).
+		header.push_back(8); header.push_back(13);
+		for (uint64_t c : substreams) szNumber(header, c);
+		header.push_back(9);
+		for (uint64_t c : substreams) for (uint64_t k = 0; k + 1 < c; ++k) szNumber(header, 1);
+		header.push_back(0);
+	}
 	header.push_back(0);  // end of streams
 	header.push_back(5); szNumber(header, files.size());
 	Bytes names;
@@ -583,6 +592,19 @@ EI_TEST_CASE(testIsoArchive, "EIISOArchive indexes a disc and refuses damage") {
 	writeBytes(t.path / "not.iso", Bytes(4096, 0));
 	CHECK(ar::isoOpen(t.path / "not.iso").error == "This is not a supported ISO disc image.");
 	CHECK(ar::isoOpen(t.path / "absent.iso").error == "Cannot open the disc image.");
+}
+
+EI_TEST_CASE(testSevenZipSubstreamTotal, "7z reader caps the files of all folders together before it sizes their tables") {
+	// PAR-18eb5d0: each folder's substream count was capped at limits.files, not their total, so a small header of
+	// 4096 folders could size tables of 81.9 M files before the file list's own cap refused it. Two folders of three
+	// files under a limit of five: refused as too many files, before the tables are sized.
+	TempDir t;
+	writeBytes(t.path / "many.7z", build7z({{"a", bytesOf("abc")}, {"b", bytesOf("def")}}, 0, {}, false, 0, {3, 3}));
+	ei::archives::SevenZipLimits limits;
+	limits.files = 5;
+	CHECK(ei::archives::sevenZipOpen(t.path / "many.7z", limits).error == "The archive has too many files.");
+	limits.files = 6;  // within the limit, the counts are read on (the file list then names two files: not a valid archive)
+	CHECK(ei::archives::sevenZipOpen(t.path / "many.7z", limits).error != "The archive has too many files.");
 }
 
 EI_TEST_CASE(testSevenZip, "7z reader extracts and refuses unsafe or damaged archives") {
@@ -873,6 +895,10 @@ EI_TEST_CASE(testModManifestSchema, "ModSchema accepts the contract and refuses 
 	CHECK(error("[]") == "The manifest must be an object.");
 	CHECK(error(R"({"api":9})") == "This mod needs a different mod API version.");
 	CHECK(error(R"({"api":1.5})") == "This mod needs a different mod API version.");
+	// PAR-76d3444: the same archive entry (any case) or database field twice is refused at install, with its name
+	// (before: accepted, then every profile enabling it was refused as a conflict of the mod with itself).
+	CHECK(error("{" + base + R"(,"overrides":[{"archive":"textures.res","entry":"a.mmp","file":"f"},{"archive":"textures.res","entry":"A.mmp","file":"g"}]})") == "Duplicate archive override: textures.res/a.mmp");
+	CHECK(error("{" + base + R"(,"overrides":[{"archive":"textures.res","entry":"a.mmp","file":"f"},{"archive":"redress.res","entry":"a.mmp","file":"g"}]})").empty());
 	CHECK(error("{" + base + R"(,"lua":"x"})") == "This build supports texture packages, not legacy gameplay mods.");
 	CHECK(error("{" + base + R"(,"files":[]})") == "This build supports texture packages, not legacy gameplay mods.");
 	// ModSchema's formula block: package API 3, formula API 1, declared .lua modules, known hooks once each.
@@ -899,16 +925,29 @@ EI_TEST_CASE(testModManifestSchema, "ModSchema accepts the contract and refuses 
 		CHECK(error("{" + base + R"(,"overrides":[{"archive":"textures.res","entry":"x.mmp","file":")" + modjson::canonical(Json::makeString(path)).substr(1)
 			+ R"(}]})") == "Invalid override path.");
 	}
-	CHECK(error("{" + base + R"(,"overrides":[{"archive":"aiinfo.res","entry":"x.mmp","file":"f"}]})") == "Mods can replace and add files in textures.res, redress.res, menus.res, figures.res, texts.res, textslmp.res, database.res, sfx.res, speech.res, movies, maps, config and camera.");
+	CHECK(error("{" + base + R"(,"overrides":[{"archive":"materials.res","entry":"x.mmp","file":"f"}]})") == "Mods can replace and add files in textures.res, redress.res, menus.res, figures.res, texts.res, textslmp.res, database.res, databaselmp.res, sfx.res, speech.res, outro.res, gfx.res, aiinfo.res, movies, maps, config, camera, stream and res.");
 	// GH-308: database.res takes the game's database files (before: refused as another archive), and such a package
 	// is a gameplay package.
-	for (const char* entry : {"units.udb", "ITEMS.IDB", "perks.pdb", "spells.sdb", "quests.qdb", "levers.ldb", "prints.db"})
+	for (const char* entry : {"units.udb", "ITEMS.IDB", "perks.pdb", "spells.sdb", "quests.qdb", "levers.ldb", "prints.db", "unhufe.adb", "newbeast.adb"})
 		CHECK(error("{" + base + R"(,"overrides":[{"archive":"database.res","entry":")" + std::string(entry) + R"(","file":"f"}]})").empty());
-	CHECK(error("{" + base + R"(,"overrides":[{"archive":"database.res","entry":"x.mmp","file":"f"}]})") == "Database overrides must be the game's database files (UDB, IDB, PDB, SDB, QDB, LDB or DB).");
+	CHECK(error("{" + base + R"(,"overrides":[{"archive":"database.res","entry":"x.mmp","file":"f"}]})") == "Database overrides must be the game's database files (UDB, IDB, PDB, SDB, QDB, LDB, DB or ADB).");
 	{
 		Json m;
 		CHECK(modjson::parse("{" + base + R"(,"overrides":[{"archive":"database.res","entry":"units.udb","file":"f"}]})", m) && gameplay(m));
+		// GH-308: databaselmp.res, the original's multiplayer database: the same files, and a gameplay package too
+		// (before: refused as another archive).
+		CHECK(modjson::parse("{" + base + R"(,"overrides":[{"archive":"databaselmp.res","entry":"items.idb","file":"f"}]})", m) && manifestError(m).empty() && gameplay(m));
+		CHECK(error("{" + base + R"(,"overrides":[{"archive":"databaselmp.res","entry":"map-lmp.txt","file":"f"}]})") == "Database overrides must be the game's database files (UDB, IDB, PDB, SDB, QDB, LDB, DB or ADB).");
 		CHECK(modjson::parse("{" + base + R"(,"overrides":[{"archive":"figures.res","entry":"a.mod","file":"f"}]})", m) && !gameplay(m));
+	}
+	// GH-308: menus.res takes its layout and the signposts' models besides textures; other archives of textures only MMP.
+	for (const char* entry : {"menus.reg", "MENUS.REG", "unmoco2.mod", "unmoco1.anm", "unmoco2.bon", "sign.fig", "board.mmp"})
+		CHECK(error("{" + base + R"(,"overrides":[{"archive":"menus.res","entry":")" + std::string(entry) + R"(","file":"f"}]})").empty());
+	CHECK(error("{" + base + R"(,"overrides":[{"archive":"menus.res","entry":"menus.txt","file":"f"}]})") == "Menu overrides must be MMP files, menus.reg or model files (MOD, FIG, BON, ANM).");
+	CHECK(error("{" + base + R"(,"overrides":[{"archive":"textures.res","entry":"menus.reg","file":"f"}]})") == "Texture overrides must be MMP files.");
+	{
+		Json m;
+		CHECK(modjson::parse("{" + base + R"(,"overrides":[{"archive":"menus.res","entry":"menus.reg","file":"f"}]})", m) && !gameplay(m));
 	}
 	// GH-308 stage 1: figures.res takes a model's files (before: refused as another archive).
 	for (const char* entry : {"unmobi.mod", "UNMOBI.BON", "newbeast.anm", "newbeast.fig"})
@@ -934,6 +973,8 @@ EI_TEST_CASE(testModManifestSchema, "ModSchema accepts the contract and refuses 
 	CHECK(error("{" + base + R"(,"patches":[{"table":"weapons","record":"x","field":"hp","value":1}]})") == "Unsupported database table.");
 	CHECK(error("{" + base + R"(,"patches":[{"table":"perks","record":"x","field":"hp","value":1}]})") == "Unsupported database field.");
 	CHECK(error("{" + base + R"(,"patches":[{"table":"perks","record":"x","field":"cost","value":-1}]})") == "Invalid database value.");
+	CHECK(error("{" + base + R"(,"patches":[{"table":"perks","record":"X","field":"cost","value":1},{"table":"perks","record":"x","field":"cost","value":2}]})") == "Duplicate database patch: campaign/perks/x/cost");  // PAR-76d3444
+	CHECK(error("{" + base + R"(,"patches":[{"table":"perks","record":"x","field":"cost","value":1},{"table":"perks","record":"x","field":"cost","value":2,"database":"multiplayer"}]})").empty());
 	CHECK(error("{" + base + R"(,"patches":[{"table":"perks","record":"x","field":"cost","value":5}]})").empty());
 	CHECK(error("{" + base + R"(,"options":[{"id":"o","label":"L","type":"number","min":1,"max":30,"default":5,"binding":"nope"}]})") == "Unsupported capability: nope");
 	CHECK(error("{" + base + R"(,"options":[{"id":"o","label":"L","type":"number","min":1,"max":90,"default":5,"binding":"revival.seconds"}]})") == "Unsupported capability range.");
@@ -951,6 +992,91 @@ EI_TEST_CASE(testModJson, "the manifest reader is strict and canonical") {
 	for (const char* bad : {"", "{", "[1,]", "{\"a\":1,}", "{\"a\":1,\"a\":2}", "01", "1.", "\"\\x\"", "\"\t\"", "nul", "1 2", "\"\xff\"", "\"\\ud800\"", "1e999"}) CHECK(!modjson::parse(bad, v));
 	const std::string deep(100, '[');
 	CHECK(!modjson::parse(deep + std::string(100, ']'), v));
+}
+
+EI_TEST_CASE(testModSnapshotNeeded, "GH-307: a snapshot marks the cosmetic packages a gameplay package requires") {
+	TempDir t;
+	Store store(t.path / "mods");
+	store.rescan();
+	const std::string look = R"({"api":1,"id":"look.pack","version":"1.0.0","title":"Look","description":"d","campaigns":["cursed_lands"],
+	 "overrides":[{"archive":"textures.res","entry":"sub/Grass.mmp","file":"assets/grass.mmp"}]})";
+	const std::string other = R"({"api":1,"id":"other.look","version":"1.0.0","title":"Other","description":"d","campaigns":["cursed_lands"],
+	 "overrides":[{"archive":"textures.res","entry":"sub/Sand.mmp","file":"assets/sand.mmp"}]})";
+	const std::string rules = R"({"api":1,"id":"rules.pack","version":"1.0.0","title":"Rules","description":"d","campaigns":["cursed_lands"],
+	 "requires":["look.pack"],
+	 "options":[{"id":"sec","label":"Seconds","help":"h","type":"number","min":1,"max":30,"default":9,"binding":"revival.seconds"}]})";
+	CHECK(!store.importPackage(zipFile(t, "l.eimod", {{"mod.json", bytesOf(look)}, {"assets/grass.mmp", bytesOf("g")}}), "n1"));
+	CHECK(!store.importPackage(zipFile(t, "o.eimod", {{"mod.json", bytesOf(other)}, {"assets/sand.mmp", bytesOf("s")}}), "n2"));
+	CHECK(!store.importPackage(zipFile(t, "r.eimod", {{"mod.json", bytesOf(rules)}}), "n3"));
+	const Json config = snapshot(store.catalog(), {"look.pack@1.0.0", "other.look@1.0.0", "rules.pack@1.0.0"}, {}, "cursed_lands", "p");
+	std::map<std::string, const Json*> rows;
+	for (const Json& p : config.get("packages")->array) rows[p.get("id")->string] = &p;
+	CHECK(rows.at("look.pack")->get("needed") && rows.at("look.pack")->get("needed")->boolean);
+	CHECK(!rows.at("other.look")->get("needed"));
+	CHECK(!rows.at("rules.pack")->get("needed"));
+	CHECK(!rows.at("look.pack")->get("gameplay")->boolean);
+	// The host sends the gameplay package and what it needs, not another cosmetic choice.
+	CHECK(joinRequired(config, "rules.pack@1.0.0") && joinRequired(config, "look.pack@1.0.0"));
+	CHECK(!joinRequired(config, "other.look@1.0.0") && !joinRequired(config, "rules.pack@2.0.0"));
+}
+
+EI_TEST_CASE(testModPackInstalled, "GH-307: an installed package packed for a guest installs there with the same content digest") {
+	TempDir t;
+	Store host(t.path / "host");
+	host.rescan();
+	const std::string manifest = R"({"api":1,"id":"a.tex","version":"1.0.0","title":"Tex","description":"d","campaigns":["cursed_lands"],
+	 "overrides":[{"archive":"textures.res","entry":"sub/Grass.mmp","file":"assets/grass.mmp"}],
+	 "options":[{"id":"sec","label":"Seconds","help":"h","type":"number","min":1,"max":30,"default":9,"binding":"revival.seconds"}]})";
+	CHECK(!host.importPackage(zipFile(t, "a.eimod", {{"mod.json", bytesOf(manifest)}, {"assets/grass.mmp", bytesOf("picture")}}), "n1"));
+	const std::string digest = host.catalog().at("a.tex@1.0.0").digest;
+	Bytes packed;
+	CHECK(!packInstalled(t.path / "host/a.tex@1.0.0", packed));
+	const ar::ZipIndex index = ar::zipInspect([&] { writeBytes(t.path / "sent.eimod", packed); return t.path / "sent.eimod"; }(), MaxExtendedPackage, MaxPackage);
+	CHECK(index.error.empty() && index.files.size() == 2 && index.files.at("assets/grass.mmp").method == 0);
+	Store guest(t.path / "guest");
+	guest.rescan();
+	CHECK(!guest.importPackage(t.path / "sent.eimod", "n2"));
+	CHECK(guest.catalog().count("a.tex@1.0.0") == 1 && guest.catalog().at("a.tex@1.0.0").digest == digest);
+	CHECK(fileBytes(t.path / "guest/a.tex@1.0.0/assets/grass.mmp") == bytesOf("picture"));
+	// Nothing there, or a file over the limit, sends nothing.
+	CHECK(packInstalled(t.path / "host/b@1", packed).key == "The package is not installed.");
+	CHECK(packed.empty());
+}
+
+EI_TEST_CASE(testModPackInstalledOnlyDeclared, "PAR-d00fb05: a host folder with undeclared extras or an absent override file packs to what a guest installs") {
+	TempDir t;
+	Store host(t.path / "host");
+	host.rescan();
+	const std::string manifest = R"({"api":1,"id":"a.tex","version":"1.0.0","title":"Tex","description":"d","campaigns":["cursed_lands"],
+	 "overrides":[{"archive":"textures.res","entry":"sub/Grass.mmp","file":"assets/grass.mmp"},{"archive":"textures.res","entry":"sub/Sand.mmp","file":"assets/sand.mmp"}]})";
+	CHECK(!host.importPackage(zipFile(t, "a.eimod", {{"mod.json", bytesOf(manifest)}, {"assets/grass.mmp", bytesOf("g")}, {"assets/sand.mmp", bytesOf("s")}}), "n1"));
+	const fs::path dir = t.path / "host/a.tex@1.0.0";
+	// Files a player or a tool left in the installed folder.
+	writeBytes(dir / "readme.txt", bytesOf("hi"));
+	writeBytes(dir / ".git/HEAD", bytesOf("ref"));
+	host.rescan();
+	Bytes packed;
+	CHECK(!packInstalled(dir, packed));
+	writeBytes(t.path / "sent.eimod", packed);
+	Store guest(t.path / "guest");
+	guest.rescan();
+	CHECK(!guest.importPackage(t.path / "sent.eimod", "n2"));  // before: "Undeclared file: .git/HEAD"
+	CHECK(guest.catalog().count("a.tex@1.0.0") == 1 && guest.catalog().at("a.tex@1.0.0").digest == host.catalog().at("a.tex@1.0.0").digest);
+	// An override's file the host's folder lacks (CL-208 skips that override): the guest's join tolerates it.
+	fs::remove(dir / "assets/sand.mmp");
+	host.rescan();
+	const std::string digest = host.catalog().at("a.tex@1.0.0").digest;
+	CHECK(!packInstalled(dir, packed));
+	writeBytes(t.path / "sent2.eimod", packed);
+	const fs::path staging = t.path / "staging", elsewhere = t.path / "elsewhere";
+	const Staged strict = stagePackage(t.path / "sent2.eimod", staging, elsewhere);
+	CHECK(strict.error.key == "Missing asset: %s");  // an import still needs every declared file
+	removeTree(staging);
+	const Staged joined = stagePackage(t.path / "sent2.eimod", staging, elsewhere, nullptr, true);
+	CHECK(!joined.error);
+	const auto inspected = inspectPackage(staging, joined.manifest);
+	CHECK(inspected.package.digest == digest);
+	CHECK((inspected.package.missing == std::vector<std::string>{"assets/sand.mmp"}));
 }
 
 EI_TEST_CASE(testModStoreInstall, "ModStore installs, resolves, mounts and removes packages") {
@@ -1530,6 +1656,53 @@ EI_TEST_CASE(testModLooseOverrides, "GH-308: a mod replaces and adds map and lig
 	// Only the folders' own map and lighting files.
 	CHECK(looseEntry("maps", "zone1.mq") && looseEntry("config", "lightscaveingos.ini") && looseEntry("camera", "mainmenu.cam"));
 	CHECK(!looseEntry("camera", "mainmenu.txt") && looseEntry("config", "AI.reg"));
+	// GH-308: the stream folder's music tracks; the music player finds stream/<track>.mp3 through findFile.
+	CHECK(looseEntry("stream", "attack.mp3") && looseEntry("stream", "NEWTRACK.MP3"));
+	CHECK(!looseEntry("stream", "attack.wav") && !looseEntry("stream", "sub/attack.mp3"));
+	{
+		ei::GameData music;
+		music.root = ar::toUtf8(t.path / "game");
+		writeBytes(t.path / "game/stream/attack.mp3", bytesOf("game track"));
+		writeBytes(t.path / "mus/attack.mp3", bytesOf("mod track"));
+		writeBytes(t.path / "mus/newtrack.mp3", bytesOf("new track"));
+		CHECK(music.readFile("stream/attack.mp3") == bytesOf("game track"));  // without the mod, the game's track
+		music.looseOverrides = std::make_shared<const std::map<std::string, std::string>>(
+			looseOverrides({{"stream", {{"attack.mp3", ar::toUtf8(t.path / "mus/attack.mp3")}, {"newtrack.mp3", ar::toUtf8(t.path / "mus/newtrack.mp3")}}}}));
+		CHECK(music.findFile("stream/attack.mp3") == ar::toUtf8(t.path / "mus/attack.mp3"));
+		CHECK(music.readFile("stream/attack.mp3") == bytesOf("mod track"));
+		CHECK(music.readFile("stream/newtrack.mp3") == bytesOf("new track"));
+		Json m;
+		CHECK(modjson::parse(R"({"api":1,"id":"a.music","version":"1.0.0","title":"Music","description":"d","campaigns":["cursed_lands"],"overrides":[{"archive":"stream","entry":"attack.mp3","file":"attack.mp3"}]})", m));
+		CHECK(manifestError(m).empty() && !gameplay(m));  // music is presentation: no gameplay profile
+		CHECK(modjson::parse(R"({"api":1,"id":"a.music","version":"1.0.0","title":"Music","description":"d","campaigns":["cursed_lands"],"overrides":[{"archive":"stream","entry":"attack.ogg","file":"attack.ogg"}]})", m));
+		CHECK(manifestError(m).key == "Music overrides must be MP3 files.");
+		// GH-308: aiinfo.res, the ground types only; such a package changes the walks, so it is a gameplay package.
+		CHECK(modjson::parse(R"({"api":1,"id":"a.ground","version":"1.0.0","title":"Ground","description":"d","campaigns":["cursed_lands"],"overrides":[{"archive":"aiinfo.res","entry":"tileDesc.reg","file":"tiledesc.reg"}]})", m));
+		CHECK(manifestError(m).empty() && gameplay(m));
+		// GH-308: gfx.res, the lightning noise tables only.
+		CHECK(modjson::parse(R"({"api":1,"id":"a.bolts","version":"1.0.0","title":"Bolts","description":"d","campaigns":["cursed_lands"],"overrides":[{"archive":"gfx.res","entry":"Lightning.dat","file":"lightning.dat"}]})", m));
+		CHECK(manifestError(m).empty() && !gameplay(m));
+		CHECK(modjson::parse(R"({"api":1,"id":"a.bolts","version":"1.0.0","title":"Bolts","description":"d","campaigns":["cursed_lands"],"overrides":[{"archive":"gfx.res","entry":"other.dat","file":"other.dat"}]})", m));
+		CHECK(manifestError(m).key == "Lightning overrides must be lightning.dat in gfx.res.");
+		// GH-308: outro.res, the credits script and its text; anything else in it is refused.
+		CHECK(modjson::parse(R"({"api":1,"id":"a.credits","version":"1.0.0","title":"Credits","description":"d","campaigns":["cursed_lands"],"overrides":[{"archive":"outro.res","entry":"credits.scr","file":"credits.scr"},{"archive":"outro.res","entry":"Outro.RTF","file":"outro.rtf"}]})", m));
+		CHECK(manifestError(m).empty() && !gameplay(m));
+		CHECK(modjson::parse(R"({"api":1,"id":"a.credits","version":"1.0.0","title":"Credits","description":"d","campaigns":["cursed_lands"],"overrides":[{"archive":"outro.res","entry":"a.txt","file":"a.txt"}]})", m));
+		CHECK(manifestError(m).key == "Credits overrides must be SCR or RTF files.");
+		// GH-308: the res folder's music table names the tracks (an added one too) and its stream markers.
+		CHECK(looseEntry("res", "music.reg") && looseEntry("res", "STREAMSN.REG"));
+		CHECK(!looseEntry("res", "smessbase.reg") && !looseEntry("res", "texts.res") && !looseEntry("res", "sub/music.reg"));
+		writeBytes(t.path / "game/res/music.reg", bytesOf("game table"));
+		writeBytes(t.path / "mus/music.reg", bytesOf("mod table"));
+		CHECK(music.readFile("res/music.reg") == bytesOf("game table"));  // the stream mount alone leaves the table
+		music.looseOverrides = std::make_shared<const std::map<std::string, std::string>>(
+			looseOverrides({{"res", {{"music.reg", ar::toUtf8(t.path / "mus/music.reg")}}}}));
+		CHECK(music.readFile("res/music.reg") == bytesOf("mod table"));
+		CHECK(modjson::parse(R"({"api":1,"id":"a.music","version":"1.0.0","title":"Music","description":"d","campaigns":["cursed_lands"],"overrides":[{"archive":"res","entry":"music.reg","file":"music.reg"}]})", m));
+		CHECK(manifestError(m).empty() && !gameplay(m));
+		CHECK(modjson::parse(R"({"api":1,"id":"a.music","version":"1.0.0","title":"Music","description":"d","campaigns":["cursed_lands"],"overrides":[{"archive":"res","entry":"smessbase.reg","file":"smessbase.reg"}]})", m));
+		CHECK(manifestError(m).key == "Overrides in the res folder must be music.reg or streamsn.reg.");
+	}
 	{
 		// ai.reg is read when the game data opens: a mount reads it again, and so does the unmount.
 		writeBytes(t.path / "game/config/ai.reg", bytesOf("[Global]\nSpeed=1\n"));
@@ -1562,10 +1735,10 @@ EI_TEST_CASE(testModLooseOverrides, "GH-308: a mod replaces and adds map and lig
 			looseOverrides({{"camera", {{"mainmenu.cam", ar::toUtf8(t.path / "cam/mainmenu.cam")}}}}));
 		CHECK(cams.readFile("camera/mainmenu.cam") == bytesOf("mod path"));
 	}
-	CHECK(!looseEntry("maps", "zone1.txt") && !looseEntry("maps", "sub/zone1.mob") && !looseEntry("config", "movie.ini")
-		&& !looseEntry("config", "keyboard.ini"));
-	for (const char* bad : {R"({"archive":"maps","entry":"map.txt","file":"x.txt"})", R"({"archive":"config","entry":"keyboard.ini","file":"x.ini"})",
-		 R"({"archive":"stream","entry":"a.mp3","file":"x.mp3"})"}) {
+	CHECK(!looseEntry("maps", "zone1.txt") && !looseEntry("maps", "sub/zone1.mob") && looseEntry("config", "Movie.ini")
+		&& looseEntry("config", "keyboard.ini") && !looseEntry("config", "tutorial.ini") && !looseEntry("config", "keyboard.txt"));
+	for (const char* bad : {R"({"archive":"maps","entry":"map.txt","file":"x.txt"})", R"({"archive":"config","entry":"tutorial.ini","file":"x.ini"})",
+		 R"({"archive":"stream","entry":"a.wav","file":"x.wav"})", R"({"archive":"aiinfo.res","entry":"units.reg","file":"x.reg"})", R"({"archive":"smessbase.reg","entry":"a","file":"x"})"}) {
 		Json m;
 		CHECK(modjson::parse(std::string(R"({"api":1,"id":"a.bad","version":"1.0.0","title":"Bad","description":"d","campaigns":["cursed_lands"],"overrides":[)") + bad + "]}", m));
 		CHECK(!manifestError(m).empty());
@@ -1641,4 +1814,157 @@ EI_TEST_CASE(testResolveCase, "game files resolve each part's case and never gue
     // Two spellings of one folder: an exact one is taken, a case-folded one is refused.
     CHECK(gi::resolveCase("/g", "twice/a.res", exists, list).generic_string() == "/g/twice/a.res");
     CHECK(gi::resolveCase("/g", "TWICE/a.res", exists, list).empty());
+}
+
+EI_TEST_CASE(testModJoinError, "GH-307: a joining seat needs the host's gameplay packages and option values, not its cosmetics") {
+	// Snapshots as ModStore.snapshot writes them: two gameplay packages with options, one cosmetic package with its own.
+	const auto package = [](const std::string& id, const std::string& version, char fill, bool gameplay) {
+		Json p = Json::makeObject();
+		p.object["id"] = Json::makeString(id);
+		p.object["version"] = Json::makeString(version);
+		p.object["digest"] = Json::makeString(std::string(64, fill));
+		p.object["gameplay"] = Json::makeBool(gameplay);
+		return p;
+	};
+	const auto config = [&](std::vector<Json> packages, std::map<std::string, double> values, const std::string& profile) {
+		Json c = Json::makeObject();
+		c.object["api"] = Json::makeNumber(Api);
+		c.object["campaign"] = Json::makeString("cursed_lands");
+		c.object["profile"] = Json::makeString(profile);
+		Json list = Json::makeArray();
+		for (Json& p : packages) list.array.push_back(std::move(p));
+		c.object["packages"] = std::move(list);
+		Json all = Json::makeObject();
+		for (const auto& [k, v] : values) all.object[k] = Json::makeNumber(v);
+		c.object["values"] = std::move(all);
+		return modjson::canonical(c);
+	};
+	const auto option = [](const std::string& mod, const std::string& id) {
+		OptionDef d;
+		d.modId = mod;
+		d.id = id;
+		d.key = mod + ":" + id;
+		d.type = "number";
+		d.min = 0;
+		d.max = 100;
+		d.def = 10;
+		return d;
+	};
+	const std::vector<OptionDef> definitions = {option("rules.pack", "xp"), option("look.pack", "glow")};
+	const std::string host = config({package("rules.pack", "1.2.0", 'a', true), package("look.pack", "2.0.0", 'c', false)},
+		{{"rules.pack:xp", 20}, {"look.pack:glow", 50}}, "p-host");
+	// The same gameplay package and value under another profile name, another cosmetic setting: admitted.
+	const std::string same = config({package("rules.pack", "1.2.0", 'a', true), package("look.pack", "2.0.0", 'c', false)},
+		{{"rules.pack:xp", 20}, {"look.pack:glow", 80}}, "p-guest");
+	CHECK(joinError(host, same, definitions).empty());
+	// Without the cosmetic package at all: still admitted (each seat's own choice).
+	CHECK(joinError(host, config({package("rules.pack", "1.2.0", 'a', true)}, {{"rules.pack:xp", 20}}, "p-guest"),
+		{option("rules.pack", "xp")}).empty());
+	// A cosmetic package the gameplay package needs (snapshot's "needed") must match as well; its options need not.
+	const auto needed = [&](const std::string& version, char fill) {
+		Json p = package("look.pack", version, fill, false);
+		p.object["needed"] = Json::makeBool(true);
+		return p;
+	};
+	const std::string hostNeeds = config({package("rules.pack", "1.2.0", 'a', true), needed("2.0.0", 'c')},
+		{{"rules.pack:xp", 20}, {"look.pack:glow", 50}}, "p-host");
+	CHECK(joinError(hostNeeds, config({package("rules.pack", "1.2.0", 'a', true), needed("2.0.0", 'c')},
+		{{"rules.pack:xp", 20}, {"look.pack:glow", 80}}, "p-guest"), definitions).empty());
+	CHECK(joinError(hostNeeds, config({package("rules.pack", "1.2.0", 'a', true)}, {{"rules.pack:xp", 20}}, "p-guest"),
+		{option("rules.pack", "xp")}).key == "Required setup: %s. Select a matching mod profile first.");
+	CHECK(!joinError(hostNeeds, config({package("rules.pack", "1.2.0", 'a', true), needed("2.0.0", 'd')},
+		{{"rules.pack:xp", 20}, {"look.pack:glow", 50}}, "p-guest"), definitions).empty());
+	{
+		Catalog none;
+		const JoinPlan plan = planJoin(hostNeeds, none, {});
+		CHECK((plan.keys == std::vector<std::string>{"rules.pack@1.2.0", "look.pack@2.0.0"}));
+		CHECK(plan.values.size() == 1 && plan.values.count("rules.pack:xp") == 1);
+	}
+	// Missing the gameplay package, or another version or content of it: the host's setup is named.
+	const Msg missing = joinError(host, config({}, {}, "default"), {});
+	CHECK(missing.key == "Required setup: %s. Select a matching mod profile first.");
+	CHECK(!missing.args.empty() && missing.args[0] == "rules.pack 1.2.0 [aaaaaaaa]");
+	CHECK(joinError(host, config({package("rules.pack", "1.3.0", 'a', true)}, {{"rules.pack:xp", 20}}, "p"), {option("rules.pack", "xp")}).key ==
+		"Required setup: %s. Select a matching mod profile first.");
+	CHECK(joinError(host, config({package("rules.pack", "1.2.0", 'b', true)}, {{"rules.pack:xp", 20}}, "p"), {option("rules.pack", "xp")}).key ==
+		"Required setup: %s. Select a matching mod profile first.");
+	// A gameplay package the host does not have.
+	CHECK(joinError(config({}, {}, "default"), same, definitions).key == "Required setup: %s. Select a matching mod profile first.");
+	// The same packages with another gameplay value (session.gd: "Mod option values differ").
+	CHECK(joinError(host, config({package("rules.pack", "1.2.0", 'a', true)}, {{"rules.pack:xp", 30}}, "p"), {option("rules.pack", "xp")}).key ==
+		"Mod option values differ. Match the host's mod options before joining.");
+	// Both unmodded: admitted. A record that is not a snapshot: refused.
+	CHECK(joinError(config({}, {}, "default"), config({}, {}, "default"), {}).empty());
+	CHECK(joinError(host, "", definitions).key == "Invalid mod configuration.");
+	CHECK(joinError("not json", same, definitions).key == "Invalid mod configuration.");
+	// The content signature leaves out the cosmetic package and the profile's name.
+	Json a, b;
+	CHECK(modjson::parse(host, a) && modjson::parse(same, b));
+	CHECK(contentSignature(a) == contentSignature(b));
+}
+
+EI_TEST_CASE(testModJoinPlan, "GH-307: a refused guest's plan for the host's setup: installed, other content, catalog or missing") {
+	const auto installedPackage = [](const std::string& id, const std::string& version, char fill, bool gameplayPackage) {
+		Package p;
+		p.id = id;
+		p.version = version;
+		p.key = id + "@" + version;
+		p.digest = std::string(64, fill);
+		p.manifest = Json::makeObject();
+		if (gameplayPackage) {
+			Json options = Json::makeArray();
+			options.array.push_back(Json::makeObject());
+			p.manifest.object["options"] = std::move(options);
+		}
+		return p;
+	};
+	Catalog here;
+	for (const Package& p : {installedPackage("rules.pack", "1.2.0", 'a', true), installedPackage("other.rules", "2.0.0", 'e', true),
+			 installedPackage("look.pack", "2.0.0", 'c', false), installedPackage("own.look", "1.0.0", 'd', false)})
+		here[p.key] = p;
+	const auto row = [](const std::string& id, const std::string& version, char fill, bool gameplayPackage) {
+		return std::string(R"({"id":")") + id + R"(","version":")" + version + R"(","digest":")" + std::string(64, fill) +
+			R"(","gameplay":)" + (gameplayPackage ? "true" : "false") + "}";
+	};
+	const auto setup = [](const std::vector<std::string>& rows, const std::string& values) {
+		std::string list;
+		for (const std::string& r : rows) list += (list.empty() ? "" : ",") + r;
+		return R"({"api":1,"campaign":"cursed_lands","profile":"p","packages":[)" + list + R"(],"values":{)" + values + "}}";
+	};
+	std::vector<CatalogEntry> entries(1);
+	entries[0].id = "listed.rules";
+	entries[0].version = "3.0.0";
+	// Installed as the host has it, installed with other content, in the catalog, nowhere; the cosmetic row is left out.
+	const JoinPlan plan = planJoin(setup({row("rules.pack", "1.2.0", 'a', true), row("other.rules", "2.0.0", 'f', true),
+		row("listed.rules", "3.0.0", 'b', true), row("gone.rules", "1.0.0", 'b', true), row("look.pack", "2.0.0", 'c', false)},
+		R"("rules.pack:xp":20,"look.pack:glow":50,"gone.rules:n":3)"), here, entries);
+	CHECK(plan.error.empty());
+	CHECK((plan.keys == std::vector<std::string>{"rules.pack@1.2.0", "other.rules@2.0.0", "listed.rules@3.0.0", "gone.rules@1.0.0"}));
+	CHECK((plan.installed == std::vector<std::string>{"rules.pack@1.2.0"}));
+	CHECK((plan.differ == std::vector<std::string>{"other.rules@2.0.0"}));
+	CHECK((plan.catalog == std::vector<std::string>{"listed.rules@3.0.0"}));
+	CHECK((plan.missing == std::vector<std::string>{"gone.rules@1.0.0"}));
+	CHECK(plan.values.size() == 2 && plan.values.at("rules.pack:xp") == 20 && plan.values.at("gone.rules:n") == 3);
+	CHECK(!plan.ready());
+	CHECK(plan.digests.at("listed.rules@3.0.0") == std::string(64, 'b') && plan.digests.at("rules.pack@1.2.0") == std::string(64, 'a'));
+	// Other content here or a package nowhere: nothing to download that would make the setup whole.
+	CHECK(!plan.downloadable());
+	const JoinPlan fetch = planJoin(setup({row("rules.pack", "1.2.0", 'a', true), row("listed.rules", "3.0.0", 'b', true)}, ""), here, entries);
+	CHECK(fetch.downloadable() && fetch.obtainable() && !fetch.ready());
+	// A package nowhere in the catalog comes from the host; one installed with other content blocks it all.
+	CHECK(!plan.obtainable());
+	const JoinPlan host = planJoin(setup({row("listed.rules", "3.0.0", 'b', true), row("gone.rules", "1.0.0", 'b', true)}, ""), here, entries);
+	CHECK(host.obtainable() && !host.downloadable());
+	CHECK((fetch.catalog == std::vector<std::string>{"listed.rules@3.0.0"}));
+	// The catalog's other version of that package is not the host's.
+	CHECK(!planJoin(setup({row("listed.rules", "3.1.0", 'b', true)}, ""), here, entries).downloadable());
+	// All installed as the host has it: ready; the guest keeps its own cosmetic package and drops its other gameplay one.
+	const JoinPlan ready = planJoin(setup({row("rules.pack", "1.2.0", 'a', true), row("look.pack", "2.0.0", 'c', false)}, R"("rules.pack:xp":20)"), here, entries);
+	CHECK(ready.ready());
+	CHECK((adoptedPackages(ready, here, {"other.rules@2.0.0", "own.look@1.0.0", "unknown@1"}) ==
+		std::vector<std::string>{"rules.pack@1.2.0", "own.look@1.0.0"}));
+	// A host with no gameplay package has nothing to take; an unreadable setup says so.
+	CHECK(!planJoin(setup({row("look.pack", "2.0.0", 'c', false)}, ""), here, entries).ready());
+	CHECK(planJoin("not json", here, entries).error.key == "Invalid mod configuration.");
+	CHECK(planJoin(setup({R"({"id":"","version":"1","digest":"x","gameplay":true})"}, ""), here, entries).error.key == "Invalid required package.");
 }

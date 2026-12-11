@@ -295,6 +295,12 @@ void GCStand(AEIPlayGameMode& Mode, FGCProbe& P, FGCActor& A)
         {
             AI->ForgetNoticed();  // its first frames saw the zone before the fixture
             U->ForgetClipForCheck();  // and may have started a clip
+            // CL-475: and may have taken its first guard step (gz1h's posts, 0.112 m): it starts at its .mob point, as
+            // Godot's fixture does, before t = 0 runs its logic.
+            U->GetCharacterMovement()->StopMovementImmediately();
+            const FVector Post = U->SpawnRecord.Location;
+            U->SetActorLocation(GCGround(Mode, Post.X / 100.0, -Post.Y / 100.0) + FVector(0.0, 0.0, U->GetSimpleCollisionHalfHeight()),
+                false, nullptr, ETeleportType::TeleportPhysics);
         }
         return;
     }

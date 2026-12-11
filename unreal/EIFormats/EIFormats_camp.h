@@ -296,6 +296,17 @@ struct ConstrView {
 // held: the material units the bag and the trader's goods hold together (-1: not counted). A blueprint's
 // material cells fill only as far as they reach; the rest stay empty (GitHub #324, item 1).
 ConstrView constrView(const Database& db, const ConstrPile& c, int held = -1);
+// GitHub #326: what material cell i (0..ConstrMatCells-1) of the item constructor shows. With a blueprint: the
+// filled cells, then the needed ones it still lacks, then the cells the blueprint does not use. Without a
+// blueprint every cell is plain (a lone material fills its first cell).
+enum class ConstrCell { Plain, Filled, Needed, Unused };
+ConstrCell constrCellState(const ConstrView& v, int i);
+// GitHub #326: the needed cells' pulsing frame, as the original constructor's highlight: p = (cos(5 t) + 1) / 2,
+// the alpha going smoothly from 130 to 240 (of 255). t: seconds.
+struct ConstrPulse {
+	float p = 0.0f, alpha = 0.0f;
+};
+ConstrPulse constrPulse(double t);
 // deal_info: "camp_item_deconstr" (a ready item) or "camp_item_constr"
 // (blueprint + material; acceptable unless the spell does not fit), the cost
 // given; Cancel while anything lies in the pile.
@@ -533,7 +544,18 @@ struct SkillsView {
 	std::vector<SkillArrow> arrows;
 	int knownScroll = 0, availScroll = 0, knownCount = 0, availCount = 0;
 };
-SkillsView skillsView(training::Perks& perks, const play::Training& t, float exp, bool atCamp, bool mine, int knownScroll, int availScroll);
+// attributes: the hero's Strength, Dexterity and Intelligence; a first rank whose floors it misses is not offered
+// (PAR-8a7f111, Perks::available).
+// CampView._perk_desc's prices: each rank of the family priced against the ranks of the training the skill rows show
+// (the pending preview while choices wait for Accept, AUD-1913529). PAR-0bd7aaa: they were priced from the live
+// hero's ranks, so a staged rank and the ones after it disagreed with the rows' plates and the Accept total.
+inline std::vector<int64_t> perkDescCosts(training::Perks& perks, const play::Training& shown, const std::string& fam) {
+	std::vector<int64_t> out;
+	for (const training::Perks::Rank& r : perks.ranks(fam)) out.push_back(perks.cost(shown.perks, r.code));
+	return out;
+}
+SkillsView skillsView(training::Perks& perks, const play::Training& t, float exp, bool atCamp, bool mine, int knownScroll, int availScroll,
+	const std::array<float, 3>* attributes = nullptr);
 constexpr hud::Rect CostPlateUv{124, 138, 40, 15};
 // The lists' wheel areas (touch_scroll): known 210,320 180 x 170, available 410,125 180 x 365.
 int skillListAt(float x, float y);  // 1 known, 2 available, 0 none
@@ -614,6 +636,11 @@ Press press(const std::string& kind, bool fromBag, bool broken, bool belt, int w
 // Camp._press's sounds for a press kind: put_on for a piece going on (a full list's too), put_off for one coming
 // off, and a second put_off when an armour piece replaces the worn one of its slot (CL-349: the host and a guest's
 // screen both play these).
+// HeroEquipPanel::RightDown (camp_view.gd select_weapon): a right press on top cell `cell` below 4 and below the hero's
+// weapon count makes that weapon the active one, with change.wav (PAR-130178b).
+inline bool weaponCellSelects(int cell, int weapons) { return cell >= 0 && cell < 4 && cell < weapons; }
+constexpr const char* WeaponSelectSound = "buttons\\camp\\change.wav";
+
 inline std::vector<const char*> pressSounds(Press p, bool replacesWorn) {
     switch (p) {
     case Press::Refuse: return {"buttons\\messbox\\cancel.wav"};

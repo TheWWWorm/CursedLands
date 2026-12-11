@@ -90,4 +90,19 @@ bool FEIModsDatabaseOverrideTest::RunTest(const FString& Parameters)
 	TestNotNull(TEXT("the running game keeps its own"), Data->Game().db->find("monster_prototypes", Record));
 	return !HasAnyErrors();
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIModPickFilterTest, "CursedLands.Mods.PickFilterInBounds",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+// PAR-bac511d: the Import dialog's filter copied Len() + 2 characters from a string of Len() + 1 (one past its end).
+bool FEIModPickFilterTest::RunTest(const FString& Parameters)
+{
+	const TArray<TCHAR> F = EIMods::PickFilter(TEXT("Mods"), TEXT("*.zip;*.ei"));
+	const FString Whole = TEXT("Mods|*.zip;*.ei|");
+	TestEqual(TEXT("the filter has the string's characters and its terminator (before: one more)"), F.Num(), Whole.Len() + 1);
+	if (F.Num() != Whole.Len() + 1) return false;
+	TestEqual(TEXT("the kind, then NUL"), FString(F.GetData()), FString(TEXT("Mods")));
+	TestEqual(TEXT("the patterns, then NUL"), FString(F.GetData() + 5), FString(TEXT("*.zip;*.ei")));
+	TestTrue(TEXT("a double NUL ends the list"), F[F.Num() - 2] == 0 && F.Last() == 0);
+	return !HasAnyErrors();
+}
 #endif

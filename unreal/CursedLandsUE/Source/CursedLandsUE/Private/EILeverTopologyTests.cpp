@@ -7,6 +7,8 @@
 #include "Interfaces/Interface_CollisionDataProvider.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "PhysicsEngine/BodySetup.h"
+#include "UObject/UObjectHash.h"
 #include "Misc/OutputDevice.h"
 #include "Misc/OutputDeviceRedirector.h"
 
@@ -125,6 +127,60 @@ bool FEILeverTopologyTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("valid geometry after an empty slot recreates visual and collision"),RV->GetProcMeshSection(0)->ProcIndexBuffer.Num()==3 && RS->ContainsPhysicsTriMeshData(false) && RS->CanEverAffectNavigation());
     TestEqual(TEXT("no repeated-index faces reach the engine call"),Warnings.Degenerate,0);
     TestFalse(TEXT("fixture does not fake gameplay BeginPlay"),World->HasBegunPlay());
+    return true;
+}
+// AUD-0655577: each part's CreateMeshSection ran UpdateCollision, which in a game world aborts the queued cooks and
+// asks for a new one (a body setup each), so a three-part gate asked for three cooks per pose, two of them of partial
+// geometry. A pose now submits the whole target collision once.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEILeverOneCookTest,"CursedLands.Campaign.Lever.OneCookPerPose",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext |
+     EAutomationTestFlags::ServerContext | EAutomationTestFlags::CommandletContext) |
+    EAutomationTestFlags::EngineFilter)
+bool FEILeverOneCookTest::RunTest(const FString& Parameters)
+{
+    if (!TestNotNull(TEXT("engine"),GEngine)) return false;
+    const auto Init=UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+    if (!TestNotNull(TEXT("isolated lever physics world"),World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT { World->EndPlay(EEndPlayReason::Quit); World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+    AEILever* Lever=World->SpawnActor<AEILever>();
+    if (!TestNotNull(TEXT("a lever"),Lever)) return false;
+    UProceduralMeshComponent* Shape=nullptr;
+    TArray<UProceduralMeshComponent*> Found;
+    Lever->GetComponents(Found);
+    for (UProceduralMeshComponent* C:Found) if (C->GetFName()==TEXT("Shape")) Shape=C;
+    if (!TestTrue(TEXT("its target shape cooks asynchronously in a game world"),Shape && Shape->bUseAsyncCooking && World->IsGameWorld())) return false;
+    // Every asynchronous cook request makes a body setup inside the component.
+    const auto Cooks=[&]{ TArray<UObject*> Inner; GetObjectsWithOuter(Shape,Inner,false); int32 N=0; for (UObject* O:Inner) N+=O->IsA<UBodySetup>(); return N; };
+    ei::MobObject Object;
+    Object.kind="LEVER"; Object.templ="gate"; Object.nid=991892; Object.leverStates=2;
+    std::vector<ei::LeverPart> Parts;
+    for (int32 K=0;K<3;++K)
+    {
+        ei::LeverPart P=TrianglePart();
+        P.part="bar"+std::to_string(K);
+        for (auto* M:{&P.at0,&P.at1}) for (auto& V:M->positions) V.x+=float(K)*3;
+        Parts.push_back(P);
+    }
+    const int32 Before=Cooks();
+    Lever->Setup(Object,FVector::ZeroVector,Parts,{},10);
+    const int32 Placed=Cooks()-Before;
+    TestTrue(FString::Printf(TEXT("placing a three-part gate asks for at most two cooks: its slots and its shape (%d)"),Placed),Placed>=1 && Placed<=2);
+    const int32 Posed=Cooks();
+    Lever->SetState(1,0);
+    TestEqual(TEXT("a pose asks for one cook (before: one per part)"),Cooks()-Posed,1);
+    const int32 Restored=Cooks();
+    Lever->Restore(0,.5f,true);
+    TestEqual(TEXT("a restored morph asks for one too"),Cooks()-Restored,1);
+    // The submitted shape is every part's target, each in its own slot.
+    for (int32 K=0;K<3;++K)
+    {
+        const FProcMeshSection* S=Shape->GetProcMeshSection(K);
+        TestTrue(FString::Printf(TEXT("part %d keeps its own collision section"),K),S && S->bEnableCollision && S->ProcIndexBuffer==TArray<uint32>{0,1,2});
+    }
+    TestTrue(TEXT("and the shape admits navigation"),Shape->CanEverAffectNavigation());
     return true;
 }
 #endif

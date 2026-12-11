@@ -152,3 +152,20 @@ EI_TEST_CASE(testTrapRimIsOutside, "AUD-1608db6: a unit on a trap's rim is not a
 	CHECK(unitsIn(t, {{1, 5, 0, 0, false}}).empty());
 	CHECK(unitsIn(t, {{1, 6, 0, 0, false}}).empty());
 }
+
+// PAR-605b312: AddMob, a merged side quest and an LMP binding take the same non-unit records: a model-less magic trap
+// too (AUD-6bb464f fixed AddMob only; the merge paths dropped it).
+EI_TEST_CASE(testModelessTrapSetUp, "a model-less magic trap is set up on every map path") {
+	MobObject trap;
+	trap.kind = "MAGIC_TRAP";
+	CHECK(mobObjectSetUp(trap));
+	MobObject bare;
+	bare.kind = "OBJECT";
+	CHECK(!mobObjectSetUp(bare));
+	bare.templ = "stst43";
+	CHECK(mobObjectSetUp(bare));
+	MobObject unit;
+	unit.kind = "UNIT";
+	unit.templ = "zak";
+	CHECK(!mobObjectSetUp(unit));
+}

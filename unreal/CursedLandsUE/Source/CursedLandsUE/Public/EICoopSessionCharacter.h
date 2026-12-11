@@ -25,4 +25,9 @@ AEIUnit* DeployRecord(AEIPlayGameMode& Mode,int64 HumanOwner,const FEISavedUnit&
 // A freshly deployed body takes a saved hero's pools, body parts, death, gait and mode (DeployRecord applies only
 // the character), keeping the rebuilt maxima; OutRecord is the result. A host checkpoint and a returning role use it.
 void RestoreBody(AEIUnit& Unit,const FEISavedUnit& From,FEISavedUnit& OutRecord);
+// PAR-f187efa: a hero carried through a trip (a whole-session move, an LMP departure) arrives by the host party's one
+// rule, AEIPlayGameMode::ArrivalPartyRecord: whole and without effects if alive, its mana kept, fallen if it travelled
+// fallen. DeployRecord with the record's pools and death applied (RestoreBody).
+AEIUnit* DeployArrival(AEIPlayGameMode& Mode,int64 HumanOwner,const FEISavedUnit& Carried,FEISavedUnit& OutRecord,FString& Error,
+    const FVector* Near=nullptr,const FEISavedUnit* SavedSpot=nullptr);
 }

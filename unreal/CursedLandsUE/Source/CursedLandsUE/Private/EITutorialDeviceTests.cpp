@@ -4,9 +4,13 @@
 // TutorialGuide.prompt resolves the device in use, the direct-control keys, the pad's buttons and the spell when the
 // card is drawn. EITutorial::Lay now takes that device (DeviceFor, read each frame); this lays the card for each
 // device in EN, RU and DE.
+#include "EIOptions.h"
 #include "EITutorial.h"
 #include "EIText.h"
+#include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEITutorialDeviceTest, "CursedLands.Tutorial.CardFollowsTheDevice",
@@ -56,6 +60,41 @@ bool FEITutorialDeviceTest::RunTest(const FString& Parameters)
 	EIText::SetLanguage(TEXT("de"));
 	const FString De = Text(Card("zt7", Heal));
 	TestTrue(TEXT("German, with the spell"), De.Contains(TEXT("Mending")) && De != TEXT("Choose Mending, then your wounded hero."));
+	return !HasAnyErrors();
+}
+
+// AUD-a5f21b5: the progress was taken as saved before its file was written, so a failed write was never tried again.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEITutorialFailedWriteTest, "CursedLands.Tutorial.FailedWriteIsRetried",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEITutorialFailedWriteTest::RunTest(const FString& Parameters)
+{
+	const FString Options = EIOptions::Path();
+	const FString Path = FPaths::Combine(FPaths::GetPath(Options), FPaths::GetBaseFilename(Options) + TEXT("-tutorial.cfg"));
+	IFileManager& Files = IFileManager::Get();
+	const ei::tutorial::Progress Before = EITutorial::Progress();
+	FString Kept;
+	const bool bHad = FFileHelper::LoadFileToString(Kept, *Path);
+	ON_SCOPE_EXIT
+	{
+		if (Files.DirectoryExists(*Path)) Files.DeleteDirectory(*Path, false, false);
+		EITutorial::Progress() = Before;
+		EITutorial::Save();
+		if (bHad) FFileHelper::SaveStringToFile(Kept, *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		else Files.Delete(*Path, false, true, true);
+	};
+	EITutorial::Progress() = ei::tutorial::Progress();
+	EITutorial::Save();
+	// A directory in the file's place refuses the write.
+	Files.Delete(*Path, false, true, true);
+	if (!TestTrue(TEXT("the file's place is taken"), Files.MakeDirectory(*Path, true) && !Files.FileExists(*Path))) return false;
+	ei::tutorial::record(EITutorial::Progress(), "camp_repair", "read");
+	EITutorial::Save();
+	if (!TestTrue(TEXT("and free again"), Files.DeleteDirectory(*Path, false, false) && !Files.DirectoryExists(*Path))) return false;
+	EITutorial::Save();
+	FString Text;
+	if (!TestTrue(TEXT("the next save writes it (before: taken as saved already)"), FFileHelper::LoadFileToString(Text, *Path))) return false;
+	TestTrue(TEXT("with the topic read"), ei::tutorial::has(ei::tutorial::parseProgress(TCHAR_TO_UTF8(*Text)), "camp_repair", "read"));
 	return !HasAnyErrors();
 }
 #endif

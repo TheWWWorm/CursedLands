@@ -12,6 +12,7 @@
 #include "EIAudioSubsystem.h"
 #include "EICameraPawn.h"
 #include "EIFormats.h"
+#include "EIMods.h"
 #include "EIGameplaySettings.h"
 #include "EIHUD.h"
 #include "EIEquipmentView.h"
@@ -123,25 +124,28 @@ void AEIPlayerController::SelectAll()
 	SelectAllKey();  // the seats' shared select_all (EIFieldSeat.cpp)
 }
 
-void AEIPlayerController::SeatSelectAll()
+bool AEIPlayerController::SeatSelectAll(uint64& First, AActor*& FirstBody)
 {
 	bool bFirst = true;
-	for (const TWeakObjectPtr<AEIUnit>& U : Party)
+	First = 0;
+	FirstBody = nullptr;
+	TArray<uint64> Mine;  // Game.my_units: SeatOwnLivingUnits, the script-hidden left out (PAR-53f3a69)
+	SeatOwnLivingUnits(Mine);
+	for (const uint64 Id : Mine)
 	{
-		if (U.IsValid() && U->IsAlive())
+		AEIUnit* U = PartyUnitById(Id);
+		if (!U) continue;
+		if (bFirst)
 		{
-			if (bFirst)
-			{
-				SelectOnly(U.Get());
-				bFirst = false;
-			}
-			else
-			{
-				AddToSelection(U.Get());
-			}
+			SelectOnly(U);
+			First = Id;
+			FirstBody = U;
+			bFirst = false;
 		}
+		else AddToSelection(U);
 	}
 	++SelectAlls;
+	return !bFirst;
 }
 
 bool AEIHUD::KeySelectWeapon(int32 Cell)
@@ -194,7 +198,9 @@ FKey KeyOfIniName(const std::string& Name)
 // keymap.gd _load: the installation's config/keyboard.ini (no file, or no binding in it: none).
 const ei::keymap::Map* InstalledKeyLayout(bool bClassic)
 {
-	struct FCache { const void* Source = nullptr; FString Text; bool bRead = false; ei::keymap::Map Classic, Wasd; };
+	// GH-308: Mods, the mount the file was read under: a mod's keyboard.ini (config folder) holds once mounted, and
+	// the installation's again once it is removed.
+	struct FCache { const void* Source = nullptr; FString Text; bool bRead = false; ei::keymap::Map Classic, Wasd; uint64 Mods = 0; };
 	static FCache Cache;
 	const TOptional<FString>& Override = AEIPlayerController::InstalledKeyboardForTests();
 	const void* Source = nullptr;
@@ -217,20 +223,21 @@ const ei::keymap::Map* InstalledKeyLayout(bool bClassic)
 		}
 		if (!Data) return nullptr;
 		Source = &Data->Game();
-		if (Cache.bRead && Cache.Source == Source) return Cache.Classic.empty() ? nullptr : bClassic ? &Cache.Classic : &Cache.Wasd;
+		if (Cache.bRead && Cache.Source == Source && Cache.Mods == EIMods::MountRevision()) return Cache.Classic.empty() ? nullptr : bClassic ? &Cache.Classic : &Cache.Wasd;
 		const ei::Bytes Bytes = Data->Game().readFile("config/keyboard.ini");
 		Text = FString(UTF8_TO_TCHAR(std::string(Bytes.begin(), Bytes.end()).c_str()));
 	}
 	if (!(Cache.bRead && Cache.Source == Source && Cache.Text == Text))
 	{
 		const std::string Utf8 = TCHAR_TO_UTF8(*Text);
-		Cache = FCache{Source, Text, true, ei::keymap::read(Utf8), {}};
+		Cache = FCache{Source, Text, true, ei::keymap::read(Utf8), {}, EIMods::MountRevision()};
 		if (!Cache.Classic.empty())
 		{
 			ei::keymap::remakeDefaults(Cache.Classic);
 			Cache.Wasd = ei::keymap::wasd(Cache.Classic);
 		}
 	}
+	Cache.Mods = EIMods::MountRevision();  // the same text read again under another mount
 	return Cache.Classic.empty() ? nullptr : bClassic ? &Cache.Classic : &Cache.Wasd;
 }
 }  // namespace
@@ -755,6 +762,9 @@ void AEIPlayGameMode::OptionsSmoke()
 				}
 				if (Far < 1e18f) OptionsLog += FString::Printf(TEXT(" marks bridge far %.1f,%.1f;"), FarAt.X, FarAt.Y);
 			}
+			// CL-644: zone1's opening story blocks the hero while its line plays, and with the Russian voice the line
+			// outlasts this step, so the order was refused (marks orders 0). As the other smokes do, the smoke clears it.
+			for (const TWeakObjectPtr<AEIUnit>& U : PC->PartyUnits()) if (U.IsValid()) U->bScriptBlocked = false;
 			PC->SmokeOrderMove(MarksGoal);
 			Log(TEXT("move"));
 			MarksClock = 0.0f;
@@ -1482,8 +1492,7 @@ void AEIMenuGameMode::OpenOptions()
 		{
 			if (AEIMenuGameMode* M = Self.Get())
 			{
-				M->bBusy = false;
-				M->RestoreMenuInput();
+				M->OptionsClosed();
 			}
 		}))
 	{

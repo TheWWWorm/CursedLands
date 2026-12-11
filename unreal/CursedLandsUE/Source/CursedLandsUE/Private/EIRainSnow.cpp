@@ -534,8 +534,11 @@ void AEIRainSnow::Draw()
 	Material->SetVectorParameterValue(TEXT("WindEI"), Wind);
 	Material->SetScalarParameterValue(TEXT("Density"), float(Density));
 	Material->SetScalarParameterValue(TEXT("TNow"), Now);
-	if (!Grid->IsVisible())
+	// -EIHidePrecipitation: the rain edge test's control picture (AUD-e950d67); the weather, its sky and sound run as
+	// they do, only the streaks are not drawn.
+	static const bool bHideStreaks = FParse::Param(FCommandLine::Get(), TEXT("EIHidePrecipitation"));
+	if (Grid->IsVisible() == bHideStreaks)
 	{
-		Grid->SetVisibility(true);
+		Grid->SetVisibility(!bHideStreaks);
 	}
 }

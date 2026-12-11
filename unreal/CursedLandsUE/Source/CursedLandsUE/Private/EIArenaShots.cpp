@@ -7,6 +7,9 @@
 #include "EIFigureComponent.h"
 #include "EIFormats_arena_content.h"
 #include "EIUnit.h"
+#include "EILightning.h"
+#include "EIUnitView.h"
+#include "EIUnrealConvert.h"
 #include "EIUnitAI.h"
 #include "AIController.h"
 #include "EIGridNav.h"
@@ -46,6 +49,8 @@ struct FEIArenaShots
 	ei::arena::Point RealFrom, RealTo;
 	FVector2D RealPixel = FVector2D::ZeroVector;
 	ei::arena::Value RealSaved;  // the run before the probe, put back after it
+	FVector2D PanFrom = FVector2D::ZeroVector;  // the view before the measured pan
+	double PanAt = 0;
 	int32 Frame = 0;
 	TArray<TSharedPtr<FJsonValue>> Frames;
 	FString Log;
@@ -76,22 +81,79 @@ AEIUnit* FirstOwn(AEIArenaGameMode* M, int32 Uid = 0)
 
 // CL-476 tally (-EIArenaTally): a tournament plays itself, each round started as soon as its preparation opens, until
 // the run ends; FinishBoard logs every board's result by role (EIArenaBoardResult).
+// CL-550 (a white flash in a Lost in Astral fight under path tracing): -EIArenaTallyMode=2 plays the expansion's
+// tournament (-EIAstralRoot= its data), -EIArenaTallyWatch follows a computer player's board through each fight, and
+// -EIArenaTallyShots=DIR saves a picture every -EIArenaTallyShotEvery= seconds (0.1) while a board fights.
 static void ArenaTallyTick(AEIArenaGameMode* M)
 {
 	auto S = M->State();
 	if (!S || !S->Screen) return;
 	if (GShaderCompilingManager && GShaderCompilingManager->GetNumRemainingJobs() > 0) return;
-	static double At = 0;
+	static FString ShotDir;
+	static const bool bShots = FParse::Value(FCommandLine::Get(), TEXT("EIArenaTallyShots="), ShotDir);
+	static const double ShotEvery = [] { double V = .1; FParse::Value(FCommandLine::Get(), TEXT("EIArenaTallyShotEvery="), V); return V; }();
+	static double ShotAt = 0;
+	static int32 Shot = 0;
 	const double Now = FPlatformTime::Seconds();
+	if (bShots && M->Run() && M->Run()->stage == "fight" && Now - ShotAt >= ShotEvery)
+	{
+		ShotAt = Now;
+		FScreenshotRequest::RequestScreenshot(FPaths::Combine(ShotDir, FString::Printf(TEXT("f%05d.png"), Shot)), false, false);
+		UE_LOG(LogTemp, Display, TEXT("EIArenaTallyShot %05d round=%d watched=%d"), Shot, M->Run()->wave, S->Watched);
+		++Shot;
+	}
+	static double At = 0;
 	if (Now - At < .5) return;
 	At = Now;
+	static const int32 Mode = [] { int32 V = 1; FParse::Value(FCommandLine::Get(), TEXT("EIArenaTallyMode="), V); return V; }();
 	if (S->bLanding || !M->Run())
 	{
 		int32 Seed = 7319;
 		FParse::Value(FCommandLine::Get(), TEXT("EIArenaTallySeed="), Seed);
-		M->SelectMode(1);
-		if (!M->BeginRun(Seed, 0, TEXT("hero"), FString(), false)) FPlatformMisc::RequestExit(true);
+		M->SelectMode(Mode);
+		FString Root;
+		FParse::Value(FCommandLine::Get(), TEXT("EIAstralRoot="), Root);
+		if (!M->BeginRun(Seed, 0, TEXT("hero"), Mode == 2 ? Root : FString(), false)) FPlatformMisc::RequestExit(true);
 		return;
+	}
+	static const bool bWatch = FParse::Param(FCommandLine::Get(), TEXT("EIArenaTallyWatch"));
+	if (bWatch && M->Run()->stage == "fight" && S->Watched == 0)
+		for (int32 P = 1; P < 8; ++P)
+			if (S->Boards.count(P)) { M->Watch(P, false, false); break; }
+	// CL-548: -EIArenaTallyLooks builds the card previews of the Elementals (family 22) at each rank once and logs the
+	// figure and skin each wears (★★ is the lava race's, not the ice prototype's).
+	// -EIArenaTallyLookFamily=N picks another family, and its figures' part names are logged too (CL-546).
+	static bool bLooksLogged = !FParse::Param(FCommandLine::Get(), TEXT("EIArenaTallyLooks"));
+	if (!bLooksLogged)
+	{
+		bLooksLogged = true;
+		int32 Family = 22;
+		FParse::Value(FCommandLine::Get(), TEXT("EIArenaTallyLookFamily="), Family);
+		for (int32 Rank = 0; Rank < 3; ++Rank)
+		{
+			const FString Prototype = UTF8_TO_TCHAR(ei::arena::prototype(Family, Rank).c_str());
+			const AEIUnit* U = M->PreviewUnit(Prototype, Family, Rank);
+			UE_LOG(LogTemp, Display, TEXT("EIArenaTallyLook rank=%d prototype=%s figure=%s layers=%s parts=%s"), Rank, *Prototype,
+				U && U->Figure ? *U->Figure->Template() : TEXT("-"), U && U->Figure ? *FString::Join(U->Figure->Layers(), TEXT("+")) : TEXT("-"),
+				U && U->Figure ? *FString::Join(U->Figure->PartNames(), TEXT(",")) : TEXT("-"));
+			FVector Cast;
+			if (U && EIUnitView::CastPoint(U, Cast))
+				UE_LOG(LogTemp, Display, TEXT("EIArenaTallyLook rank=%d cast=%s from the actor"), Rank, *(Cast - U->GetActorLocation()).ToString());
+		}
+	}
+	// CL-550: -EIArenaTallyStorm draws a storm item's bolt (EIArenaWorld's 2.5 / .3) between two fighters of the
+	// watched board every half second, so the pictures show what a bolt in the Arena's orthographic view looks like.
+	static const bool bStorm = FParse::Param(FCommandLine::Get(), TEXT("EIArenaTallyStorm"));
+	if (bStorm && M->Run()->stage == "fight" && S->Boards.count(S->Watched))
+	{
+		TArray<AEIUnit*> Fighters;
+		for (const auto& A : S->Boards.at(S->Watched)->Actors)
+			if (A && A->Unit.IsValid() && Fighters.Num() < 2) Fighters.Add(A->Unit.Get());
+		if (AEILightning* Bolts = Fighters.Num() == 2 ? AEILightning::Get(M->GetWorld()) : nullptr)
+		{
+			Bolts->Add(EIUnreal::ToEI(Fighters[0]->GetActorLocation()), EIUnreal::ToEI(Fighters[1]->GetActorLocation()), 2.5, .3f);
+			UE_LOG(LogTemp, Display, TEXT("EIArenaTallyStorm bolt board=%d"), S->Watched);
+		}
 	}
 	const std::string& Stage = M->Run()->stage;
 	if (Stage == "prepare") M->Run()->preparationLeft = 0;  // the timer runs out: the round starts as when time is up
@@ -508,8 +570,29 @@ void EIArenaShotsTick(AEIArenaGameMode* M)
 		auto Json = MakeShared<FJsonObject>();
 		Screen->Fields(*Json);
 		Json->SetNumberField(TEXT("probe_frame"), P.Frame);
+		// Where the pointer rests and what it picks there, for a run whose panel never opens.
+		FVector2D Pointer;
+		if (Screen->PointerPixels(Pointer))
+		{
+			Json->SetNumberField(TEXT("probe_pointer_x"), Pointer.X);
+			Json->SetNumberField(TEXT("probe_pointer_y"), Pointer.Y);
+			Json->SetBoolField(TEXT("probe_pick"), M->PickArenaUnit(Pointer.X, Pointer.Y) != nullptr);
+		}
+		Json->SetBoolField(TEXT("probe_hover_unit"), Screen->HoverUnit() != nullptr);
+		if (const AEIUnit* Fighter = FirstOwn(M))
+		{
+			FVector2D At;
+			if (const auto* PC = M->GetWorld()->GetFirstPlayerController(); PC && PC->ProjectWorldLocationToScreen(Fighter->GetActorLocation(), At))
+			{
+				Json->SetNumberField(TEXT("probe_fighter_x"), At.X);
+				Json->SetNumberField(TEXT("probe_fighter_y"), At.Y);
+			}
+			Json->SetNumberField(TEXT("probe_fighter_speed"), Fighter->GetVelocity().Size2D());
+		}
 		P.Frames.Add(MakeShared<FJsonValueObject>(Json));
-		if (++P.Frame < 30) break;
+		// At least 30 frames and 0.75 s, three times the hover delay: a package that runs past t.MaxFPS (about 120 fps
+		// here) ended a 30-frame window before the panel was due.
+		if (++P.Frame < 30 || Age < .75) break;
 		auto Out = MakeShared<FJsonObject>();
 		Out->SetArrayField(TEXT("frames"), P.Frames);
 		FString Text;
@@ -824,7 +907,7 @@ void EIArenaShotsTick(AEIArenaGameMode* M)
 			Next(120);
 		}
 		break;
-	case 120: S->Selected = 0; M->RefreshScreen(); Screen->SetTestPointer(FieldAbsolute(M, FVector2D(1900, 1000))); Next(FParse::Param(FCommandLine::Get(), TEXT("EIArenaZoomProbe")) ? 130 : 104); break;
+	case 120: S->Selected = 0; M->RefreshScreen(); Screen->SetTestPointer(FieldAbsolute(M, FVector2D(1900, 1000))); Next(FParse::Param(FCommandLine::Get(), TEXT("EIArenaZoomProbe")) ? 130 : FParse::Param(FCommandLine::Get(), TEXT("EIArenaPanProbe")) ? 180 : 104); break;
 	// CL-481: the wheel through the controller's own bindings, and what the picture does: the zoom value, the ortho
 	// width and the screen distance between two deployed creatures (larger when the view comes closer).
 	case 130: case 132: case 134:
@@ -856,6 +939,19 @@ void EIArenaShotsTick(AEIArenaGameMode* M)
 		break;
 	}
 	case 131: case 133: if (Age > .1) Next(); break;
+	// CL-578: W held through the controller's own input; the pan's speed once its start has eased out.
+	case 180: case 181: case 182:
+		if (Age < (P.Step == 180 ? .6 : .4)) break;
+		if (auto* Controller = M->GetWorld()->GetFirstPlayerController())
+		{
+			if (P.Step == 181) { P.PanFrom = S->CameraPan; P.PanAt = FPlatformTime::Seconds(); }
+			if (P.Step == 182)
+				UE_LOG(LogTemp, Display, TEXT("EIArenaPan zoom=%.3f speed=%.2f"), S->CameraZoom, FVector2D::Distance(P.PanFrom, S->CameraPan) / (FPlatformTime::Seconds() - P.PanAt));
+			if (P.Step != 181) Controller->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W, P.Step == 180 ? IE_Pressed : IE_Released, P.Step == 180 ? 1.f : 0.f));
+		}
+		if (P.Step == 182) { P.bStopAfter = true; Next(104); break; }
+		Next();
+		break;
 	// ArenaResultVolley and FlyingHP, by the same inputs in both engines.
 	case 104: if (Age > .4) { Screen->TestVolley(1, 12, 0); Next(); } break;
 	case 105: Shot(TEXT("42-volley"), .35); break;

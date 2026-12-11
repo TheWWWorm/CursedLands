@@ -389,7 +389,7 @@ bool AEIPlayGameMode::CampaignAISmoke(float DeltaSeconds)
         if (Paid ? AI->CastsStarted==P.BeforeStarted : P.PhaseAge<.08f) return true;
         if (Paid)
         {
-            CampaignProbeCheck(P,AI->CastsStarted==P.BeforeStarted+1 && AI->LastCastCost>0 && C->Mana<P.ManaBefore,TEXT("actual player cast paid stamina before target left"));
+            CampaignProbeCheck(P,AI->CastsStarted==P.BeforeStarted+1 && AI->LastCastCost>0 && C->Mana==P.ManaBefore,TEXT("actual player cast started before target left; it pays at its fire (PAR-5f4ba87)"));
             CampaignProbeCheck(P,Spells->Heals==P.BeforeHeals && AI->LastCastFire>0,TEXT("teleport occurs before scheduled spell release"));
         }
         else CampaignProbeCheck(P,AI->CastsStarted==P.BeforeStarted,TEXT("loss fixture is still unpaid"));

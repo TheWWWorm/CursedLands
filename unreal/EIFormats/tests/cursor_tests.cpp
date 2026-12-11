@@ -101,6 +101,10 @@ EI_TEST_CASE(testFieldCursorIsOneRuleForBothSeats, "Game._update_cursor's field 
 	CHECK(field(h, probes) == Move);
 	h.pending = P::Science;
 	CHECK(field(h, probes) == Steal);
+	// PAR-ace709f: an unselected unit of the party is no theft target (before: Steal).
+	h.unitOwn = true;
+	CHECK(field(h, probes) == Cancel);
+	h.unitOwn = false;
 	h.unitSelected = true;
 	CHECK(field(h, probes) == Cancel);
 	h.unitDead = true;
@@ -152,4 +156,23 @@ EI_TEST_CASE(testFieldCursorIsOneRuleForBothSeats, "Game._update_cursor's field 
 	lever = true;
 	h.selected = false; h.selectedCount = 0; open = true;
 	CHECK(field(h, probes) == Default);
+}
+
+// PAR-2baef0c, game.exe 0x63a0a5: a lever flagged 0xBBAC0007 shows no Use cursor on a plain hover; the Use-skill
+// aim still shows it.
+EI_TEST_CASE(testBlockedLeverNoDirectUseCursor, "a lever blocked for direct use shows no plain Use cursor") {
+	using namespace ei::cursor;
+	using P = FieldHover::Pending;
+	FieldProbes probes;
+	probes.lever = [] { return true; };
+	probes.directLever = [] { return false; };
+	FieldHover h;
+	h.selected = true;
+	CHECK(field(h, probes) != Use);
+	h.pending = P::Science;
+	CHECK(field(h, probes) == Use);
+	FieldHover plain;
+	plain.selected = true;
+	probes.directLever = [] { return true; };
+	CHECK(field(plain, probes) == Use);
 }

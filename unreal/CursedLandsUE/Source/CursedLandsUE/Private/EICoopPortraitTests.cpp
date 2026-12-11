@@ -234,4 +234,54 @@ bool FEICoopRevivePromptNameTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
+// PAR-d822105: an Arena commander bust (SlotFigure with bBust) gives its face its own skins (SlotSkin with bFace, not
+// cached) and keeps them in the stage's Keep; the view's release let the figure, capture and target go but not those
+// skins, so each time a bust left the screen and came back Keep grew by them for the world's life.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIBustFaceSkinReleasedTest, "CursedLands.Coop.Player.BustFaceSkinReleased",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIBustFaceSkinReleasedTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto W = Context.World(); W && W->GetGameInstance()) { GI = W->GetGameInstance(); break; }
+    if (!TestNotNull(TEXT("real native instance"), GI)) return false;
+    auto Data = GI->GetSubsystem<UEIGameDataSubsystem>();
+    if (!TestTrue(TEXT("real base campaign database"), Data && Data->IsOpen())) return false;
+    const auto Stats = Data->UnitStats(TEXT("Human Hero"));
+    if (!TestTrue(TEXT("actual protagonist prototype"), Stats.bFound && !Stats.Figure.IsEmpty())) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    auto Unit = World->SpawnActor<AEIUnit>();
+    auto Portraits = World->SpawnActor<AEIPortraits>();
+    if (!TestTrue(TEXT("a unit and the stage"), Unit && Portraits)) return false;
+    Unit->bPlayerUnit = true;
+    Unit->Prototype = TEXT("Human Hero");
+    Unit->ApplyStats(Stats);
+    FEIUnitSpawn Look;
+    Look.Prototype = Unit->Prototype;
+    Look.Template = Stats.Figure;
+    Look.Complexion = Stats.Complexion;
+    if (!TestTrue(TEXT("the hero's model"), Unit->SetupGear(Look))) return false;
+    const auto KeptSkins = [&Portraits] { int32 N = 0; for (const TObjectPtr<UObject>& O : Portraits->Keep) N += Cast<UMaterialInstanceDynamic>(O) ? 1 : 0; return N; };
+    const auto ShowAndRelease = [&] {
+        Portraits->SlotFigure(TEXT("commander0"), Unit, FIntPoint(96, 96), 0.0f, true, FLinearColor::Transparent);
+        const auto* View = Portraits->SlotViews.Find(TEXT("commander0"));
+        const int32 Faces = View ? View->FaceSkins.Num() : -1;
+        Portraits->RetainSlotFigures({});
+        return Faces;
+    };
+    const int32 Faces = ShowAndRelease();
+    if (!TestTrue(TEXT("the bust has its own face skins"), Faces > 0)) return false;
+    const int32 After1 = KeptSkins();
+    ShowAndRelease();
+    ShowAndRelease();
+    TestEqual(TEXT("showing the bust again keeps no more skins (before: its face skins piled up)"), KeptSkins(), After1);
+    return !HasAnyErrors();
+}
+
 #endif

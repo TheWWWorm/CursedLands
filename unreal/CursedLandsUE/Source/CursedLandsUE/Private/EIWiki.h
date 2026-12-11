@@ -2,6 +2,7 @@
 #include "CoreMinimal.h"
 #include "EIPauseClaim.h"
 #include "Widgets/SCompoundWidget.h"
+#include "EIPadPanel.h"
 #include "EIFormats_wiki.h"
 #include "EIFormats_wikibrowse.h"
 #include "EIFormats_wikiplan.h"
@@ -11,6 +12,7 @@
 #include "EIWikiReference.h"
 #include "EITipPaint.h"
 #include "UObject/StrongObjectPtr.h"
+#include "EIWikiScene.h"
 
 class SEditableTextBox;
 class UEIGameDataSubsystem;
@@ -20,8 +22,17 @@ class SEIWikiLibraryView;
 template<typename OptionType> class SComboBox;
 
 // Local encyclopedia. Original prose is read from the selected installation.
-class SEIWiki : public SCompoundWidget
+class SEIWiki : public SCompoundWidget, public IEIPadPanel
 {
+ friend class FEIWikiPadPanelTest;
+ friend class FEIWikiAddToPlanStaysTest;
+ friend class FEIWikiMapMarkFollowsTheVisitTest;
+ friend class FEIWikiConstructorCopyLinkTest;
+ friend class FEIWikiReloadAppearanceTest;
+ friend class FEIWikiHomeScrollTest;
+ friend class FEIWikiViewLocationTest;
+ friend class FEIWikiOtherCampaignViewsTest;
+ friend class FEIWikiCampaignTabTest;  // CursedLands.Wiki.Campaign.UninstalledTabAnswers (PAR-bc72622)
 public:
  SLATE_BEGIN_ARGS(SEIWiki) {} SLATE_END_ARGS()
  void Construct(const FArguments&);
@@ -32,6 +43,12 @@ public:
  void Open(const FString& Key = FString());
  void Close();
  bool IsUp() const { return bUp; }
+ // PAR-46fa775: wiki_panel.gd is a pad panel (add_to_group("pad_panel")): B / menu close (Escape), the shoulder
+ // actions step the history, mod / system scroll the article; the D-pad snaps to the search box, every shown button
+ // and result row (pad_targets). Opened over the Esc signpost it covers it while up.
+ virtual bool PadActive() const override { return bUp; }
+ virtual void PadTargets(TArray<FBox2D>& Out) const override;
+ virtual bool PadPress(const FString& Action, bool bDown) override;
  // WikiPreview: the figure on the page turns by hand and comes nearer; the buttons do the same.
  bool PreviewTurns() const;
  // CL-536: a figure, texture or item name read from the campaign the wiki browses (wiki/ while it is another).
@@ -45,6 +62,8 @@ public:
  FBox2f PreviewRoomNow() const { return Layout(LastSize).PreviewRoom; }
  const ei::wiki::preview::Descriptor& PreviewNow() const { return Preview; }
  void Navigate(const FString& Key, bool bRemember = true, const FString& Variant = FString());
+ // CL-653: the location scene of the page's "View location" (WikiPreview.load_scene). False: none, or it did not load.
+ bool OpenScene();
  void OpenContext(const FString& Specification);
  void Home();
  // WikiPanel._select_campaign: another installed campaign's pages, the game untouched; false when absent.
@@ -135,6 +154,7 @@ private:
  // wiki_home.gd's buttons in the reading surface.
  struct FHomeButton { FBox2f Box; FString Target, Label, Note; bool bRoute = false, bQuest = false, bRow = false; };
  TArray<FHomeButton> HomeButtons(const FWikiFrame& F) const;
+ float HomeScrollMax(const FWikiFrame& F) const;  // how far the home page scrolls (PAR-59d7bc6)
  void PaintHomeViews(const FWikiFrame& F, const FGeometry& G, FSlateWindowElementList& Out, int32 Layer) const;
  ei::wiki::preview::Descriptor HomeViews[3];
  mutable TStrongObjectPtr<UTexture2D> HomeImage;
@@ -188,6 +208,7 @@ private:
  TSharedPtr<SComboBox<TSharedPtr<FString>>> SubtypeBox, CategoryBox;
  int32 Category = 0, Subtype = 0;
  bool bUp = false;
+ TWeakPtr<class SEIEscMenu> CoveredEsc;  // the seat's Esc signpost this wiki covers while up
  FEIPauseClaim Pause;  // AUD-0153238: only a pause this panel took is released
  FString Variant,PlanCraftSlot,PlanCraftKey;
  TMap<FString,FString> SelectedVariants;
@@ -228,7 +249,8 @@ private:
  FVector2f MapPan = FVector2f::ZeroVector;
  bool MapKinds[3] = {true, true, false};  // exit, quest, inhabitant
  FString MapQuery, MapHighlight;
- TMap<FString, FString> HighlightFor, MapQueryFor;
+ TMap<FString, FString> MapQueryFor;
+ FString LastCopiedLink;  // the address CopyLink last put on the clipboard
  // GameHUD.open_wiki: the Esc menu's frozen, dim frame behind the panel, over the field and its HUD.
  TSharedPtr<struct FEIFrozenFrame> FieldFrame;
  mutable FSlateBrush FieldBrush;
@@ -243,6 +265,8 @@ private:
  bool bMapPressMoved = false;
  bool bBarDrag = false;
  mutable bool bPreviewFailed = false;
+ // CL-653 (WikiPreview.load_scene): the location scene "View location" loaded; released with the preview.
+ mutable TUniquePtr<FEIWikiScene> Scene;
  mutable TSharedPtr<FString> VersionShown;
  TArray<TSharedPtr<FString>> VersionChoices;
  TArray<FString> VersionIds;

@@ -542,7 +542,11 @@ void AEIPlayGameMode::SmokeTick(float DeltaSeconds)
 	}
 	if (SmokeCameraDistance > 0.0f)
 	{
-		if (AEICameraPawn* Cam = Cast<AEICameraPawn>(GetWorld()->GetFirstPlayerController() ? GetWorld()->GetFirstPlayerController()->GetPawn() : nullptr))
+		// After the camera's first tick: the original style's start (30 m, 45 degrees) would put back a view placed
+		// before it. That order differed between the editor and a package, so a package shot the GitHub #293 shrine
+		// at 30 m whatever -EIPlayCameraDistance asked.
+		AEICameraPawn* Cam = Cast<AEICameraPawn>(GetWorld()->GetFirstPlayerController() ? GetWorld()->GetFirstPlayerController()->GetPawn() : nullptr);
+		if (Cam && Cam->StyleStarted())
 		{
 			Cam->SetDistance(SmokeCameraDistance);
 			Cam->Drag(FVector2D(0.0, FMath::DegreesToRadians(SmokeCameraTilt) / 0.004f));

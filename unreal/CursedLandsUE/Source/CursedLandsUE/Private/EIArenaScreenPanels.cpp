@@ -629,6 +629,9 @@ void SEIArenaScreen::BuildRail(const FString& Key)
 	// already shown keeps showing while it is rebuilt.
 	if (bWasShown) { RailHost->SetVisibility(EVisibility::Visible); RailHost->SetRenderOpacity(1.f); }
 	else { RailHost->SetVisibility(EVisibility::HitTestInvisible); RailHost->SetRenderOpacity(0.f); RailSettle = 2; }
+	// A hover builds the rail from the screen's Tick, inside paint: laid out now, its figure is not first drawn at zero
+	// size, which cleared its picture (CL-549, as Refresh).
+	ChildSlot.GetWidget()->SlatePrepass(GetPrepassLayoutScaleMultiplier());
 }
 
 // ---- Results ----
@@ -722,7 +725,7 @@ TSharedRef<SWidget> SEIArenaScreen::BuildMenuBody()
 	Add(TextButton(TEXT("menu/menu"), EIArenaText::T(Run && Run->stage == "fight" ? TEXT("Return to battle") : TEXT("Continue")), [this] { CloseModal(); }, true, FString(), EButton::Primary), 0);
 	const bool Landing = S.bLanding;
 	Add(TextButton(TEXT("arrange"), EIArenaText::T(TEXT("Auto arrange")), [this, M] { Modal = ModalNone; M->Action(TEXT("menu")); M->Action(TEXT("arrange")); }, !Landing && Run && Run->stage == "prepare" && !Run->preparingBattle, EIArenaText::T(TEXT("Deploy your strongest creatures with ranged allies behind the front line."))));
-	Add(TextButton(TEXT("undo"), EIArenaText::T(TEXT("Undo")), [this, M] { Modal = ModalNone; M->Action(TEXT("menu")); M->Action(TEXT("undo")); }, !Landing && Run && Run->canUndo(), EIArenaText::T(TEXT("Undo a preparation action. Shop refreshes cannot be refunded."))));
+	Add(TextButton(TEXT("undo"), EIArenaText::T(TEXT("Undo")), [this, M] { Modal = ModalNone; M->Action(TEXT("menu")); M->Action(TEXT("undo")); }, !Landing && M->CanUndo(), EIArenaText::T(TEXT("Undo a preparation action. Shop refreshes cannot be refunded."))));
 	Add(TextButton(TEXT("menu/guide"), EIArenaText::T(TEXT("Guide")), [this] { OpenGuide(); }));
 	Add(TextButton(TEXT("menu/options"), EIArenaText::T(TEXT("Options")), [M] { M->Action(TEXT("options")); }));
 	Add(Rule());
@@ -851,7 +854,18 @@ TSharedRef<SWidget> SEIArenaScreen::BuildModal()
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 0)[TextButton(TEXT("leave/cancel"), EIArenaText::T(TEXT("Cancel")), [this] { CloseModal(); })]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 0)[TextButton(TEXT("leave/confirm"), EIArenaText::T(TEXT("Leave game")), [M] { M->Action(TEXT("mainmenu")); })];
 		break;
-	default: Title = EIArenaText::T(Tournament ? TEXT("Autochess") : TEXT("Trials of the Allods")); Body = BuildMenuBody(); break;
+	default:
+		if (M->OnlineLost())
+		{
+			// arena_online_screen.gd _disconnected: "Connection lost", the reason and only the way to the main menu
+			// (PAR-bf91c63: before, the ordinary menu's Continue resumed the tournament offline).
+			Title = EIArenaText::T(TEXT("Connection lost")); Width = 480;
+			Body = SNew(SVerticalBox)
+				+ SVerticalBox::Slot().AutoHeight()[Wrap(M->State()->OnlineClosedText, Sans(16), Paper())]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0, 12, 0, 0)[TextButton(TEXT("menu/mainmenu"), EIArenaText::T(TEXT("Main menu")), [M] { M->Action(TEXT("mainmenu")); }, true, FString(), EButton::Primary)];
+			break;
+		}
+		Title = EIArenaText::T(Tournament ? TEXT("Autochess") : TEXT("Trials of the Allods")); Body = BuildMenuBody(); break;
 	}
 	auto Heading = SNew(SHorizontalBox);
 	const bool Centre = Modal == ModalEquipment;

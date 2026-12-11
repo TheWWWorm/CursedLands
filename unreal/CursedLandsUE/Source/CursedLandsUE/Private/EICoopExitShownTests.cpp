@@ -7,6 +7,7 @@
 #include "EICoopSessionPlayerController.h"
 #include "EIParticles.h"
 #include "EIPlayerController.h"
+#include "EIText.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -34,8 +35,17 @@ bool FEICoopExitShownTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("a campaign guest's open exit is amber: it cannot lead the party out (before: white)"), Guest->FieldExitShown(0), 2);
 	TestEqual(TEXT("an exit the host's story closed is red for the guest too"), Guest->FieldExitShown(1), 1);
 	Guest->GuestState.bLmp = true;
+	Guest->GuestState.LeadExits = {0};
 	TestEqual(TEXT("in a multiplayer map a guest leaves by itself: white"), Guest->FieldExitShown(0), 0);
 	Guest->GuestState.bLmp = false;
+	// GitHub #314 stage 2: the host publishes the exits the guest's own hero leads out of (GuestLeadsExit). Its way to
+	// the base is white, and in the base its way back is white even where the base's story locks the exit (before:
+	// every campaign exit amber, a locked one red).
+	TestEqual(TEXT("the guest's own way to the base: white"), Guest->FieldExitShown(0), 0);
+	Guest->GuestState.LeadExits = {1};
+	TestEqual(TEXT("its way back from the base, locked by the base's story: white"), Guest->FieldExitShown(1), 0);
+	TestEqual(TEXT("an open exit it does not lead: amber"), Guest->FieldExitShown(0), 2);
+	Guest->GuestState.LeadExits.Reset();
 
 	// The stars read the local seat's rule.
 	AEIParticles* Fx = World->SpawnActor<AEIParticles>();
@@ -52,4 +62,52 @@ bool FEICoopExitShownTest::RunTest(const FString& Parameters)
 	TestNotEqual(TEXT("the host's exit is never amber"), Host->FieldExitShown(0), 2);
 	return !HasAnyErrors();
 }
+// PAR-7727972: a guest's refused quick save or load always said the host had not allowed it, also in LMP (which keeps
+// no saves), and a guest never knew the party was split (a player away at the base), so it sent the request and only
+// the host refused it. The host now publishes the split, and the refusal names its reason by one rule.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopGuestQuickReasonTest, "CursedLands.Coop.Guest.QuickRefusalNamesItsReason",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEICoopGuestQuickReasonTest::RunTest(const FString& Parameters)
+{
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT
+	{
+		GEngine->DestroyWorldContext(World);
+		World->DestroyWorld(false);
+	};
+	auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
+	if (!TestNotNull(TEXT("guest seat"), Guest)) return false;
+	const auto Line = [&](bool bSave) { const TCHAR* L = Guest->GuestQuickRefusal(bSave); return L ? FString(L) : FString(); };
+	Guest->GuestState.Permissions = 4 | 8;
+	Guest->GuestState.bLmp = false;
+	Guest->GuestState.bSplit = false;
+	TestTrue(TEXT("allowed: the request goes to the host"), Line(true).IsEmpty() && Line(false).IsEmpty() && Guest->SeatQuickAllowed(true));
+	Guest->GuestState.bSplit = true;
+	TestFalse(TEXT("a split party refuses on the guest (before: sent, refused by the host)"), Guest->SeatQuickAllowed(true));
+	TestEqual(TEXT("the save names the split"), Line(true), FString(TEXT("The game cannot be saved while a player is away at the base.")));
+	TestEqual(TEXT("the load too"), Line(false), FString(TEXT("The game cannot be loaded while a player is away at the base.")));
+	Guest->GuestState.bLmp = true;
+	TestEqual(TEXT("LMP keeps no saves (before: the host's permission)"), Line(true), FString(TEXT("The original multiplayer campaign keeps no saves.")));
+	TestEqual(TEXT("and has none to load"), Line(false), FString(TEXT("The original multiplayer campaign has no saves to load.")));
+	Guest->GuestState.bLmp = false;
+	Guest->GuestState.bSplit = false;
+	Guest->GuestState.Permissions = 0;
+	TestEqual(TEXT("the host's permission"), Line(true), FString(TEXT("The host has not allowed you to trigger quicksave.")));
+	// Every line is translated (EICoopLocalizedText.inl), in Russian and German.
+	const FString Was = EIText::Language();
+	ON_SCOPE_EXIT { EIText::SetLanguage(Was); };
+	for (const TCHAR* Lang : {TEXT("ru"), TEXT("de")})
+	{
+		EIText::SetLanguage(Lang);
+		for (const TCHAR* English : {TEXT("The original multiplayer campaign keeps no saves."), TEXT("The original multiplayer campaign has no saves to load."),
+			TEXT("The game cannot be loaded while a player is away at the base."), TEXT("The game cannot be saved while a player is away at the base.")})
+			TestNotEqual(FString::Printf(TEXT("%s: %s"), Lang, English), EIText::T(English), FString(English));
+	}
+	return !HasAnyErrors();
+}
+
 #endif

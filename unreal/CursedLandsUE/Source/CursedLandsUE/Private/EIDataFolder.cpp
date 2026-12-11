@@ -10,6 +10,7 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScaleBox.h"
+#include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/Notifications/SProgressBar.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
@@ -60,9 +61,10 @@ void SEIDataFolder::Construct(const FArguments& Args)
 							]
 							+ SVerticalBox::Slot().AutoHeight().Padding(0, 6)
 							[
-								SNew(SHorizontalBox)
-								+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 6, 0)[Campaign(TEXT("cursed_lands"), TEXT("Main game — Evil Islands"))]
-								+ SHorizontalBox::Slot().AutoWidth()[Campaign(TEXT("lost_in_astral"), TEXT("Expansion — Lost in Astral"))]
+								// PAR-92ffecb: the Russian titles are wider than the panel side by side, so the pair wraps.
+								SNew(SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(6.0, 6.0))
+								+ SWrapBox::Slot()[Campaign(TEXT("cursed_lands"), TEXT("Main game — Evil Islands"))]
+								+ SWrapBox::Slot()[Campaign(TEXT("lost_in_astral"), TEXT("Expansion — Lost in Astral"))]
 							]
 							+ SVerticalBox::Slot().AutoHeight().Padding(0, 4, 0, 6)
 							[

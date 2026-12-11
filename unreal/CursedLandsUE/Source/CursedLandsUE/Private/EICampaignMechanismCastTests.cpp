@@ -347,7 +347,9 @@ bool FEICampaignMechanismCastTest::RunTest(const FString& Parameters)
             !TestEqual(TEXT("NPC is waiting in the unpaid in-range phase"), AI->CastPhaseNow(), 1)) return false;
         if (!TestTrue(TEXT("only paid controls have already scheduled a spell"),
             Spells->PendingCount() == (bPaid ? 1 : 0) && AI->CastsStarted == (bPaid ? 1 : 0))) return false;
-        if (Case == ECase::PaidPlayer) TestTrue(TEXT("player cast paid real mana before displacement"), Caster->Mana < BeforeMana);
+        // PAR-5f4ba87 (game.exe 0x54ee10): a started cast owes its stamina and pays it at the fire, not at the clip's start.
+        if (Case == ECase::PaidPlayer) TestTrue(TEXT("player cast owes real stamina before displacement"),
+            Caster->Mana == BeforeMana && AI->LastCastCost > 0.0f);
         if (Case == ECase::PaidNpc) TestEqual(TEXT("NPC uses phase two for paid recovery"), AI->CastPhaseNow(), 2);
         const float ManaAtMorph = Caster->Mana;
 
@@ -381,7 +383,9 @@ bool FEICampaignMechanismCastTest::RunTest(const FString& Parameters)
                 static_cast<AActor*>(AI)->Tick(ei::play::LogicTick);
         }
         for (int32 I = 0; I < 140; ++I) Spells->Tick(ei::play::LogicTick);
-        TestEqual(TEXT("relocation does not spend or refund stamina"), Caster->Mana, ManaAtMorph);
+        // The fire pays a paid cast's owed stamina once (clamped at 0); the relocation itself spends and refunds none.
+        const float Owed = bPaid ? FMath::Max(AI->LastCastCost, 0.0f) : 0.0f;
+        TestEqual(TEXT("relocation does not spend or refund stamina"), Caster->Mana, FMath::Max(ManaAtMorph - Owed, 0.0f));
         TestTrue(TEXT("relocation does not consume the unpaid belt item"), Caster->QuickItems == Belt && Caster->QuickUses == 0);
         TestEqual(TEXT("only the previously paid cast reaches its target"), Spells->Heals, bPaid ? 1 : 0);
         TestTrue(TEXT("only a previously paid cast changes target health"), (Target->HP > 50.0f) == bPaid);

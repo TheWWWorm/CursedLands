@@ -7,6 +7,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 
@@ -50,6 +51,39 @@ bool FEILmpDataFollowsTheFolderTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("leaving the network data after a switch is fine"), Lmp->SwapData(false, Error));
 	TestNull(TEXT("another folder drops the old multiplayer database"), Lmp->LmpDatabase.get());
 	TestTrue(TEXT("and the old merged map"), Lmp->MergedMapBytes.empty() && !Lmp->TextsLmp && !Lmp->MainDatabase);
+	return !HasAnyErrors();
+}
+
+// PAR-a0d3e0b: reopening the data drops the mouth composites and texture sources, which are keyed by texture
+// unique ids the engine reuses (as ClearTextureCaches does, CL-204).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIDataReloadDropsMouthsTest, "CursedLands.Data.ReloadDropsMouths",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEIDataReloadDropsMouthsTest::RunTest(const FString& Parameters)
+{
+	UEIGameDataSubsystem* Data = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (auto* Open = UEIGameDataSubsystem::Get(Context.World()); Open && Open->IsOpen())
+			{
+				Data = Open;
+				break;
+			}
+	if (!TestNotNull(TEXT("open game data"), Data)) return false;
+	// A subsystem of its own, sharing the open data's cache: its reload replaces only its own cache, so nothing the
+	// running game holds into the shared data is freed (a reload of the game's own data crashed a package run).
+	UEIGameDataSubsystem* Own = NewObject<UEIGameDataSubsystem>(Data->GetGameInstance());
+	Own->AddToRoot();
+	ON_SCOPE_EXIT {Own->ClearTextureCaches();Own->Cache.Reset();Own->RemoveFromRoot();};
+	Own->Cache = Data->Cache;
+	const FString Root = Data->CampaignRoot();
+	Own->Mouths.Add(TEXT("4242|mask|spec|0"), nullptr);
+	Own->TextureSources.Add(4242, {});
+	FString Error;
+	if (!TestTrue(TEXT("the same folder reopens"), Own->EnsureOpen(Root, Error, true))) return false;
+	TestTrue(TEXT("into a new cache"), Own->Cache != Data->Cache && Data->IsOpen());
+	TestFalse(TEXT("the old data's mouth composites are gone (before: kept)"), Own->Mouths.Contains(TEXT("4242|mask|spec|0")));
+	TestFalse(TEXT("and its texture sources"), Own->TextureSources.Contains(4242));
 	return !HasAnyErrors();
 }
 

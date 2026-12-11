@@ -145,6 +145,28 @@ bool FEICoopHudPlayerTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("real host context uses actual local identity and server ledger"),PC->HUDContext().ready && PC->HUDContext().player==0 && PC->HUDContext().epoch==1);
     TestTrue(TEXT("initial normal selection contains owned hero only"),PC->HUDSelection().selected()==std::vector<uint64_t>{10});
     TestFalse(TEXT("normal selection refuses foreign hero"),PC->SelectHUD(20));
+    {
+        // PAR-5ed02a7: the shared FieldFaceClick on this seat (the guest's SeatSelectClicked): Shift on an own face
+        // toggles its unit, as game.exe ToggleMember (0x6379a0); a plain click selects it alone. Before, Shift replaced.
+        auto Mate=World->SpawnActor<AEIUnit>(FVector(1300,-2300,100),FRotator::ZeroRotator,Spawn);
+        if(!TestNotNull(TEXT("a second own unit"),Mate))return false;
+        Mate->bPlayerUnit=true;Mate->Prototype=TEXT("Human Hero");Mate->Stats.MaxHP=30;Mate->HP=20;
+        State.Core->grant(30,0);State.Entities.Add(30,Mate);PC->RefreshHUD();
+        const auto Face=[&](bool bAdd){PC->FieldLastFace=0;PC->FieldLastFaceTime=-1.0;return PC->FieldFaceClick(30,Mate,true,bAdd);};
+        const int32 Said=PC->FieldSelectedSaid;  // PAR-67988e6: the shared "Selected" of a face that ends chosen
+        TestTrue(TEXT("Shift+face is a click"),Face(true)==EIFaceClick::Click);
+        TestTrue(TEXT("Shift+face adds the unit to the selection"),PC->HUDSelection().selected()==std::vector<uint64_t>{10,30});
+        TestEqual(TEXT("guest: the added unit says Selected (before: silent)"),PC->FieldSelectedSaid,Said+1);
+        Face(true);
+        TestTrue(TEXT("Shift+face again takes it out"),PC->HUDSelection().selected()==std::vector<uint64_t>{10});
+        TestEqual(TEXT("guest: one taken out says nothing"),PC->FieldSelectedSaid,Said+1);
+        Face(false);
+        TestTrue(TEXT("a plain face click selects it alone"),PC->HUDSelection().selected()==std::vector<uint64_t>{30});
+        TestEqual(TEXT("guest: and it says Selected"),PC->FieldSelectedSaid,Said+2);
+        TestTrue(TEXT("the hero again"),PC->SelectHUD(10) && PC->HUDSelection().selected()==std::vector<uint64_t>{10});
+        PC->FieldLastFace=0;PC->FieldLastFaceTime=-1.0;
+        State.Entities.Remove(30);State.HUDViews.erase(30);Mate->Destroy();PC->RefreshHUD();
+    }
     TestTrue(TEXT("foreign inspect uses readonly record without borrowing ownership"),PC->InspectHUD(20) && PC->HUDSelection().selected()==std::vector<uint64_t>{10});
     int32 W=0,H=0;PC->GetViewportSize(W,H);if(!TestTrue(TEXT("actual viewport dimensions for normal UI hit testing"),W>0 && H>0))return false;
     auto Cells=ei::coophud::faces({{PC->HUDView(10),true,0},{PC->HUDView(20),true,1}},PC->HUDContext());

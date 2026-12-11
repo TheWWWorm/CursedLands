@@ -17,7 +17,7 @@ constexpr int GamePort=27015,LanPort=27016,MaxPlayers=6,NameMax=24,BookMax=12,Ad
 constexpr int LanEveryMs=500,LanForgetMs=3000,NoPing=9999;
 // NetStatus.PROTOCOL's role. Unreal's wire differs from Godot's ENet RPCs, so a
 // listed game of the other engine must show "another protocol" and not connect.
-constexpr int Protocol=1041;  // 2.1.0: a guest's hero choice when joining a loaded game and each network-game player's own fog. 1040, 2.0.0: the stable release keeps the previews apart. 1039, experimental.14: one shared path for the panel, strips, trades, copies and talk names (CL-494 to CL-524), chat lines of 200 characters (AUD-49e999b)
+constexpr int Protocol=1042;  // 2.2.0: matching gameplay mods and their transfer, and a guest's own trip to the base. 1041, 2.1.0: a guest's hero choice when joining a loaded game and each network-game player's own fog. 1040, 2.0.0: the stable release keeps the previews apart. 1039, experimental.14: one shared path for the panel, strips, trades, copies and talk names (CL-494 to CL-524), chat lines of 200 characters (AUD-49e999b)
 enum class Page:uint8_t {Modes,HostCoop,JoinCoop,HostLmp,JoinLmp,HostChess,JoinChess};
 inline bool hostPage(Page p){return p==Page::HostCoop||p==Page::HostLmp||p==Page::HostChess;}
 inline bool joinPage(Page p){return p==Page::JoinCoop||p==Page::JoinLmp||p==Page::JoinChess;}
@@ -258,6 +258,13 @@ inline std::optional<Game> directoryGame(const DirectoryRecord& r) {
     return g;
 }
 inline bool canJoin(const Game& g){return g.protocol==Protocol && parseAddress(g.address).valid;}
+// network_panel.gd / internet_panel.gd: a list's first shown row after a wheel notch or an arrow, clamped to its items
+// (PAR-8c65a74: before, no upper bound, so the list ran on past its end and needed as many notches back).
+inline int listTop(int top, int step, int count, int rows){
+    const int last = count > rows ? count - rows : 0;
+    const int t = top + step;
+    return t < 0 ? 0 : t > last ? last : t;
+}
 // InternetDirectory: one browse and one publication request are current at a time. Replacing or cancelling one
 // (a new refresh, publishing turned off, another directory) makes a late reply to the old one stale, so it can
 // restore neither the rows nor the lease (Port audit AUD-cde3260; Godot cancels the outstanding HTTPRequest).

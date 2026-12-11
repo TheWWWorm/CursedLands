@@ -14,6 +14,14 @@ struct FEISavedZone;
 // target, its entrance and the snapshot carrying the party, purse, campaign
 // variables and clock). A game-instance subsystem, so it outlives the
 // OpenLevel that loads the next zone; saves carry the zones (UEISaveGame::Zones).
+// PAR-8b08698: a seat's camera view as it left a battle zone (game.exe SaveView slot 7 in LeaveZone 0x57a780): the
+// next battle-zone arrival restores its distance and angle (RestoreView 0x4108d0), in the style it was kept in.
+struct FEIZoneView
+{
+	bool bSet = false, bModern = false;
+	float Distance = 0.0f, Angle = 0.0f;
+};
+
 UCLASS()
 class CURSEDLANDSUE_API UEICampaignSubsystem : public UGameInstanceSubsystem
 {
@@ -84,6 +92,8 @@ public:
 	// Smoke: return trips taken and what the island trips did.
 	int32 IslandTrips = 0;
 	FString IslandLog;
+
+	FEIZoneView LeftBattleView;  // PAR-8b08698: this seat's view when it last left a battle zone
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS

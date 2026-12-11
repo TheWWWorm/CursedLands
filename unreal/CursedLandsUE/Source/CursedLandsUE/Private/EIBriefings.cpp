@@ -26,6 +26,7 @@
 #include "EIScript.h"
 #include "EIScriptSubsystem.h"
 #include "EIText.h"
+#include "EITextKeyed.h"
 #include "EIUnit.h"
 #include "EICoopReplica.h"
 #include "EIUnitAI.h"
@@ -285,8 +286,9 @@ void UEIBriefingSubsystem::Tick(float DeltaTime)
 		AfterMovie.RemoveAt(0);
 		PlayNamed(Next);
 	}
-	// Briefings.tick: every half second of game time without a conversation,
-	// the zone's first b.<zone>.<id> == 1 plays at once.
+	// Every half second without a conversation: a side quest's reward, and after the party joined the zone, its first
+	// b.<zone>.<id> == 1 (PAR-dffd762: 602c90 checks the zone briefings only on a join; Godot's Briefings.tick polled
+	// them all the time, so one raised mid-visit played half a second later).
 	if (bStaging)
 	{
 		// staging_tick: the first phrase once every mover is at its mark or has
@@ -317,15 +319,27 @@ void UEIBriefingSubsystem::Tick(float DeltaTime)
 	constexpr int32 OpeningPasses = 6;
 	if (Script->PassesRun() < OpeningPasses)
 	{
+		bJoinPending = true;  // a load restarts the passes: the party joins again
 		return;
 	}
 	CheckAt = Clock + 0.5f;
+	// GitHub #314 stage 2: a frozen base plays no reward and no zone briefing (its script runs no pass either, so the
+	// opening gate above holds it too); they wait for the party.
+	if (Script->StoryFrozen())
+	{
+		return;
+	}
 	// SideQuests.check_rewards: a done side quest's reward plays first.
 	if (EISideQuests::CheckRewards(this))
 	{
 		++SideQuestRewards;
 		return;
 	}
+	if (!bJoinPending)
+	{
+		return;
+	}
+	bJoinPending = false;
 	const FString Zone = ZoneId(this);
 	const std::string Key = Zone.IsEmpty() ? std::string() : ei::talk::zoneBriefing(Script->BriefingVars("b." + EIUnreal::Utf8(Zone.ToLower())), EIUnreal::Utf8(Zone));
 	if (!Key.empty())
@@ -500,9 +514,10 @@ std::vector<ei::talk::Topic> TopicsOf(const TArray<TPair<FString, FString>>& Row
 }
 }  // namespace
 
-TArray<TPair<FString, FString>> UEIBriefingSubsystem::Topics(const AEIUnit* Unit, int64 Owner) const
+TArray<TPair<FString, FString>> UEIBriefingSubsystem::Topics(const AEIUnit* Unit, int64 Owner, bool* bStoryWithheld) const
 {
 	TArray<TPair<FString, FString>> Out;
+	if (bStoryWithheld) *bStoryWithheld = false;
 	UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(this);
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
 	if (!Unit || !Script || !Script->IsRunning() || !Data || !Data->IsOpen())
@@ -548,7 +563,14 @@ TArray<TPair<FString, FString>> UEIBriefingSubsystem::Topics(const AEIUnit* Unit
 	// rows (ei::talkoffers::seatTopics). One rule for both seats: the guest's list and the host's check of its pick
 	// (TopicBy) both come from here. A network quest game (LMP) keeps every player's topics.
 	const bool bGuestOfCampaign = Owner > 0 && Session && !(Lmp && Lmp->Active());
-	for (const ei::talk::Topic& T : ei::talkoffers::seatTopics(ei::talkoffers::buyerTopics(Visible, Buyer), Buyer, bGuestOfCampaign))
+	// GitHub #314 stage 2 (owner Q-93, Q-97): a base whose story is frozen while a guest visits it alone keeps only the
+	// trader; every other row ends in a script handler that does not run there.
+	const std::vector<ei::talk::Topic> Offered = ei::talkoffers::buyerTopics(Visible, Buyer);
+	const std::vector<ei::talk::Topic> Taken = ei::talkoffers::seatTopics(Offered, Buyer, bGuestOfCampaign, Script->StoryFrozen());
+	if (bStoryWithheld && Script->StoryFrozen())
+		for (const ei::talk::Topic& T : Offered)
+			if (!ei::talkoffers::frozenBaseMayTake(T) && !ei::talk::topicTitle(T.id, TextOf).empty()) *bStoryWithheld = true;
+	for (const ei::talk::Topic& T : Taken)
 	{
 		const std::string Title = ei::talk::topicTitle(T.id, TextOf);
 		if (!Title.empty())
@@ -691,7 +713,17 @@ void UEIBriefingSubsystem::InteractFor(int64 Owner, AEIUnit* Hero, AEIUnit* Unit
 	{
 		return;
 	}
-	const TArray<TPair<FString, FString>> Rows = Topics(Unit, Owner);
+	bool bWithheld = false;
+	const TArray<TPair<FString, FString>> Rows = Topics(Unit, Owner, &bWithheld);
+	if (bWithheld)
+	{
+		// GitHub #314 stage 2 (owner Q-93): the conversations this guest cannot have at the base, said, not silently gone.
+		FEICoopGuestEvent Notice;
+		Notice.Kind = EEICoopGuestEvent::Message;
+		Notice.A = EIText::Keyed(TEXT("The story waits for the whole party: only trading works at the base until you rejoin it."));
+		Session->BroadcastGuests(Notice, Owner);
+		++FrozenTalkNotices;
+	}
 	if (Rows.IsEmpty())
 	{
 		return;
@@ -837,9 +869,11 @@ void UEIBriefingSubsystem::GuestDialog(const FEICoopGuestEvent& Event)
 	}
 	Names.Reset();
 	CastSlots.Reset();
+	ShownSpeakers.Reset();
 	for (int32 I = 0; I < Event.Names.Num() && I < Event.Slots.Num(); ++I)
 	{
 		const int32 Slot = Event.Slots[I];
+		ShownSpeakers.Add(Event.Names[I]);
 		if (Slot >= 0 && Slot < 3)
 		{
 			CastSlots.Add(Event.Names[I], Slot);
@@ -978,8 +1012,10 @@ void UEIBriefingSubsystem::Play(const FString& Id, const FString& VarName, AEIUn
 		CastBodies[I] = Actors[I].Get();
 	}
 	CastSlots.Reset();
+	ShownSpeakers.Reset();
 	for (const auto& Named : Names)
 	{
+		ShownSpeakers.Add(Named.Key);
 		for (int32 I = 0; I < 3; ++I)
 		{
 			if (CastBodies[I].IsValid() && CastBodies[I] == Named.Value)
@@ -1163,7 +1199,9 @@ void UEIBriefingSubsystem::StageCast(bool bInstant)
 		}
 		else
 		{
-			U->MoveTo(To, false);
+			// 6064a0 -> 608990: the ordinary AI move, which SleepUntilIdle waits on (CL-654).
+			if (Script) Script->OrderStoryMove(U, To, false);
+			else U->MoveTo(To, false);
 			Movers.Add({U, To, Angle});
 		}
 	};
@@ -1312,10 +1350,12 @@ void UEIBriefingSubsystem::StartPhrases()
 				Event.Entities.Add(Session->EntityOf(Actors[I].Get()));
 				Event.Values.Add(Actors[I].IsValid() ? Actors[I]->Prototype : FString());
 			}
-			for (const auto& Named : CastSlots)
+			// Every shown speaker: its cast slot, else ShownSpeaker (PAR-74d614e).
+			for (const FString& Named : ShownSpeakers)
 			{
-				Event.Names.Add(Named.Key);
-				Event.Slots.Add(Named.Value);
+				const int32* Slot = CastSlots.Find(Named);
+				Event.Names.Add(Named);
+				Event.Slots.Add(Slot ? *Slot : ei::talk::ShownSpeaker);
 			}
 			Session->BroadcastGuests(Event);
 		}
@@ -1383,12 +1423,15 @@ void UEIBriefingSubsystem::Complete(const FString& InVarName)
 	Brief.Reset();
 	bStaging = false;
 	Movers.Reset();
-	// 608410 / LiA53bd80: the third actor first, then a #cage partner, walking; each turns at its spot.
+	// 608410 / LiA53bd80: the third actor first, then a #cage partner, walking; each turns at its spot. 608990 is the
+	// ordinary AI move, so a script's SleepUntilIdle waits for the walk back (CL-654: cz1h's door walk after brief_5).
+	UEIScriptSubsystem* Walks = UEIScriptSubsystem::Get(this);
 	for (const FWalk& R : Returns)
 	{
 		if (AEIUnit* U = R.Unit.Get(); U && U->IsAlive())
 		{
-			U->MoveTo(R.To, false);
+			if (Walks) Walks->OrderStoryMove(U, R.To, false);
+			else U->MoveTo(R.To, false);
 			Restores.RemoveAll([U](const FRestore& Old) { return Old.Walk.Unit.Get() == U; });
 			Restores.Add({R, ei::talk::ReturnWalk()});
 			++ReturnWalks;
@@ -1453,7 +1496,9 @@ void UEIBriefingSubsystem::GiveRewards(const FString& Id, int64 Owner)
 	LastMoney = R.money;
 	if (GS && R.grantsReward())
 	{
-		GS->SmileParty();
+		// briefings.gd: SmileFaces.party(vm.session, player), the talking player's party (PAR-b83b28f).
+		const UEICoopSessionSubsystem* Seats = UEICoopSessionSubsystem::Get(this);
+		GS->SmileParty(Seats ? Seats->SeatOfOwner(Owner) : 0);
 	}
 	if (R.experience != 0.0f)
 	{
@@ -1616,8 +1661,28 @@ void UEIBriefingSubsystem::AimCamera(const ei::talk::Phrase& Phrase, bool bFirst
 	}
 	C.facingA = -FMath::DegreesToRadians(float(A->GetActorRotation().Yaw));
 	const int32* Slot = CastSlots.Find(EIUnreal::Wide(Phrase.actor));
-	const int32 SpeakerSlot = Slot ? *Slot : -1;
+	const int32 SpeakerSlot = Slot ? *Slot : ShownSpeakers.Contains(EIUnreal::Wide(Phrase.actor)) ? ei::talk::ShownSpeaker
+		: ei::talk::NotShown;
 	const ei::talk::Shot S = ei::talk::shot(C, Phrase.camera, Phrase.camArgs, SpeakerSlot, bFirst);
+	const auto HideForShot = [this, bGuestShot](const std::string& Hide)
+	{
+		for (const char Who : Hide)
+		{
+			// A guest's replicas follow the host's own hidden actors with their poses.
+			AEIUnit* U = !bGuestShot && Who >= 'a' && Who <= 'c' ? Actors[Who - 'a'].Get() : nullptr;
+			// The shot's own reason (AUD-334cafd): a member already hidden by the script or the fog stays masked if
+			// either lets go of it during the shot.
+			MaskForShot(U);
+		}
+	};
+	if (S.keep)
+	{
+		// PAR-74d614e: game.exe keeps the camera (no actor to view, or a speaker not among the shown ones).
+		HideForShot(S.hide);
+		ShotLog.Add(FString::Printf(TEXT("%d %d %s kept"), Phrase.camera, SpeakerSlot, UTF8_TO_TCHAR(S.hide.c_str())));
+		++ShotsKept;
+		return;
+	}
 	// DialogCamera._clear_shot: the first eye that sees the target past the
 	// static scenery and the ground (line traces), else the authored one.
 	auto ToUE = [](const float* P) { return FVector(P[0] * 100.0f, -P[1] * 100.0f, P[2] * 100.0f); };
@@ -1716,14 +1781,7 @@ void UEIBriefingSubsystem::AimCamera(const ei::talk::Phrase& Phrase, bool bFirst
 	{
 		PC->SetViewTarget(ShotCamera);
 	}
-	for (const char Who : S.hide)
-	{
-		// A guest's replicas follow the host's own hidden actors with their poses.
-		AEIUnit* U = !bGuestShot && Who >= 'a' && Who <= 'c' ? Actors[Who - 'a'].Get() : nullptr;
-		// The shot's own reason (AUD-334cafd): a member already hidden by the script or the fog stays masked if either
-		// lets go of it during the shot.
-		MaskForShot(U);
-	}
+	HideForShot(S.hide);
 	FHitResult Hit;
 	const bool bHit = World->LineTraceSingleByObjectType(Hit, ToUE(S.eye), ToUE(S.target), Static);
 	ShotLog.Add(FString::Printf(TEXT("%d %d %s %d %s"), Phrase.camera, SpeakerSlot, UTF8_TO_TCHAR(S.hide.c_str()), Tried,

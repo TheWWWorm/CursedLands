@@ -693,7 +693,8 @@ void SEINetworkPanel::ChooseVoice(int32 Index)
 	if (CharVoices.IsEmpty()) return;
 	VoiceIndex = FMath::Clamp(Index, 0, CharVoices.Num() - 1);
 	// The voice says one of its lines (GitHub #154), from the keys as from a click.
-	if (const auto* Fe = Frontend.Get()) UEIAudioSubsystem::VoicePreview(Fe->GetGameInstance()->GetWorld(), CharVoices[VoiceIndex]);
+	if (const auto* Fe = Frontend.Get())
+		if (!UEIAudioSubsystem::VoicePreview(Fe->GetGameInstance()->GetWorld(), CharVoices[VoiceIndex]).IsEmpty()) PreviewedVoice = CharVoices[VoiceIndex];
 }
 void SEINetworkPanel::CloseViewCamp()
 {
@@ -993,6 +994,7 @@ void SEINetworkPanel::PressChess(const FString& Id, int32 Dir)
 		C->Close();
 		if (Fe->Lan()) Fe->Lan()->Stop();
 		Fe->Status.Reset();
+		C->Status.Reset();
 		return;
 	}
 	if (Id != TEXT("primary")) return;

@@ -18,6 +18,8 @@
 #include "ImageCore.h"
 #include "ImageUtils.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
@@ -567,6 +569,9 @@ int32 SEIArenaVignette::OnPaint(const FPaintArgs&, const FGeometry& G, const FSl
 	return Layer + 1;
 }
 
+namespace { int32 GUnlaidFigurePaints = 0; }
+int32 EIArenaUi::UnlaidFigurePaints() { return GUnlaidFigurePaints; }
+
 void SEIArenaFigure::Construct(const FArguments& Args)
 {
 	Mode = Args._Mode; Key = Args._Key; Prototype = Args._Prototype; Family = Args._Family; Rank = Args._Rank; Turn = Args._Turn; bBust = Args._Bust; Opacity = Args._Opacity; Width = Args._Width; Height = Args._Height;
@@ -578,9 +583,13 @@ int32 SEIArenaFigure::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlat
 	auto* M = Mode.Get();
 	auto* Stage = M ? AEIPortraits::Get(M->GetWorld()) : nullptr;
 	auto* Unit = M ? M->PreviewUnit(Prototype, Family, Rank) : nullptr;
+	static const bool bSlotTrace = FParse::Param(FCommandLine::Get(), TEXT("EIPortraitTrace"));
+	if (bSlotTrace && (!Stage || !Unit))
+		UE_LOG(LogTemp, Display, TEXT("EI slot clear: frame=%llu slot=%s why=%s"), uint64(GFrameCounter), *Key, Stage ? TEXT("no-unit") : TEXT("no-stage"));
 	if (!Stage || !Unit) return Layer;
 	const float Scale = G.GetAccumulatedLayoutTransform().GetScale();
 	const FVector2D Local = G.GetLocalSize();
+	if (Local.X * Scale < 1.0 || Local.Y * Scale < 1.0) ++GUnlaidFigurePaints;
 	const FIntPoint Pixels(FMath::Max(8, FMath::RoundToInt(Local.X * Scale)), FMath::Max(8, FMath::RoundToInt(Local.Y * Scale)));
 	auto* Material = Stage->SlotFigure(Key, Unit, Pixels, Turn, bBust, Glow);
 	if (!Material) return Layer;

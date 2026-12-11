@@ -36,7 +36,7 @@ AEIPlayGameMode::AEIPlayGameMode()
 	GameStateClass = AEIPlayGameState::StaticClass();
 }
 
-AEIUnit* AEIPlayGameMode::SpawnUnitIn(UWorld* World, const FEIUnitSpawn& S, bool bParty, bool* bOutFailed)
+AEIUnit* AEIPlayGameMode::SpawnUnitIn(UWorld* World, const FEIUnitSpawn& S, bool bParty, bool* bOutFailed, bool bUnbuilt)
 {
 	double PartStart = FPlatformTime::Seconds();
 	const auto Lap = [&PartStart](double& Into)
@@ -75,6 +75,19 @@ AEIUnit* AEIPlayGameMode::SpawnUnitIn(UWorld* World, const FEIUnitSpawn& S, bool
 		const bool bImport = !bParty && S.ImportStats.Num() >= 42;
 		U->ApplyStats(Data->UnitStats(S.Prototype, bParty, S.bHasWeapons ? &S.Weapons : nullptr, nullptr, nullptr, nullptr,
 			bImport ? &S.ImportStats : nullptr));
+		if (!bParty && ei::play::namedUnit(U->ScriptId, false))
+		{
+			// PAR-7eafe02: a named map unit is keyed (0x4613a0) and strikes at the keyed rate base (0x524560).
+			U->Stats.Actions = ei::play::rateBase(true, U->Stats.Dex);
+			U->bKeyedPools = ei::play::keyedPools(true, U->Stats.bNpcRow);  // CL-650, owner Q-178 (B)
+			U->bKeyedArmour = U->Stats.bCharacter;  // PAR-021a3b8
+		}
+		else if (!bParty)
+		{
+			// PAR-3344b50: an unkeyed map unit is no character, so its Use/Steal value is its prototype's steal skills, also
+			// where the prototype has an npcs row (session.gd steal_value tests the uid range first).
+			U->Stats.StealValue = U->Stats.UnkeyedStealValue;
+		}
 		if (bImport)
 		{
 			// Combat.mob_import_pools: the record's current HP and stamina.
@@ -88,6 +101,12 @@ AEIUnit* AEIPlayGameMode::SpawnUnitIn(UWorld* World, const FEIUnitSpawn& S, bool
 			}
 			U->Mana = Mana;
 			U->bMobImported = true;
+			// CL-638: the record's spells, not the prototype's (477b00 releases them and adds the record's, 531820).
+			if (S.bImportSpells)
+			{
+				U->Stats.ProtoSpells = S.ImportSpells;
+				U->Stats.bHasSpells = !S.ImportSpells.IsEmpty();
+			}
 		}
 		if (bParty)
 		{
@@ -98,7 +117,14 @@ AEIUnit* AEIPlayGameMode::SpawnUnitIn(UWorld* World, const FEIUnitSpawn& S, bool
 		}
 	}
 	Lap(GUnitSpawnTimes.StatsMs);
-	const bool bGeared = U->SetupGear(S);
+	// LDP-ff5c665: an unbuilt record keeps its actor, stats, id and AI rows for the script and the restore, which removes
+	// it before the world begins play; its figure (most of a spawn's time) is never built.
+	const bool bGeared = bUnbuilt || U->SetupGear(S);
+	if (bUnbuilt)
+	{
+		U->SetActorTickEnabled(false);
+		U->Figure->SetComponentTickEnabled(false);
+	}
 	Lap(GUnitSpawnTimes.GearMs);
 	if (!bGeared)
 	{
@@ -146,10 +172,10 @@ AEIUnit* AEIPlayGameMode::SpawnUnitIn(UWorld* World, const FEIUnitSpawn& S, bool
 	return U;
 }
 
-AEIUnit* AEIPlayGameMode::SpawnUnit(const FEIUnitSpawn& S, bool bParty)
+AEIUnit* AEIPlayGameMode::SpawnUnit(const FEIUnitSpawn& S, bool bParty, bool bUnbuilt)
 {
 	bool bFailed = false;
-	AEIUnit* U = SpawnUnitIn(GetWorld(), S, bParty, &bFailed);
+	AEIUnit* U = SpawnUnitIn(GetWorld(), S, bParty, &bFailed, bUnbuilt);
 	SpawnFailures += bFailed ? 1 : 0;
 	if (U)
 	{
@@ -160,6 +186,52 @@ AEIUnit* AEIPlayGameMode::SpawnUnit(const FEIUnitSpawn& S, bool bParty)
 		Units.Add(U);
 	}
 	return U;
+}
+
+void AEIPlayGameMode::SpawnMapUnits(const UEISaveGame* Save)
+{
+	UnbuiltUnits.Reset();
+	for (int32 I = 0; I < Map->UnitSpawns.Num(); ++I)
+	{
+		// LDP-ff5c665: RestoreSnapshot removes the records the save marks absent (looted, removed by a script) right after
+		// the spawn; they are spawned unbuilt. A Godot save's untouched row stays as the map has it.
+		const FEISavedUnit* Row = Save && Save->Units.IsValidIndex(I) ? &Save->Units[I] : nullptr;
+		const bool bUnbuilt = Row && !Row->bPresent && !Row->bImportUntouched;
+		if (AEIUnit* U = SpawnUnit(Map->UnitSpawns[I], false, bUnbuilt))
+		{
+			U->SpawnIndex = I;
+			if (bUnbuilt)
+			{
+				UnbuiltUnits.Add(U);
+				++RestoredUnbuilt;
+			}
+		}
+	}
+}
+
+void AEIPlayGameMode::BuildUnbuiltSurvivors()
+{
+	for (const TWeakObjectPtr<AEIUnit>& Weak : UnbuiltUnits)
+	{
+		AEIUnit* U = Weak.Get();
+		if (!IsValid(U) || U->IsActorBeingDestroyed() || !Map || !Map->UnitSpawns.IsValidIndex(U->SpawnIndex)) continue;
+		const FEIUnitSpawn& S = Map->UnitSpawns[U->SpawnIndex];
+		++UnbuiltSurvivors;
+		if (!U->SetupGear(S))
+		{
+			UE_LOG(LogEIPlay, Warning, TEXT("EI spawn failed late: %s (%s)"), *S.Name, *S.Prototype);
+			Units.Remove(U);
+			if (AController* Ctl = U->GetController()) Ctl->Destroy();
+			U->Destroy();
+			continue;
+		}
+		U->SetActorLocation(S.Location + FVector(0, 0, U->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 2.0f), false,
+			nullptr, ETeleportType::TeleportPhysics);
+		if (AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController())) AI->SetMoveClass(U->Figure->MoveClass());
+		U->SetActorTickEnabled(true);
+		U->Figure->SetComponentTickEnabled(true);
+	}
+	UnbuiltUnits.Reset();
 }
 
 // Session._set_merc_control changes the same actor's membership and keeps its pending script commands: a hire, a
@@ -500,6 +572,8 @@ bool AEIPlayGameMode::AddMob(const FString& File, ei::Mob& Out, TArray<AEIUnit*>
 	{
 		return false;
 	}
+	// PAR-b7f5d71: the added mob's ground flames are campfires too (the original's loader runs for every mob).
+	if (auto* Spells = GetWorld()->GetSubsystem<UEISpellSubsystem>()) Spells->LightMapCampfires(*Map, Out);
 	for (int32 I = First; I < Map->UnitSpawns.Num(); ++I)
 	{
 		if (AEIUnit* U = SpawnUnit(Map->UnitSpawns[I], false))
@@ -707,6 +781,7 @@ void AEIPlayGameMode::Tick(float DeltaSeconds)
 	EIGameplayCheck::Tick(*this, DeltaSeconds);  // opt-in scenario and passive recording
 	PortExtrasTick(DeltaSeconds);
 	RestorePausedClock();
+	EIApplySavedExit(*this);
 	if (CatacombMotionTick(DeltaSeconds)) return;
 	if (SceneryContinuityTick(DeltaSeconds)) return;
 	if (CampaignAISmoke(DeltaSeconds)) return;

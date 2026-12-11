@@ -3,6 +3,7 @@
 // path tested only the range, and a single-target lightning goes straight to its effect, so a known target was hit
 // through any wall. The original's CanActFrom (rebuild combat/combat_sight.cpp 124-189) refuses a traced spell
 // without the AI map's line of sight; an NPC now walks at its target until it sees it.
+#include "EIFormats_fog.h"
 #include "EIGameData.h"
 #include "EIGridNav.h"
 #include "EISpells.h"
@@ -148,10 +149,66 @@ bool FEICastSightTest::RunTest(const FString& Parameters)
 			for (int32 I = 0; I < 40; ++I) Spells->Tick(ei::play::LogicTick);
 			TestEqual(Label + TEXT(": nothing reaches the foe"), Foe->HP, 100.0f);
 		}
+		if (bHeld && AI->bAiCast && AI->CastTarget.Get() == Foe)
+		{
+			// PAR-dcb1ae8: the same walk finding no way. _fail_order leaves the foe out for 15 ticks (before: the
+			// target was reset first, so AiCastDone had nothing to ignore and the next choice took the same foe).
+			const int32 NoPathBefore = AI->CastNoPath;
+			AI->CastFoundNoWay();
+			TestEqual(Label + TEXT(": no way there"), AI->CastNoPath, NoPathBefore + 1);
+			TestFalse(Label + TEXT(": the AI cast is over"), AI->bAiCast);
+			TestTrue(Label + TEXT(": the foe is left out for 15 ticks"), AI->IsAiIgnored(Foe));
+			TestFalse(Label + TEXT(": the cast's target is cleared"), AI->CastTarget.IsValid());
+		}
+		else if (bHeld)
+		{
+			AddError(Label + TEXT(": the held AI cast keeps its foe while it walks"));
+		}
 	};
 	Run(false, false);
 	Run(true, false);
 	Run(true, true);  // the party's own cast is not under the AI's CanActFrom here (GH-303 is the NPC's)
+	return !HasAnyErrors();
+}
+
+// PAR-93ec8fc: CanActFrom's OutOfSightRange. A non-player unit attacks no target beyond 1.05 x its current sight range
+// (max(sight x night/weather factor, life sense)); it closes in instead (AttackSightClear false: FightTick approaches).
+// Before, the port tested only the grid's sight ray, so an AI archer whose bow outranged its sight shot from beyond it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIAttackSightRangeTest, "CursedLands.Campaign.Combat.NpcAttackSightRange",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIAttackSightRangeTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* Game = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (Context.World() && Context.World()->GetGameInstance()) {Game = Context.World()->GetGameInstance();break;}
+	if (!TestNotNull(TEXT("native game instance"), Game)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->SetGameInstance(Game);
+	ON_SCOPE_EXIT {World->DestroyWorld(false); GEngine->DestroyWorldContext(World);};
+	FActorSpawnParameters Spawn;
+	Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AEIUnit* Archer = World->SpawnActor<AEIUnit>(FVector(0, 0, 0), FRotator::ZeroRotator, Spawn);
+	AEIUnit* Target = World->SpawnActor<AEIUnit>(FVector(0, 0, 0), FRotator::ZeroRotator, Spawn);
+	if (Archer && !Archer->GetController()) Archer->SpawnDefaultController();
+	const AEIUnitAI* AI = Archer ? Cast<AEIUnitAI>(Archer->GetController()) : nullptr;
+	if (!TestTrue(TEXT("an archer with its AI and a target"), AI && Target)) return false;
+	Archer->Stats.Sight = 1000.0f;  // 10 m
+	Archer->Stats.LifeSense = 0.0f;
+	const float RangeM = ei::fog::range(Archer->SightCm() / 100.0f, Archer->SightFactor(), Archer->LifeSense());
+	if (!TestTrue(TEXT("a current sight range"), RangeM > 1.0f)) return false;
+	const auto At = [&](float Meters) { Target->SetActorLocation(FVector(Meters * 100.0f, 0, 0)); };
+	At(RangeM * 1.04f);
+	TestTrue(TEXT("an NPC attacks within 1.05 x its sight range"), AI->AttackSightClear(Target));
+	At(RangeM * 1.1f);
+	TestFalse(TEXT("an NPC does not attack beyond it (before: it did)"), AI->AttackSightClear(Target));
+	Archer->bPlayerUnit = true;
+	TestTrue(TEXT("a party unit is not held by it"), AI->AttackSightClear(Target));
 	return !HasAnyErrors();
 }
 #endif

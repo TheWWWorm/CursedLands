@@ -54,6 +54,29 @@ bool FEIScalarWeaknessTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("it ends before the pulse: the maximum returns"), Short->Stats.MaxHP, 100.0f);
 	Short->RegenPulse(ei::play::RegenSeconds);
 	TestEqual(TEXT("and the HP was never cut (before: 50)"), Short->HP, 100.0f);
+
+	// ACC-3b3fc42: effects of one kind stack. The strongest acts, and each ends on its own.
+	const auto Copy = [](float HpMul, int32 Ticks, float Value)
+	{
+		ei::spells::Buff B;
+		B.hpMul = HpMul;
+		B.ticks = Ticks;
+		B.value = Value;
+		return B;
+	};
+	AEIUnit* Strong = Spawn();
+	AEIUnit* Weak = Spawn();
+	if (!TestTrue(TEXT("two more units"), Strong && Weak)) return false;
+	Strong->AddBuff("weakness", Copy(0.5f, 100, 10.0f));
+	Strong->AddBuff("weakness", Copy(0.8f, 5, 5.0f));
+	TestEqual(TEXT("a weaker recast does not replace the stronger (before: 80)"), Strong->Stats.MaxHP, 50.0f, 0.01f);
+	for (int32 I = 0; I < 7; ++I) Strong->TickBuffs();
+	TestEqual(TEXT("nor does its end take the stronger away (before: 100)"), Strong->Stats.MaxHP, 50.0f, 0.01f);
+	Weak->AddBuff("weakness", Copy(0.8f, 100, 5.0f));
+	Weak->AddBuff("weakness", Copy(0.5f, 2, 10.0f));
+	TestEqual(TEXT("a stronger one over a weaker acts"), Weak->Stats.MaxHP, 50.0f, 0.01f);
+	for (int32 I = 0; I < 4; ++I) Weak->TickBuffs();
+	TestEqual(TEXT("at its end the weaker acts again (before: 100)"), Weak->Stats.MaxHP, 80.0f, 0.01f);
 	return !HasAnyErrors();
 }
 #endif

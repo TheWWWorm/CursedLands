@@ -26,6 +26,9 @@ const std::map<std::string, std::string>& CampaignZones(const UObject* Context);
 // text of its own, so the quest screen titles it with its ground's (GitHub #189). Empty when none.
 FString GroundZone(const UObject* Context, const FString& Archive);
 const ei::sidequests::Quest* Find(const UObject* Context, const FString& Id);
+// A quest's own experience and money, as its objectives show them and an LMP completion pays them (PAR-2939828):
+// the quests database row when there is one, else the quest map's quest.reg [quest]. 0 when neither knows it.
+void ObjectiveReward(const UObject* Context, const FString& Id, float& Exp, float& Money);
 // The campaign zone the quest plays in ("" none) and its title.
 FString ZoneOf(const UObject* Context, const ei::sidequests::Quest& Q);
 FString ZoneTitle(const UObject* Context, const FString& Zone);

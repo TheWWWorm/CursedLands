@@ -159,6 +159,7 @@ void SEIDialogBox::Show(bool bQuick)
 	// stops the line before; the skip jumps past them all, the last included.
 	Timer = ei::talk::phraseSeconds(Who.Len(), Text.Len(), Phrase == 0);
 	bVoiced = false;
+	bPhraseOver = false;
 	UEIAudioSubsystem::StopSpeech(Owner.Get());
 	if (!bQuick && !bSkipping)
 	{
@@ -342,14 +343,18 @@ void SEIDialogBox::TickPanel(float Dt, const FVector2D& ViewportSize)
 	}
 	if (Mode == EMode::Playing || Mode == EMode::Last)
 	{
-		// The last phrase's time (or voice) up: its speaker's lips stop (_end_actor_speech).
-		const bool bWasRunning = Timer >= 0.0f;
+		// The last phrase's time (or voice) up: its speaker's lips stop (_end_actor_speech). A voiced phrase follows
+		// its playback when there is one to follow (AUD-7f21755: before, the line's predicted length).
+		const bool bFollow = bVoiced && UEIAudioSubsystem::FollowsSpeech(Owner.Get());
+		const bool bHeld = bFollow && UEIAudioSubsystem::SpeechHeld(Owner.Get());
+		const bool bWasRunning = !bPhraseOver;
 		Timer -= Dt;
-		if (Timer < 0.0f && Mode == EMode::Playing)
+		bPhraseOver = ei::talk::phraseOver(bVoiced, bFollow, bHeld, Timer);
+		if (bPhraseOver && Mode == EMode::Playing)
 		{
 			Next();
 		}
-		else if (Timer < 0.0f && bWasRunning && Owner.IsValid())
+		else if (bPhraseOver && bWasRunning && Owner.IsValid())
 		{
 			Owner->EndActorSpeech();
 		}

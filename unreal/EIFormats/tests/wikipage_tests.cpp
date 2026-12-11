@@ -92,3 +92,36 @@ EI_TEST_CASE(testWikiPageCatalogHasEveryPage,"wiki page: the planning page, rece
  const auto blocks=parseHtml(mechanics.html);
  CHECK(plainText(blocks).find("Why do my attacks miss?")!=std::string::npos);
 }
+
+EI_TEST_CASE(testWikiPageQuickItemChargeOnce,"wiki page: a quick item's table lists Charge capacity once (PAR-59dfcbd)") {
+ using namespace ei::wiki::page;
+ ei::GameData game;wikiPageTestGame(game);
+ game.db->appendMissing("quick_items",{{{"name",wikiPageTestText("potion")},{"item_id",wikiPageTestNumber(1)}}});
+ ei::wiki::cut::Data cut;Options options;Model model;model.rebuild(game,cut,options);
+ CHECK(model.has("item/potion"));
+ if(!model.has("item/potion"))return;
+ const std::string html=model.page("item/potion").html;
+ size_t count=0;
+ for(auto at=html.find("Charge capacity");at!=std::string::npos;at=html.find("Charge capacity",at+1))++count;
+ CHECK(count==1);  // before: 2
+}
+
+EI_TEST_CASE(testWikiGuideTeachesTheDevice,"wiki page: a Getting started page teaches the device in use (PAR-4125143)") {
+ using namespace ei::wiki::page;
+ ei::GameData game;wikiPageTestGame(game);
+ ei::wiki::cut::Data cut;
+ Options mouse;
+ Model byMouse;byMouse.rebuild(game,cut,mouse);
+ CHECK(byMouse.has("guide/zt1"));
+ if(!byMouse.has("guide/zt1"))return;
+ CHECK(byMouse.page("guide/zt1").html.find("Click the ground to move")!=std::string::npos);
+ Options pad;pad.device.pad=true;pad.device.stickLeft="LSTICK";pad.device.system="START";
+ Model byPad;byPad.rebuild(game,cut,pad);
+ const std::string html=byPad.page("guide/zt1").html;
+ CHECK(html.find("Move with LSTICK.")!=std::string::npos);  // before: the mouse line
+ CHECK(html.find("Click the ground to move")==std::string::npos);
+ CHECK(html.find("Open the game wheel with START.")!=std::string::npos);
+ Options direct;direct.device.direct=true;direct.device.directKeys="W / A / S / D";
+ Model byDirect;byDirect.rebuild(game,cut,direct);
+ CHECK(byDirect.page("guide/zt1").html.find("Move with W / A / S / D.")!=std::string::npos);
+}

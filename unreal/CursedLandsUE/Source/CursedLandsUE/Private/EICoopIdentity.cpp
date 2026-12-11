@@ -95,6 +95,10 @@ FEICoopManifest Manifest(const UObject *Context, FString &Error)
     M.Rules += TEXT(";direct-look1;formation-follow1;direct-gait1;group-move1");
     if (FParse::Param(FCommandLine::Get(), TEXT("EICoopMismatch")))
         M.Rules += TEXT("-mismatch");
+    // GH-307: the seat's mods. This bridge compares the manifest whole, so its rules name the gameplay part; the
+    // native session replaces the rules and matches Mods itself (EICoopSessionIdentity::Match).
+    M.Mods = EIMods::CaptureConfig();
+    M.Rules += TEXT(";mods=") + EIMods::MultiplayerSignature();
     return M;
 }
 bool IsLoopback(const FString &Address)

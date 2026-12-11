@@ -229,7 +229,8 @@ Value zoneRow() {
 		{"objs", dict()}, {"moved", dict()}, {"fx", fxRow()}, {"music", dict()},
 		// AUD-37e8e0c: an LMP hero's body (the host's) and another player's.
 		{"bodies", list({dict({{"rec", dict({{"prototype", text("Human Hero")}, {"name", text("Zak")}, {"nid", whole(77)}, {"position", vec3(5, 6, 0)}})},
-				{"facing", num(1.0)}, {"loot", list({text("money[27]"), text("bag:potion.a"), text("bag:potion.a"), text("bag:key")})}, {"owner", whole(0)}, {"conn", whole(0)}}),
+				{"facing", num(1.0)}, {"loot", list({text("money[27]"), text("bag:potion.a"), text("bag:potion.a"), text("bag:key")})}, {"owner", whole(0)}, {"conn", whole(0)},
+				{"blood_pool", dict({{"left", num(2.5)}, {"sent", truth(false)}})}}),
 			dict({{"rec", dict({{"prototype", text("Human Hero")}, {"nid", whole(78)}, {"position", vec3(7, 8, 0)}})}, {"facing", num(0.0)}, {"loot", list()}, {"owner", whole(1)}, {"conn", whole(2)}})})},
 		// AUD-6982b0c: Spells.save_lasting's teleport before its move, fireworks and clairvoyance partway, an arrow.
 		{"lasting", list({dict({{"k", text("teleport")}, {"caster", list({text("uid"), whole(100)})}, {"at", list({num(5), num(6)})}, {"counter", whole(31)}, {"duration", whole(1)}, {"light_id", text("")}}),
@@ -537,7 +538,11 @@ EI_TEST_CASE(testGodotImportIslandFacingAndLimbs, "godot import: island-return y
 		return dict({{"actor", list({text("hero_slot"), whole(0), whole(0)})}, {"pos", vec2(40.5, 60.25)}, {"facing", num(facing)}});
 	};
 	Value returns = dict();
-	returns.entries.emplace_back(text("gipat"), dict({{"zone", text("gz2g")}, {"entrance", whole(2)}, {"poses", list({pose(1.5707963), pose(-0.7853982)})}}));
+	// PAR-a924f65: a guest's hero slot 0 and a guest hero sharing the host hero's name stay behind (before: either
+	// overwrote the host's hero's pose).
+	const auto guest = [](Value actor) { return dict({{"actor", actor}, {"pos", vec2(1, 2)}, {"facing", num(0)}}); };
+	returns.entries.emplace_back(text("gipat"), dict({{"zone", text("gz2g")}, {"entrance", whole(2)}, {"poses", list({pose(1.5707963),
+		guest(list({text("hero_slot"), whole(1), whole(0)})), guest(list({text("hero"), text("Zak"), whole(1)})), pose(-0.7853982)})}}));
 	put(source, "island_returns", returns);
 	const Result r = mapCampaign(source, ctx);
 	CHECK(r.ok() && r.archive.islandReturns.size() == 1);
@@ -619,6 +624,7 @@ EI_TEST_CASE(testGodotImportZone, "godot import: a zone's units by record index,
 		const Unit& body = z.lmpBodies[0];
 		CHECK(body.dead && body.hp == 0 && body.lmpOwner == 0 && body.prototype == "Human Hero" && near(body.x, 5.0f) && near(body.y, 6.0f));
 		CHECK(body.loot == std::vector<std::string>({"money[27]", "potion.a[2]", "key[1]"}) && near(body.yaw, -57.29578f, 1e-3f));
+		CHECK(near(body.poolLeft, 2.5f));  // PAR-1c0f2f3: the pool still to come (before: -1, dropped)
 	}
 	CHECK(std::none_of(r.notes.begin(), r.notes.end(), [](const std::string& n) { return n.find("bodies lying in a zone were dropped") != std::string::npos; }));
 	CHECK(std::any_of(r.notes.begin(), r.notes.end(), [](const std::string& n) { return n.find("Other network players' heroes' bodies") != std::string::npos; }));
@@ -631,7 +637,10 @@ EI_TEST_CASE(testGodotImportZone, "godot import: a zone's units by record index,
 		CHECK(z.fx[1].name == "AttachParticleSource" && z.fx[1].args[1].kind == 3 && z.fx[1].args[1].obj == 100);
 		CHECK(z.fx[2].name == "CreatePointLight" && z.fx[2].id == 5 && z.fx[2].args.size() == 8);
 	}
-	CHECK(guard.calmBusy && guard.calmUntilLeft == 3.5 && guard.calmLook.size() == 1 && guard.calmLook[0].rest && near(guard.calmLook[0].turnRate, 0.25f));
+	CHECK(guard.calmBusy && guard.calmUntilLeft == 3.5 && guard.calmLook.size() == 1 && guard.calmLook[0].rest);
+	// PAR-51f014a: [0.5 rad, 16 ticks, rest, 0.25 rad per tick] in Unreal units (before: copied raw, 0.5 / 16 / 0.25).
+	if (!guard.calmLook.empty())
+		CHECK(near(guard.calmLook[0].yaw, -28.64789f, 1e-3f) && near(guard.calmLook[0].hold, 0.88f, 1e-4f) && near(guard.calmLook[0].turnRate, 260.4354f, 1e-2f));
 	CHECK(guard.calmWalk && near(guard.calmWalkX, 70.0f) && guard.supportPost && near(guard.postToY, 4.0f));
 	CHECK(guard.alerted && guard.alarmLeft == 12);
 	CHECK(guard.noticedSpawn == std::vector<int>({1, -1}) && guard.noticedParty == std::vector<int>({-1, 0}));
@@ -1103,4 +1112,63 @@ EI_TEST_CASE(testGodotImportLegacyEffectSeconds, "AUD-f227646: godot import keep
 	CHECK(ticksFor(5.5) == 100);       // near-integral: as counted
 	CHECK(ticksFor(0.0) == -1);        // nothing left: no effect
 	CHECK(ticksFor(-1.0) == -1);
+}
+
+EI_TEST_CASE(testGodotImportInvestigationGlance, "PAR-8059286: a suspicious NPC's glance comes over as Unreal yaw and seconds") {
+	const auto slot = [](Value& d, const std::string& k) -> Value& {
+		for (auto& [key, x] : d.entries)
+			if (key.s == k) return x;
+		return d;
+	};
+	Fixture ctx;
+	Value source = saveRow();
+	Value& ctl = slot(slot(slot(slot(source, "zones"), "gz1g"), "pool_membership"), "controllers").items[0];
+	// ai.gd's suspicion wait: {t: seconds left, face: EI radians} (before: read as "left" and "angle", both lost).
+	put(ctl, "investigation_order", dict({{"type", text("wait")}, {"t", num(0.825)}, {"face", num(1.0)}, {"calm", truth(true)}, {"susp", truth(true)}}));
+	const Result r = mapCampaign(source, ctx);
+	CHECK(r.ok() && !r.archive.current.units.empty());
+	if (!r.ok() || r.archive.current.units.empty()) return;
+	const Suspicion& s = r.archive.current.units[0].suspicion;  // the guard, unit 100
+	CHECK(s.has && s.orderKind == 3);
+	CHECK(near(s.glanceYaw, -57.29578f, 1e-3f));
+	CHECK(near(s.glanceLeft, 0.825f));
+}
+
+EI_TEST_CASE(testGodotImportDetachedBodies, "PAR-0dd0c93: a dead unit left in a zone comes over dead with its loot; a looted pet's body does not stand up") {
+	const auto slot = [](Value& d, const std::string& k) -> Value& {
+		for (auto& [key, x] : d.entries)
+			if (key.s == k) return x;
+		return d;
+	};
+	Fixture ctx;
+	Value source = saveRow();
+	Value& z = slot(slot(source, "zones"), "gz1g");
+	// campaign_state.gd store_zone: a dead hireling left here (units row with 0 health, in "dead", its loot, blood pool and
+	// bag), and a looted pet's body (in "detached" and "looted", no units row).
+	put(z, "detached", list({dict({{"prototype", text("Merc Proto")}, {"name", text("merc4")}, {"nid", whole(800)}, {"position", vec3(3, 4, 0)}}),
+		dict({{"prototype", text("Wolf Proto")}, {"nid", whole(801)}, {"position", vec3(5, 6, 0)}})}));
+	slot(z, "units").entries.emplace_back(whole(800), list({num(3), num(4), num(0), whole(3), truth(false), dict(), num(0), num(0)}));
+	slot(z, "dead").items.push_back(whole(800));
+	slot(z, "looted").items.push_back(whole(801));
+	slot(z, "loot").entries.emplace_back(whole(800), list({text("sword.iron")}));
+	slot(z, "blood_pools").entries.emplace_back(whole(800), dict({{"left", num(2)}}));
+	slot(z, "carried").entries.emplace_back(whole(800), dict({{"quest_items", list({text("key")})}}));
+	const Result r = mapCampaign(source, ctx);
+	CHECK(r.ok());
+	const auto& d = r.archive.current.detached;
+	CHECK(d.size() == 1);  // before: 2, the looted pet stood up
+	if (d.size() != 1) return;
+	CHECK(d[0].mobName == "merc4");
+	CHECK(d[0].dead);  // before: alive with 0 health
+	CHECK(d[0].loot == std::vector<std::string>({"sword.iron"}));
+	CHECK(near(d[0].poolLeft, 2.0f));
+	CHECK(d[0].questItems == std::vector<std::string>({"key"}));
+}
+
+EI_TEST_CASE(testGodotImportDamageRetried, "godot import: an unreadable save or missing game files are tried again") {
+    using namespace ei::godotimport;
+    CHECK(damageFinal(DamageCause::TooLarge));
+    CHECK(damageFinal(DamageCause::Undecodable));
+    CHECK(!damageFinal(DamageCause::Unreadable));   // before (PAR-382dd6f): ledgered, never tried again
+    CHECK(!damageFinal(DamageCause::NoGameFiles));  // before: ledgered
 }

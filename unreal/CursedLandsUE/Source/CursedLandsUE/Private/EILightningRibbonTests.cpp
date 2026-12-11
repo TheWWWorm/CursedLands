@@ -65,6 +65,40 @@ bool FEILightningRibbonTest::RunTest(const FString& Parameters)
 	Edges.Reset();
 	AEILightning::RibbonEdges(Eye, Rotation, TanX, TanY, Viewport, {FVector(-500.0, 100.0, 0.0), FVector(500.0, 100.0, 0.0)}, Width, Edges);
 	TestTrue(TEXT("a bolt behind the eye still has its edges"), Edges.Num() == 4 && !Edges[0].ContainsNaN() && !Edges[3].ContainsNaN());
+
+	// CL-550: the Arena's camera is orthographic, and EIViewTangents then gives its half extents in cm (1 / P[0][0]),
+	// not tangents. Taken as tangents, a storm item's bolt 20 m deep was lifted 2000 times too wide: a white sheet over
+	// the board with a straight edge. In an orthographic view a pixel is OrthoHalfW / HalfW cm at every depth; the
+	// strip keeps the width lightning.gd's camera project/unproject gives it (the view depth's RHW).
+	const double OrthoHalfW = 1500.0, OrthoHalfH = OrthoHalfW * 720.0 / 1280.0;
+	const auto OrthoPixel = [&](const FVector& P) {
+		return FVector2D(640.0 * (1.0 + P.Y / OrthoHalfW), 360.0 * (1.0 - P.Z / OrthoHalfH));
+	};
+	const TArray<FVector> Storm{FVector(2000.0, 600.0, -300.0), FVector(2000.0, 650.0, 0.0), FVector(2000.0, 600.0, 300.0)};
+	Edges.Reset();
+	AEILightning::RibbonEdges(Eye, Rotation, OrthoHalfW, OrthoHalfH, Viewport, Storm, Width, Edges, true);
+	if (!TestEqual(TEXT("two edges a point in an orthographic view"), Edges.Num(), 6)) return false;
+	for (int32 I = 0; I < 3; ++I)
+	{
+		const FVector2D Tangent = (OrthoPixel(Storm[FMath::Min(I + 1, 2)]) - OrthoPixel(Storm[FMath::Max(I - 1, 0)])).GetSafeNormal();
+		const FVector2D Across = OrthoPixel(Edges[I * 2 + 1]) - OrthoPixel(Edges[I * 2]);
+		const FVector2D Centre2 = (OrthoPixel(Edges[I * 2]) + OrthoPixel(Edges[I * 2 + 1])) * 0.5;
+		AddInfo(FString::Printf(TEXT("orthographic point %d: %.3f px (%.1f cm), the original %.3f px"), I, Across.Size(),
+			FVector::Distance(Edges[I * 2], Edges[I * 2 + 1]), Want));
+		TestTrue(FString::Printf(TEXT("orthographic point %d keeps the original width (before: 2000 times wider)"), I),
+			FMath::IsNearlyEqual(Across.Size(), Want, Want * 0.01));
+		TestTrue(FString::Printf(TEXT("orthographic point %d stays on the bolt"), I), FVector2D::Distance(Centre2, OrthoPixel(Storm[I])) < 0.01);
+		TestTrue(FString::Printf(TEXT("orthographic point %d is offset across its screen tangent"), I),
+			FMath::Abs(FVector2D::DotProduct(Across.GetSafeNormal(), Tangent)) < 1e-3);
+		TestTrue(FString::Printf(TEXT("orthographic point %d keeps its depth"), I),
+			FMath::IsNearlyEqual(Edges[I * 2].X, 2000.0, 0.01) && FMath::IsNearlyEqual(Edges[I * 2 + 1].X, 2000.0, 0.01));
+	}
+	// A bolt at the orthographic eye's plane keeps the width of a pixel strip at 1 m (~70 px), not ~160 m as with the
+	// half extent taken for a tangent.
+	Edges.Reset();
+	AEILightning::RibbonEdges(Eye, Rotation, OrthoHalfW, OrthoHalfH, Viewport, {FVector(0.0, 100.0, 0.0), FVector(500.0, 100.0, 300.0)}, Width, Edges, true);
+	AddInfo(FString::Printf(TEXT("orthographic bolt at the eye: %.1f cm"), Edges.Num() == 4 ? FVector::Distance(Edges[0], Edges[1]) : -1.0));
+	TestTrue(TEXT("an orthographic bolt at the eye has narrow edges"), Edges.Num() == 4 && FVector::Distance(Edges[0], Edges[1]) < OrthoHalfW / 640.0 * 100.0);
 	return !HasAnyErrors();
 }
 #endif

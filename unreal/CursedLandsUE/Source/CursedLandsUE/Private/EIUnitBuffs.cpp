@@ -4,6 +4,7 @@
 // detectability, spell protection and casting.
 
 #include "EIUnit.h"
+#include "EIArenaHooks.h"
 #include "EIGameData.h"
 
 #include "EIUnitAI.h"
@@ -113,6 +114,23 @@ bool AEIUnit::NamedWeaponDamage(float& OutMin, float& OutMax, TArray<float>& Out
 	OutMax = NamedDamageMax;
 	OutTypes = TArray<float>(NamedDamageTypes, 7);
 	return true;
+}
+
+bool AEIUnit::BlowDamageRange(float& OutMin, float& OutMax, TArray<float>& OutTypes) const
+{
+	if (!EIArenaHooks::IsArena(this) && NamedWeaponDamage(OutMin, OutMax, OutTypes)) return true;
+	OutMin = Stats.DamageMin;
+	OutMax = Stats.DamageMax;
+	OutTypes = Stats.DamageTypes;
+	return false;
+}
+
+void AEIUnit::ShownDamageRange(float& OutMin, float& OutMax, TArray<float>& OutTypes) const
+{
+	BlowDamageRange(OutMin, OutMax, OutTypes);
+	const float Mul = BuffDamageMul();
+	OutMin = FMath::Max(1.0f, OutMin * Mul);
+	OutMax = FMath::Max(1.0f, OutMax * Mul);
 }
 
 int32 AEIUnit::AttackRating(int32 Level) const

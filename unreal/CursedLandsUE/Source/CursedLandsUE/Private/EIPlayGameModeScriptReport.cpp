@@ -150,6 +150,11 @@ void AEIPlayGameMode::ScriptReportFields(const TSharedRef<FJsonObject>& J)
 					J->SetNumberField(TEXT("idle_variety"), Variety);
 				}
 				J->SetNumberField(TEXT("marks_foot_top_dot"), Marks->FootTopSamples > 0 ? Marks->FootTopDot / float(Marks->FootTopSamples) : 0.0f);
+				{
+					FString Log;
+					for (const auto& F : Marks->FootTopByWalker) Log += FString::Printf(TEXT("%s:%.3f:%d;"), *F.Key, F.Value.X / F.Value.Y, int32(F.Value.Y));
+					J->SetStringField(TEXT("marks_foot_top_by_walker"), Log);
+				}
 				J->SetNumberField(TEXT("marks_foot_toe_render_dot"), Marks->FootTopSamples > 0 ? Marks->FootToeRenderDot / float(Marks->FootTopSamples) : 0.0f);
 				J->SetNumberField(TEXT("marks_foot_right_render_dot"), Marks->FootTopSamples > 0 ? Marks->FootRightRenderDot / float(Marks->FootTopSamples) : 0.0f);
 				J->SetNumberField(TEXT("marks_bloody_footprints"), Marks->BloodyFootprints);

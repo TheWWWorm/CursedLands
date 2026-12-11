@@ -98,20 +98,25 @@ const ei::unitview::Record* AEICoopSessionPlayerController::HUDView(int64 Entity
 int64 AEICoopSessionPlayerController::HUDQuickCastTarget(const ei::unitview::Record& Caster)
 {
     if (GetNetMode() != NM_Client || !EICoopSessionIdentity::MenuSession()) return INDEX_NONE;
-    if (!HasGameplayBaseline() || !GuestHeroAlive()
+    if (!HasGameplayBaseline()
         || GuestState.TutorialEpoch != CoopClient->Epoch || GuestState.TutorialHero != CoopClient->Owned
         || Caster.identity.epoch != uint64(CoopClient->Epoch)
-        // The hero or its own companions: one party sees one set of enemies (UnitFog.relevant_for), as the
-        // host's NearestEnemy finds for whichever party member uses the item or spell.
+        // The hero or its own companions, alive or not the hero (PAR-23c899b): the host's NearestEnemy finds for
+        // whichever party member uses the item or spell, from that member's own enemies.
         || !GuestOwnsView(Caster))
     {
         return 0;
     }
-
-    // The host's own pick (AEIPlayerController::NearestEnemy, CL-344) over the host's visible-enemy list.
+    return GuestQuickCastPick(Caster);
+}
+int64 AEICoopSessionPlayerController::GuestQuickCastPick(const ei::unitview::Record& Caster)
+{
+    // The host's own pick (AEIPlayerController::NearestEnemy, CL-344) over the host's visible-enemy list for this caster.
+    const FEICoopEntityList* Enemies = GuestState.QuickCastEnemies.Find(int64(Caster.identity.entity));
+    if (!Enemies) return 0;
     TArray<int64> Ids;
     std::vector<ei::unitview::Spot> Spots;
-    for (const int64 Id : GuestState.QuickCastEnemies)
+    for (const int64 Id : Enemies->Ids)
     {
         const auto* Candidate = HUDView(Id);
         if (!Candidate || !Candidate->alive || !Candidate->visible) continue;
@@ -169,7 +174,7 @@ void AEICoopSessionPlayerController::ClientSessionGameplayBegin_Implementation(c
     if(GetNetMode()!=NM_Client || !IsLocalController() || Failed)return;
     // Before the header check: its IncomingGameplay.begin already ends the old baseline's readiness.
     const bool bWasPresenting=HasGameplayBaseline();
-    if(!ManifestReady || !EICoopSessionIdentity::Match(LocalManifest,Manifest) || !ClientRoster.ready() ||
+    if(!ManifestReady || !EICoopSessionIdentity::SameEdition(LocalManifest,Manifest) || !ClientRoster.ready() ||
         uint64(Header.Epoch)!=ClientRoster.epoch() || uint64(Header.Roster)!=ClientRoster.revision() || Header.LocalOwner!=ClientRoster.localOwner().value ||
         !IncomingGameplay.begin(EICoopSessionWire::Header(Header))) {CloseGameplay(TEXT("invalid session baseline header"));return;}
     // LmpTravel's generation: a party placed in another zone (its own departure, AUD-039769e) gets that zone's
@@ -307,7 +312,10 @@ void AEICoopSessionPlayerController::ClientSessionGameplayActive_Implementation(
     if(auto Frontend=UEICoopFrontend::Get(this))Frontend->GameplayActive(this);
     // Game.attach_world (the seats' shared flow, CL-177): select the hero, and the camera goes to it and follows it.
     // The guest only followed with cam_follow on and never moved there, so a load left its old view.
-    if(EICoopSessionIdentity::MenuSession() && CoopClient->Owned>0 && bBaselineNewWorld)FieldAttachWorld();
+    if(EICoopSessionIdentity::MenuSession() && CoopClient->Owned>0 && bBaselineNewWorld) {
+        FieldAttachWorld();
+        FieldZoneView(PendingGameplay.Zone,PendingGameplay.Entrance);  // PAR-8b08698: the host's rule, this seat's camera
+    }
 }
 void AEICoopSessionPlayerController::ClientSessionGameplayMetadata_Implementation(int64 Epoch,const TArray<FEICoopSessionView>& Rows) {
     if(GetNetMode()!=NM_Client || !HasGameplayBaseline() || Epoch!=CoopClient->Epoch || Rows.Num()>8)return;

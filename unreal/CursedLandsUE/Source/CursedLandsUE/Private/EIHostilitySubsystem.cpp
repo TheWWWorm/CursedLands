@@ -195,6 +195,31 @@ void UEIHostilitySubsystem::SaveAlarms(TArray<bool>& On, TArray<int32>& Time, TA
 	}
 }
 
+TArray<ei::play::DelayedSound> UEIHostilitySubsystem::SoundsFor(const AEIUnit* Listener) const
+{
+	TArray<ei::play::DelayedSound> Out;
+	if (Listener && Listener->HostilityId >= 0)
+		for (const ei::play::DelayedSound& S : Sounds)
+			if (S.unit == Listener->HostilityId) Out.Add(S);
+	return Out;
+}
+
+AEIUnit* UEIHostilitySubsystem::SoundThreat(const ei::play::DelayedSound& Sound) const
+{
+	return Registry.IsValidIndex(Sound.threat) ? Registry[Sound.threat].Get() : nullptr;
+}
+
+void UEIHostilitySubsystem::RestoreSound(const AEIUnit* Listener, const FVector2D& At, int32 Ticks, const AEIUnit* Threat)
+{
+	if (!Listener || Listener->HostilityId < 0 || Ticks < 0) return;
+	ei::play::DelayedSound S;
+	S.unit = Listener->HostilityId;
+	S.at = {float(At.X), float(At.Y)};
+	S.ticks = Ticks;
+	S.threat = Threat ? Threat->HostilityId : -1;
+	Sounds.push_back(S);
+}
+
 void UEIHostilitySubsystem::RestoreAlarms(const TArray<bool>& On, const TArray<int32>& Time, const TArray<FVector>& Pos)
 {
 	for (int32 I = 0; I < ei::play::AlarmSlots && I < On.Num() && I < Time.Num() && I < Pos.Num(); ++I)
@@ -458,6 +483,25 @@ void UEIHostilitySubsystem::Noise(AEIUnit* Source, float Loud)
 {
 	TOptional<std::vector<ei::play::Listener>> CurrentListeners;
 	QueueNoise(Source, Loud, CurrentListeners);
+}
+
+void UEIHostilitySubsystem::NoiseAt(AEIUnit* Source, const FVector& At, float Loud, int32 Ticks)
+{
+	if (!Source || Source->HostilityId < 0 || Loud <= 0.0f)
+	{
+		return;
+	}
+	++NoisesMade;
+	const std::vector<ei::play::Listener> Now = Listeners();
+	++NoiseListenerSnapshots;
+	NoiseHearers += ei::play::noiseEventAt(Sounds, Now, Source->HostilityId, {float(At.X / 100.0), float(-At.Y / 100.0), float(At.Z / 100.0)},
+		Loud, [this](int O, int Src)
+	{
+		++NoiseDiplomacyChecks;
+		const AEIUnit* Listener = Registry[O].Get();
+		const AEIUnitAI* AI = Listener ? Cast<AEIUnitAI>(Listener->GetController()) : nullptr;
+		return AI && AI->IsHostile(Registry[Src].Get());
+	}, Ticks);
 }
 
 void UEIHostilitySubsystem::QueueNoise(AEIUnit* Source, float Loud, TOptional<std::vector<ei::play::Listener>>& ListenersForPass)

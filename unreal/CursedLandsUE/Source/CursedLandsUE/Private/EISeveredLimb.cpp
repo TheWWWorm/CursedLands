@@ -2,6 +2,7 @@
 
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "EIFormats.h"
 
 int32 AEISeveredLimb::Thrown = 0;
@@ -23,19 +24,39 @@ AEISeveredLimb::AEISeveredLimb()
 
 void AEISeveredLimb::Launch(const TArray<UStaticMeshComponent*>& Parts, const FVector& Velocity, float Spin)
 {
-	// The box: the parts' world bounds, the actor at its centre.
-	FBox Bounds(ForceInit);
+	// The body: one box per part, the part's own mesh box oriented with it; the first is the root and the others weld to
+	// it when it simulates. One box along the world axes round the parts' bounds rested a turned, tilted or bent limb on
+	// its empty corners, the limb floating above the ground (AUD-a80d06d; Godot tests the meshes' own support points).
+	struct FPartBox { FVector Centre; FQuat Turn; FVector Extent; };
+	TArray<FPartBox> Boxes;
 	for (const UStaticMeshComponent* P : Parts)
 	{
-		Bounds += P->Bounds.GetBox();
+		const UStaticMesh* Mesh = P ? P->GetStaticMesh() : nullptr;
+		const FBox Local = Mesh ? Mesh->GetBoundingBox() : FBox(ForceInit);
+		if (!Local.IsValid) continue;
+		const FTransform& T = P->GetComponentTransform();
+		Boxes.Add({T.TransformPosition(Local.GetCenter()), T.GetRotation(), (Local.GetExtent() * T.GetScale3D().GetAbs()).ComponentMax(FVector(4.0f))});
 	}
-	if (!Bounds.IsValid)
+	if (Boxes.IsEmpty())
 	{
 		Destroy();
 		return;
 	}
-	SetActorLocation(Bounds.GetCenter());
-	Box->SetBoxExtent(Bounds.GetExtent().ComponentMax(FVector(4.0f)));
+	SetActorLocationAndRotation(Boxes[0].Centre, Boxes[0].Turn);
+	Box->SetBoxExtent(Boxes[0].Extent);
+	for (int32 I = 1; I < Boxes.Num(); ++I)
+	{
+		UBoxComponent* Part = NewObject<UBoxComponent>(this);
+		Part->SetCollisionProfileName(UCollisionProfile::PhysicsActor_ProfileName);
+		Part->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
+		Part->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+		Part->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+		Part->SetCanEverAffectNavigation(false);
+		Part->SetBoxExtent(Boxes[I].Extent);
+		Part->SetupAttachment(Box);
+		Part->RegisterComponent();
+		Part->SetWorldLocationAndRotation(Boxes[I].Centre, Boxes[I].Turn);
+	}
 	for (const UStaticMeshComponent* P : Parts)
 	{
 		UStaticMeshComponent* Copy = NewObject<UStaticMeshComponent>(this);

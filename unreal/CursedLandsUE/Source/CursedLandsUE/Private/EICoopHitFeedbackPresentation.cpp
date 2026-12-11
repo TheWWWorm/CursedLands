@@ -334,7 +334,7 @@ void AEICoopSessionPlayerController::ApplyGuestSpeech(const FEICoopGuestEvent& E
 	if (!HasGameplayBaseline() || Event.Entity != PendingGameplay.Epoch || Event.A.IsEmpty() || Event.A.Len() > 64
 		|| Event.B.Len() > 128 || Event.Entities.Num() != 1) return;
 	// The host's queue on the speaker's shown actor, the block flag with it (ONE-say).
-	const FString Said = UEIAudioSubsystem::SayRemote(this, PresentationActor(Event.Entities[0]), Event.B, Event.A, Event.Number != 0);
+	const FString Said = UEIAudioSubsystem::SayScenario(this, PresentationActor(Event.Entities[0]), Event.B, Event.A, Event.Number != 0);
 	++GuestSpeech;
 	// The host's line, log and running conversation alike (CL-353); the speaker's name is this seat's view of it.
 	if (const auto* View = ReadView(Event.Entities[0])) AEIPlayGameState::ShowSaid(this, EIUnitView::LocalizedName(*View, this), Said);

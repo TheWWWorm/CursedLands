@@ -113,6 +113,28 @@ bool FEIReviveKneelTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("a single click keeps the crawl"), Helper->Stance, int32(ei::play::StanceCrawl));
 	AI->OrderRevive(Body, true);
 	TestEqual(TEXT("a double-click stands the helper for the run (before: it stayed prone)"), Helper->Stance, int32(ei::play::StanceStand));
+
+	// AUD-53805f7: experience earned while down counts once the body is helped up, as for a living twin.
+	AI = Pair(40.0, Body, Helper);
+	Spawn.Location = FVector(0.0, Row + 1000.0, 0.0);
+	AEIUnit* Twin = AEIPlayGameMode::SpawnUnitIn(World, Spawn, true);
+	if (!TestTrue(TEXT("a fallen hero, its helper and a living twin"), AI && Twin)) return false;
+	Body->RefreshExperiencePools();
+	Twin->RefreshExperiencePools();
+	const float ManaBefore = Body->Stats.MaxMana;
+	Body->GainExperience(250000.0f);
+	Twin->GainExperience(250000.0f);
+	if (!TestTrue(TEXT("the share grows the twin's pool"), Twin->Stats.MaxMana > ManaBefore + 0.5f)) return false;
+	TestEqual(TEXT("a fallen hero's pool waits"), Body->Stats.MaxMana, ManaBefore);
+	AI->OrderRevive(Body, false);
+	AI->ReviveTick(0.05f);
+	Helper->ActionLeft = 0.0f;
+	AI->ReviveTick(0.05f);
+	AI->ReviveHeld = AI->ReviveSeconds;
+	AI->ReviveTick(0.05f);
+	if (!TestTrue(TEXT("the experienced body rises"), Body->IsAlive())) return false;
+	TestEqual(TEXT("its maximum stamina is the twin's (before: the old one)"), Body->Stats.MaxMana, Twin->Stats.MaxMana, 0.01f);
+	TestEqual(TEXT("its maximum health is the twin's"), Body->Stats.MaxHP, Twin->Stats.MaxHP, 0.01f);
 	return !HasAnyErrors();
 }
 #endif

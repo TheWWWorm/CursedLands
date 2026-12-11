@@ -46,6 +46,8 @@ public:
 
 	static constexpr float TickSeconds = 0.055f;
 	bool bTables = false;
+	// The noise tables as loaded from gfx.res lightning.dat (a mod's overlay included; GH-308).
+	const ei::lightning::NoiseTables& LoadedTables() const { return Tables; }
 	int32 Created = 0, FramesDrawn = 0, MaxRibbons = 0, MaxGlows = 0;
 	// AUD-d65f1e4: the mesh is cleared once when the last bolt goes, not every idle frame (a clear of the procedural
 	// mesh updates its bounds and render state even when it is already empty).
@@ -57,9 +59,12 @@ public:
 	// (ei::lightning::projectedStrip) and lifted back at each point's own view depth, so the strip keeps its pixel
 	// width across the frame (an offset along a world-space side widened it off-axis, 41% at 45 degrees). Edge 2i
 	// is on the -cross(next - prev, eye - point) side. A ribbon with a point at or behind the eye keeps that
-	// world-space side (near-plane clipping is a separate difference). TanX, TanY: the view's half-angle tangents.
+	// world-space side (near-plane clipping is a separate difference). TanX, TanY: the view's half-angle tangents, or
+	// for an orthographic view (bOrtho, the Arena's camera) its half extents in cm, which project and lift without the
+	// depth (CL-550: taken as tangents they made the strip a white sheet ~100 m wide). The pixel width still follows
+	// the view depth, as lightning.gd's camera project/unproject does for an orthographic camera.
 	static void RibbonEdges(const FVector& Eye, const FRotator& Rotation, double TanX, double TanY, const FVector2D& Viewport,
-		const TArray<FVector>& Points, double Width, TArray<FVector>& OutEdges);
+		const TArray<FVector>& Points, double Width, TArray<FVector>& OutEdges, bool bOrtho = false);
 
 private:
 	void Draw(float Frac);

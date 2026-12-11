@@ -57,6 +57,7 @@ class CURSEDLANDSUE_API AEIMenuGameMode : public AGameModeBase
 
 public:
 	friend class FEIUiDriver;
+	friend class FEICoopOptionsReturnTest;  // CursedLands.Menu.Network.CoopOptionsKeepTheScreen (PAR-5054f9c)
 	AEIMenuGameMode();
 	// Music-group audio components in any world (a game's track left over too): live ones, or only those playing
 	// (a muted test profile stops its voices). Smoke reports (GitHub #162).
@@ -66,6 +67,9 @@ public:
 	static void SetMenuView(class UCameraComponent& View, int32 W, int32 H);
 	static float MenuVerticalFovDegrees();
 	virtual void StartPlay() override;
+	// What the menu ends of the run that was in force: its difficulty, the rules profile's run and a formula stop.
+	// The menu's StartPlay and a guest's way straight to its own base (UEICoopFrontend::BeginAwayBase) run it.
+	static void EndRunState();
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
 	// The Multiplayer screen (UEICoopFrontend, SEINetworkPanel).
@@ -130,6 +134,9 @@ private:
 	void EnterMenu(bool bPlayStartMovies = true);
 	void OpenMapLoadError();
 	void RestoreMenuInput();
+	// Options' OnClosed: the menu is free again, unless the Network screen that opened Options is still up
+	// (PAR-5054f9c, network_panel.gd open_coop_settings): it gets its focus back and keeps the menu busy.
+	void OptionsClosed();
 	void OpenArena();
 	TSharedPtr<class SEIArenaEntry> ArenaEntry;
 	TArray<TSharedRef<SWidget>> MenuRows;

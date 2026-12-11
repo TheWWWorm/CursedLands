@@ -50,9 +50,11 @@ inline bool provokingEffect(const std::string& code) {
 	return code == "stench" || code == "stun" || code == "weak" || code == "feeblemind" || code == "slow" || code == "shrink";
 }
 
-// Session.steal: a failed theft marks the thief's side in the target's mask,
-// unless they share a side or the diplomacy already has them as enemies (2).
-inline bool theftHates(int targetSide, int thiefSide, int relation) { return targetSide != thiefSide && relation != 2; }
+// A failed theft (game.exe 54f000 -> OnAttack 455680; ei-rebuild Diplomacy::OnAttack) marks the thief's side in the
+// target's mask unless the target's side counts the thief's as allied (relation 0, its own side included), as
+// AEIUnitAI::HateAttacker and taming test. PAR-2fd638e: Godot's Session.steal skipped relation 2 (already enemies,
+// harmless) and marked relation 0, so a failed theft turned an allied victim and its allies hostile.
+inline bool theftHates(int targetSide, int thiefSide, int relation) { return targetSide != thiefSide && relation != 0; }
 
 // Session.lootable: any dead unit but a party hero, robbed or not; take_loot
 // then removes it, and WasLooted only empties what a robbed body gives.

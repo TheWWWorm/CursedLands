@@ -15,6 +15,7 @@ class AEIUnit;
 class UEICoopSessionSubsystem;
 class UEISaveGame;
 class AEIMapActor;
+struct FEITravelOption;
 
 namespace EICoopGuest
 {
@@ -24,10 +25,15 @@ struct FViewProducer {
     void Reset() {Last.Reset();}
     bool Encode(const FEICoopGuestView& View,bool Force,TArray<uint8>& Out);
 };
+// The part of a guest's view common to every player in one world, read once per frame and world. World is the
+// gameplay context the view is of: players in different worlds (a guest at the held base, LMP parties in other
+// zones) each get their own world's (before: the first one read that frame, for all of them). Anything per player
+// is filled in after Capture.
 struct FWorldViewProducer {
     TSharedPtr<FEICoopGuestView> Last;
+    const void* World=nullptr;
     uint64 Epoch=0,Frame=0,Captures=0;
-    const FEICoopGuestView& Capture(uint64 InEpoch,uint64 InFrame,bool Force,
+    const FEICoopGuestView& Capture(uint64 InEpoch,uint64 InFrame,bool Force,const void* InWorld,
         TFunctionRef<void(FEICoopGuestView&)> Read);
 };
 // Compressed view plus its consumer serial; no second compression layer.
@@ -84,6 +90,17 @@ bool IsQuestItem(const UObject* Context, const FString& Id);
 // CL-422: AEICampaignViewController::FieldEnemyOf for each of a player's units (Party: unit and entity) towards U:
 // U's entity Id joins that unit's list in the view's PartyHostile. A guest's cursor reads its first selected unit's.
 void AddPartyHostile(const TArray<TPair<const AEIUnit*, int64>>& Party, const AEIUnit* U, int64 Id, TMap<int64, FEICoopEntityList>& Out);
+// PAR-23c899b: the host's NearestEnemy(Caster) candidates (AEIPlayerController::IsVisibleEnemy(U, caster)) for each
+// living unit of a player: U's entity Id joins that caster's list in the view's QuickCastEnemies.
+// PAR-d4bc273: the host's EnemyBarFighting for a guest's bars: U engages one of the player's living units (Party).
+bool EnemyBarEngaged(const AEIUnit& U, const TArray<AEIUnit*>& Party, int64 Owner);
+bool EnemyBarAimable(const AEIUnit& U, const TArray<AEIUnit*>& Party, int64 Owner);
+// Session.leave_zone's "travel" options as a guest event and back (PAR-8b25809: the cross-island and return-trip
+// fields went missing, so a guest's map drew neither): Names zones, Values the titles then the return allods,
+// Numbers entrances, Hours, Slots 1 a revisit + 2 a cross-island route.
+void PackTravelOptions(const TArray<FEITravelOption>& Options, FEICoopGuestEvent& Event);
+TArray<FEITravelOption> UnpackTravelOptions(const FEICoopGuestEvent& Event);
+void AddQuickCastEnemy(const TArray<TPair<const AEIUnit*, int64>>& Party, const AEIUnit* U, int64 Id, TMap<int64, FEICoopEntityList>& Out);
 TOptional<FString> DesiredRole(const AEIPlayGameMode& Mode);
 // A hidden, idle unit with a record's look, far under the map: a screen's figure, never a body.
 }

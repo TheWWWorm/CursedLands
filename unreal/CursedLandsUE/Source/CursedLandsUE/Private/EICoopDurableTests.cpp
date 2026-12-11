@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICoopSessionPlayerController.h"
+#include "EICoopTestSeat.h"
 #include "EICoopGuest.h"
 #include "Misc/AutomationTest.h"
 #include "UObject/Class.h"
@@ -59,7 +60,6 @@ bool FEICoopDurableTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("both ordered documents recover"),Completed,2);
     return true;
 }
-#if WITH_EDITOR
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopDurableLanesTest,"CursedLands.Coop.Architecture.DurableLanes",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FEICoopDurableLanesTest::RunTest(const FString& Parameters)
@@ -67,15 +67,15 @@ bool FEICoopDurableLanesTest::RunTest(const FString& Parameters)
     UWorld::InitializationValues Init;
     Init.AllowAudioPlayback(false).RequiresHitProxies(false).ShouldSimulatePhysics(false)
         .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
-    auto* World=UWorld::CreateWorld(EWorldType::PIE,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+    auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
     if(!TestNotNull(TEXT("isolated transport world"),World))return false;
-    GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     ON_SCOPE_EXIT {World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     auto* PC=World->SpawnActor<AEICoopSessionPlayerController>();
     auto* Script=World->GetSubsystem<UEIScriptSubsystem>();
     if(!TestTrue(TEXT("controller and script view exist"),PC && Script))return false;
-    World->SetPlayInEditorInitialNetMode(NM_Client);
+    EICoopTestSeat::Set(World, NM_Client);
     PC->BeginDurableReceive(9);
     FEICoopDurableState Bulk;Bulk.Index=0;Bulk.Count=2;
     uint32 Random=839227;
@@ -118,13 +118,11 @@ bool FEICoopDurableLanesTest::RunTest(const FString& Parameters)
     return true;
 }
 #endif
-#endif
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EIMods.h"
 #include "Engine/LocalPlayer.h"
 #include "EIPlayGameState.h"
-#if WITH_EDITOR
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopGuestFormulaStopTest,"CursedLands.Coop.Session.GuestFormulaStop",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FEICoopGuestFormulaStopTest::RunTest(const FString& Parameters)
@@ -135,17 +133,17 @@ bool FEICoopGuestFormulaStopTest::RunTest(const FString& Parameters)
     UWorld::InitializationValues Init;
     Init.AllowAudioPlayback(false).RequiresHitProxies(false).ShouldSimulatePhysics(false)
         .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
-    auto* World=UWorld::CreateWorld(EWorldType::PIE,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+    auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
     if(!TestNotNull(TEXT("isolated guest world"),World))return false;
-    GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
     EIMods::ClearFormulaStop();
     ON_SCOPE_EXIT {EIMods::ClearFormulaStop();World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
-    World->SetPlayInEditorInitialNetMode(NM_Standalone);
+    EICoopTestSeat::Set(World, NM_Standalone);
     auto* PC=World->SpawnActor<AEICoopSessionPlayerController>();
     auto* GS=World->SpawnActor<AEIPlayGameState>();
     if(!TestTrue(TEXT("guest seat and its game state"),PC && GS))return false;
     World->SetGameState(GS);
-    World->SetPlayInEditorInitialNetMode(NM_Client);
+    EICoopTestSeat::Set(World, NM_Client);
     // This machine's own guest controller: without a net driver, APlayerController::IsLocalController asks for a
     // ULocalPlayer (a bare one; the seat's screen is not used here).
     PC->Player=NewObject<ULocalPlayer>(GEngine);
@@ -161,7 +159,6 @@ bool FEICoopGuestFormulaStopTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("a repeated event shows nothing more (StopFormulas runs once)"),GS->MessagesAdded-Before,1);
     return true;
 }
-#endif
 #endif
 
 #if WITH_DEV_AUTOMATION_TESTS

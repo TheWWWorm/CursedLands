@@ -173,6 +173,10 @@ public:
 	void OnUnitRemoved(AEIUnit* Unit);
 	// The unit is carrying out a script order (vm.gd ai_busy, SleepUntilIdle).
 	bool IsScriptBusy(const AEIUnit* Unit) const;
+	// The ordinary AI move setter (game.exe 608990, LiA539810): the unit walks to To and is busy for SleepUntilIdle until
+	// it is there. MoveToPoint and a briefing's staging and walk back all order it (CL-654: the walk back was a bare
+	// move, so cz1h's SleepUntilIdle(merc2) passed while merc2 still walked and its next walk missed the door).
+	void OrderStoryMove(AEIUnit* Unit, const FVector& To, bool bRun);
 
 	// The campaign clock in hours (CampaignState.world_time): 900 logic ticks
 	// an hour unless a script fixed it (FixWorldTime); it runs without a
@@ -241,6 +245,7 @@ public:
 	bool HasObjectRecords() const { return !Objects.IsEmpty(); }
 	// Campaign variables (GSGetVar / GSSetVar) for saves.
 	TMap<FString, float> Vars() const;
+	mutable int32 VarTableCopies = 0;  // Vars() copies (PAR-5c6eddb: the camp reads its switches without one)
 	void RestoreVars(const TMap<FString, float>& In, const TArray<FString>& Completed);
 	TArray<FString> CompletedJournalQuests() const;
 	// A Godot save's script-set NPC behaviour, once its units are back (vm.gd _restore "script_ai").
@@ -265,6 +270,12 @@ public:
 	// the world does not match the save (an old save without scene state or VM payload is not a failure).
 	bool SceneRestoreFailed() const { return bSceneRestoreFailed; }
 	bool bSceneRestoreFailed = false;
+	// GitHub #314 stage 2 (owner Q-93): a base a guest visits alone holds its story still. A frozen script machine
+	// neither starts nor ticks, takes no event and runs no snippet, so no story event, briefing step or quest
+	// handler happens there until the whole party is back (then it is thawed and runs as before).
+	void SetStoryFrozen(bool bFrozen) { bStoryFrozen = bFrozen; }
+	bool StoryFrozen() const { return bStoryFrozen; }
+	bool bStoryFrozen = false;
 	// Zone replay.fx after every saved unit/party identity is restored.
 	bool RestoreWorldFx(const class UEISaveGame& Save);
 	// The journal's commands as saved, for a co-op guest's view, and the guest's side: the host's journal shown
@@ -340,6 +351,8 @@ public:
 	int32 BoltsMade = 0, BoltsRemoved = 0;
 	int32 ParticleSourcesNow() const;
 	int32 BoltsNow() const { return Bolts.Num(); }
+	// The seat's script sound loops by id, as playing now (the original's list at +0x34): wav (AUD-78ae33b).
+	TMap<int32, FString> FxSounds;
 	// SendStringEvent commands ("#output", "say"...) and PlayMusic requests ("music"; played by UEIMusicSubsystem).
 	TMap<FString, int32> StringEvents;
 	TMap<FString, int32> Fired() const;

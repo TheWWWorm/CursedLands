@@ -1,8 +1,8 @@
 #if WITH_DEV_AUTOMATION_TESTS
-// AUD-6fc8677: game.exe 636990 writes a quest note's line only while the text window shows the messages; under the
-// Collected Items tab the line is dropped and only the dial's pulse and the sound's priority are set (Godot's
-// _quest_note likewise). The port added the line to the messages whichever tab was shown. The seat's shared
-// FieldSeatQuestNote is run here with each tab.
+// AUD-6fc8677 / PAR-747bc60: game.exe 636990 adds a quest note's line to the messages page's text whichever tab the text
+// window shows and draws it only while that page is shown; the dial's pulse and the sound's priority are set either
+// way. AUD-6fc8677's first fix dropped the line under the Collected Items tab, so it never reached the Messages page
+// (PAR-747bc60). The seat's shared FieldSeatQuestNote is run here with each tab.
 #include "EIGameData.h"
 #include "EIHUD.h"
 #include "EIPlayerController.h"
@@ -81,7 +81,12 @@ bool FEIQuestNoteLogTabTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("the Collected Items tab is shown"), Hud->MessageLog().mode, 1);
 	Script->QuestSoundPending = 0;
 	Seat->FieldSeatQuestNote(TEXT("string combat_complete_quest"), TEXT("q0g"), -1, 3, false);
-	TestEqual(TEXT("under the Collected Items tab no line is written (before: it went into the messages)"), GS->Messages.Num(), Messages0 + 1);
+	// PAR-747bc60: kept for the Messages page (before: dropped for good). The field log draws GS->Messages only on the
+	// Messages tab, so it is not shown under Collected Items.
+	TestEqual(TEXT("under the Collected Items tab the line still reaches the messages' history"), GS->Messages.Num(), Messages0 + 2);
+	Show(0);
+	TestEqual(TEXT("back on the Messages tab"), Hud->MessageLog().mode, 0);
+	TestEqual(TEXT("and nothing more was written by switching"), GS->Messages.Num(), Messages0 + 2);
 	TestEqual(TEXT("the dial still pulses"), Script->JournalNotes, Notes0 + 2);
 	TestEqual(TEXT("the sound's priority is still set"), Script->QuestSoundPending, 3);
 	Script->QuestSoundPending = 0;

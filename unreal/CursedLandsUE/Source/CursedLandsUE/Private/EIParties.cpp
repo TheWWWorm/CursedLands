@@ -12,7 +12,9 @@
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionSubsystem.h"
 #include "EIFormats_training.h"
+#include "EIDaylightSubsystem.h"
 #include "EIGameData.h"
+#include "EILever.h"
 #include "EIHostilitySubsystem.h"
 #include "EIGridNav.h"
 #include "EIMapActor.h"
@@ -102,7 +104,10 @@ void QuestBagsOut(const ei::training::QuestBags& B, FString& Owner, TMap<FString
 	Owner = UTF8_TO_TCHAR(B.owner.c_str());
 }
 
-void CollectQuestBag(const AEIPlayGameMode& Mode, FString& Owner, TMap<FString, FEIQuestBag>& Stored, TMap<FString, int32>& Bag)
+// The bag's quest items (the live list) are stored in the owner party's store when bStore holds, then the current
+// party's stored items that Returns accepts come back. Direct moves: nothing is "picked up" (no line, note or sound).
+void CollectQuestBag(const AEIPlayGameMode& Mode, FString& Owner, TMap<FString, FEIQuestBag>& Stored, TMap<FString, int32>& Bag,
+	bool bStore, const std::function<bool(const std::string&)>& Returns)
 {
 	ei::training::QuestBags Bags = QuestBagsIn(Owner, Stored);
 	std::map<std::string, int> Live;
@@ -114,14 +119,46 @@ void CollectQuestBag(const AEIPlayGameMode& Mode, FString& Owner, TMap<FString, 
 			It.RemoveCurrent();
 		}
 	}
-	ei::training::storeQuestBags(Bags, Live, TCHAR_TO_UTF8(*Mode.CurrentParty));
+	if (bStore)
+	{
+		ei::training::storeQuestBags(Bags, Live);
+	}
+	ei::training::restoreQuestBags(Bags, Live, TCHAR_TO_UTF8(*Mode.CurrentParty), Returns);
 	for (const auto& [Item, N] : Live)
 	{
 		Bag.FindOrAdd(UTF8_TO_TCHAR(Item.c_str())) += N;
 	}
 	QuestBagsOut(Bags, Owner, Stored);
 }
+
+// ei::training::questItemReturns for a stored item id in `Zone`.
+std::function<bool(const std::string&)> ZoneTakes(const AEIPlayGameMode& Mode, const ei::training::QuestItemZone& Zone)
+{
+	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(&Mode);
+	const ei::Database* Db = Data && Data->IsOpen() ? Data->Game().db.get() : nullptr;
+	return [Db, Zone](const std::string& Item) { return Db ? ei::training::questItemReturns(*Db, Zone, Item) : true; };
+}
 }  // namespace
+
+ei::training::QuestItemZone AEIPlayGameMode::QuestItemZoneHere() const
+{
+	ei::training::QuestItemZone Z;
+	const UEIDaylightSubsystem* Daylight = UEIDaylightSubsystem::Get(this);
+	Z.zone = Daylight && !Daylight->Zone.id.empty() ? Daylight->Zone.id : std::string(TCHAR_TO_UTF8(*CurrentZone));
+	Z.type = Daylight ? Daylight->Zone.type : std::string();  // no zone record (a test map): every item comes back
+	// The original's network branch; a co-op or LMP game keeps the one bag it had (Q-138 asked about the campaign).
+	Z.multiplayer = EICoopSessionIdentity::MenuSession() || EILmp::Active(this);
+	std::vector<std::vector<int32_t>> Locks;
+	if (Map)
+	{
+		for (const TPair<int64, TObjectPtr<AEILever>>& L : Map->AllLevers())
+		{
+			if (L.Value && L.Value->Rules.enabled) Locks.push_back(L.Value->Rules.science);  // Lever::NeedsKey: a disabled lever asks for nothing
+		}
+	}
+	Z.keyIds = ei::training::zoneKeyIds(Locks);
+	return Z;
+}
 
 bool AEIPlayGameMode::IsQuestItem(const FString& Id) const
 {
@@ -130,20 +167,34 @@ bool AEIPlayGameMode::IsQuestItem(const FString& Id) const
 
 void AEIPlayGameMode::StorePartyQuestItems()
 {
-	// store_party_quest_items: the loaded bag's quest items become its
-	// owner's snapshot, the current party's snapshot is loaded.
+	// CollectParty (StorePlayerItems 0x590160, not in an edge zone) then Redeploy (RestorePlayerItems 0x590460).
 	AEIPlayGameState* GS = GetWorld()->GetGameState<AEIPlayGameState>();
 	if (!GS)
 	{
 		return;
 	}
-	CollectQuestBag(*this, QuestParty, PartyQuestItems, GS->Bag);
+	const ei::training::QuestItemZone Zone = QuestItemZoneHere();
+	CollectQuestBag(*this, QuestParty, PartyQuestItems, GS->Bag, ei::training::questItemsStoredOnLeaving(Zone.type), ZoneTakes(*this, Zone));
 	++QuestCollections;
 }
 
 void AEIPlayGameMode::SnapshotPartyQuestItems(UEISaveGame& Save) const
 {
-	CollectQuestBag(*this, Save.QuestParty, Save.PartyQuestItems, Save.Bag);
+	const ei::training::QuestItemZone Here = QuestItemZoneHere();
+	const bool bAll = Here.multiplayer;
+	CollectQuestBag(*this, Save.QuestParty, Save.PartyQuestItems, Save.Bag, ei::training::questItemsStoredOnLeaving(Here.type),
+		[bAll](const std::string&) { return bAll; });
+}
+
+void AEIPlayGameMode::ArriveQuestItems()
+{
+	AEIPlayGameState* GS = GetWorld()->GetGameState<AEIPlayGameState>();
+	if (!GS)
+	{
+		return;
+	}
+	CollectQuestBag(*this, QuestParty, PartyQuestItems, GS->Bag, false, ZoneTakes(*this, QuestItemZoneHere()));
+	++QuestCollections;
 }
 
 FEISavedParty* AEIPlayGameMode::FindStored(const FString& Name)
@@ -630,7 +681,8 @@ bool AEIPlayGameMode::RedeployParty()
 	}
 	const FVector At = First->GetActorLocation();
 	const float Yaw = First->GetActorRotation().Yaw;
-	// redeploy_party (campaign): the native collection stores the quest bag.
+	// redeploy_party: the original's script RedeployParty (0x4b6760) collects (CollectParty 0x590a40) and deploys
+	// (0x590700), so the quest items are stored and this zone's come back.
 	StorePartyQuestItems();
 	TArray<FEISavedUnit> Records;
 	if (bPartySwapped)
@@ -675,7 +727,8 @@ bool AEIPlayGameMode::RedeployParty()
 		FEISavedUnit P = Stored;
 		if (P.bPresent && !P.bPending && !ReturningPartyRecord(P, bCoopReturn)) continue;
 		const FVector2D AtEI(At.X / 100.0, -At.Y / 100.0);
-		const FVector2D Q = Slot == 0 ? AtEI : AtEI + FVector2D(float(Slot % 3 - 1) * 1.5f, float(Slot / 3) * 1.5f);
+		const ei::Vec2 Off = ei::daylight::redeploySlotOffset(Slot);  // PAR-add4717
+		const FVector2D Q = AtEI + FVector2D(Off.x, Off.y);
 		FVector Spot(Q.X * 100.0, -Q.Y * 100.0, Map->HeightAtEI(Q.X, Q.Y) * 100.0f);
 		FVector Walk;
 		if (EINavQuery::Project(this, nullptr, Spot, 6.0f, Walk, FVector(300.0f, 300.0f, 400.0f)))

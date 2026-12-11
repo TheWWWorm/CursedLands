@@ -1,5 +1,6 @@
 #include "EISaveGame.h"
 #include "EIFormats_tame.h"
+#include "Misc/ScopeExit.h"
 #include "Serialization/Archive.h"
 
 const TCHAR* UEISaveGame::QuickSlot = TEXT("quick");
@@ -74,6 +75,68 @@ bool RawZoneArchive(const FArchive& Ar)
 	return Ar.IsPersistent() && !Ar.IsObjectReferenceCollector() && !Ar.IsCountingMemory() && !Ar.IsTransacting()
 		&& !Ar.IsTextFormat();
 }
+
+// LDP-4ab7259: the unit rows' section after EIZN: "EIUR", its version, one reference row written whole, then each row
+// list's count and its rows, each tagged against that reference row, so only the fields a row changed carry a tag.
+// Tagged in a TArray, every field of every row carried its name and type: 4.7 of zone19's 4.8 MB and 42 of its 43 ms.
+// The reference row travels in the save, so a later change of a field's default in code cannot change an old row; a
+// field added later keeps its default, one removed is skipped, as tagged properties always did.
+constexpr uint32 UnitSectionMagic = 0x52554945u;  // "EIUR"
+constexpr int32 UnitSectionVersion = 1;
+
+TArray<TArray<FEISavedUnit>*, TInlineAllocator<4>> UnitRows(UEISaveGame& Save)
+{
+	return {&Save.Units, &Save.Party, &Save.DetachedUnits, &Save.LmpBodies};
+}
+
+void WriteUnitSection(FArchive& Ar, UEISaveGame& Save, TArray<TArray<FEISavedUnit>>& Rows)
+{
+	uint32 Magic = UnitSectionMagic;
+	int32 SectionVersion = UnitSectionVersion;
+	Ar << Magic << SectionVersion;
+	UScriptStruct* Struct = FEISavedUnit::StaticStruct();
+	FEISavedUnit Reference;
+	Struct->SerializeItem(Ar, &Reference, nullptr);
+	for (TArray<FEISavedUnit>& List : Rows)
+	{
+		int32 Count = List.Num();
+		Ar << Count;
+		for (FEISavedUnit& Row : List) Struct->SerializeItem(Ar, &Row, &Reference);
+	}
+}
+
+// False and the archive's error on a damaged section; the caller has already seen the magic.
+bool ReadUnitSection(FArchive& Ar, UEISaveGame& Save)
+{
+	int32 SectionVersion = 0;
+	Ar << SectionVersion;
+	if (SectionVersion != UnitSectionVersion)
+	{
+		Ar.SetError();
+		return false;
+	}
+	UScriptStruct* Struct = FEISavedUnit::StaticStruct();
+	FEISavedUnit Reference;
+	Struct->SerializeItem(Ar, &Reference, nullptr);
+	for (TArray<FEISavedUnit>* List : UnitRows(Save))
+	{
+		int32 Count = 0;
+		Ar << Count;
+		// A row takes at least its closing tag: a count the rest of the archive cannot hold is damage.
+		if (Ar.IsError() || Count < 0 || int64(Count) > Ar.TotalSize() - Ar.Tell())
+		{
+			Ar.SetError();
+			return false;
+		}
+		List->Reset(Count);
+		for (int32 I = 0; I < Count && !Ar.IsError(); ++I)
+		{
+			FEISavedUnit& Row = List->Add_GetRef(Reference);
+			Struct->SerializeItem(Ar, &Row, &Reference);
+		}
+	}
+	return !Ar.IsError();
+}
 }
 
 void UEISaveGame::Serialize(FArchive& Ar)
@@ -81,10 +144,24 @@ void UEISaveGame::Serialize(FArchive& Ar)
 	const bool bRawZones = RawZoneArchive(Ar);
 	if (bRawZones && Ar.IsSaving())
 	{
+		// A readable save is written in this build's format (its unit section), whatever version it was read from.
+		if (Readable(Version)) Version = CurrentVersion;
+		const bool bUnitSection = Version == CurrentVersion;
 		TArray<FEISavedZone> Raw = MoveTemp(Zones);
 		Zones.Reset();
+		TArray<TArray<FEISavedUnit>> Rows;
+		if (bUnitSection)
+			for (TArray<FEISavedUnit>* List : UnitRows(*this)) Rows.Add(MoveTemp(*List));
 		Super::Serialize(Ar);
 		Zones = MoveTemp(Raw);
+		ON_SCOPE_EXIT
+		{
+			if (bUnitSection)
+			{
+				const auto Lists = UnitRows(*this);
+				for (int32 I = 0; I < Lists.Num(); ++I) *Lists[I] = MoveTemp(Rows[I]);
+			}
+		};
 		uint32 Magic = ZoneSectionMagic;
 		int32 SectionVersion = ZoneSectionVersion;
 		int32 Count = Zones.Num();
@@ -96,6 +173,7 @@ void UEISaveGame::Serialize(FArchive& Ar)
 			Ar << Size;
 			Ar.Serialize(Stored.Bytes.GetData(), Size);
 		}
+		if (bUnitSection) WriteUnitSection(Ar, *this, Rows);
 	}
 	else
 	{
@@ -128,6 +206,15 @@ void UEISaveGame::Serialize(FArchive& Ar)
 				Stored.Bytes.SetNumUninitialized(Size);
 				Ar.Serialize(Stored.Bytes.GetData(), Size);
 			}
+		}
+		// LDP-4ab7259: the unit rows of a version 2 save; an older save has them in its tagged properties.
+		if (!Ar.IsError() && Ar.TotalSize() - Ar.Tell() >= int64(sizeof(uint32)))
+		{
+			const int64 UnitsAt = Ar.Tell();
+			uint32 UnitMagic = 0;
+			Ar << UnitMagic;
+			if (UnitMagic == UnitSectionMagic) ReadUnitSection(Ar, *this);
+			else Ar.Seek(UnitsAt);
 		}
 	}
 	if (Ar.IsLoading() && Ar.IsPersistent() && !Ar.IsError())

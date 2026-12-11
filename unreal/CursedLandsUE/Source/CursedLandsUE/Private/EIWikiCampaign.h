@@ -22,4 +22,7 @@ bool Select(UEIGameDataSubsystem& Data, const FString& Campaign, FString* Error 
 // The wiki closed or the game's data reopened.
 void Reset();
 void Remember(const FString& Campaign, const FString& Root);
+// CL-536: a model, texture or item the portraits stage reads from the browsed campaign's archives (the wiki's article,
+// its home page and the build planner use this one rule; PAR-4d7ddce).
+FString Asset(UEIGameDataSubsystem& Data, const FString& Name);
 }

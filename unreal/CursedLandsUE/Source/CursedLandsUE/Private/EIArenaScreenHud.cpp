@@ -515,9 +515,12 @@ TSharedRef<SWidget> SEIArenaScreen::BuildStandings()
 		if (Result != -2) Help += TEXT("\n") + EIArenaText::T(TEXT("Last battle: %s")).Replace(TEXT("%s"), *EIArenaText::T(Result == 0 ? TEXT("Victory") : Result > 0 ? TEXT("Defeat") : TEXT("Draw")));
 		const int32 Place = Player < int32(L->placements.size()) ? L->placements[Player] : 0;
 		const FString Number = Alive ? FString::FromInt(L->health(Player)) : Place > 0 ? FString::Printf(TEXT("#%d"), Place) : EIArenaText::T(TEXT("Out"));
+		// PAR-bd090e1: "Out" tells when the final place comes (Godot's tooltip; before, none).
+		const char* NumberHelp = ei::arena::ui::standingNumberHelp(L->health(Player), Place);
+		const FText NumberTip = NumberHelp ? FText::FromString(EIArenaText::T(UTF8_TO_TCHAR(NumberHelp))) : FText::GetEmpty();
 		auto Row = SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().FillWidth(1)[SNew(SBox).MinDesiredHeight(22)[Button(FString::Printf(TEXT("watch/%d"), Player), Name, [M, Player] { M->Watch(Player); }, Alive || Player == 0, Help, EButton::Flat, FString(), false, Title)]]
-			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6, 0, 0, 0)[SNew(SBox).MinDesiredWidth(24).HAlign(HAlign_Right)[SNew(STextBlock).Text(FText::FromString(Number)).Font(Sans(14, 1, OutlineInk().CopyWithNewOpacity(.55f))).ColorAndOpacity(L->health(Player) < 25 && Alive ? Hex(0x712b35) : Gold())]];
+			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6, 0, 0, 0)[SNew(SBox).MinDesiredWidth(24).HAlign(HAlign_Right)[SNew(STextBlock).Text(FText::FromString(Number)).ToolTipText(NumberTip).Font(Sans(14, 1, OutlineInk().CopyWithNewOpacity(.55f))).ColorAndOpacity(L->health(Player) < 25 && Alive ? Hex(0x712b35) : Gold())]];
 		Rows->AddSlot().AutoHeight().Padding(0, 2, 0, 0)[Row];
 		if (bStandingsExpanded)
 		{

@@ -124,6 +124,12 @@ void AEIUnitAI::OnRisen()
 	bStealing = false;
 	bReviving = false;
 	ImpactIn = -1.0f;
+	// PAR-ac90f82: GameUnit.rise drops every order (orders.clear(), order = {}), the follow order with them: the risen
+	// unit stands where it got up until the player orders it. Before, a follower went straight back after its leader
+	// at 1 HP (and into the leader's fight).
+	PartyLeader.Reset();
+	bFollowAction = false;
+	bFollowMove = false;
 	// CL-150: the risen unit starts with a fresh mind (the revive is the remake's; the original has no way back): it
 	// knows again only what it sees. Kept, the Horror noticed before the fall sent revived attack-mode heroes
 	// straight back at it from any distance.

@@ -195,10 +195,7 @@ TArray<FString> PickFiles(const FString& Kind, const FString& Patterns, bool bMu
 	if (bAnswered) return Out;
 	TArray<TCHAR> Buffer;
 	Buffer.SetNumZeroed(65536);
-	FString Filter = Kind + TEXT("|") + Patterns + TEXT("|");
-	TArray<TCHAR> FilterChars(*Filter, Filter.Len() + 2);
-	for (TCHAR& C : FilterChars) if (C == TEXT('|')) C = 0;
-	FilterChars.Last() = 0;
+	TArray<TCHAR> FilterChars = PickFilter(Kind, Patterns);
 	OPENFILENAMEW Dialog = {};
 	Dialog.lStructSize = sizeof(Dialog);
 	Dialog.hwndOwner = PickerWindow();
@@ -236,4 +233,13 @@ bool HttpAvailable() { return false; }
 TArray<FString> PickFiles(const FString&, const FString&, bool) { return {}; }
 FString PickFolder() { return FString(); }
 #endif
+
+TArray<TCHAR> PickFilter(const FString& Kind, const FString& Patterns)
+{
+	// PAR-bac511d: the string's Len() characters and its terminator; Len() + 2 read one past the buffer.
+	const FString Filter = Kind + TEXT("|") + Patterns + TEXT("|");
+	TArray<TCHAR> Chars(*Filter, Filter.Len() + 1);
+	for (TCHAR& C : Chars) if (C == TEXT('|')) C = 0;
+	return Chars;
+}
 }

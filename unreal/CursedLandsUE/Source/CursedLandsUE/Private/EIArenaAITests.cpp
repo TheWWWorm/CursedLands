@@ -46,7 +46,8 @@ bool FEIArenaAIPolicyTest::RunTest(const FString& Parameters)
         U->SetActorTickEnabled(false); U->Stats.Altitude = 0;
         U->Body.empty = true; U->Stats.Armour.Init(0.f, 7);
     }
-    Caster->Stats.bRanged = true; Caster->Stats.Reach = 1000;
+    // A 10 m bow as EIFormats derives an archer (reach = max(1 m, range)); the attack distance reads the range (PAR-38858e1).
+    Caster->Stats.bRanged = true; Caster->Stats.Range = Caster->Stats.Reach = 1000;
     Caster->SetActorLocation(FVector(0,0,200));
     Durable->SetActorLocation(FVector(300,0,200));
     Foe->SetActorLocation(FVector(1000,0,200)); Foe->HP = 5;
@@ -123,7 +124,8 @@ bool FEIArenaAIPolicyTest::RunTest(const FString& Parameters)
     auto Ignore = [](const auto&) {};
     auto Choice = ei::aiopts::choose(Options, Me, {A,B}, {}, {"",A}, false, Accept, Accept, Ignore);
     TestTrue(TEXT("native effective-reach candidates select finishable ranged target"), Choice.valid && Choice.target == B.id);
-    TestEqual(TEXT("effective native ranged reach in metres"), B.weaponReach, 10.f);
+    // game.exe's attack distance (0x54c070): both body radii plus the 10 m range (PAR-38858e1).
+    TestEqual(TEXT("effective native ranged reach in metres"), B.weaponReach, (Caster->BodyRadius() + Foe->BodyRadius()) / 100.f + 10.f, 1e-3f);
     TestTrue(TEXT("arena area helps grounded allied frontline"), AI->AiAreaSafe(Area, Foe));
     Caster->SetActorLocation(FVector(900,0,200));
     TestTrue(TEXT("arena caster inside radius is protected"), AI->AiAreaSafe(Area, Foe));

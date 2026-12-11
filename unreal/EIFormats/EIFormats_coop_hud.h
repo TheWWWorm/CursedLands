@@ -155,7 +155,7 @@ public:
             if(!(actor.enabledActions & unitview::bit(availability)))return {};
         }
         if(target && (!unitview::canInspect(*target,context_.epoch) || !target->alive))return {};
-        if((action==coop::Action::Attack || coop::isFollow(action)) && (!target || target->identity.entity==actor.identity.entity))return {};
+        if((action==coop::Action::Attack || coop::isFollow(action)) && (!target || (target->identity.entity==actor.identity.entity && action!=coop::Action::Follow)))return {};
         if(action==coop::Action::Cast && (caster_!=actor.identity.entity || spell_.empty() || !knownSpell(actor,spell_)))return {};
         coop::Command result;result.action=action;result.actor=actor.identity.entity;result.target=target?target->identity.entity:0;
         result.x=x;result.y=y;result.run=run;result.aim=aim;result.inPlace=inPlace;

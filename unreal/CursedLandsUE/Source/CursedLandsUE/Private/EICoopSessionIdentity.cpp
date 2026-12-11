@@ -21,10 +21,13 @@ bool Manifest(const UObject* Context,FEICoopManifest& Out,FString& Error)
     Out.Rules=GameplayRequested()?TEXT("native-session-v4;new-world-lease;signed-owner;max6;gameplay-b0-ack1"):TEXT("native-session-v4;new-world-lease;signed-owner;max6;roster-only-remote");
     Out.Rules+=TEXT(";resume-key1");
     if(EILmp::Active(Context))Out.Rules+=TEXT(";lmp");  // the other mode's database and maps
+    // PAR-fc398c1: the joiner's "The host runs" line follows this (session.gd sends lobby_mode to each peer).
+    const auto* Lmp=UEILmpSubsystem::Get(Context);
+    Out.Lobby=Lmp && Lmp->Active()?TEXT("lmp:")+Lmp->BaseChoice:TEXT("coop");
     if(GameplayRequested())Out.Rules+=TEXT(";entities-delta1;fair-delivery1;latest-state1;visual-chunks1;scenery-chunks1;durable-chunks2;bulk-lane1;field-selection1;pad-walk1;direct-look1;formation-follow1;direct-gait1;group-move1");
     return !Out.Campaign.IsEmpty() && !Out.Content.IsEmpty();
 }
-bool Match(const FEICoopManifest& A,const FEICoopManifest& B)
+bool SameEdition(const FEICoopManifest& A,const FEICoopManifest& B)
 {
     return A.Protocol==4 && B.Protocol==4 && !A.Campaign.IsEmpty() && !A.Content.IsEmpty() && !A.Rules.IsEmpty() &&
         A.Campaign==B.Campaign && A.Content==B.Content && A.Rules==B.Rules;

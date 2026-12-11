@@ -93,6 +93,11 @@ EI_TEST_CASE(testCameraViewOptions, "view-dependent options") {
 	CHECK(!characterLight(1, false, true));
 	CHECK(characterLight(2, true, false));
 	CHECK(characterLight(2, false, true));
+	// CL-642 (camera_rig.gd _edge_scroll): only a pointer inside a focused window scrolls at the edges.
+	CHECK(edgeScrollHeard(true, true));
+	CHECK(!edgeScrollHeard(false, true));
+	CHECK(!edgeScrollHeard(true, false));
+	CHECK(!edgeScrollHeard(false, false));
 	// control_mode: auto asks for third person with a gamepad only.
 	CHECK(viewFor(0, false) == 1);
 	CHECK(viewFor(0, true) == 2);
@@ -214,4 +219,43 @@ EI_TEST_CASE(testViewSlotsPerStyle, "camera_rig.gd view_slot: modern and origina
 	CHECK(at(false, 2).distanceCm == 2000.0f && at(true, 2).distanceCm == -1.0f);
 	file["view3"] = {2500.0f, 5.0f};
 	CHECK(at(true, 3).distanceCm == 2500.0f && at(false, 3).angle == shortcutPitchDegrees());
+}
+
+EI_TEST_CASE(testOriginalEyeClamp, "original camera eye over terrain and objects") {
+	// game.exe 0x40e4c0: the eye at least the terrain's highest point around it plus the clearance; an eye already
+	// above stays where it is.
+	CHECK(near(eyeAboveObjects(0, 0, 5.0f, 12.0f, {}, 0.5f), 12.5f));
+	CHECK(near(eyeAboveObjects(0, 0, 20.0f, 12.0f, {}, 0.5f), 20.0f));
+	// A roof 18 m high whose footprint (radius 4) holds the eye lifts it over the roof.
+	const std::vector<EyeObstacle> house{{3.0f, 0.0f, 4.0f, 18.0f}};
+	CHECK(near(eyeAboveObjects(0, 0, 10.0f, 12.0f, house, 0.5f), 18.5f));
+	// Outside the footprint its top fades over the next 10 m: 5 m out counts half (the original scales the top
+	// itself, so half of 18 is below this terrain and the terrain rules); 10 m out nothing.
+	const std::vector<EyeObstacle> away{{9.0f, 0.0f, 4.0f, 30.0f}};
+	CHECK(near(eyeAboveObjects(0, 0, 10.0f, 12.0f, away, 0.5f), 12.0f + std::min(30.0f * 0.5f - 12.0f, 70.0f) + 0.5f));
+	CHECK(near(eyeAboveObjects(0, 0, 10.0f, 12.0f, {{14.0f, 0.0f, 4.0f, 30.0f}}, 0.5f), 12.5f));
+	// An object lifts it at most 70 over the terrain (CameraMaxHeight).
+	CHECK(near(eyeAboveObjects(0, 0, 10.0f, 0.0f, {{0.0f, 0.0f, 2.0f, 500.0f}}, 0.0f), 70.0f));
+}
+
+EI_TEST_CASE(testArrivalHeading, "original camera: an arrival's #view heading as the view's yaw (PAR-8b08698)") {
+	using namespace ei::camera;
+	// ApplyView 0x40f8b0 by hand: the heading turns about z, then the view tips by -(90 + pitch) about the turned
+	// right axis (cos h, sin h, 0); forward is the tipped (0, 0, 1): (-sin h cos p, cos h cos p, -sin p).
+	for (const float h : {0.0f, 90.0f, 180.0f, -45.0f, 270.0f, 33.0f}) {
+		for (const float p : {30.0f, 45.0f, 60.0f}) {
+			const float hr = h * 3.14159265f / 180.0f, pr = p * 3.14159265f / 180.0f;
+			const float fx = -std::sin(hr) * std::cos(pr), fy = std::cos(hr) * std::cos(pr);
+			// The map's Y runs the other way in Unreal: the view's Unreal direction is (fx, -fy).
+			const float yaw = std::atan2(-fy, fx) * 180.0f / 3.14159265f;
+			float d = std::fmod(arrivalYaw(h) - yaw, 360.0f);
+			if (d > 180.0f) d -= 360.0f;
+			if (d < -180.0f) d += 360.0f;
+			CHECK(std::fabs(d) < 1e-3f);
+		}
+	}
+	// #view 0 faces the map's +Y (Unreal -90), 90 its -X.
+	CHECK(near(arrivalYaw(0.0f), -90.0f));
+	CHECK(near(arrivalYaw(90.0f), -180.0f));
+	CHECK(near(FixedArrivalDistance, 23.0f) && near(FixedArrivalPitch, 30.0f));
 }

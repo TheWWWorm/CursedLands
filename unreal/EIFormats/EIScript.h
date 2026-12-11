@@ -67,6 +67,8 @@ struct Program {
 	struct TrapFamily { int slot = 0; };
 	std::map<std::string, TrapFamily> trapFamilies;
 	bool wormfaceRiddle = false;  // story_compat.gd _wormface_riddle: the verified gz4h lever contract
+	// GH-305: admitCoopHeroChecks has run on this program; mergeScript runs it on every .mob merged into it too.
+	bool coopHeroChecks = false;
 	bool revengeTrigger = false;  // story_revenge.gd: the verified gz2h bridge and mansion watchers
 	struct OfficialPatch {
 		bool recognized = false;
@@ -92,6 +94,15 @@ bool sameScript(const ScriptDef& a, const ScriptDef& b);
 // queued in base.extraWorlds as `source`. Returns the parse errors.
 std::vector<std::string> mergeScript(Program& base, std::string text, const std::string& q, const std::string& source,
 	bool sharedGlobals = false);
+
+// GH-305 (co-op campaign): a story check on the host's hero (GetObjectByName("Hero"), GetUnitOfPlayer(0, 0)) is
+// met by any player's main hero, the shared quest rule (a guest's hero counts as the host's). A block whose
+// conditions read that hero only where it must be near something, in an area or blocked gets one condition,
+// RemakeCoopAny(n, the n conditions, the n conditions with the hero read as Remake#CoopHero): the authored
+// conditions first, then, when they fail, the same conditions for each of Host::coopHeroes(). A block that also
+// reads it otherwise (a distance that must be greater, Not, an identity, its life) stays as authored, as do the
+// actions. Without a co-op hero the block behaves as authored. Sets program.coopHeroChecks.
+void admitCoopHeroChecks(Program& program);
 
 // vm.gd _add_mob: the original AddMob (builtin 0xa0) loads a .mob once per
 // zone; `file` is already in `added` when one matches it ignoring case.
@@ -201,6 +212,8 @@ public:
 	// participants in registry order, excluding the first two story roles.
 	// A host loading an unadapted LMP returns no additional participants.
 	virtual std::vector<int64_t> additionalParty() const { return {}; }
+	// GH-305: the other players' main heroes in this world (living, shown), for RemakeCoopAny.
+	virtual std::vector<int64_t> coopHeroes() const { return {}; }
 	// Original Kel effect was already dispatched by the VM, before this hook.
 	// A host with no qualified guest-presentation capability adds nothing.
 	virtual void gipatArrivalParticles() {}

@@ -285,18 +285,25 @@ int32 EIGamepadRing::BuildPage(const APlayerController& Controller, const FStrin
     }
     else if (Kind == TEXT("system"))
     {
-        // _camera_entries: views 1-4 at the four sides, the centring up-right.
-        Text(TEXT("Follow leader"), TEXT("camera"));
-        Last().Angle = 45.0;
-        Last().Tip = EIText::T(TEXT("Centres the camera on the leader and follows again."));
+        // _camera_entries (pad_field.gd:1062-1070): views 1-4 at the four sides under the original's names
+        // (_orig "action_cameraN"), then the centring up-right; the stick and the D-pad go through them in this order.
+        // PAR-48749f3: the views had come after the centring, as "Camera N", and the tip named "LT" whatever the
+        // modifier's button.
+        const FString Mod = State.ModButton.IsEmpty() ? FString(TEXT("LT")) : State.ModButton;
+        const FString ViewTip = EIText::T(TEXT("Recalls this camera view; with %s held, stores the current view in it.")).Replace(TEXT("%s"), *Mod);
         static const double ViewAngles[4] = {0.0, 90.0, 180.0, 270.0};
         for (int32 I = 0; I < 4; ++I)
         {
-            Add(EIText::T(TEXT("Camera")) + FString::Printf(TEXT(" %d"), I + 1), TEXT("camera"), I);
+            const FString Original = GameTip(TCHAR_TO_UTF8(*FString::Printf(TEXT("string action_camera%d"), I + 1)));
+            Add(Original.IsEmpty() ? EIText::T(TEXT("Camera view")) + FString::Printf(TEXT(" %d"), I + 1) : Original, TEXT("camera"), I);
             Last().Short = FString::FromInt(I + 1);
             Last().Angle = ViewAngles[I];
-            Last().Tip = EIText::T(TEXT("Recalls this camera view; with %s held, stores the current view in it.")).Replace(TEXT("%s"), TEXT("LT"));
+            Last().Tip = ViewTip;
         }
+        Text(TEXT("Centre the camera"), TEXT("camera"));
+        Last().Short = EIText::T(TEXT("Centre"));
+        Last().Angle = 45.0;
+        Last().Tip = EIText::T(TEXT("Centres the camera on the leader and follows again."));
     }
     else if (Kind == TEXT("gait"))
     {
@@ -364,6 +371,8 @@ void AEICampaignViewController::FieldPadPageState(const FString& Kind, int32 Pag
         State.bLoad = SeatQuickAllowed(false);
         State.bChat = SeatNetworkGame();
         State.bPlayers = State.bChat && SeatCanManageGame();
+        // PAR-48749f3: the camera page names the modifier as bound and in the pad's glyphs (before: "LT" always).
+        if (const UEIGamepadSubsystem* Pad = UEIGamepadSubsystem::Get(this)) State.ModButton = Pad->Glyph("mod");
     }
 }
 

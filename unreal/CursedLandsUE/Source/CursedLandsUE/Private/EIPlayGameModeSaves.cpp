@@ -1,11 +1,20 @@
 // AEIPlayGameMode: saves, snapshots, party records, travel and restoring a save.
 #include "EIPlayGameMode.h"
+#include "EITextKeyed.h"
 #include "EISavedSpawnIndex.h"
+#include "EIPlayerController.h"
 #include "EIPlayGameModeInternal.h"
 #include "EICoopSessionPlayGameMode.h"
+#include "EISavedEffects.h"
 
 bool AEIPlayGameMode::QuickSave()
 {
+	// GitHub #314 stage 2 (owner, Q-86): no save while a guest is away at the base on its own; every seat is told.
+	if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this); Session && !Session->AwayAtBase().IsEmpty())
+	{
+		Session->NoticeAll(EIText::Keyed(TEXT("The game cannot be saved while a player is away at the base.")));
+		return false;
+	}
 	return SaveToSlot(UEISaveGame::QuickSlot);
 }
 
@@ -55,10 +64,11 @@ bool AEIPlayGameMode::SaveToSlot(const TCHAR* Slot, const FString& Name, const F
 	}
 	const bool bAuto = FCString::Strcmp(Slot, UEISaveGame::AutoSlot) == 0;
 	Autosaves += bOk && bAuto ? 1 : 0;
-	if (bOk && !bAuto)
+	if (bOk)
 	{
 		// The original's notify line "string notify_saving", in the middle of the screen (NotifyLine), not the
-		// message log (GitHub #168). Not for the zone autosave.
+		// message log (GitHub #168). PAR-b4a66b2: the zone autosave too, which goes through the same QuickSave
+		// (ei-rebuild ui_battle.cpp:400-405, ui_saveload.cpp:334-346); before, it was silent.
 		// session.gd save() "saved": every peer shows it (ONE-notify).
 		AEIHUD::NotifyLine(GetWorld()->GetFirstPlayerController(), TEXT("string notify_saving"), TEXT("Game saved."));
 		if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this); Session && EICoopSessionIdentity::MenuSession())
@@ -116,6 +126,27 @@ void EIRestoreSavedClock(AEIPlayGameMode& Mode, UEICampaignSubsystem& Campaign, 
 	Mode.bRestorePausedClock = bPlayers && Save.bClockPaused;
 }
 
+void EIWriteSavedExit(const AEIPlayGameMode& Mode, UEISaveGame& Save)
+{
+	const auto* PC = Cast<AEIPlayerController>(Mode.GetWorld() ? Mode.GetWorld()->GetFirstPlayerController() : nullptr);
+	Save.ExitArmed = PC ? PC->ArmedExit() : -1;
+}
+
+void EIRestoreSavedExit(AEIPlayGameMode& Mode, const UEISaveGame& Save)
+{
+	Mode.RestoreExitArmed = Save.ExitArmed;
+}
+
+void EIApplySavedExit(AEIPlayGameMode& Mode)
+{
+	if (Mode.RestoreExitArmed < 0) return;
+	if (auto* PC = Cast<AEIPlayerController>(Mode.GetWorld() ? Mode.GetWorld()->GetFirstPlayerController() : nullptr))
+	{
+		PC->RestoreArmedExit(Mode.RestoreExitArmed);
+		Mode.RestoreExitArmed = -1;
+	}
+}
+
 UEISaveGame* AEIPlayGameMode::MakeSaveGame(bool bCancelSwaps, bool bFlushGuests)
 {
 	UEISaveGame* Save = MakeSnapshot(bCancelSwaps, true);
@@ -133,6 +164,7 @@ UEISaveGame* AEIPlayGameMode::MakeSaveGame(bool bCancelSwaps, bool bFlushGuests)
 			Session->SaveGuestCheckpoints(*Save);
 		}
 		EIWriteSavedClock(*this, *Campaign, *Save);
+		EIWriteSavedExit(*this, *Save);
 	}
 	return Save;
 }
@@ -310,6 +342,7 @@ UEISaveGame* AEIPlayGameMode::MakeSnapshot(bool bCancelSwaps, bool bSaveShots, T
 	Save->bQuestBags = true;
 	Save->QuestParty = QuestParty;
 	Save->PartyQuestItems = PartyQuestItems;
+	Save->bQuestStoreMoves = true;
 	Save->GodMode = GodMode;
 	Save->Difficulty = EICampaignDifficultyLevel();
 	Save->Parties = StoredParties;
@@ -403,6 +436,31 @@ AEIUnit* AEIPlayGameMode::SavedFollowLeader(const FEISavedUnit& S, const TArray<
 	return Party.IsValidIndex(S.FollowParty) ? Party[S.FollowParty].Get() : nullptr;
 }
 
+int32 AEIPlayGameMode::PartySaveRow(const AEIUnit* U) const
+{
+	if (!U) return INDEX_NONE;
+	int32 Row = 0;
+	bool bPendingWritten = false;
+	for (const AEIUnit* P : Party)
+	{
+		if (!bPendingWritten && P && P->MercNumber >= 0)
+		{
+			Row += PendingRecords.Num();  // as WritePartyRecords' WritePending
+			bPendingWritten = true;
+		}
+		if (P == U) return Row;
+		++Row;
+	}
+	return INDEX_NONE;
+}
+
+AEIUnit* AEIPlayGameMode::PartyUnitOfRow(int32 Row, const TArray<int32>& SavedOf) const
+{
+	if (Row < 0) return nullptr;
+	const int32 Live = SavedOf.IndexOfByKey(Row);
+	return Party.IsValidIndex(Live) ? Party[Live].Get() : nullptr;
+}
+
 void AEIPlayGameMode::WritePartyRecord(const AEIUnit* U, FEISavedUnit& S) const
 {
 	U->SaveState(S);
@@ -429,7 +487,9 @@ void AEIPlayGameMode::ArrivalPartyRecord(FEISavedUnit& P)
 	P.FollowSpawn = -1;
 	// StoreRecord (rebuild world/world_quests.cpp:275-302): a member that leaves a zone alive arrives whole (its
 	// body slots restored, so at full health) and without spell effects, as PartyUnitRecord keeps none
-	// (ACC-4e79f64). Mana is kept. Every seat's record takes this one path.
+	// (ACC-4e79f64), and with full mana (PAR-ea95b6a: the party's deployment sets each unit's stats through
+	// CUnitServer::SetStats 0x552f40, which puts HP and mana at their maxima; the restore clamps to the recomputed
+	// maximum). Every seat's record takes this one path.
 	if (!P.bDead)
 	{
 		if (P.PartStates.Num() == 6 && P.PartFractions.Num() == 6)
@@ -443,7 +503,8 @@ void AEIPlayGameMode::ArrivalPartyRecord(FEISavedUnit& P)
 				P.PartStates[I] = Parts[I].state;
 			}
 		}
-		P.Effects.Reset();
+		EISavedEffects::Drop(P);
+		if (P.MaxMana > P.Mana) P.Mana = P.MaxMana;
 	}
 	for (int32 I = FMath::Min(P.NoticedParty.Num(), P.NoticedSpawn.Num()) - 1; I >= 0; --I)
 	{
@@ -451,6 +512,7 @@ void AEIPlayGameMode::ArrivalPartyRecord(FEISavedUnit& P)
 		{
 			P.NoticedParty.RemoveAt(I);
 			P.NoticedSpawn.RemoveAt(I);
+			if (I < P.NoticedPet.Num()) P.NoticedPet.RemoveAt(I);
 		}
 	}
 }
@@ -458,9 +520,13 @@ void AEIPlayGameMode::ArrivalPartyRecord(FEISavedUnit& P)
 bool AEIPlayGameMode::ReturningPartyRecord(FEISavedUnit& P, bool bCoop)
 {
 	if (!ei::training::partyRecordArrives(true, P.Merc >= 0, P.bPetRecord, P.bDead)) return false;
+	// A member redeployed from its record keeps its mana (the store 0x590a40 -> 0x523c80; co-op: Q-44); only a zone
+	// arrival fills it (PAR-ea95b6a).
+	const float KeptMana = P.Mana;
 	if (!bCoop)
 	{
 		ArrivalPartyRecord(P);
+		P.Mana = KeptMana;
 		return true;
 	}
 	// Q-44: co-op follows Godot (the original has no co-op). Session.redeploy_party -> CampaignState.apply_hero: a
@@ -469,7 +535,8 @@ bool AEIPlayGameMode::ReturningPartyRecord(FEISavedUnit& P, bool bCoop)
 	// RestoreBody's) health path spreads the missing health over the whole body.
 	const bool bFell = P.bDead;
 	ArrivalPartyRecord(P);
-	P.Effects.Reset();
+	P.Mana = KeptMana;
+	EISavedEffects::Drop(P);
 	P.PartStates.Reset();
 	P.PartFractions.Reset();
 	if (bFell)
@@ -491,6 +558,9 @@ void AEIPlayGameMode::RevisitResidentRecord(FEISavedUnit& R)
 	R.PhaseBlowIn = -1.0f;
 	R.PhaseBlowParty = R.PhaseBlowSpawn = -1;
 	R.PhaseBlowPet.Invalidate();
+	// PAR-0a3db22 (Q-170, owner 2026-12-09): game.exe's PrepareSave 0x5956e0 refills a left zone's residents' parts
+	// (RefillSlots 0x525af0) and keeps their hit points; the port's health is the parts' sum, so refilled parts healed
+	// them fully. Until health is kept apart from the parts (option C), a resident keeps its wounds and its health.
 	// Its notices of party members by index would name the new roster's; the next perception finds them again.
 	for (int32 I = FMath::Min(R.NoticedParty.Num(), R.NoticedSpawn.Num()) - 1; I >= 0; --I)
 	{
@@ -498,6 +568,7 @@ void AEIPlayGameMode::RevisitResidentRecord(FEISavedUnit& R)
 		{
 			R.NoticedParty.RemoveAt(I);
 			R.NoticedSpawn.RemoveAt(I);
+			if (I < R.NoticedPet.Num()) R.NoticedPet.RemoveAt(I);
 		}
 	}
 }
@@ -663,7 +734,7 @@ bool AEIPlayGameMode::TravelTo(const FString& To, int32 Entrance, float Hours)
 	// CL-155: leaving a zone keeps only the heroes' stats and items; their magic effects stay with the unit
 	// objects of the zone left behind (campaign_state.gd body/magic notes, the original's hero records). A
 	// scene's long buff (bz1h's detect_life d2 x60, 363000 ticks) ended with that scene. Saves keep them.
-	for (FEISavedUnit& Row : Snapshot->Party) Row.Effects.Reset();
+	for (FEISavedUnit& Row : Snapshot->Party) EISavedEffects::Drop(Row);
 	if (Hours != 0.0f)
 	{
 		Snapshot->GameHours += double(Hours);
@@ -720,6 +791,9 @@ void AEIPlayGameMode::BindPlayerController(AEIPlayerController* PC)
 		Cam->SetMap(Map);
 		// Game.attach_world (the seats' shared flow): select the first own unit, focus and follow.
 		PC->FieldAttachWorld();
+		// PAR-8b08698: the zone's kind, and an arrival's view (the shared seat rule; a guest gets the entrance in its
+		// baseline).
+		PC->FieldZoneView(CurrentZone, bArrival ? ArrivalEntrance : 0);
 		// Session load: the saved camera record (CameraRig.set_pose; a following
 		// camera follows the hero again) and the minimap's zoom; a zone
 		// arrival looks at the hero instead.
@@ -728,8 +802,7 @@ void AEIPlayGameMode::BindPlayerController(AEIPlayerController* PC)
 			AEIHUD::LoadMinimapZoom(LoadedSave->MinimapZoom);
 			if (LoadedSave->bCamera)
 			{
-				Cam->SetPose(LoadedSave->CameraAt, LoadedSave->CameraYaw, LoadedSave->CameraDistance, LoadedSave->CameraTilt);
-				Cam->MarkPoseRestored(LoadedSave->CameraTilt);
+				Cam->RestoreSavedPose(LoadedSave->CameraAt, LoadedSave->CameraYaw, LoadedSave->CameraDistance, LoadedSave->CameraTilt);
 				// CL-177 (camera_rig.gd pose "track", the original's camera record): the unit the camera followed,
 				// not always the hero; a record without one (older saves) follows the hero.
 				Cam->Follow(LoadedSave->bCameraFree || Party.IsEmpty() ? nullptr : SavedCameraFollow(*LoadedSave));
@@ -854,6 +927,44 @@ static TMap<FGuid, AEIUnit*> IndexRestoredPets(const TArray<TObjectPtr<AEIUnit>>
 	return PetById;
 }
 
+int32 EIRestoreStoredLayout(AEIMapActor& Map, const UEISaveGame* Save)
+{
+	if (Save && Save->Diplomacy.Num() == 1024)
+	{
+		for (int32 A = 0; A < 32; ++A)
+		{
+			for (int32 B = 0; B < 32; ++B)
+			{
+				Map.SetRelation(A, B, Save->Diplomacy[A * 32 + B]);
+			}
+		}
+	}
+	int32 Restored = 0;
+	for (const FString& File : Save ? Save->AddedMobs : TArray<FString>())
+	{
+		if (Restored == Map.QuestUnitsAfterMobs) Map.PlaceQuestUnits();  // CL-324
+		ei::Mob Added;
+		Restored += Map.AddMob(File, Added) != INDEX_NONE ? 1 : 0;
+	}
+	Map.PlaceQuestUnits();
+	return Restored;
+}
+
+TArray<AEIUnit*> EIRetiringOnArrival(const TArray<AEIUnit*>& Npcs, const UEISaveGame& Save, const FString& Zone)
+{
+	TArray<AEIUnit*> Retiring;
+	for (AEIUnit* U : Npcs)
+	{
+		if (U && EIMercLeftWithParty(*U, Save, Zone)) Retiring.Add(U);  // AUD-4f0cc02
+		else if (U && Save.Units.IsValidIndex(U->SpawnIndex))
+		{
+			const FEISavedUnit& R = Save.Units[U->SpawnIndex];
+			if (!R.bPresent || R.Merc >= 0 || (R.IsPet() && !R.bDead)) Retiring.Add(U);
+		}
+	}
+	return Retiring;
+}
+
 bool EIMercLeftWithParty(const AEIUnit& U, const UEISaveGame& Save, const FString& Zone)
 {
 	// The companions this arrival deploys: the deploy loop's record rules (StartPlay).
@@ -919,6 +1030,9 @@ void AEIPlayGameMode::RestoreSnapshot(const UEISaveGame& Save, const FDeployedPe
 		GS->Money = Save.Money;
 		GS->Bag = Save.Bag;
 		UEIGameDataSubsystem::CanonicalBag(this, GS->Bag);  // CampaignState bag migration: older "rune.e1" finds (AUD-e8c6166)
+		// Q-138: the arriving party gets back the quest items this zone takes (RestorePlayerItems, the levers above
+		// in place). A plain load keeps the live list it saved.
+		if (bArrival) ArriveQuestItems();
 		GS->Shops = Save.Shops;
 		GS->RestoreLog(Save.LogLines, Save.LogColors, Save.TrophyIds, Save.TrophyCounts);
 	}
@@ -1198,10 +1312,13 @@ void AEIPlayGameMode::RestoreSavedActions(const UEISaveGame& Save, const TArray<
 	// One index per load, not a roster walk per reference (AUD-9a236c8). A legacy save can still identify a same-map
 	// pet by its authored spawn.
 	const TMap<int32, AEIUnit*> BySpawn = EISavedSpawnIndex::Build(Units);
-	const auto Resolve = [this, &PetById, &BySpawn](int32 PartyAt, int32 Spawn, const FGuid& Pet) -> AEIUnit*
+	// PAR-8ed5a32: a party reference is the member's saved row; the restore's SavedOf maps it to the live unit (a row
+	// whose member was not deployed names nobody). The live index shifted wherever waiting roster records were written
+	// before the mercenaries, or a saved member was absent.
+	const auto Resolve = [this, &PetById, &BySpawn, &SavedOf](int32 PartyAt, int32 Spawn, const FGuid& Pet) -> AEIUnit*
 	{
 		if (Pet.IsValid()) return PetById.FindRef(Pet);
-		if (Party.IsValidIndex(PartyAt)) return Party[PartyAt];
+		if (PartyAt >= 0) return PartyUnitOfRow(PartyAt, SavedOf);
 		return BySpawn.FindRef(Spawn);
 	};
 	const bool bResumeZoneActions = !bArrival && !Save.bRedeploy && Save.Zone == CurrentZone;
@@ -1226,7 +1343,17 @@ void AEIPlayGameMode::RestoreSavedActions(const UEISaveGame& Save, const TArray<
 			if (bResumeZoneActions) AI->ResumeSavedFearWalk(Record);
 			for (int32 I = 0; I < Record.NoticedParty.Num() && I < Record.NoticedSpawn.Num(); ++I)
 			{
-				AI->RestoreNoticed(Remembered(Record.NoticedParty[I], Record.NoticedSpawn[I], FGuid()));
+				AI->RestoreNoticed(Remembered(Record.NoticedParty[I], Record.NoticedSpawn[I], I < Record.NoticedPet.Num() ? Record.NoticedPet[I] : FGuid()));
+			}
+			// PAR-fafc114: the calls for help and noises still on their way, in the zone they were made in.
+			UEIHostilitySubsystem* Net = GetWorld()->GetSubsystem<UEIHostilitySubsystem>();
+			const int32 Heard = FMath::Min(Record.HeardAt.Num(), Record.HeardTicks.Num());
+			for (int32 I = 0; Net && bResumeZoneActions && I < Heard; ++I)
+			{
+				const int32 HeardParty = Record.HeardThreatParty.IsValidIndex(I) ? Record.HeardThreatParty[I] : -1;
+				const int32 Spawn = Record.HeardThreatSpawn.IsValidIndex(I) ? Record.HeardThreatSpawn[I] : -1;
+				const FGuid Pet = Record.HeardThreatPet.IsValidIndex(I) ? Record.HeardThreatPet[I] : FGuid();
+				Net->RestoreSound(Unit, Record.HeardAt[I], Record.HeardTicks[I], Resolve(HeardParty, Spawn, Pet));
 			}
 		}
 	};

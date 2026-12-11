@@ -17,7 +17,7 @@
 namespace ei::arena::online {
 
 constexpr int Port = 27016, Seats = 9, ViewBudget = 8, CommandBudget = 30;
-constexpr int Protocol = 1012;  // this engine's wire; Godot's is 5. 1012: a guest says it has entered the match (CL-579). 1011: the stable 2.0.0 keeps the previews apart. 1009: the fx event carries its whole recipe (CL-327). 1010: every round start auto-arranges (CL-491)
+constexpr int Protocol = 1013;  // this engine's wire; Godot's is 5. 1013: 2.2.0 keeps the older stable release apart. 1012: a guest says it has entered the match (CL-579). 1011: the stable 2.0.0 keeps the previews apart. 1009: the fx event carries its whole recipe (CL-327). 1010: every round start auto-arranges (CL-491)
 // ArenaOnlineSession.join: Session.parse_address(address, PORT). A typed port is kept, 27015 included; only a bare
 // host takes the autochess port (AUD-c20e20c: every 27015 became 27016).
 inline netmenu::Address joinAddress(const std::string& raw) { return netmenu::parseAddress(raw, Port); }
@@ -279,6 +279,10 @@ inline bool decodeSpawn(const Value& v, int team, Placement& p, bool& echo, doub
 inline std::string seatStage(const std::string& room, bool out, int alive) {
     return out ? "lost" : alive == 1 ? "won" : room;
 }
+// ArenaOnlineView.can_undo (arena_online_view.gd:57, :113; PAR-2787960): a guest offers Undo from the host's "undo"
+// flag, since its actions are intents and its projection keeps no undo stack; the host and an offline run ask their
+// own run.
+inline bool undoOffered(bool guest, bool hostUndo, bool localUndo) { return guest ? hostUndo : localUndo; }
 // ArenaOnlineView.global_stage: an eliminated seat's own stage is "lost", but it keeps watching the
 // room's rounds; its boards move while the room fights (AUD-afd10ae).
 inline std::string combatStage(const std::string& local, const std::string& global) {
@@ -301,7 +305,8 @@ public:
         members.clear();
         for (const Member& m : humans) { run.humans.insert(m.seat); members[m.seat] = m; }
         std::set<std::string> chosen;
-        for (const Member& m : humans) { run.company(m.seat).commander = m.commander; chosen.insert(m.commander); }
+        // ArenaCommanders.character: a skin ("hero:jun") keeps its character off the computer seats (PAR-708d5bb).
+        for (const Member& m : humans) { run.company(m.seat).commander = m.commander; chosen.insert(m.commander.substr(0, m.commander.find(':'))); }
         size_t next = 0;
         for (int p = 0; p < Seats; ++p) {
             if (run.humans.count(p)) continue;

@@ -18,6 +18,7 @@
 #include "EIMusicSubsystem.h"
 #include "EIArenaSave.h"
 #include "EIArenaScreen.h"
+#include "EIArenaText.h"
 #include "EIFigureComponent.h"
 #include "EIBriefings.h"
 #include "EICamp.h"
@@ -37,6 +38,8 @@
 #include "EIFormats_spells.h"
 #include "EIGameData.h"
 #include "EILmp.h"
+#include "EILmpWorlds.h"
+#include "EILmpHits.h"
 #include "EIMenuGameMode.h"
 #include "EIMapActor.h"
 #include "EIGridNav.h"
@@ -242,15 +245,27 @@ TSharedPtr<SWidget> ChessButton(UEICoopFrontend* Fe, const FString& Key)
 	return Button && Button->IsEnabled() && !Button->GetCachedGeometry().GetLocalSize().IsNearlyZero() ? Button : nullptr;
 }
 
-bool ClickDriverWidget(const TSharedRef<SWidget>& Widget, const FVector2D& Point, bool bRequireRelease)
+// CL-675: `Why`, when given, names the step a click failed at, so a missed driver click tells a stale hit-test
+// grid (the button rebuilt since the last paint) from a widget really lying over the button.
+bool ClickDriverWidget(const TSharedRef<SWidget>& Widget, const FVector2D& Point, bool bRequireRelease, FString* Why = nullptr)
 {
 	auto& App = FSlateApplication::Get();
 	FWidgetPath OwnerPath;
-	if (!App.GeneratePathToWidgetUnchecked(Widget, OwnerPath)) return false;
+	if (!App.GeneratePathToWidgetUnchecked(Widget, OwnerPath))
+	{
+		if (Why) *Why = TEXT("the widget is in no window");
+		return false;
+	}
 	// RenderOffscreen uses the painted hit-test grid, as the native arena smoke does.
 	auto Bubble = OwnerPath.GetWindow()->GetHittestGrid().GetBubblePath(Point, 0, false);
 	FWidgetPath Path(MakeArrayView(Bubble));
-	if (!Path.ContainsWidget(&Widget.Get())) return false;
+	if (!Path.ContainsWidget(&Widget.Get()))
+	{
+		if (Why)
+			*Why = FString::Printf(TEXT("the painted hit-test grid at (%.0f, %.0f) gives %s, not the button (frame %llu)"), Point.X, Point.Y,
+				Bubble.Num() ? *Bubble.Last().Widget->GetTypeAsString() : TEXT("nothing"), (unsigned long long)GFrameCounter);
+		return false;
+	}
 	TSet<FKey> Buttons;
 	FPointerEvent Move(0, Point, Point, Buttons, EKeys::Invalid, 0, FModifierKeysState());
 	App.RoutePointerMoveEvent(Path, Move, true);
@@ -260,15 +275,21 @@ bool ClickDriverWidget(const TSharedRef<SWidget>& Widget, const FVector2D& Point
 	Buttons.Reset();
 	FPointerEvent Up(0, Point, Point, Buttons, EKeys::LeftMouseButton, 0, FModifierKeysState());
 	const bool bReleased = App.RoutePointerUpEvent(Path, Up).IsEventHandled();
+	if (Why && !bPressed) *Why = TEXT("the press was not handled");
+	else if (Why && bRequireRelease && !bReleased) *Why = TEXT("the release was not handled");
 	return bPressed && (!bRequireRelease || bReleased);
 }
 
-bool ClickChessButton(UEICoopFrontend* Fe, const FString& Key)
+bool ClickChessButton(UEICoopFrontend* Fe, const FString& Key, FString* Why = nullptr)
 {
 	auto Button = ChessButton(Fe, Key);
-	if (!Button) return false;
+	if (!Button)
+	{
+		if (Why) *Why = TEXT("no enabled, laid-out button");
+		return false;
+	}
 	const auto& Geometry = Button->GetCachedGeometry();
-	return ClickDriverWidget(Button.ToSharedRef(), Geometry.LocalToAbsolute(Geometry.GetLocalSize() * .5), true);
+	return ClickDriverWidget(Button.ToSharedRef(), Geometry.LocalToAbsolute(Geometry.GetLocalSize() * .5), true, Why);
 }
 
 bool CaptureChessSlot(const FString& Stage)
@@ -1460,6 +1481,16 @@ bool Holds(UEICoopFrontend* Fe, const TArray<FString>& P)
 	UWorld* World = Fe->GetGameInstance()->GetWorld();
 	const auto* Lmp = Fe->GetGameInstance()->GetSubsystem<UEILmpSubsystem>();
 	auto* Chess = Fe->GetGameInstance()->GetSubsystem<UEIArenaOnline>();
+	// PAR-dea99f9: a condition whose argument is missing (`until 30 chess_wave`) is malformed, no success (AUD-add1f97);
+	// before, these read P[1] past the array and the bounds assert ended the run instead of failing the step.
+	static const TSet<FString> NeedsArgument = {TEXT("lmp_topics"), TEXT("lmp_quest"), TEXT("lmp_left_or"), TEXT("lmp_done_or"),
+		TEXT("chess_members"), TEXT("chess_stage"), TEXT("chess_wave"), TEXT("chess_army"), TEXT("chess_rival_army"),
+		TEXT("chess_boards"), TEXT("chess_echoes"), TEXT("chess_frames"), TEXT("chess_speed")};
+	if (P.IsEmpty() || (P.Num() < 2 && NeedsArgument.Contains(P[0])))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EINetDriver: wait condition '%s' needs an argument"), P.IsEmpty() ? TEXT("") : *P[0]);
+		return false;
+	}
 	if (P[0] == TEXT("defeat")) return P.Num() == 2 && DefeatHolds(Fe, P[1]);
 	if (P[0] == TEXT("lmprevive"))
 	{
@@ -1566,6 +1597,12 @@ bool Holds(UEICoopFrontend* Fe, const TArray<FString>& P)
 	{
 		auto* Arena = DriverArena(Fe);
 		return Arena && Arena->Run() && Arena->Run()->stage == TCHAR_TO_UTF8(*P[1]);
+	}
+	if (P[0] == TEXT("chess_speed"))
+	{
+		// The seat's shown battle speed, as its host sent it (the clock itself is what chess_facts reads).
+		auto* Arena = DriverArena(Fe);
+		return Arena && Arena->State() && P.Num() >= 2 && FMath::IsNearlyEqual(double(Arena->State()->Speed), FCString::Atod(*P[1]));
 	}
 	if (P[0] == TEXT("chess_wave"))
 	{
@@ -1751,6 +1788,17 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 		Report.SetNumberField(Rest + TEXT("_taken"), Lmp ? Lmp->QuestsTaken : 0);
 		Report.SetNumberField(Rest + TEXT("_completed"), Lmp ? Lmp->QuestsCompleted : 0);
 		Report.SetNumberField(Rest + TEXT("_tolls"), Lmp ? Lmp->Tolls : 0);
+		// PAR-81ec90a: heroes got up after a death in the zone, and how far each player's hero stands from the zone's
+		// first exit (where OnLeaderDied redeploys it); -1 without a spot or a hero.
+		Report.SetNumberField(Rest + TEXT("_leader_respawns"), Lmp ? Lmp->LeaderRespawns : 0);
+		if (FVector Spot; Mode && Lmp && Lmp->Active() && EILmpWorlds::DeploySpot(*Mode, 1, Spot))
+		{
+			const AEIUnit* HostHero = Mode->Party.IsEmpty() ? nullptr : Mode->Party[0].Get();
+			Report.SetNumberField(Rest + TEXT("_hero_from_exit"), HostHero ? FVector::Dist2D(HostHero->GetActorLocation(), Spot) / 100.0 : -1.0);
+			const auto* Seats = UEICoopSessionSubsystem::Get(Mode);
+			const AEIUnit* First = Seats && !Seats->GuestHeroes().IsEmpty() ? Seats->GuestHeroes()[0] : nullptr;
+			Report.SetNumberField(Rest + TEXT("_guest_from_exit"), First ? FVector::Dist2D(First->GetActorLocation(), Spot) / 100.0 : -1.0);
+		}
 		Report.SetNumberField(Rest + TEXT("_sent"), Lmp ? Lmp->PartiesSent : 0);
 		Report.SetNumberField(Rest + TEXT("_saved"), Lmp ? Lmp->PartiesSaved : 0);
 		Report.SetBoolField(Rest + TEXT("_away"), Lmp && Lmp->IsAway());
@@ -1763,8 +1811,15 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 		{
 			Report.SetNumberField(Rest + TEXT("_guest_heroes"), Heroes->GuestHeroes().Num());
 			Report.SetNumberField(Rest + TEXT("_connected_guests"), Heroes->ConnectedGuestHeroes().Num());
+			// PAR-94b7f79: the first guest's purse, and the last hand-in's gold (each player's share and in all).
+			if (Lmp && !Heroes->GuestHeroes().IsEmpty()) Report.SetNumberField(Rest + TEXT("_guest_purse"), Lmp->PurseOf(Heroes->HeroOwner(Heroes->GuestHeroes()[0])));
+			if (Lmp) Report.SetNumberField(Rest + TEXT("_handin_share"), Lmp->LastHandInShare);
+			if (Lmp) Report.SetNumberField(Rest + TEXT("_handin_whole"), Lmp->LastHandInWhole);
+			if (Lmp) Report.SetNumberField(Rest + TEXT("_handin_exp_share"), Lmp->LastHandInExpShare);
+			if (Lmp) Report.SetNumberField(Rest + TEXT("_handin_exp_whole"), Lmp->LastHandInExpWhole);
 		}
 		Report.SetBoolField(Rest + TEXT("_local_only"), Fe->LocalOnly());
+		Report.SetNumberField(Rest + TEXT("_direct_trips"), Fe->DirectAwayTrips);
 		if (GS) Report.SetNumberField(Rest + TEXT("_money"), GS->Money);
 		if (Script) Report.SetNumberField(Rest + TEXT("_exit"), Script->Var(ei::lmp::GameZoneVar));
 		// The taken quest's own state (GitHub #205): its q.* vars, the side-quest record and the script's completions.
@@ -1778,6 +1833,11 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 				Report.SetStringField(Rest + TEXT("_script_quest"), Script->SideQuestId);
 				Report.SetBoolField(Rest + TEXT("_script_quest_done"), Script->bSideQuestDone);
 				Report.SetNumberField(Rest + TEXT("_script_completions"), Script->QuestsCompleted);
+				// PAR-2939828: the experience quest completions paid, and this quest's own (quest.reg [quest] exp).
+				Report.SetNumberField(Rest + TEXT("_quest_exp_paid"), Script->QuestExperience);
+				float ObjExp = 0.0f, ObjMoney = 0.0f;
+				EISideQuests::ObjectiveReward(Mode, Q, ObjExp, ObjMoney);
+				Report.SetNumberField(Rest + TEXT("_objective_exp"), ObjExp);
 			}
 			const auto* Campaign = Mode ? UEICampaignSubsystem::Get(Mode) : nullptr;
 			const FString* State = Campaign ? Campaign->SideQuests.Find(Q) : nullptr;
@@ -1927,6 +1987,43 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 		if (AEIUnit* Hero = Mode ? AEIPlayGameMode::MainHero(Mode) : nullptr) Hero->Kill();
 		return true;
 	}
+	if (Cmd == TEXT("lmphits"))
+	{
+		// PAR-ab8744c: TakeDamage's 553f40 rule on the authority. The host's hero and the guest's hero strike each
+		// other (a blow and a spell's damage, the other player's hero named as the source); a monster's blow is the
+		// control. Each strike reports the health it took; the health is put back after every strike.
+		const auto* Session = Mode ? UEICoopSessionSubsystem::Get(Mode) : nullptr;
+		AEIUnit* Host = Mode ? AEIPlayGameMode::MainHero(Mode) : nullptr;
+		AEIUnit* Guest = nullptr;
+		if (Session) for (AEIUnit* G : Session->GuestHeroes()) Guest = Guest ? Guest : G;
+		AEIUnit* Monster = nullptr;
+		if (Mode) for (AEIUnit* U : Mode->Units) if (U && U->IsAlive() && !U->bPlayerUnit && !Monster) Monster = U;
+		if (!Host || !Guest || !Host->IsAlive() || !Guest->IsAlive()) {Result = TEXT("lmphits: both heroes alive");return true;}
+		Report.SetNumberField(TEXT("lmphits_host_player"), double(EILmp::HumanPlayerOf(*Host)));
+		Report.SetNumberField(TEXT("lmphits_guest_player"), double(EILmp::HumanPlayerOf(*Guest)));
+		Report.SetBoolField(TEXT("lmphits_lmp"), EILmp::Active(Mode));
+		Report.SetBoolField(TEXT("lmphits_monster"), Monster != nullptr);
+		const auto Strike = [&Report](const TCHAR* Key, AEIUnit* Victim, AEIUnit* Source, bool bSpell)
+		{
+			const float Before = Victim->HP;
+			if (bSpell)
+			{
+				FEISpellDamageEvent Event;
+				Victim->TakeDamage(5.0f, Event, Source ? Source->GetController() : nullptr, Source);
+			}
+			else Victim->TakeDamage(5.0f, FDamageEvent(), Source ? Source->GetController() : nullptr, Source);
+			Report.SetNumberField(Key, double(Before - Victim->HP));
+			if (Victim->IsAlive()) Victim->HP = Before;
+		};
+		Strike(TEXT("lmphits_guest_by_host_blow"), Guest, Host, false);
+		Strike(TEXT("lmphits_guest_by_host_spell"), Guest, Host, true);
+		Strike(TEXT("lmphits_host_by_guest_blow"), Host, Guest, false);
+		Strike(TEXT("lmphits_host_by_guest_spell"), Host, Guest, true);
+		Strike(TEXT("lmphits_guest_unsourced"), Guest, nullptr, false);
+		if (Monster) Strike(TEXT("lmphits_guest_by_monster"), Guest, Monster, false);
+		if (Monster) Strike(TEXT("lmphits_monster_by_host"), Monster, Host, false);
+		return true;
+	}
 	if (Cmd == TEXT("lmp_kill_guest"))
 	{
 		if (const auto* Session = Mode ? UEICoopSessionSubsystem::Get(Mode) : nullptr)
@@ -1952,6 +2049,30 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 			}
 		}
 		else Point = Screen->WidgetCentre(Rest);
+		if (!Point.IsSet() && Rest != TEXT("creature"))
+		{
+			// CL-675: a host tick rebuilds the guest's HUD buttons, and a new button has no
+			// centre until it is painted. Wait for that paint, as chess_click does, then probe.
+			// Report is GDriver's report, which lives for the process.
+			UE_LOG(LogTemp, Display, TEXT("EICoopMenuDriver: chess_hover_probe %s -> not laid out yet; retrying until painted"), *Rest);
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+				[WeakFe = TWeakObjectPtr<UEICoopFrontend>(Fe), Key = Rest, Out = &Report, Frames = 0](float) mutable
+				{
+					if (!WeakFe.IsValid()) return false;
+					auto* LiveArena = DriverArena(WeakFe.Get());
+					auto LiveScreen = LiveArena && LiveArena->State() ? LiveArena->State()->Screen : nullptr;
+					if (LiveScreen && LiveScreen->WidgetCentre(Key).IsSet())
+					{
+						FString Ignored;
+						Do(WeakFe.Get(), TEXT("chess_hover_probe"), Key, *Out, Ignored);
+						return false;
+					}
+					if (++Frames < 60) return true;
+					UE_LOG(LogTemp, Display, TEXT("EICoopMenuDriver: chess_hover_probe %s -> hover target unavailable"), *Key);
+					return false;
+				}));
+			return true;
+		}
 		if (!Point.IsSet()) { Result = TEXT("hover target unavailable"); return true; }
 		auto Sample = MakeShared<FJsonObject>();
 		const auto GeometryFrame = [](SEIArenaScreen& Hud)
@@ -2004,9 +2125,34 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 	}
 	if (Cmd == TEXT("chess_click"))
 	{
-		const bool bClicked = ClickChessButton(Fe, Rest);
-		Report.SetBoolField(TEXT("chess_clicked_") + Rest, bClicked);
-		if (!bClicked) Result = TEXT("arena button did not handle the click");
+		FString Why;
+		const FString Field = TEXT("chess_clicked_") + Rest;
+		const bool bClicked = ClickChessButton(Fe, Rest, &Why);
+		Report.SetBoolField(Field, bClicked);
+		if (bClicked) return true;
+		// CL-675: a host tick rebuilds the guest's arena HUD (SEIArenaScreen::RefreshFromTick), and its new buttons have
+		// no geometry and no hit-test entry until their first paint. A click in that gap found "no enabled, laid-out
+		// button" although the button was there a frame before and the next paint shows it. A player clicks what was
+		// painted; the driver now does the same, retrying each frame until the button is painted and takes the click
+		// (at most ClickRetryFrames). The run's report lives as long as the process (GDriver).
+		constexpr int32 ClickRetryFrames = 60;
+		UE_LOG(LogTemp, Display, TEXT("EICoopMenuDriver: chess_click %s -> not clickable yet (%s); retrying until painted"), *Rest, *Why);
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+			[WeakFe = TWeakObjectPtr<UEICoopFrontend>(Fe), Key = Rest, Field, Out = &Report, Frames = 0](float) mutable
+			{
+				if (!WeakFe.IsValid()) return false;
+				FString Last;
+				if (ClickChessButton(WeakFe.Get(), Key, &Last))
+				{
+					Out->SetBoolField(Field, true);
+					Out->SetNumberField(Field + TEXT("_retries"), Frames + 1);
+					UE_LOG(LogTemp, Display, TEXT("EICoopMenuDriver: chess_click %s -> clicked after %d frame(s)"), *Key, Frames + 1);
+					return false;
+				}
+				if (++Frames < ClickRetryFrames) return true;
+				UE_LOG(LogTemp, Display, TEXT("EICoopMenuDriver: chess_click %s -> arena button did not handle the click: %s"), *Key, *Last);
+				return false;
+			}));
 		return true;
 	}
 	if (Cmd == TEXT("chess_seed"))
@@ -2319,11 +2465,62 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 			Result = TEXT("no Autochess HUD");
 			return true;
 		}
-		auto Hud = MakeShared<FJsonObject>();
-		Arena->State()->Screen->Fields(*Hud);
-		Hud->SetBoolField(TEXT("ready"), Arena->OnlineOwnReady());
-		Hud->SetStringField(TEXT("stage"), UTF8_TO_TCHAR(Arena->Run()->stage.c_str()));
-		Report.SetObjectField(TEXT("chess_hud_") + Rest, Hud);
+		// Records the HUD; false while it has no panel box yet: a panel measured once keeps its
+		// last box, so only a HUD that was never laid out reports none. (An open menu hides
+		// some panels on purpose, so a missing single panel is no reason to wait.)
+		const auto Snapshot = [](AEIArenaGameMode* Live, const FString& Stage, FJsonObject& Out)
+		{
+			auto Hud = MakeShared<FJsonObject>();
+			Live->State()->Screen->Fields(*Hud);
+			Hud->SetBoolField(TEXT("ready"), Live->OnlineOwnReady());
+			Hud->SetStringField(TEXT("stage"), UTF8_TO_TCHAR(Live->Run()->stage.c_str()));
+			Out.SetObjectField(TEXT("chess_hud_") + Stage, Hud);
+			return !Hud->GetArrayField(TEXT("arena_panels")).IsEmpty();
+		};
+		if (!Snapshot(Arena, Rest, Report))
+		{
+			// CL-675: the guest's HUD can be rebuilt just before this; record it once it is painted.
+			// Report is GDriver's report, which lives for the process.
+			UE_LOG(LogTemp, Display, TEXT("EICoopMenuDriver: chess_hud %s -> not laid out yet; retrying until painted"), *Rest);
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda(
+				[WeakFe = TWeakObjectPtr<UEICoopFrontend>(Fe), Stage = Rest, Out = &Report, Snapshot, Frames = 0](float) mutable
+				{
+					auto* Live = WeakFe.IsValid() ? DriverArena(WeakFe.Get()) : nullptr;
+					if (!Live || !Live->Run() || !Live->State()->Screen) return false;
+					if (Snapshot(Live, Stage, *Out)) return false;
+					return ++Frames < 60;
+				}));
+		}
+		return true;
+	}
+	if (Cmd == TEXT("chess_facts"))
+	{
+		// What this seat's board shows and allows (the test_chess_facts pair): the phase line, the clock's speed, Undo, and
+		// whether the ground under its own first standing creature is refused to another.
+		auto* Arena = DriverArena(Fe);
+		if (!Arena || !Arena->Run() || !Arena->State() || !Arena->State()->Screen) {Result = TEXT("no arena");return true;}
+		auto* League = static_cast<ei::arena::Tournament*>(Arena->Run());
+		const auto* St = Arena->State();
+		Report.SetStringField(Rest + TEXT("_phase"), St->Screen->ShownPhase());
+		Report.SetStringField(Rest + TEXT("_battle_word"), EIArenaText::T(TEXT("Battle")));
+		Report.SetNumberField(Rest + TEXT("_last_winner"), League->lastResult.get("winner").number(-9));
+		Report.SetNumberField(Rest + TEXT("_speed"), St->Speed);
+		Report.SetNumberField(Rest + TEXT("_dilation"), UGameplayStatics::GetGlobalTimeDilation(Arena));
+		Report.SetBoolField(Rest + TEXT("_can_undo"), Arena->CanUndo());
+		// CL-583: the shared pool as the unit tooltip counts it.
+		int32 Families = 0, Least = MAX_int32;
+		for (const auto& [Family, Left] : League->poolLeft()) {++Families; Least = FMath::Min(Least, Left);}
+		Report.SetNumberField(Rest + TEXT("_pool_families"), Families);
+		Report.SetNumberField(Rest + TEXT("_pool_least"), Families ? Least : -1);
+		int32 Standing = 0, Refused = 0;
+		for (const auto& E : League->army)
+			if (E.deployed) {++Standing; Refused += Arena->PlacementTakes(E.point) ? 0 : 1;}
+		Report.SetNumberField(Rest + TEXT("_standing"), Standing);
+		Report.SetNumberField(Rest + TEXT("_occupied_refused"), Refused);
+		int32 Free = 0;
+		for (int32 X = 12; X <= 52; X += 2)
+			for (int32 Y = 12; Y <= 52; Y += 2) Free += Arena->PlacementTakes(ei::arena::Point{double(X), double(Y)}) ? 1 : 0;
+		Report.SetNumberField(Rest + TEXT("_free_points"), Free);
 		return true;
 	}
 	if (Cmd == TEXT("chess_report"))

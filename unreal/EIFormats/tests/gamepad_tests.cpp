@@ -441,3 +441,63 @@ EI_TEST_CASE(testWorldLabelPlacement, "L3 world labels keep the middle's place a
     CHECK(three[1].y == 89.0f && three[2].y == 78.0f);
     CHECK(ei::pad::WorldLabelRange == 30.0f);
 }
+
+// PAR-a6e0e27: a wheel opens on the page it had when it closed (PadField._page); before, always on page 0.
+EI_TEST_CASE(testFieldPress, "pad field B, Menu and held A follow PadField._on_action") {
+	using namespace ei::pad;
+	CHECK(fieldPress("cancel", Phase::Down, false) == FieldPress::Cancel);  // before: on a short release only
+	CHECK(fieldPress("cancel", Phase::Tap, false) == FieldPress::None);
+	CHECK(fieldPress("cancel", Phase::Down, true) == FieldPress::Minimap);
+	CHECK(fieldPress("cancel", Phase::Tap, true) == FieldPress::None);     // before: LT + B's release cancelled too
+	CHECK(fieldPress("menu", Phase::Down, false) == FieldPress::Menu);     // before: on a short release only
+	CHECK(fieldPress("menu", Phase::Tap, false) == FieldPress::None);
+	CHECK(fieldPress("interact", Phase::Hold, false) == FieldPress::Forced);
+	CHECK(fieldPress("interact", Phase::Hold, true) == FieldPress::Forced); // before: not with LT
+	CHECK(fieldPress("interact", Phase::Tap, false) == FieldPress::None);
+}
+
+EI_TEST_CASE(testLevelRumble, "pad level-up pulse follows PadField._rumble_poll") {
+	using namespace ei::pad;
+	CHECK(levelRumble(3, 4).seconds == 0.1f && levelRumble(3, 4).weak == 0.4f && levelRumble(3, 4).strong == 0.0f);
+	CHECK(levelRumble(3, 6).seconds == 0.1f);   // two levels at once: one pulse
+	CHECK(levelRumble(-1, 4).seconds == 0.0f);  // the first poll only records the level
+	CHECK(levelRumble(4, 4).seconds == 0.0f && levelRumble(5, 4).seconds == 0.0f);
+}
+
+EI_TEST_CASE(testWheelButtons, "pad wheel buttons follow PadField._wheel_action") {
+	using namespace ei::pad;
+	// PAR-2b7917d: L3 again closes the gait ring, Menu closes any wheel and opens the game menu, LB / RB on the target
+	// ring or the gait ring give way to the spells or items wheel.
+	CHECK(wheelButton("gait", "gait", Phase::Tap) == WheelButton::Close);
+	CHECK(wheelButton("context", "gait", Phase::Tap) == WheelButton::Ignore);
+	for (const char* kind : {"actions", "items", "system", "context", "gait"})
+		CHECK(wheelButton(kind, "menu", Phase::Down) == WheelButton::CloseMenu);
+	CHECK(wheelButton("context", "actions", Phase::Down) == WheelButton::Reopen);
+	CHECK(wheelButton("gait", "items", Phase::Down) == WheelButton::Reopen);
+	// Unchanged: the pages, RT on the system wheel, the stick, cancel, confirm.
+	CHECK(wheelButton("actions", "items", Phase::Down) == WheelButton::Turn);
+	CHECK(wheelButton("system", "actions", Phase::Down) == WheelButton::Turn);
+	CHECK(wheelButton("system", "system", Phase::Down) == WheelButton::Close);
+	CHECK(wheelButton("actions", "system", Phase::Down) == WheelButton::Ignore);
+	CHECK(wheelButton("items", "left", Phase::Repeat) == WheelButton::Cycle);
+	CHECK(wheelButton("items", "cancel", Phase::Down) == WheelButton::Close);
+	CHECK(wheelButton("items", "interact", Phase::Down) == WheelButton::Confirm);
+	// PAR-cb7b965: on the press, so a long press acts and its release does not act again.
+	CHECK(wheelButton("items", "cancel", Phase::Tap) == WheelButton::Ignore);
+	CHECK(wheelButton("items", "interact", Phase::Tap) == WheelButton::Ignore);
+	CHECK(wheelButton("items", "items", Phase::Up, true) == WheelButton::Confirm);
+	CHECK(wheelButton("items", "items", Phase::Up, false) == WheelButton::Ignore);
+	CHECK(wheelButton("items", "items", Phase::Hold) == WheelButton::Ignore);
+}
+
+EI_TEST_CASE(testWheelPagesRemembered, "pad wheels open on their last page, as PadField._page") {
+	ei::pad::WheelPages p;
+	CHECK(ei::pad::wheelPage(p, "actions") == 0 && ei::pad::wheelPage(p, "items") == 0 && ei::pad::wheelPage(p, "system") == 0);
+	ei::pad::keepWheelPage(p, "actions", 1);
+	ei::pad::keepWheelPage(p, "system", 1);
+	CHECK(ei::pad::wheelPage(p, "actions") == 1);
+	CHECK(ei::pad::wheelPage(p, "items") == 0);
+	CHECK(ei::pad::wheelPage(p, "system") == 1);
+	ei::pad::keepWheelPage(p, "gait", 1);
+	CHECK(ei::pad::wheelPage(p, "gait") == 0 && ei::pad::wheelPage(p, "context") == 0);
+}

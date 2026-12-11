@@ -229,9 +229,15 @@ void SEIZoneObjectives::Fill(const FString& Id)
 	}
 	const std::vector<std::pair<std::string, float>> Vars = Script ? Script->VarList() : std::vector<std::pair<std::string, float>>();
 	RowZones = ei::objectives::questRows(Vars, EIUnreal::Utf8(Zone), EISideQuests::CampaignZones(W));
-	for (const auto& Row : RowZones)
+	const ei::Database* QuestDb = Game.db.get();
+	for (const std::string& QuestId : ei::objectives::sortedQuests(RowZones, [QuestDb](const std::string& Quest, float& Order)
 	{
-		Quests.Add(EIUnreal::Wide(Row.first));
+		const ei::DbRow* Row = QuestDb ? QuestDb->find("quests", Quest) : nullptr;
+		if (Row) Order = ei::Database::number(*Row, "record", 0.0f);
+		return Row != nullptr;
+	}))
+	{
+		Quests.Add(EIUnreal::Wide(QuestId));
 	}
 	// «zone <id>»: the title line, then its paragraph.
 	TArray<FString> ZoneText;
@@ -324,13 +330,8 @@ void SEIZoneObjectives::SelectRow(int32 Index)
 	{
 		States[N] = Script->Var(Prefix + std::to_string(N));
 	}
-	const ei::Database* Db = UEIGameDataSubsystem::Db(W);
-	float Exp = Side ? Side->objectiveExp : 0.0f, Money = Side ? Side->objectiveMoney : 0.0f;
-	if (const ei::DbRow* Row = Db ? Db->find("quests", Qs) : nullptr)
-	{
-		Exp = ei::Database::number(*Row, "experience", 0.0f);
-		Money = ei::Database::number(*Row, "money", 0.0f);
-	}
+	float Exp = 0.0f, Money = 0.0f;
+	EISideQuests::ObjectiveReward(W, Q, Exp, Money);  // the one lookup the LMP completion pays by (PAR-2939828)
 	auto Str = [&Game](const char* Key) { std::string T = Game.text(std::string("string ") + Key); return std::string(TCHAR_TO_UTF8(*FString(UTF8_TO_TCHAR(T.c_str())).TrimStartAndEnd())); };
 	Desc = ei::objectives::description(Doc, Exp, Money, {Str("obj_cost_exp"), Str("obj_cost_money"), Str("obj_completed"), Str("obj_failed")}, States);
 	DescStates = States;

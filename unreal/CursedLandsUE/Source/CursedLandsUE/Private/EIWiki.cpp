@@ -1,8 +1,10 @@
 #include "EIWiki.h"
 #include "EIPlayGameMode.h"
 #include "EISaveScreens.h"
+#include "EIGamepadRing.h"
 #include "EIWikiCampArt.h"
 #include "EIPortraits.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "EIFigureComponent.h"
 #include "EIFormats_camp.h"
 #include "EIFormats_talk.h"
@@ -224,6 +226,7 @@ void SEIWiki::Construct(const FArguments&)
    .IsEnabled_Lambda([Weak]{const auto Self=Weak.Pin();return !Self.IsValid() || !Self->LibraryUp();})
    .OnSave_Lambda([Weak](const FString&){if(const auto Self=Weak.Pin())Self->SaveCurrentCreation();})
    .OnCancel_Lambda([Weak]{if(const auto Self=Weak.Pin())Self->CloseWorkbench();})
+   .OnCopyLink_Lambda([Weak]{if(const auto Self=Weak.Pin())Self->CopyLink();})
    .OnApplied_Lambda([Weak](const FString& Specification){if(const auto Self=Weak.Pin()){Self->CloseWorkbench();Self->OpenContext(Specification);}})
    .OnContextChanged_Lambda([Weak](const FString& Key){if(const auto Self=Weak.Pin();Self.IsValid() && Key!=Self->PlanCraftKey){Self->PlanCraftSlot.Reset();Self->PlanCraftKey.Reset();}})
    .PlanLabel_Lambda([Weak]{const auto Self=Weak.Pin();return Self.IsValid()?Self->PlanActionText():FText::GetEmpty();})
@@ -338,6 +341,11 @@ FString SEIWiki::CatalogIdentity(UEIGameDataSubsystem& Data) const
   (unsigned long long)EIMods::MountRevision(),FCrc::MemCrc32(ModSettings.data(),int32(ModSettings.size())),
   UTF8_TO_TCHAR(EIWikiCampaign::Source(Data).root.c_str()),*EIWikiCampaign::Selected(Data),*Data.CampaignId(),*EIText::Language(),
   UEIGameplaySettings::ArmorFormulaNow(),EIOptions::Get("skill_reset_button"),*AEIPlayerController::OptionKeys(TEXT("tutorial_script")));
+ // PAR-4125143: the input device and its bindings, which the guide pages teach.
+ {
+  const ei::tutorial::Device Device=EITutorial::DeviceFor(World.Get());
+  Id+=FString::Printf(TEXT("|dev%d%d%d|%s|%s|%s"),Device.pad,Device.touch,Device.direct,UTF8_TO_TCHAR(Device.stickLeft.c_str()),UTF8_TO_TCHAR(Device.system.c_str()),UTF8_TO_TCHAR(Device.directKeys.c_str()));
+ }
  for(const auto& [Topic,Flags]:EITutorial::Progress())
  {
   Id+=TEXT("|");Id+=UTF8_TO_TCHAR(Topic.c_str());
@@ -390,9 +398,11 @@ void SEIWiki::LoadPages()
   std::vector<ei::tutorial::ResolvedPage> Resolved;std::string TitleKey;
   for(const auto& P:ei::tutorial::pages(Reference.View->text("tutorial "+Id),TitleKey))Resolved.push_back({Reference.View->text("tutor "+P.headKey),Reference.View->text("tutor "+P.textKey)});
   FString Body;
-  for(const auto& B:ei::tutorial::article(Id,Resolved))
+  for(const auto& B:ei::tutorial::article(Id,Resolved,EITutorial::DeviceFor(World.Get())))
   {
-   FString Text=UTF8_TO_TCHAR(B.text.c_str());if(B.kind!=ei::tutorial::Block::PageHeading && B.kind!=ei::tutorial::Block::PageText)Text=EIWikiBrowseText::T(*Text);
+   FString Text=UTF8_TO_TCHAR(B.text.c_str());
+   if(B.kind==ei::tutorial::Block::Text)Text=EITutorial::Say(B.text,B.args);
+   else if(B.kind!=ei::tutorial::Block::PageHeading && B.kind!=ei::tutorial::Block::PageText)Text=EIWikiBrowseText::T(*Text);
    Body+=Text.Replace(TEXT("%s"),*AEIPlayerController::OptionKeys(TEXT("tutorial_script")))+TEXT("\n\n");
   }
   Pages["guide/"+Id]={"guide/"+Id,"Getting started",TCHAR_TO_UTF8(*EIWikiBrowseText::T(UTF8_TO_TCHAR(Topic->title))),TCHAR_TO_UTF8(*Body),{}};
@@ -419,6 +429,7 @@ void SEIWiki::LoadPages()
   PageOptions.recentHints=ei::tutorial::recent(EITutorial::Progress());
   for(const auto& [HintId,Flags]:EITutorial::Progress())if(ei::tutorial::has(EITutorial::Progress(),HintId))PageOptions.metHints.insert(HintId);
   PageOptions.helpKey=TCHAR_TO_UTF8(*AEIPlayerController::OptionKeys(TEXT("tutorial_script")));
+  PageOptions.device=EITutorial::DeviceFor(World.Get());  // the guide pages teach the device in use (PAR-4125143)
   PageOptions.skillResetButton=EIOptions::Get("skill_reset_button")!=0;
   PageModel.rebuild(*PageReference.View,CutData,PageOptions);
   std::set<std::string> Listed(PageModel.ordered().begin(),PageModel.ordered().end());
@@ -435,9 +446,12 @@ void SEIWiki::LoadPages()
   }
   Pages["home"].listed=Listed.count("home")!=0;
  }
- SearchIndex.rebuild(ei::wiki::browse::documents(Pages,*Reference.View,SearchAliases),ei::wiki::search::Profile::Web);
+ // PAR-1e19291: the rows' subtitles (island, map, kind) are searched too, as WikiCatalog's words.
+ std::map<std::string,std::string> PortSubtitles;
+ for(const auto& [ModelKey,Line]:PageModel.subtitles())PortSubtitles[ei::wiki::page::portKey(ModelKey)]=Line;
+ SearchIndex.rebuild(ei::wiki::browse::documents(Pages,*Reference.View,SearchAliases,PortSubtitles),ei::wiki::search::Profile::Web);
  Subtitles.Reset();
- for(const auto& [ModelKey,Line]:PageModel.subtitles())Subtitles.Add(UTF8_TO_TCHAR(ei::wiki::page::portKey(ModelKey).c_str()),UTF8_TO_TCHAR(Line.c_str()));
+ for(const auto& [Key,Line]:PortSubtitles)Subtitles.Add(UTF8_TO_TCHAR(Key.c_str()),UTF8_TO_TCHAR(Line.c_str()));
  // WikiHome.setup: the first craftable sword, the first spell, the first map.
  for(ei::wiki::preview::Descriptor& View:HomeViews)View=ei::wiki::preview::Descriptor();
  for(const auto& Hit:SearchIndex.query("","Items","weapon_sword"))if(ConstructablePages.Contains(UTF8_TO_TCHAR(Hit.key.c_str()))){HomeViews[0]=ei::wiki::preview::describe(EIWikiCampaign::Source(*Data),CutData,Hit.key);break;}
@@ -466,6 +480,8 @@ void SEIWiki::Open(const FString& Key)
   PreviousFocus = FSlateApplication::Get().GetKeyboardFocusedWidget();
   Pause.Acquire(World.Get());
   bUp = true;
+  Register();  // shown last: on top for the pad
+  if(const auto Esc=EIGamepadRing::SeatEscMenu(World.Get());Esc && Esc->IsUp() && !Esc->IsCovered()){Esc->SetCovered(true);CoveredEsc=Esc;}
   ++Opens;
   Rebuild();
  }
@@ -492,6 +508,47 @@ void SEIWiki::Close()
  Pause.Release(World.Get());
  if (const auto Previous = PreviousFocus.Pin()) FSlateApplication::Get().SetKeyboardFocus(Previous);
  else FSlateApplication::Get().SetAllUserFocusToGameViewport();
+ if(const auto Esc=CoveredEsc.Pin()){CoveredEsc.Reset();Esc->SetCovered(false);}
+}
+
+void SEIWiki::PadTargets(TArray<FBox2D>& Out) const
+{
+ // WikiPanel.pad_targets: the controls (the search box, the pickers, Home, Reload, an open overlay's), then the
+ // painted buttons and the shown result rows. An overlay or a popup up: its controls alone.
+ IEIPadPanel::FocusableTargets(ConstCastSharedRef<SWidget>(AsShared()), Out);
+ if(!bUp || LibraryUp() || (Planner.IsValid() && Planner->IsUp()) || (Workbench.IsValid() && Workbench->IsUp()) || !PopupRows.IsEmpty())return;
+ const FGeometry& G=GetCachedGeometry();
+ const float Scale=G.Scale>0?G.Scale:1.f;
+ const FWikiFrame F=Layout(LastSize);
+ const auto Add=[&](const FBox2f& B){if(B.GetSize().X<=0 || B.GetSize().Y<=0)return;Out.Add(FBox2D(G.LocalToAbsolute(FVector2D(B.Min/Scale)),G.LocalToAbsolute(FVector2D(B.Max/Scale))));};
+ Add(F.Close);
+ if(CanBack())Add(F.Back);
+ if(CanForward())Add(F.Forward);
+ for(int32 I=FMath::Max(0,FMath::FloorToInt(ListScroll/F.Row));I<Results.Num();++I)
+ {
+  const float Y=F.List.Min.Y+I*F.Row-ListScroll;
+  if(Y>F.List.Max.Y)break;
+  Add(FBox2f(FVector2f(F.List.Min.X,FMath::Max(Y,F.List.Min.Y)),FVector2f(F.List.Max.X,FMath::Min(Y+F.RowHeight,F.List.Max.Y))));
+ }
+ if(Current==TEXT("home"))
+  for(const FHomeButton& B:HomeButtons(F))
+   if(B.Box.Min.Y>=F.Article.Min.Y && B.Box.Max.Y<=F.Article.Max.Y)Add(B.Box);
+}
+
+bool SEIWiki::PadPress(const FString& Action, bool bDown)
+{
+ // WikiPanel.pad_press (phase "down"): cancel closes; actions / items are the history; mod / system scroll.
+ if(!bUp)return false;
+ const bool bClose=Action==TEXT("cancel") || Action==TEXT("menu");
+ const bool bHistory=Action==TEXT("actions") || Action==TEXT("items");
+ const bool bScroll=Action==TEXT("mod") || Action==TEXT("system");
+ if(!bClose && !bHistory && !bScroll)return false;
+ if(!bDown)return true;
+ if(bClose)Escape();
+ else if(Action==TEXT("actions")){if(CanBack())HistoryStep(-1);}
+ else if(Action==TEXT("items")){if(CanForward())HistoryStep(1);}
+ else{const float Step=120.f*Layout(LastSize).K;SetArticleScroll(ArticleScroll+(Action==TEXT("system")?Step:-Step));}
+ return true;
 }
 
 FString SEIWiki::Title(const FString& Key) const
@@ -530,18 +587,18 @@ void SEIWiki::Navigate(const FString& Destination, bool bRemember, const FString
    if(ei::wiki::browse::addContext(Pages,*PageReference.View,Context)){Key=UTF8_TO_TCHAR(Context.key.c_str());if(Selected.IsEmpty())Selected=TEXT("spell:")+FString(UTF8_TO_TCHAR(Decoded.c_str()));}
   }
  if (!Pages.count(TCHAR_TO_UTF8(*Key))) return;
- // WikiPanel._navigate: a creature's link to a map marks it there; Back finds the mark again.
- if(Key.StartsWith(TEXT("map/")))
- {
-  if(bRemember){HighlightFor.Remove(Key);if(Current.StartsWith(TEXT("creature/"))){HighlightFor.Add(Key,UTF8_TO_TCHAR(ei::wiki::page::godotKey(TCHAR_TO_UTF8(*Current)).c_str()));MapKinds[2]=true;}}
-  const FString* Mark=HighlightFor.Find(Key);MapHighlight=Mark?*Mark:FString();
- }
- else MapHighlight.Reset();
+ // WikiPanel._navigate: a creature's link to a map marks it there. The mark belongs to that history visit (PAR-6515777:
+ // before, to the map, so a later visit of the same map from another page cleared it for Back too).
+ const bool bMap=Key.StartsWith(TEXT("map/"));
+ const std::string Mark=bMap && bRemember && Current.StartsWith(TEXT("creature/")) ? ei::wiki::page::godotKey(TCHAR_TO_UTF8(*Current)) : std::string();
  PopupRows.Reset();PendingPin=INDEX_NONE;
  if(Selected.IsEmpty())if(const auto* Prior=SelectedVariants.Find(Key))Selected=*Prior;
  SelectedVariants.Add(Key,Selected);
  if(auto* PreviewData=UEIGameDataSubsystem::Get(World.Get());PreviewData && PreviewData->IsOpen()){ReleasePreview();PreviewTurn=0;PreviewZoom=1;MapPan=FVector2f::ZeroVector;PreviewFitFrames=3;bPreviewDrag=false;bPreviewFailed=false;}
  const auto* Visit=bRemember?Visits.navigate(TCHAR_TO_UTF8(*Key),TCHAR_TO_UTF8(*Selected),ArticleScroll):Visits.current();
+ if(bRemember && Current!=Key)Visits.mark(Mark);  // a variant change of the same page keeps its mark
+ MapHighlight=bMap && Visit?FString(UTF8_TO_TCHAR(Visit->highlight.c_str())):FString();
+ if(!MapHighlight.IsEmpty())MapKinds[2]=true;  // a marked map shows its creatures, also on Back (wiki_panel.gd:395-397)
  FString RouteKey=UTF8_TO_TCHAR(ei::wiki::browse::uriDecode(TCHAR_TO_UTF8(*Key)).c_str());int32 RuneAt;if(RouteKey.FindChar(TEXT('{'),RuneAt))RouteKey.LeftInline(RuneAt);if(RouteKey!=PlanCraftKey){PlanCraftSlot.Reset();PlanCraftKey.Reset();}
  CreationStatus.Reset();
  Current = Key;
@@ -657,6 +714,7 @@ void SEIWiki::SetMapQuery(const FString& Text)
 float SEIWiki::ArticleScrollMax() const
 {
  const auto F=Layout(LastSize);
+ if(Current==TEXT("home"))return HomeScrollMax(F);  // WikiHome is a ScrollContainer (PAR-59d7bc6)
  return FMath::Max(0.f,FlowHeight-F.Article.GetSize().Y);
 }
 void SEIWiki::SetArticleScroll(float Value){if(LastSize.X>0)BuildLines(Layout(LastSize));ArticleScroll=FMath::Clamp(Value,0.f,ArticleScrollMax());}
@@ -675,14 +733,20 @@ void SEIWiki::CopyLink()
  std::string Url="https://cursedlands.wwworm.com/wiki/?lang="+Lang+"&campaign="+Campaign+"&page="+ei::wiki::browse::uriEncode(Key);
  const std::string Chosen=PageNow.variant;
  if(!Chosen.empty())Url+="&version="+ei::wiki::browse::uriEncode(ei::shops::plain(Chosen));
- const std::string Magic=bSpell?Entry->second.value:ei::shops::spellOf(Chosen);
+ // With the constructor open the link shares the draft: an item's draft spell and craft=1 (PAR-56b7772: before, no
+ // Copy link there, and the article's link after Apply had neither).
+ const bool bCrafting=Workbench.IsValid() && Workbench->IsUp();
+ const std::string Magic=bSpell?Entry->second.value:(bCrafting?Workbench->DraftState().spell:ei::shops::spellOf(Chosen));
  if(!Magic.empty())
  {
   std::string Runes;for(const std::string& Rune:ei::spells::modsOf(Magic))Runes+=(Runes.empty()?"":";")+Rune;
   Url+="&spell="+ei::wiki::browse::uriEncode(Magic.substr(0,Magic.find('{')))+"&runes="+ei::wiki::browse::uriEncode(Runes);
  }
+ if(bCrafting)Url+="&craft=1";
  FPlatformApplicationMisc::ClipboardCopy(UTF8_TO_TCHAR(Url.c_str()));
- CreationStatus=PageT("Link copied. Website values use the published game data.");
+ LastCopiedLink=UTF8_TO_TCHAR(Url.c_str());
+ const FString Copied=PageT("Link copied. Website values use the published game data.");
+ if(bCrafting)Workbench->NotifyLocalized(Copied);else CreationStatus=Copied;
 }
 void SEIWiki::DoAction(const FString& Id)
 {
@@ -708,9 +772,29 @@ namespace {
 constexpr int32 WikiPreviewCell=900; // AEIPortraits item cell, above the camp's and the HUD's
 const TCHAR* const WikiPreviewBoard=TEXT("wiki-preview");
 }
+bool SEIWiki::OpenScene()
+{
+ // WikiPreview.load_scene -> WikiScenePreview.show_descriptor: the zone's record in the browsed campaign's map.txt,
+ // its .mpr and .mob under that campaign's root.
+ auto* Data=UEIGameDataSubsystem::Get(World.Get());
+ UGameInstance* Game=World.IsValid()?World->GetGameInstance():nullptr;
+ if(!Data || !Data->IsOpen() || !Game)return false;
+ const ei::GameData& Source=EIWikiCampaign::Source(*Data);
+ if(!Source.texts)return false;
+ const ei::daylight::Campaign Map=ei::daylight::parseCampaign(ei::text::toUtf8(Source.texts->read("map.txt"),Source.codePage));
+ const ei::daylight::Zone* Zone=Map.zone(PageNow.preview.value);
+ if(!Zone)return false;
+ if(!Scene)Scene=MakeUnique<FEIWikiScene>();
+ FString Error;
+ if(Scene->Open(*Game,UTF8_TO_TCHAR(Source.root.c_str()),*Zone,Error))return true;
+ UE_LOG(LogTemp,Warning,TEXT("EI wiki: the location scene of %s did not load: %s"),UTF8_TO_TCHAR(Zone->id.c_str()),*Error);
+ Scene.Reset();
+ return false;
+}
 void SEIWiki::ReleasePreview() const
 {
  PreviewImage.Reset();PreviewImageFor.Reset();HomeImage.Reset();HomeImageFor.Reset();
+ Scene.Reset();
  if(AEIPortraits* Stage=AEIPortraits::Find(World.Get())){Stage->RetainItems(WikiPreviewCell,WikiPreviewCell+3,{});Stage->ReleaseBoard(WikiPreviewBoard);}
 }
 bool SEIWiki::PreviewTurns() const
@@ -723,8 +807,7 @@ bool SEIWiki::PreviewTurns() const
 FString SEIWiki::PreviewAsset(const FString& Name) const
 {
  auto* Data=UEIGameDataSubsystem::Get(World.Get());
- const bool bOther=Data && Data->IsOpen() && EIWikiCampaign::Selected(*Data)!=Data->CampaignId();
- return bOther && !Name.IsEmpty()?UEIGameDataSubsystem::WikiAssetPrefix+Name:Name;
+ return Data?EIWikiCampaign::Asset(*Data,Name):Name;
 }
 void SEIWiki::TurnPreview(float Radians){PreviewTurn+=Radians;PreviewFitFrames=3;}
 void SEIWiki::ZoomPreview(float Factor){PreviewZoom=Preview.kind==ei::wiki::preview::Kind::Map?FMath::Clamp(PreviewZoom*Factor,.2f,1.f):ei::wiki::preview::zoomed(PreviewZoom,Factor);}
@@ -735,6 +818,17 @@ void SEIWiki::PaintPreview(const FWikiFrame& F,const FGeometry& G,FSlateWindowEl
  const FBox2f& Room=F.PreviewRoom;
  const auto Paint=[&](const FBox2f& R,const FSlateBrush* Brush,ESlateDrawEffect Effect){FSlateDrawElement::MakeBox(Out,Layer,G.ToPaintGeometry(R.GetSize(),FSlateLayoutTransform(1/Scale,R.Min/Scale)),Brush,Effect);};
  const FString Value=UTF8_TO_TCHAR(Preview.value.c_str());
+ if(Scene && Scene->IsOpen())
+ {
+  // WikiScenePreview: the location on its own background, at the box's pixels, nearer or farther by the zoom.
+  if(UTextureRenderTarget2D* Picture=Scene->Draw(FIntPoint(FMath::RoundToInt(Room.GetSize().X),FMath::RoundToInt(Room.GetSize().Y)),PreviewZoom))
+  {
+   // The scene's capture writes no coverage in its alpha: drawn opaque, as Godot's opaque viewport is.
+   PreviewBrush=FSlateBrush();PreviewBrush.SetResourceObject(Picture);PreviewBrush.ImageSize=FVector2D(Room.GetSize());
+   Paint(Room,&PreviewBrush,AEIPortraits::SlateEffect|ESlateDrawEffect::IgnoreTextureAlpha);
+  }
+  return;
+ }
  if(!PreviewAllod.IsEmpty())
  {
   if(!PreviewTurns())return;
@@ -800,9 +894,10 @@ void SEIWiki::Reload()
  const FString Key=Current,OldVariant=Variant;const float Scroll=ArticleScroll;
  CatalogFor.Reset();  // the reload button builds the catalogue again
  LoadPages();
- if(!OldVariant.IsEmpty())OpenContext(OldVariant);
- else if(Pages.count(TCHAR_TO_UTF8(*Key)))Navigate(Key,false);
- else Home();
+ // PAR-c7aed27: a page still in the catalogue shows again with its version (a creature's appearance, an item's
+ // material); only a constructed spell's page, not in it, is built again from its specification.
+ if(Pages.count(TCHAR_TO_UTF8(*Key)))Navigate(Key,false,OldVariant);
+ else{if(!OldVariant.IsEmpty())OpenContext(OldVariant);if(!Pages.count(TCHAR_TO_UTF8(*Current)))Home();}
  ArticleScroll=Scroll;LinesFor.Reset();
 }
 void SEIWiki::OpenContext(const FString& Specification)
@@ -877,8 +972,14 @@ void SEIWiki::AddCurrentToPlan(){
 }
 void SEIWiki::AddPlanSpecification(const FString& Specification){
  auto* Data=UEIGameDataSubsystem::Get(World.Get());if(!bUp || !Data || !Data->IsOpen())return;const auto Reference=EIWikiReference::Create(EIWikiCampaign::Source(*Data));const auto Campaign=EIWikiReference::Campaign(EIWikiCampaign::Source(*Data));auto Found=Plans.find(Campaign);if(Found==Plans.end())Found=Plans.emplace(Campaign,ei::wiki::plan::blank(Campaign)).first;
- const auto Context=ei::wiki::browse::itemContext(*Reference.View->db,TCHAR_TO_UTF8(*Specification));FString ResultKey=UTF8_TO_TCHAR(ei::wiki::browse::uriDecode(Context.key).c_str());int32 RuneAt;if(!Context.spell.empty() && ResultKey.FindChar(TEXT('{'),RuneAt))ResultKey.LeftInline(RuneAt);const FString Slot=ResultKey==PlanCraftKey && !PlanCraftSlot.IsEmpty()?PlanCraftSlot:TEXT("auto");
- const auto Result=EIWikiPlanJson::Append(*Reference.View,Pages,Found->second,Specification,Slot);OpenPlanner();if(Planner.IsValid() && Planner->IsUp())Planner->Notify(Result==EIWikiPlanJson::AddResult::Added?"Added to your build plan.":Result==EIWikiPlanJson::AddResult::Full?"A plan can contain up to 32 entries.":"This item or spell is unavailable in the current campaign.");
+ const auto Context=ei::wiki::browse::itemContext(*Reference.View->db,TCHAR_TO_UTF8(*Specification));FString ResultKey=UTF8_TO_TCHAR(ei::wiki::browse::uriDecode(Context.key).c_str());int32 RuneAt;if(!Context.spell.empty() && ResultKey.FindChar(TEXT('{'),RuneAt))ResultKey.LeftInline(RuneAt);const bool bCraftTrip=!PlanCraftSlot.IsEmpty();const FString Slot=bCraftTrip && ResultKey==PlanCraftKey?PlanCraftSlot:TEXT("auto");
+ const auto Result=EIWikiPlanJson::Append(*Reference.View,Pages,Found->second,Specification,Slot);
+ const char* Message=Result==EIWikiPlanJson::AddResult::Added?"Added to your build plan.":Result==EIWikiPlanJson::AddResult::Full?"A plan can contain up to 32 entries.":"This item or spell is unavailable in the current campaign.";
+ // PAR-41e1b90 (wiki_panel.gd _add_current_to_plan): only the planner's own craft round trip returns to the planner; an
+ // article's Add to plan stays on the article and says what happened there.
+ if(bCraftTrip && Result==EIWikiPlanJson::AddResult::Added){OpenPlanner();if(Planner.IsValid() && Planner->IsUp())Planner->Notify(Message);return;}
+ const FString Shown=EIWikiPlannerText::T(UTF8_TO_TCHAR(Message));
+ if(Workbench.IsValid() && Workbench->IsUp())Workbench->NotifyLocalized(Shown);else CreationStatus=Shown;
 }
 FText SEIWiki::PlanActionText()const{return FText::FromString(EIWikiPlannerText::T(!PlanCraftSlot.IsEmpty() && PlanCraftSlot!=TEXT("auto") && PlanCraftSlot!=TEXT("inventory")?TEXT("Craft and equip"):TEXT("Add to plan")));}
 FString SEIWiki::ResultsCaption() const
@@ -944,7 +1045,19 @@ SEIWiki::FWikiFrame SEIWiki::Layout(const FVector2f& Size) const
  F.PreviewRoom=FBox2f(ForceInit);F.Preview=FBox2f(ForceInit);
  for(FBox2f& R:F.PreviewControl)R=FBox2f(ForceInit);
  F.WorkbenchOpen=FBox2f(ForceInit);F.AddPlanOpen=FBox2f(ForceInit);F.SaveCreationOpen=FBox2f(ForceInit);
- if(Current==TEXT("home") || Current.IsEmpty())return F;
+ if(Current==TEXT("home") || Current.IsEmpty())
+ {
+  // PAR-bc72622: the home page has no action row, so a refusal (a campaign whose data could not be read) goes to the
+  // sidebar above the results line, as wiki_panel.gd's _status (:266-269); before, its slot had no size.
+  if(!CreationStatus.IsEmpty())
+  {
+   const int32 SmallPx=FMath::RoundToInt(13*K);
+   const float H=WikiSansH(SmallPx)*WikiWrap(CreationStatus,SideW,SmallPx).Num();
+   F.ActionStatus=FBox2f(FVector2f(Left,F.Status.Min.Y-Gap-H),FVector2f(SideRight,F.Status.Min.Y-Gap));
+   F.List.Max.Y=FMath::Max(F.List.Min.Y,F.ActionStatus.Min.Y-Gap);
+  }
+  return F;
+ }
  // WikiPanel._preview_box beside the column; a map takes more of the panel (WikiPanel._layout).
  const FBox2f Reading=F.Article;
  const auto& P=PageNow.preview;
@@ -994,7 +1107,7 @@ SEIWiki::FWikiFrame SEIWiki::Layout(const FVector2f& Size) const
    PaneBottom=ChecksTop-10;
   }
   F.PreviewRoom=FBox2f(FVector2f(F.Preview.Min.X,F.ModelTitle.Max.Y+10),FVector2f(F.Preview.Max.X,PaneBottom));
-  if(bScene){const FString Label=PageT("View location");const float W=WikiWidth(Label,F.ButtonPx)+16;const FVector2f Mid=F.PreviewRoom.GetCenter();F.ViewLocation=FBox2f(Mid-FVector2f(W,ButtonH)*.5f,Mid+FVector2f(W,ButtonH)*.5f);}
+  if(bScene && !bPreviewFailed && !(Scene && Scene->IsOpen())){const FString Label=PageT("View location");const float W=WikiWidth(Label,F.ButtonPx)+16;const FVector2f Mid=F.PreviewRoom.GetCenter();F.ViewLocation=FBox2f(Mid-FVector2f(W,ButtonH)*.5f,Mid+FVector2f(W,ButtonH)*.5f);}
  }
  // The column: title, subtitle, the buttons' row, a note, the version, the article.
  Y=Reading.Min.Y;
@@ -1388,7 +1501,7 @@ void SEIWiki::PaintPins(const FWikiFrame& F,const FGeometry& G,FSlateWindowEleme
 TArray<SEIWiki::FHomeButton> SEIWiki::HomeButtons(const FWikiFrame& F) const
 {
  TArray<FHomeButton> Out;
- const float U=F.U,Half=(F.Article.GetSize().X-28*U)*.5f;const FVector2f C=F.Article.Min;
+ const float U=F.U,Half=(F.Article.GetSize().X-28*U)*.5f;const FVector2f C=F.Article.Min-FVector2f(0,ArticleScroll);
  auto Route=[&](int32 Index,const TCHAR* Target,const TCHAR* Label,const TCHAR* Note)
  {
   FHomeButton B;const float Y=C.Y+(110+Index*153)*U;
@@ -1412,10 +1525,23 @@ TArray<SEIWiki::FHomeButton> SEIWiki::HomeButtons(const FWikiFrame& F) const
  return Out;
 }
 
+float SEIWiki::HomeScrollMax(const FWikiFrame& F) const
+{
+ // The lowest edge of the home page's rows and their notes, at no scroll.
+ const int32 NotePx=FMath::RoundToInt(14*F.U);float Bottom=F.Article.Min.Y;
+ for(const FHomeButton& B:HomeButtons(F))
+ {
+  float Y=B.Box.Max.Y;
+  if(B.bRow)Y=FMath::Max(Y,B.Box.Min.Y+11*F.U+WikiPitch(NotePx)*WikiWrap(B.Note,F.Article.Max.X-(B.Box.Max.X+24*F.U),NotePx).Num());
+  Bottom=FMath::Max(Bottom,Y);
+ }
+ return FMath::Max(0.f,Bottom+ArticleScroll-F.Article.Max.Y);
+}
+
 void SEIWiki::PaintHomeViews(const FWikiFrame& F,const FGeometry& G,FSlateWindowElementList& Out,int32 Layer) const
 {
  const float Scale=G.Scale,U=F.U,Half=(F.Article.GetSize().X-28*U)*.5f;auto* Data=UEIGameDataSubsystem::Get(World.Get());if(!Data || !Data->IsOpen())return;
- const FVector2f C=F.Article.Min;
+ const FVector2f C=F.Article.Min-FVector2f(0,ArticleScroll);
  const auto Paint=[&](const FBox2f& R,const FSlateBrush* Brush,ESlateDrawEffect Effect){FSlateDrawElement::MakeBox(Out,Layer,G.ToPaintGeometry(R.GetSize(),FSlateLayoutTransform(1/Scale,R.Min/Scale)),Brush,Effect);};
  // The map: the part its zone covers, its aspect kept, in the column's 235 px.
  const auto& Map=HomeViews[2];
@@ -1432,7 +1558,9 @@ void SEIWiki::PaintHomeViews(const FWikiFrame& F,const FGeometry& G,FSlateWindow
   }
  }
  // The sword and the spell: ItemView cells of their own, as the page's preview.
- if(EIWikiCampaign::Selected(*Data)!=Data->CampaignId())return;
+ // PAR-4d7ddce: the browsed campaign's own sword and spell, as HomeViews are described from it (wiki_panel.gd reads
+ // them in its _source scope); before, another campaign's home showed none.
+ const ei::GameData& Browsed=EIWikiCampaign::Source(*Data);if(!Browsed.db)return;
  AEIPortraits* Stage=AEIPortraits::Get(World.Get());if(!Stage)return;
  const ei::talk::Frame Frame=ei::talk::fitFrame(LastSize.X,LastSize.Y);const FVector2f Origin(Frame.ox,Frame.oy);
  for(int32 I=0;I<2;++I)
@@ -1440,8 +1568,8 @@ void SEIWiki::PaintHomeViews(const FWikiFrame& F,const FGeometry& G,FSlateWindow
   const auto& View=HomeViews[I];if(View.kind!=ei::wiki::preview::Kind::Item)continue;
   const FBox2f Room(FVector2f(C.X,C.Y+(110+I*153)*U),FVector2f(C.X+112*U,C.Y+(243+I*153)*U));
   const FVector2f Point=(Room.Min-Origin)/Frame.k,Points=Room.GetSize()/Frame.k;
-  ei::hud::ItemPlace Place=ei::camp::slotPlace(ei::hud::Rect{Point.X,Point.Y,Points.X,Points.Y},false,Frame,true,ei::camp::bagKind(*Data->Game().db,View.value));
-  if(UMaterialInstanceDynamic* Material=Stage->ItemView(WikiPreviewCell+1+I,UTF8_TO_TCHAR(View.value.c_str()),Place,Frame.k))
+  ei::hud::ItemPlace Place=ei::camp::slotPlace(ei::hud::Rect{Point.X,Point.Y,Points.X,Points.Y},false,Frame,true,ei::camp::bagKind(*Browsed.db,View.value));
+  if(UMaterialInstanceDynamic* Material=Stage->ItemView(WikiPreviewCell+1+I,PreviewAsset(UTF8_TO_TCHAR(View.value.c_str())),Place,Frame.k))
   {
    HomeItemBrush[I]=FSlateBrush();HomeItemBrush[I].SetResourceObject(Material);HomeItemBrush[I].ImageSize=FVector2D(Place.pixels.w,Place.pixels.h);
    // A spell's flat picture fills its slot; WikiPreview's fit leaves it 98 of the box's 112 px.
@@ -1559,8 +1687,9 @@ int32 SEIWiki::OnPaint(const FPaintArgs& Args, const FGeometry& G, const FSlateR
  Paint(F.Paper,WikiPaperBrush());
  if(Current==TEXT("home"))
  {
-  // WikiHome: the heading, three routes with their pictures, and the guide's rows.
-  const FVector2f C=F.Article.Min;const float U=F.U,Half=(F.Article.GetSize().X-28*U)*.5f;
+  // WikiHome: the heading, three routes with their pictures, and the guide's rows, scrolled in the article.
+  Out.PushClip(Clip(F.Article));
+  const FVector2f C=F.Article.Min-FVector2f(0,ArticleScroll);const float U=F.U,Half=(F.Article.GetSize().X-28*U)*.5f;
   const int32 NotePx=FMath::RoundToInt(14*U),RoutePx=FMath::RoundToInt(25*U);
   Serif(EIWikiBrowseText::T(TEXT("Your field guide")),C,FMath::RoundToInt(46*U),WikiInk);
   Text(EIWikiBrowseText::T(TEXT("Find the right equipment, understand the rules and prepare for what lies ahead.")),C+FVector2f(0,69*U),FMath::RoundToInt(19*U),WikiIntro);
@@ -1581,6 +1710,7 @@ int32 SEIWiki::OnPaint(const FPaintArgs& Args, const FGeometry& G, const FSlateR
    float Y=NoteY;
    for(const FString& Line:WikiWrap(B.Note,F.Article.Max.X-NoteX,NotePx)){Text(Line,FVector2f(NoteX,Y),NotePx,WikiInk);Y+=WikiPitch(NotePx);}
   }
+  Out.PopClip();
  }
  else
  {
@@ -1700,7 +1830,7 @@ int32 SEIWiki::OnPaint(const FPaintArgs& Args, const FGeometry& G, const FSlateR
   const int32 SmallPx=FMath::RoundToInt(13*F.K);
   Text(ModelTitleText,FVector2f(F.ModelTitle.GetCenter().X-WikiWidth(ModelTitleText,SmallPx)*.5f,F.ModelTitle.Min.Y),SmallPx,FLinearColor(FColor(0x63,0x70,0x57)));
   PaintPreview(F,G,Out,Layer+1);
-  if(PreviewInfo.kind=="scene"){Paint(F.ViewLocation,WikiPaperButton(F.ViewLocation.IsInside(Pointer)),2);Caption(PageT("View location"),F.ViewLocation,WikiInk);}
+  if(PreviewInfo.kind=="scene" && F.ViewLocation.bIsValid){Paint(F.ViewLocation,WikiPaperButton(F.ViewLocation.IsInside(Pointer)),2);Caption(PageT("View location"),F.ViewLocation,WikiInk);}
   for(int32 I=0;I<5;++I)
   {
    const FBox2f& R=F.PreviewControl[I];if(R.GetSize().X<=0)continue;
@@ -1798,6 +1928,13 @@ int32 SEIWiki::OnPaint(const FPaintArgs& Args, const FGeometry& G, const FSlateR
 
 FString SEIWiki::TipUnder(const FWikiFrame& F,const FVector2f& P) const
 {
+ // wiki_panel.gd:254-257: the campaign tabs' tips (PAR-bc72622).
+ for(int32 I=0;I<2;++I)if(F.CampaignTab[I].IsInside(P))
+ {
+  auto* TabData=UEIGameDataSubsystem::Get(World.Get());
+  const bool bAvailable=TabData && EIWikiCampaign::Available(*TabData,EIWikiCampaign::Campaigns()[I]);
+  return PageT(bAvailable?"Browse this campaign without changing the current game.":"Install this campaign through Game files to browse its wiki.");
+ }
  if(Current==TEXT("home") || PageNow.preview.kind.empty() || !F.Preview.IsInside(P))return {};
  if(!PopupRows.IsEmpty() && PopupBox(F).IsInside(P))return {};
  for(const FWikiAction& Check:F.MapChecks)if(Check.Box.IsInside(P))return PageT("Show authored map markers. Quest and creature positions may reveal spoilers.");
@@ -1836,7 +1973,15 @@ void SEIWiki::ClickAt(const FVector2f& P)
  if (F.Back.IsInside(P)) HistoryStep(-1);
  if (F.Forward.IsInside(P)) HistoryStep(1);
  if (F.Home.IsInside(P)) Home();
- for(int32 I=0;I<2;++I)if(F.CampaignTab[I].IsInside(P))SelectCampaign(EIWikiCampaign::Campaigns()[I]);
+ // wiki_panel.gd:254-257: the tab of a campaign that is not installed is disabled (drawn dim, its tip says why).
+ for(int32 I=0;I<2;++I)if(F.CampaignTab[I].IsInside(P))
+ {
+  auto* TabData=UEIGameDataSubsystem::Get(World.Get());
+  if(TabData && EIWikiCampaign::Available(*TabData,EIWikiCampaign::Campaigns()[I]))SelectCampaign(EIWikiCampaign::Campaigns()[I]);
+ }
+ // PAR-ef496be, CL-653 (WikiPreview.load_scene): the press loads the location's scene, which the preview then draws;
+ // one that cannot load is answered as wiki_panel.gd does: the button goes and the page says so.
+ if(Current!=TEXT("home") && PageNow.preview.kind=="scene" && F.ViewLocation.bIsValid && F.ViewLocation.IsInside(P)){if(!OpenScene())bPreviewFailed=true;LinesFor.Reset();return;}
  if (F.List.IsInside(P))
  {
   const int32 I = FMath::FloorToInt((P.Y-F.List.Min.Y+ListScroll)/F.Row);
@@ -1844,7 +1989,7 @@ void SEIWiki::ClickAt(const FVector2f& P)
  }
  if(Current==TEXT("home"))
  {
-  for(const FHomeButton& B:HomeButtons(F))if(B.Box.IsInside(P)){Navigate(B.Target);return;}
+  if(F.Article.IsInside(P))for(const FHomeButton& B:HomeButtons(F))if(B.Box.IsInside(P)){Navigate(B.Target);return;}
   return;
  }
  for(const FWikiAction& Row:F.Actions)if(Row.Box.IsInside(P)){DoAction(Row.Id);return;}

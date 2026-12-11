@@ -6,6 +6,9 @@
 // FieldEnsureEscMenu / FieldOpenEscMenu / FieldCloseEscMenu (EISaveMenus.cpp) on their own widgets (SeatEscSlots).
 #include "EICoopSessionPlayerController.h"
 #include "EIEscSeat.h"
+#include "EIGamepadRing.h"
+#include "EIGamepadSubsystem.h"
+#include "EIText.h"
 #include "EIMessageBox.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
@@ -108,5 +111,60 @@ bool FEICoopOneEscMenuTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("guest: an LMP game refuses them, as the host's mode does"),
         (*GuestSlots.Menu)->IsLocked(SaveBoard) && (*GuestSlots.Menu)->IsLocked(LoadBoard));
     return true;
+}
+// PAR-f7c5a0f: GameHUD._draw_esc_hints draws the pad's four prompts under every peer's Esc signpost; the port read
+// the host mode's EscMenu only, so a guest's signpost had none. EIGamepadRing::EscHints takes the seat's own menu.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneEscPadHintsTest, "CursedLands.Coop.Architecture.OneEscPadHints",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneEscPadHintsTest::RunTest(const FString& Parameters)
+{
+    if (!TestTrue(TEXT("Slate for the menu"), FSlateApplication::IsInitialized())) return false;
+    UGameInstance* GI = nullptr;
+    if (GEngine) for (const auto& Context : GEngine->GetWorldContexts())
+        if (auto* Existing = Context.World(); Existing && Existing->GetGameInstance()) {GI = Existing->GetGameInstance();break;}
+    if (!TestNotNull(TEXT("loaded native game instance"), GI)) return false;
+    const UEIGamepadSubsystem* Pad = UEIGamepadSubsystem::Get(GI->GetWorld());
+    if (!TestNotNull(TEXT("the pad"), Pad)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    const auto Seat = [&](bool bHost) -> bool
+    {
+        const TCHAR* Name = bHost ? TEXT("host") : TEXT("guest");
+        const auto Say = [Name](const TCHAR* What) { return FString::Printf(TEXT("%s: %s"), Name, What); };
+        UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+        if (!TestNotNull(*Say(TEXT("isolated world")), World)) return false;
+        GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+        World->SetGameInstance(GI);
+        ON_SCOPE_EXIT {World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
+        // The host's world runs the campaign mode; a guest's has none (its seat is its controller).
+        const FURL URL(nullptr, bHost ? TEXT("/Engine/Maps/Entry?game=/Script/CursedLandsUE.EIPlayGameMode") : TEXT("/Engine/Maps/Entry"), TRAVEL_Absolute);
+        if (bHost && !TestTrue(*Say(TEXT("campaign mode installed")), World->SetGameMode(URL))) return false;
+        World->InitializeActorsForPlay(URL);
+        AEICampaignViewController* PC = bHost ? static_cast<AEICampaignViewController*>(World->SpawnActor<AEIPlayerController>())
+            : static_cast<AEICampaignViewController*>(World->SpawnActor<AEICoopSessionPlayerController>());
+        if (!TestNotNull(*Say(TEXT("the seat")), PC)) return false;
+        TestEqual(*Say(TEXT("the seat is the world's player")), static_cast<APlayerController*>(PC), World->GetFirstPlayerController());
+        TestEqual(*Say(TEXT("only the host's world has the mode")), World->GetAuthGameMode<AEIPlayGameMode>() != nullptr, bHost);
+        ON_SCOPE_EXIT {PC->FieldCloseEscMenu();};
+        TArray<TPair<FString, FString>> Hints;
+        TestFalse(*Say(TEXT("no hints without the signpost")), EIGamepadRing::EscHints(World, *Pad, Hints) || Hints.Num());
+        PC->FieldOpenEscMenu();
+        FEIEscSeatSlots S;
+        if (!TestTrue(*Say(TEXT("the seat's signpost is built")), PC->SeatEscSlots(S) && S.Valid() && S.Menu->IsValid())) return false;
+        // Where a frame is taken first the signpost comes up a frame later; open it as that frame would.
+        if (!(*S.Menu)->IsUp()) (*S.Menu)->Open(nullptr);
+        TestTrue(*Say(TEXT("the signpost is up")), (*S.Menu)->IsUp());
+        TestTrue(*Say(TEXT("its pad prompts are drawn")), EIGamepadRing::EscHints(World, *Pad, Hints));
+        TestEqual(*Say(TEXT("all four")), Hints.Num(), 4);
+        if (Hints.Num() == 4)
+        {
+            TestEqual(*Say(TEXT("A selects")), Hints[0].Value, EIText::T(TEXT("Select")));
+            TestEqual(*Say(TEXT("B resumes")), Hints[1].Value, EIText::T(TEXT("Resume")));
+            TestEqual(*Say(TEXT("quick save")), Hints[2].Value, EIText::T(TEXT("Quick save")));
+            TestTrue(*Say(TEXT("quick load (hold)")), Hints[3].Value.StartsWith(EIText::T(TEXT("Quick load"))));
+        }
+        return true;
+    };
+    return Seat(true) && Seat(false);
 }
 #endif

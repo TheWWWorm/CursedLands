@@ -76,6 +76,8 @@ void AEIPlayGameMode::WriteSmokeReport(UNavigationSystemV1* Nav)
 	{
 		J->SetNumberField(TEXT("restored_units"), RestoredUnits);
 		J->SetNumberField(TEXT("restored_removed"), RestoredRemoved);
+		J->SetNumberField(TEXT("restored_unbuilt"), RestoredUnbuilt);
+		J->SetNumberField(TEXT("unbuilt_survivors"), UnbuiltSurvivors);
 		J->SetNumberField(TEXT("restored_dead"), RestoredDead);
 		J->SetNumberField(TEXT("restore_mismatches"), RestoreMismatches);
 		J->SetNumberField(TEXT("restore_rows_on_other_units"), RestoreRowsOnOtherUnits);

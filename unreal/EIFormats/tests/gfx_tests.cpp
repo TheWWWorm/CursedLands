@@ -530,6 +530,42 @@ EI_TEST_CASE(testShadowEligibility, "gfx shadow eligibility: view and distance")
 	CHECK(near(lightDistanceFade(65.0f), 1.0f) && near(lightDistanceFade(75.0f), 0.5f) && near(lightDistanceFade(85.0f), 0.0f) && near(lightDistanceFade(10.0f), 1.0f));
 }
 
+EI_TEST_CASE(testShadowDirectViewTurns, "CL-552: a direct view's turning look keeps its lamps' shadows") {
+	using namespace ei::gfx;
+	// A lamp 10 m ahead. The look turns away (towards -x) for a second and back, as a first-person sweep does.
+	const ViewPlanes ahead = shadowTestView();
+	const ViewPlanes behind = viewPlanes({0, 0, 0}, {-1, 0, 0}, {0, -1, 0}, {0, 0, 1}, 1.0f, 1.0f);
+	const std::vector<ShadowLight> lights{{1, {10, 0, 0}, 4.0f, 1.0f}};
+	const auto sweep = [&](bool direct, bool viewAlways) {
+		ShadowBudget budget;
+		const auto run = [&](const ViewPlanes& view, float seconds) {
+			for (float t = 0.0f; t < seconds; t += 0.05f) {
+				budget.advance(0.05f);
+				if (std::fmod(t, ShadowScan) < 0.05f) budget.assign(lights, {0, 0, 0}, {0, 0, 0}, shadowBudgetView(view, direct, viewAlways));
+			}
+		};
+		run(ahead, 1.0f);
+		CHECK(near(budget.share(1), 1.0f));
+		run(behind, 1.0f);
+		const float away = budget.share(1);
+		run(ahead, 0.1f);
+		return std::pair<float, float>{away, budget.share(1)};
+	};
+	// The tactical view (and -EIShadowsViewAlways): out of the frame the lamp leaves at once, and back in view its
+	// shadow starts again from nothing, which the player saw as flicker.
+	for (const auto& [direct, always] : {std::pair{false, false}, std::pair{true, true}}) {
+		const auto [away, back] = sweep(direct, always);
+		CHECK(away < 0.0f && back >= 0.0f && back < 0.5f);
+	}
+	// A direct view: the lamp keeps its whole shadow while the look is turned away and when it comes back.
+	const auto [away, back] = sweep(true, false);
+	CHECK(near(away, 1.0f) && near(back, 1.0f));
+	// Still only within reach of the camera: 70 m away it never takes a place, view or not.
+	ShadowBudget far;
+	far.assign({{2, {70, 0, 0}, 50.0f, 100.0f}}, {0, 0, 0}, {0, 0, 0}, shadowBudgetView(ahead, true));
+	CHECK(!far.wanted(2));
+}
+
 EI_TEST_CASE(testShadowHoldAndMargin, "gfx shadow hold and hysteresis") {
 	using namespace ei::gfx;
 	ShadowBudget budget(1);

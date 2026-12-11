@@ -65,7 +65,7 @@ bool UEICoopSessionSubsystem::StartNewCampaign(UWorld* Source,int32 Difficulty,F
         FParse::Param(Cmd,TEXT("EINoScripts")))
     {Error=TEXT("new campaign backend refuses development world overrides");return false;}
     FEICoopManifest Manifest;
-    if(!EICoopSessionIdentity::Manifest(this,Manifest,Error) || !EICoopSessionIdentity::Match(State->Manifest,Manifest))
+    if(!EICoopSessionIdentity::Manifest(this,Manifest,Error) || !EICoopSessionIdentity::SameEdition(State->Manifest,Manifest))
     {if(Error.IsEmpty())Error=TEXT("new campaign content changed after lobby admission");return false;}
     auto Data=UEIGameDataSubsystem::Get(this);
     const bool bLmp=EILmp::Active(this);
@@ -151,14 +151,14 @@ void UEICoopSessionSubsystem::CarryGuestHeroes(AEIPlayGameMode& Mode)
             if(auto Unit=Held.Value->Entities.FindRef(Pair.Value).Get()) {
                 if(RisesForTrip(*Unit))RespawnHero(*Held.Value->Mode.Get(),*Unit);
                 FEISavedUnit Saved;EICoopSessionCharacter::Snapshot(*Unit,Saved);
-                Authority->CarriedHeroes.Add(Pair.Key,MoveTemp(Saved));
+                Authority->CarriedHeroes.Add(Pair.Key,MoveTemp(Saved));Authority->ArrivingHeroes.Add(Pair.Key);
             }
     }
     for(const auto& Pair:Game->OwnerEntity)if(Pair.Key>0)
         if(auto Unit=Game->Entities.FindRef(Pair.Value).Get()) {
             if(RisesForTrip(*Unit))RespawnHero(Mode,*Unit);
             FEISavedUnit Saved;EICoopSessionCharacter::Snapshot(*Unit,Saved);
-            Authority->CarriedHeroes.Add(Pair.Key,MoveTemp(Saved));
+            Authority->CarriedHeroes.Add(Pair.Key,MoveTemp(Saved));Authority->ArrivingHeroes.Add(Pair.Key);
         }
 }
 bool UEICoopSessionSubsystem::TravelWorld(AEIPlayGameMode* Mode,const FString& Options,FString& Error,TFunction<void()> Accepted)
@@ -184,6 +184,7 @@ bool UEICoopSessionSubsystem::TravelWorld(AEIPlayGameMode* Mode,const FString& O
     for(auto& Pair:State->Guests)Pair.Value.OpenShop=0;
     State->Respawns.Reset();
     State->DeferredCheckpointDeaths.Reset();
+    State->FallenReturns.Reset();
     State->Gameplay.Reset();
     return true;
 }
@@ -250,7 +251,7 @@ bool UEICoopSessionSubsystem::AdoptNewCampaignWorld(UWorld* Target,const FString
         Authority->WorldLease.phase()!=ei::coopworld::Phase::Loading || Authority->WorldLease.adopted())
     {Error=TEXT("unexpected new campaign destination lease");return false;}
     FEICoopManifest Current;
-    if(!EICoopSessionIdentity::Manifest(this,Current,Error) || !EICoopSessionIdentity::Match(Authority->Manifest,Current))
+    if(!EICoopSessionIdentity::Manifest(this,Current,Error) || !EICoopSessionIdentity::SameEdition(Authority->Manifest,Current))
     {if(Error.IsEmpty())Error=TEXT("new campaign destination content mismatch");return false;}
     // The token is a trusted server handover fence, not a peer credential.
     // Only the exact old/new world objects and owning GameInstance may adopt.

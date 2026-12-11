@@ -4,6 +4,8 @@
 // sounding only while its row is there and not hidden (UEIScriptSubsystem::ShowsObject). Hide and Show on a torch
 // that stays is the control; a load's removals drop the rows the same way (EIScriptSave), so they stop it too.
 #include "EIAudioSubsystem.h"
+#include "EIPlayGameMode.h"
+#include "Components/AudioComponent.h"
 #include "EIScriptSubsystem.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -66,6 +68,44 @@ bool FEITorchRemovedTest::RunTest(const FString& Parameters)
     // A map with no script rows keeps every torch (no script to remove one).
     Script->Objects.Reset();
     TestTrue(TEXT("no object rows: shown"), Script->ShowsObject(501));
+    return !HasAnyErrors();
+}
+// PAR-14f779f: the game-over box left the zone's ambience loops playing and its terrain ambience and random sources
+// firing behind it (the paused world still ticks them for GH-222). ei-rebuild BattleScreen::GameOver stops them all.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGameOverSilenceTest, "CursedLands.Campaign.Audio.GameOverSilence",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIGameOverSilenceTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* W = Context.World(); W && W->GetGameInstance()) { GI = W->GetGameInstance(); break; }
+    if (!TestNotNull(TEXT("game instance"), GI)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    UEIAudioSubsystem* Audio = UEIAudioSubsystem::Get(World);
+    if (!TestNotNull(TEXT("the audio"), Audio)) return false;
+    // Two of the zone's loops (an ambience voice, a torch), and the ambience clocks running.
+    for (int32 I = 0; I < 2; ++I) Audio->ZoneLoops.Add(NewObject<UAudioComponent>(World));
+    Audio->AmbientAcc = Audio->RandomAcc = 0.0;
+    Audio->TickZoneAmbience(0.03, 0.03);
+    TestTrue(TEXT("before: the terrain and random clocks run"), Audio->AmbientAcc > 0.0 && Audio->RandomAcc > 0.0);
+    Audio->AmbientAcc = Audio->RandomAcc = 0.0;
+    // The single-player party wipe's box (AEIPlayGameMode::GameOver, not a co-op session) silences the zone first.
+    AEIPlayGameMode* Mode = World->SpawnActor<AEIPlayGameMode>();
+    if (!TestNotNull(TEXT("a single-player play mode"), Mode)) return false;
+    Mode->GameOver(TEXT("game_over"), TEXT("game_over_msg"), false);
+    TestTrue(TEXT("the game-over box silences the zone"), Mode->IsGameOver() && Audio->bGameOverSilent);
+    TestEqual(TEXT("the game-over box stops every zone loop (before: they played on)"), Audio->GameOverLoopsStopped, 2);
+    TestEqual(TEXT("and holds none"), Audio->ZoneLoops.Num(), 0);
+    Audio->TickZoneAmbience(0.03, 0.03);
+    TestTrue(TEXT("the terrain ambience and random sources stay silent (before: ticked on through the pause)"),
+        Audio->AmbientAcc == 0.0 && Audio->RandomAcc == 0.0);
     return !HasAnyErrors();
 }
 #endif

@@ -1338,8 +1338,7 @@ std::string Model::itemPage(const std::string& id) {
 			const std::string material = "material." + info.material;
 			rows.push_back({wikiPageEsc(t("Material")), wikiPageLink(itemKey(material), itemTitle(material))});
 		}
-		if (info.table == "quick_items") {
-			row("Charge capacity", shops::energy(db, id));
+		if (info.table == "quick_items") {  // its charge capacity is the row above (PAR-59dfcbd: it was listed twice)
 			const std::string spell = shops::potionSpell(db, id);
 			if (spellCodes_.count(spell.substr(0, spell.find('{')))) rows.push_back({wikiPageEsc(t("Spell")), spellLink(spell)});
 		}
@@ -1736,11 +1735,24 @@ std::string Model::guidePage(const std::string& id) const {
 	for (const auto& page : tutorial::pages(game_->text("tutorial " + id), titleKey))
 		resolved.push_back({wikiPageTrim(game_->text("tutor " + page.headKey)), game_->text("tutor " + page.textKey)});
 	std::string out;
-	auto blocks = tutorial::article(id, resolved);
+	auto blocks = tutorial::article(id, resolved, options_.device);  // the device in use (PAR-4125143: before, always the mouse)
 	if (id == "camp_skills") blocks.insert(blocks.begin() + 1, {tutorial::Block::Text, options_.skillResetButton ? "Training takes effect immediately. Reset training uses the training reset control." : "Training changes are pending until you confirm them. Cancel discards them."});
 	for (const tutorial::Block& block : blocks)
 		switch (block.kind) {
-		case tutorial::Block::Text: out += wikiPageParagraph(t(block.text)); break;
+		case tutorial::Block::Text: {
+			// tutorial_guide.gd: a line's %s take its values in order, a value marked as a key translated itself.
+			std::string text = t(block.text);
+			size_t from = 0;
+			for (const auto& [value, isKey] : block.args) {
+				const size_t at = text.find("%s", from);
+				if (at == std::string::npos) break;
+				const std::string v = isKey ? t(value) : value;
+				text.replace(at, 2, v);
+				from = at + v.size();
+			}
+			out += wikiPageParagraph(text);
+			break;
+		}
 		case tutorial::Block::Help: out += wikiPageParagraph(wikiPageReplace(t(block.text), "%s", options_.helpKey)); break;
 		case tutorial::Block::Heading: out += wikiPageHeading(t(block.text)); break;
 		case tutorial::Block::PageHeading: out += wikiPageHeading(block.text); break;

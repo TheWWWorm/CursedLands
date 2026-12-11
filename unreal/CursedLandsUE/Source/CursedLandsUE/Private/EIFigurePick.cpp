@@ -20,6 +20,8 @@ FEIFigurePick::FEIFigurePick(const APlayerController& Controller, FVector2D Pixe
     bValid = true;
 }
 
+int32 FEIFigurePick::FiguresProjected = 0;
+
 bool FEIFigurePick::Consider(const UEIFigureComponent& Figure, const FVector& At, bool bAlive)
 {
     if (!bValid) return false;
@@ -28,6 +30,7 @@ bool FEIFigurePick::Consider(const UEIFigureComponent& Figure, const FVector& At
     // No part of this actor could displace an already closer living part hit.
     if (BestRank == 0 && (!bAlive || Depth >= BestDepth)) return false;
 
+    ++FiguresProjected;
     Figure.ShownPartBoxes(Boxes);
     FBox2D Union(ForceInit);
     bool bPart = false;

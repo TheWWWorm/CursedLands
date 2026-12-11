@@ -68,3 +68,17 @@ EI_TEST_CASE(testWikiBrowseContextVariants,"wiki context preserves material wear
  CHECK(!addContext(pages,game,{"spell/forged",{},"arrow{e1}"}));
  CHECK(game.db->table("spell_prototypes").size()==1);
 }
+
+EI_TEST_CASE(testWikiSearchFindsSubtitleWords,"wiki search finds a map by its island and a quest by its map (PAR-1e19291)") {
+ using namespace ei::wiki::browse;
+ ei::GameData game;wikiBrowseFixture(game);
+ const ei::wiki::Catalog pages={{"map/z1",{"map/z1","Maps","Ruins","zone z1",{},true}},
+  {"quest/q1",{"quest/q1","Quests","First","Find it",{},true}},{"quest/q2",{"quest/q2","Quests","Second","",{},true}}};
+ const std::map<std::string,std::string> lines={{"map/z1","Maps \xc2\xb7 Exploration \xc2\xb7 Gipat"},{"quest/q1","Quests \xc2\xb7 Ruins"}};
+ ei::wiki::search::Index index;index.rebuild(documents(pages,game,{},lines),ei::wiki::search::Profile::Web);
+ const auto gipat=index.query("Gipat");
+ CHECK(gipat.size()==1 && !gipat.empty() && gipat[0].key=="map/z1");  // before: nothing
+ bool quest=false;
+ for(const auto& hit:index.query("Ruins")){quest|=hit.key=="quest/q1";CHECK(hit.key!="quest/q2");}
+ CHECK(quest);  // the quest on the Ruins map
+}

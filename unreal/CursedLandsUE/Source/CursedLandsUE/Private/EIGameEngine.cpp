@@ -1,5 +1,6 @@
 #include "EIGameEngine.h"
 
+#include "EIDlssFG.h"
 #include "EIFormats.h"
 #include "EIFormats_stepcost.h"
 #include "EIHostilitySubsystem.h"
@@ -24,7 +25,7 @@ UWorld* UEIGameEngine::SteppedWorld(UGameInstance* Instance)
 	return UEIHostilitySubsystem::Get(World) ? World : nullptr;
 }
 
-float UEIGameEngine::RunEarlySteps(UWorld& World, float DeltaSeconds, int32& OutSteps)
+float UEIGameEngine::RunEarlySteps(UWorld& World, float DeltaSeconds, int32& OutSteps, int32 MaxEarly)
 {
 	OutSteps = 0;
 	const AWorldSettings* Settings = World.GetWorldSettings();
@@ -35,7 +36,8 @@ float UEIGameEngine::RunEarlySteps(UWorld& World, float DeltaSeconds, int32& Out
 	if (Steps.size() < 2) return DeltaSeconds;
 	// CL-557: early steps that cost more real time than they play are held back (the frame plays the step completing
 	// its next tick and drops the rest), so a reload hitch at 2x no longer leaves the frames growing to the cap.
-	const size_t Early = StepCost.allow(Steps.size() - 1, Dilation, ei::play::LogicTick);
+	// CL-669: the frame's real time too, so a cost measured in a load's hitch is retried within a quarter second.
+	const size_t Early = StepCost.allow(Steps.size() - 1, Dilation, ei::play::LogicTick, size_t(FMath::Max(0, MaxEarly)), DeltaSeconds);
 	for (size_t I = 0; I < Early; ++I)
 	{
 		const float Step = Steps[I] / Dilation;
@@ -60,7 +62,9 @@ void UEIGameEngine::Tick(float DeltaSeconds, bool bIdleMode)
 	if (UWorld* World = SteppedWorld(GameInstance))
 	{
 		int32 Steps = 0;
-		DeltaSeconds = RunEarlySteps(*World, DeltaSeconds, Steps);
+		// CL-553: under DLSS frame generation no frame moves the frame counter past Streamline's view slack.
+		DeltaSeconds = RunEarlySteps(*World, DeltaSeconds, Steps,
+			EIDlssFG::Generating() ? int32(ei::play::FrameGenerationEarlySteps) : MAX_int32);
 		if (Steps)
 		{
 			++FramesSplit;

@@ -65,6 +65,9 @@ void UEISpellSubsystem::SaveRunning(TArray<FEISavedSpell>& Out, TFunctionRef<int
 		S.bNeedsTarget = P.bNeedsTarget;
 		S.Point = P.Point;
 		S.Seconds = P.Left;
+		S.CastCost = P.Cost;
+		S.CastItem = P.Item;
+		S.CastItemSlot = P.Slot;
 	}
 	// The order of existing rows is enough to restore cross-kind impacts.
 	// Older saves list all missiles before areas, giving a stable fallback.
@@ -196,7 +199,8 @@ void UEISpellSubsystem::RestoreRunning(const TArray<FEISavedSpell>& In, TFunctio
 			// Old records only distinguished unit and point targets through the scalar reference.
 			const bool bNeedsTarget = S.bNeedsTarget || (!P.point && (S.TargetPet.IsValid() || S.Target != INDEX_NONE));
 			if (!IsValid(Caster) || !Caster->IsAlive() || (bNeedsTarget && (!IsValid(Target) || !Target->IsAlive()))) continue;
-			CastAfter(Caster, S.Spell, Target, S.Point, S.Seconds, bNeedsTarget);
+			// An older save's (or a Godot import's) pending cast was paid at its start: it owes nothing.
+			CastAfter(Caster, S.Spell, Target, S.Point, S.Seconds, bNeedsTarget, S.CastCost, S.CastItem, S.CastItemSlot);
 			++RestoredCasts;
 		}
 		else if (S.Kind == 2)
@@ -284,7 +288,7 @@ void UEISpellSubsystem::ReplayRunningFx(const FEISavedSpell& S, AActor* Caster, 
 		else
 		{
 			// particle_system.gd replay "acid_column": spawn(0x200c, gp, 1.0, null, {"age": age}) for its 60 ticks.
-			Id = Fx->SpawnSpellAged(0x200c, Gp, 1.0f, 0.0f, 60 - Age, Age);
+			Id = Fx->SpawnSpellAged(0x200c, Gp, 1.0f, 1.0f, 60 - Age, Age);  // k118 1.0 as the cast's (CL-649)
 		}
 		FxSpawns += Id ? 1 : 0;
 		KeepShownFx(Id, S.Spell, S.Point);
@@ -360,7 +364,7 @@ void UEISpellSubsystem::ReplayRunningFx(const FEISavedSpell& S, AActor* Caster, 
 			// An older save without the column's own row (AUD-ec4145e).
 			// The column's 60 ticks less those already shown.
 			const int32 Life = 60 - (ei::spells::AcidColumnTicks - S.Ticks);
-			FxSpawns += Fx->SpawnSpell(0x200c, Gp, 1.0f, 0.0f, FMath::Max(1, Life)) ? 1 : 0;
+			FxSpawns += Fx->SpawnSpell(0x200c, Gp, 1.0f, 1.0f, FMath::Max(1, Life)) ? 1 : 0;  // k118 1.0 (CL-649)
 			++RunningFxReplayed;
 		}
 		return;
@@ -377,7 +381,10 @@ void UEISpellSubsystem::ReplayRunningFx(const FEISavedSpell& S, AActor* Caster, 
 			// The wall's direction in EI space (Unreal's Y negated).
 			const ei::Vec3 Dir{float(S.Dir.X), float(-S.Dir.Y), 0.0f};
 			const int32 Before = FxSpawns + FxBolts;
-			LastingFx(P, S.Point, S.Dir.IsZero() ? ei::Vec3{1.0f, 0.0f, 0.0f} : Dir, Ticks);
+			// GitHub #327: the emitter at its age (before: a fresh emitter). The cast made it with round(duration) ticks
+			// while the spell runs counter + 1 = round(duration) + 1 of them (lastingTicksLeft).
+			LastingFx(P, S.Point, S.Dir.IsZero() ? ei::Vec3{1.0f, 0.0f, 0.0f} : Dir, Ticks,
+				FMath::Max(0, FMath::RoundToInt(float(P.duration)) + 1 - Ticks));
 			// Its light as old as the wall (cast duration - ticks left).
 			const int32 Lights = LightsStationary;
 			StationaryLight(P, nullptr, S.Point, FMath::Max(0, int32(P.duration) - Ticks));

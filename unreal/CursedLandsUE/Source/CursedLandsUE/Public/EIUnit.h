@@ -325,7 +325,8 @@ public:
 	// Session "use" at once: the belt item's spell (a potion's own, a wand's
 	// enchantment) applied to Target now (Spells.cast_unit); a wand pays its
 	// charge (none left: nothing happens), anything else leaves the belt.
-	bool UseQuick(const FString& Item, AEIUnit* Target, int32 Slot = INDEX_NONE);
+	// At: a point the item's spell is cast at (an aimed point item), else the target's place.
+	bool UseQuick(const FString& Item, AEIUnit* Target, int32 Slot = INDEX_NONE, const FVector* At = nullptr);
 	// Session.consume_quick: a targeted belt use starting its cast.
 	bool ConsumeQuick(const FString& Item, int32 Slot = INDEX_NONE);
 	// A zone entry: the belt items full again (ei::shops::fillBelt; port audit AUD-39f73d0).
@@ -402,6 +403,23 @@ public:
 	// the experience added to the total.
 	float GainExperience(float Share);
 	void RefreshExperiencePools();
+	// CL-650: a named map unit with an npcs row is sized from its experience after a landed hit or a regeneration
+	// tick (ei::play::keyedPools). Each body part keeps its fraction (setBodyMaxHp), as an experience award does:
+	// game.exe's Recompute clamps the slots' current health instead, which the port's part lethality would read as
+	// every unhurt part wounded (the unit dying of its first hit), so that part is not copied.
+	bool bKeyedPools = false;
+	// PAR-021a3b8: game.exe's GiveStartingEquipment 0x5141f0 equips every human (race type 0x32) map unit's
+	// prototype armour, and DamageSlot 0x525070 lets those layers absorb only for a keyed unit (0x4613a0). A named
+	// human map unit's kit (its .mob armour, else the prototype's) therefore absorbs before it is hired.
+	bool bKeyedArmour = false;
+	// The armour pieces a blow meets: the unit's own, else a keyed human's kit (worn pieces are not tracked on it).
+	const TArray<FString>& WornArmors() const
+	{
+		if (!Armors.IsEmpty() || !bKeyedArmour) return Armors;
+		return SpawnRecord.bHasArmors ? SpawnRecord.Armors : Stats.Wears;
+	}
+	int32 KeyedResizes = 0;
+	void ResizeKeyedPools();
 	int32 ExperienceGains = 0;
 
 	// A party hero's training (CampaignState hero record: Skills / Perks): the
@@ -468,8 +486,9 @@ public:
 	// (the active one stays first); a fifth weapon is refused.
 	bool EquipWeapon(const FString& Item);
 	// _refresh_hero: the stats and the worn layers from Armors / Weapons (the
-	// camp's dressing screen changes them).
-	void RefreshEquipment();
+	// camp's dressing screen changes them). bSameGear: the pieces are the same ones (a repair changed only their
+	// wear), so a figure that already shows them is kept (AUD-6cf7b87).
+	void RefreshEquipment(bool bSameGear = false);
 	// GameUnit.figure_complexion: the spawn build with the strength / weakness
 	// and enlarge / shrink effects (ei::spells::buffComplexion).
 	FVector FigureComplexion() const;
@@ -588,8 +607,10 @@ public:
 	{
 		return ei::play::runRefusal(Stats.MaxLoad > 0.0f && Stats.Load > Stats.MaxLoad, !Body.empty && ei::play::legsBlockRunning(Body));
 	}
-	// Game.unit_level: a hero's campaign level (1), else the prototype's base_level.
-	int32 Level() const { return bPlayerUnit ? 1 : Stats.BaseLevel; }
+	// CUnit::Level 0x532d40: a party unit's level grows with its total experience (CUnitServer::Level 0x556760,
+	// ei::play::unitLevel; PAR-7d9c4ba: it was always 1), any other unit's is its prototype's base_level. (The original
+	// also routes script-keyed map NPCs through the experience rule: their totals are PAR-320ca30's.)
+	int32 Level() const { return bPlayerUnit ? int32(ei::play::unitLevel(TotalExperience)) : Stats.BaseLevel; }
 	// Smoke: gait / posture and refused-run acknowledgements.
 	int32 GaitAcks = 0, PostureAcksRefused = 0, RunRefusedAcks = 0;
 	bool CanRun() const
@@ -671,6 +692,12 @@ public:
 	// 54f630: a named unit holding a weapon item strikes with the item's damage and damage factors
 	// (AUD-f0e3349), else false and the prototype's stand. One rule for every seat's authority.
 	bool NamedWeaponDamage(float& OutMin, float& OutMax, TArray<float>& OutTypes) const;
+	// The damage range and types a blow samples (outside the Arena a named unit's held item, AUD-f0e3349, else the
+	// stats); true for the held item. The blow and the unit panel both read it (PAR-274086e).
+	bool BlowDamageRange(float& OutMin, float& OutMax, TArray<float>& OutTypes) const;
+	// GetAttackParams (ei-rebuild combat.cpp:308-353, ScaleDamageByEffects unit_vitals.cpp:309-311): the range the
+	// Attributes page shows, scaled by the damage effects (Strength, Weakness) as each blow is, at least 1.
+	void ShownDamageRange(float& OutMin, float& OutMax, TArray<float>& OutTypes) const;
 	// GameUnit.detect(0) with invisibility; is_invisible: none left.
 	float SightDetect() const;
 	bool IsInvisible() const { return SightDetect() <= 0.0f; }
@@ -740,10 +767,22 @@ public:
 	// ToHit reaches the unit's defence, through the natural and worn armour of the
 	// part's group, with wear. Returns the damage dealt (0 when it missed).
 	float LogicHit(const std::array<float, 7>& Types, float ToHit, float Damage, int32 Part);
+	// PAR-78ab684: the mission script's InflictDamage record (game.exe 4b6760 case 0x44): an electrical hit (type 5,
+	// weight 1) with attack roll 100 on hit location 1, so lightning protection, worn layers and armour wear apply
+	// to it as to any typed hit. Returns the damage dealt.
+	float ScriptDamage(float Amount)
+	{
+		std::array<float, 7> Electrical{};
+		Electrical[5] = 1.0f;
+		return LogicHit(Electrical, 100.0f, Amount, 1);
+	}
 	// _cast_clip: plays the cast clip, else the attack clip; its length, and the
 	// ADB record's frames and hit frame (-1 both without a hit frame).
 	// bNoticed: the spell draws notice (ei::spells::castNoticed), so the caster is seen x1.5 while it casts.
 	float PlayCast(int32& OutFrames, int32& OutHitFrame, bool bNoticed = true);
+	// CL-652, game.exe RunTick 0x552300: a move order given while a cast clip runs ends it at once (EndOrder(1),
+	// state Stopped); the cast's end 0x54ee10 never runs, so its pending spell is dropped unpaid. True if one ran.
+	bool AbortCast();
 	// _cast_anim: the clip stands on its hit frame (at half the clip without
 	// one) for HoldTicks, and the unit's actions wait max(the clip (at least
 	// 0.6 s) + the hold, FireSeconds).
@@ -756,6 +795,7 @@ public:
 	bool CastDelaying() const { return CastPreLeft >= 0.0f; }
 	float CastDelaySeconds() const { return FMath::Max(CastPreLeft, 0.0f); }
 	int32 CastDelays = 0, CastDelaysDone = 0;
+	int32 CastsAborted = 0;  // CL-652: casts a move order cut (AbortCast)
 	bool CastHolding() const { return CastHoldAt >= 0.0f; }
 	float CastHoldSeconds() const { return CastHoldLeft; }
 	int32 CastHolds = 0, CastHoldsDone = 0;

@@ -69,15 +69,21 @@ public:
 	void Start(int32 Port);
 	void Stop();
 	void Tick(float DeltaSeconds);
-	bool Busy() const {return Phase != EPhase::Idle && Phase != EPhase::Mapped && Phase != EPhase::Failed;}
-	bool Mapped() const {return Phase == EPhase::Mapped;}
+	// A renewal runs with the mapping still in force (upnp_port.gd _start_renew: `mapped` stays true; PAR-645d796).
+	bool Busy() const {return !bRenewing && Phase != EPhase::Idle && Phase != EPhase::Mapped && Phase != EPhase::Failed;}
+	bool Mapped() const {return Phase == EPhase::Mapped || bRenewing;}
 	FString ExternalIp() const {return External;}
 	int32 ExternalPort() const {return MappedPort;}
 	FString StatusText() const {return Status;}
 	FString RouterText(int32 Port) const;
 private:
+	friend class FEICoopUpnpRenewalTest;
+	friend class FEICoopUpnpReasonsTest;
 	enum class EPhase : uint8 {Idle, Discover, Describe, External, Map, NatPmp, Mapped, Failed};
 	void Fail();
+	void Refused(FHttpResponsePtr Response, bool bOk);
+	void StartRenew();
+	void RenewFailed();
 	void StartNatPmp();
 	void Soap(const FString& Action, const FString& Arguments);
 	void SoapDone(FHttpResponsePtr Response, bool bOk);
@@ -89,5 +95,7 @@ private:
 	int32 Attempts = 0, LocalPort = 0, MappedPort = 0;
 	FString Control, Service, External, Status, Local, Gateway;
 	bool bPublicRoute = false;
+	bool bRenewing = false;  // the NatPmp exchange is a renewal of a live mapping
+	FString UpnpWhy, PmpWhy;  // why each protocol opened no port (upnp_port.gd upnp_why / _pmp_map's why; PAR-ae97eb8)
 	ei::upnp::RouterLease Lease, PcpSent;  // the mapped lease; the PCP identity last sent (AUD-e9453db)
 };

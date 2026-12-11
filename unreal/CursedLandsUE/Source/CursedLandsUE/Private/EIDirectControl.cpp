@@ -101,7 +101,8 @@ void AEICampaignViewController::FieldDirectTake(AEICameraPawn* Cam, AActor* Body
 		Cam->GetPose(DirectPose.At, DirectPose.Yaw, DirectPose.Distance, DirectPose.Tilt);
 		DirectPose.bSaved = true;
 	}
-	SeatDirectHold(Leader, Body, Body->GetActorRotation().Yaw, -7.0f);
+	// PAR-0aad55f: only the heading follows the new hero; the player's pitch stays (Godot's tilt member). Before: -7.
+	SeatDirectHold(Leader, Body, Body->GetActorRotation().Yaw, SeatDirectTiltNow());
 	SeatDirectHoldNeutral();
 	if (Cam) Cam->SetPanInput(FVector2D::ZeroVector);
 }
@@ -275,6 +276,11 @@ bool AEICampaignViewController::FieldClickRefused() const
 	return FieldDirectControlAllowed() || FieldAimWheelUp() || bAimWheelClickHeld || SeatClicksCovered();
 }
 
+bool AEICampaignViewController::FieldDirectStrikeAllowed() const
+{
+	return FieldDirectControlAllowed() && !SeatDirectLeaderBlocked() && !SeatDirectWaitNeutral();
+}
+
 bool AEICampaignViewController::FieldDirectStrikeDue(AActor& Leader, bool bHeld, bool bPressed)
 {
 	const bool bTargeting = SeatChoiceArmed();
@@ -287,7 +293,7 @@ bool AEICampaignViewController::FieldDirectStrikeDue(AActor& Leader, bool bHeld,
 		++FieldDirectCancels;
 	}
 	// attack(): nothing before the stick came back to neutral (_neutral).
-	if (!bAllowed || SeatDirectWaitNeutral()) return false;
+	if (!FieldDirectStrikeAllowed()) return false;
 	// arm_targeting: a picked spell or belt item takes a fresh press, holding casts nothing (the pad's trigger
 	// keeps its own rule, ReadDirectTrigger).
 	return DirectAttackDue(Leader, bTargeting, bHeld && !bTargeting, bPressed);
@@ -541,7 +547,9 @@ bool AEIPlayerController::TickDirectView(float DeltaTime)
 	AEIUnit* Viewed = Cast<AEIUnit>(FieldDirectViewTarget(Leader));
 	if (!Viewed) Viewed = Leader;
 	Cam->SetDirectTarget(Viewed, DirectMode, DirectHeading, DirectTilt);
-	const bool bSteer = Frame.moving;
+	// The paused field keeps the view and its look (Q-56); the hero's legs and facing wait for the clock (CL-554).
+	const bool bHeld = FieldDirectPaused();
+	const bool bSteer = Frame.moving && !bHeld;
 	AEIUnitAI* AI = Cast<AEIUnitAI>(Leader->GetController());
 	if (bSteer && AI)
 	{
@@ -554,7 +562,7 @@ bool AEIPlayerController::TickDirectView(float DeltaTime)
 	else
 	{
 		StopDirectMove();
-		if (!bDirectPointer && AI) AI->FaceDirectHeading(DirectHeading);
+		if (!bDirectPointer && AI && !bHeld) AI->FaceDirectHeading(DirectHeading);
 	}
 	return true;
 }

@@ -271,7 +271,10 @@ public:
 			Create = nullptr;
 			return;
 		}
-		if (!FParse::Param(FCommandLine::Get(), TEXT("EIArtUpscaleCPU"))) Gpu = Open(true);
+		// CL-640: a process that cannot render (-nullrhi, the headless automation run) never prepares art for play,
+		// and on an AMD Radeon there ncnn's Vulkan device faulted the whole process (0xC0000005) in
+		// CursedLands.Art.Upscale. Such a process infers on the CPU.
+		if (!FParse::Param(FCommandLine::Get(), TEXT("EIArtUpscaleCPU")) && FApp::CanEverRender()) Gpu = Open(true);
 #endif
 	}
 
@@ -280,7 +283,9 @@ public:
 		if (Gpu) Destroy(Gpu);
 		if (Cpu) Destroy(Cpu);
 		if (ShutdownGpu) ShutdownGpu();
-		if (Dll) FPlatformProcess::FreeDllHandle(Dll);
+		// CL-648: the DLL stays loaded for the life of the process. Unloading it after ncnn's Vulkan instance was shut
+		// down faulted the whole process (0xC0000005) on an AMD Radeon in a rendering game, once a preparation ended:
+		// the driver still refers to the module. GetDllHandle on the next preparation finds it loaded.
 	}
 
 	ei::Image Upscale(const ei::Image& Source, bool bWrap, const std::atomic<bool>& Stopping)
@@ -371,7 +376,17 @@ FString ManifestPath(const TArray<FArchiveInput>& Inputs, const TArray<FString>&
 		}
 		Add(FString());
 	}
-	for (const FString& Path : InterfaceArt) File(Path);
+	// CL-544: the game's own interface art (items, portraits) by its folder, name and pixels. Each launcher update
+	// installs the game in a new folder under game/ while Saved (and this cache) stays, so its path and write time
+	// changed every version and the whole collection was checked again behind "Preparing sharper artwork".
+	for (const FString& Path : InterfaceArt)
+	{
+		Add(FPaths::GetCleanFilename(FPaths::GetPath(Path)) / FPaths::GetCleanFilename(Path));
+		TArray<uint8> Bytes;
+		FSHAHash Content;
+		if (FFileHelper::LoadFileToArray(Bytes, *Path, FILEREAD_Silent)) FSHA1::HashBuffer(Bytes.GetData(), Bytes.Num(), Content.Hash);
+		Add(Content.ToString());
+	}
 	Hash.Final();
 	FSHAHash Digest;
 	Hash.GetHash(Digest.Hash);
@@ -725,6 +740,21 @@ bool FEIArtUpscaleTest::RunTest(const FString&)
 	OtherLocator.root = TCHAR_TO_UTF8(*Expansion);
 	AddArchives(Inputs, OtherLocator, nullptr);
 	const FString Manifest = ManifestPath(Inputs, {}, EIArtUpscale::TextureLimit());
+	{
+		// CL-544: the same interface art from another version's install folder, written at another time, is the
+		// same collection; changed pixels are not.
+		const FString Old = Fixture / TEXT("game/2.1.0/ArenaUI/items/aegis.png");
+		const FString New = Fixture / TEXT("game/2.1.1/ArenaUI/items/aegis.png");
+		const TArray<uint8> Png = {0x89, 'P', 'N', 'G', 1, 2, 3};
+		TestTrue(TEXT("two installs' art is written"), FFileHelper::SaveArrayToFile(Png, *Old) && FFileHelper::SaveArrayToFile(Png, *New));
+		IFileManager::Get().SetTimeStamp(*Old, FDateTime(2026, 12, 1));
+		const int32 Limit = EIArtUpscale::TextureLimit();
+		TestEqual(TEXT("a new version's unchanged art keeps the completed collection"), ManifestPath(Inputs, {New}, Limit), ManifestPath(Inputs, {Old}, Limit));
+		TestNotEqual(TEXT("art in another folder is another picture"), ManifestPath(Inputs, {Fixture / TEXT("game/2.1.1/ArenaUI/portraits/aegis.png")}, Limit), ManifestPath(Inputs, {Old}, Limit));
+		const TArray<uint8> Changed = {0x89, 'P', 'N', 'G', 1, 2, 4};
+		FFileHelper::SaveArrayToFile(Changed, *New);
+		TestNotEqual(TEXT("changed art is prepared again"), ManifestPath(Inputs, {New}, Limit), ManifestPath(Inputs, {Old}, Limit));
+	}
 	if (!TestTrue(TEXT("Preparation starts with the installed roots"), EIArtUpscale::Start(Locator, {Expansion}))) return false;
 
 	const double Deadline = FPlatformTime::Seconds() + 30;

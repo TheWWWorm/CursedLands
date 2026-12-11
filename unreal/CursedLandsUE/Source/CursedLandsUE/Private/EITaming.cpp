@@ -192,6 +192,8 @@ void AEIPlayGameMode::AppendPetRecords(TArray<FEISavedUnit>& Out, TMap<const AEI
 			S.bPetRecord = true;
 			S.FollowParty = S.FollowSpawn = S.FollowRow = -1;
 			S.ImportStats = U->SpawnRecord.ImportStats;
+			S.bImportSpells = U->SpawnRecord.bImportSpells;
+			S.ImportSpells = U->SpawnRecord.ImportSpells;
 			S.bHasPetArmors = U->SpawnRecord.bHasArmors;
 			S.Armors = U->SpawnRecord.Armors;
 			S.bHasPetWeapons = U->SpawnRecord.bHasWeapons;
@@ -276,6 +278,8 @@ AEIUnit* AEIPlayGameMode::DeployPet(const FEISavedUnit& P, const FVector& At, bo
 	M.Complexion = P.LookComplexion;
 	M.Side = P.Side;
 	M.ImportStats = P.ImportStats;
+	M.bImportSpells = P.bImportSpells;
+	M.ImportSpells = P.ImportSpells;
 	M.bHasArmors = P.bHasPetArmors;
 	M.Armors = P.Armors;
 	M.bHasWeapons = P.bHasPetWeapons;

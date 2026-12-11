@@ -52,10 +52,10 @@ bool AEIPlayerController::SeatDirectHostile(AActor* Body)
 
 AActor* AEIPlayerController::SeatDirectMelee(const EIUnitView::Presentation& Source, const FVector& Direction)
 {
-	// Authority: the leader's own AI picks its strike's target (a guest previews it from the bodies it shows).
-	AEIUnit* U = DirectUnit.Get();
-	AEIUnitAI* AI = U ? Cast<AEIUnitAI>(U->GetController()) : nullptr;
-	return AI ? AI->DirectMeleeTarget(Direction) : nullptr;
+	// CL-655: the one reticle preview, over the bodies this seat shows, as a guest's (EIDirectAim::ShownMelee); the
+	// strike itself is the authority's DirectMeleeTarget, the same MeleePick. Before: the host previewed with its AI's
+	// own copy (another trace and origin).
+	return EIDirectAim::ShownMelee(GetWorld(), Source, Direction);
 }
 
 bool AEICampaignViewController::FieldCrosshairUnit(FEISeatInteractUnit& Out) const

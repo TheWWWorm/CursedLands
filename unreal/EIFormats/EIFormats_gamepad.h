@@ -811,4 +811,51 @@ inline std::vector<LabelBox> placeLabels(std::vector<LabelBox> items)
     }
     return placed;
 }
+// PadField._page (pad_field.gd:42): the page each wheel had when it closed, kept on the field; a new opening shows
+// it again (:947, :956) and only a page turn changes it (:1227, :1256-1259). Other wheels open on page 0.
+struct WheelPages { int actions = 0, items = 0, system = 0; };
+inline int wheelPage(const WheelPages& p, const std::string& opener) {
+	return opener == "actions" ? p.actions : opener == "items" ? p.items : opener == "system" ? p.system : 0;
+}
+inline void keepWheelPage(WheelPages& p, const std::string& opener, int page) {
+	if (opener == "actions") p.actions = page;
+	else if (opener == "items") p.items = page;
+	else if (opener == "system") p.system = page;
+}
+// PadField._rumble_poll's level-up (pad_field.gd:1398-1401): a short weak pulse when the leader's level rises; -1 is
+// no level seen yet. The port keeps the poll per leader (a new leader starts at its own level, as the damage poll).
+struct Pulse { float weak = 0, strong = 0, seconds = 0; };
+inline Pulse levelRumble(int lastLevel, int level) {
+	return lastLevel >= 0 && level > lastLevel ? Pulse{0.4f, 0.0f, 0.1f} : Pulse{};
+}
+// PadField._wheel_action (pad_field.gd:1214-1246): what a button does while a pad wheel is open. `kind` is the open
+// wheel's opener; `confirmUp` the opener's release after a flick with an entry chosen. The port reads cancel and
+// interact on their tap (the field's own phases), Godot on the press.
+enum class WheelButton { Ignore, Cycle, Turn, Reopen, Close, Confirm, CloseMenu };
+// PadField._on_action's press- and hold-timed field buttons (pad_field.gd:622-628, 690-691): A held gives the forced
+// attack with or without LT; B cancels on the press, LT + B only toggles the minimap; Menu opens on the press.
+enum class FieldPress { None, Forced, Cancel, Minimap, Menu };
+inline FieldPress fieldPress(const std::string& action, Phase phase, bool mod) {
+	if (phase == Phase::Hold && action == "interact") return FieldPress::Forced;
+	if (phase == Phase::Down && action == "cancel") return mod ? FieldPress::Minimap : FieldPress::Cancel;
+	if (phase == Phase::Down && action == "menu") return FieldPress::Menu;
+	return FieldPress::None;
+}
+inline WheelButton wheelButton(const std::string& kind, const std::string& action, Phase phase, bool confirmUp = false) {
+	const bool down = phase == Phase::Down;
+	if ((down || phase == Phase::Repeat) && (action == "up" || action == "down" || action == "left" || action == "right"))
+		return WheelButton::Cycle;
+	// A and B act on the press, as the field's B does (PAR-cb7b965: before, on a short release, so a long press did not).
+	if (down && action == "interact") return WheelButton::Confirm;
+	if (down && action == "cancel") return WheelButton::Close;
+	if (down && (action == "actions" || action == "items"))
+		// LB / RB: the action wheels' and the system wheel's pages; any other wheel gives way to that kind's wheel.
+		return kind == "actions" || kind == "items" || kind == "system" ? WheelButton::Turn : WheelButton::Reopen;
+	if (phase == Phase::Up && action == kind && confirmUp) return WheelButton::Confirm;
+	if (phase == Phase::Tap && action == "gait" && kind == "gait") return WheelButton::Close;  // L3 again, no flick
+	if (down && action == "system" && kind == "system") return WheelButton::Close;
+	if (down && action == "menu") return WheelButton::CloseMenu;  // close_wheel(); hud.toggle_menu()
+	return WheelButton::Ignore;
+}
+
 } // namespace ei::pad

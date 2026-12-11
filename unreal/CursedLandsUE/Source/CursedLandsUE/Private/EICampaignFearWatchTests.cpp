@@ -148,6 +148,8 @@ bool FEICampaignFearWatchTest::RunTest(const FString& Parameters)
 		Watcher->AddBuff(Name, Buff);
 		Hero->SetActorLocation(Watcher->GetActorLocation() + FVector(1240, 0, 0));
 		TestEqual(TEXT("the watcher's active life sense"), Watcher->LifeSense(), 12.0f);
+		// PAR-d4b9c4d: the party's engage check measures the watcher by the same buffed senses (before: its base 10 m).
+		TestEqual(TEXT("the watcher's senses reach its buffed life sense"), AEIUnitAI::SensesCm(*Watcher), 1200.0f);
 		TestFalse(TEXT("life sense cannot rediscover the hero at this distance"), AI->SensesNow(Hero));
 		AI->NoticedTick();
 		TestTrue(TEXT("a buffed watcher retains the previously noticed hero"), AI->HasNoticed(Hero));

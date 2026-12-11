@@ -227,6 +227,7 @@ bool UEIFigureComponent::SetupGear(const FString& Template, const FString& Proto
 	Unit.texture = TCHAR_TO_UTF8(*Data->AssetName(Texture).ToLower());
 	Unit.peaceful = bPeacefulGear;
 	Unit.skin = SkinOverride;  // GitHub #311
+	Unit.race = TCHAR_TO_UTF8(*LookRace);  // CL-548
 	if (Armors)
 	{
 		Unit.hasArmors = true;
@@ -1820,6 +1821,7 @@ void UEIFigureComponent::TickComponent(float DeltaTime, ELevelTick TickType, FAc
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	if(bReplicaRealTime)DeltaTime/=FMath::Max(.0001f,GetWorld()->GetWorldSettings()->GetEffectiveTimeDilation());
+	AdvanceFlash(DeltaTime);
 	if (!bFollowsPose)
 	{
 		AdvanceMouth(DeltaTime);  // a doll copies its unit's lips
@@ -2245,6 +2247,24 @@ uint32 UEIFigureComponent::LitKey(bool bEmission, float TracedLight) const
 		for (int32 Slot = 0; Slot < Part->GetNumMaterials(); ++Slot) Key = HashCombine(Key, GetTypeHash(Part->GetMaterial(Slot)));
 	}
 	return Key;
+}
+
+void UEIFigureComponent::FlashLit(float Seconds)
+{
+	if (Seconds <= 0.0f) return;
+	FlashLeft = FMath::Max(FlashLeft, Seconds);
+	SetLit(true, LitShock);
+}
+
+void UEIFigureComponent::AdvanceFlash(float DeltaTime)
+{
+	if (FlashLeft <= 0.0f) return;
+	FlashLeft -= DeltaTime;
+	if (FlashLeft <= 0.0f)
+	{
+		FlashLeft = 0.0f;
+		SetLit(false, LitShock);
+	}
 }
 
 void UEIFigureComponent::SetLit(bool bOn, uint8 Reason)

@@ -91,8 +91,8 @@ public:
     virtual void SeatSelectedStates(TArray<TPair<uint64, bool>>& Out) const override;  // FieldStripCells' (CL-463)
     virtual int32 SeatUnitScience(uint64 Unit) const override;  // FieldStripScienceLevel's (CL-472)
     virtual void SeatSelectedGaits(std::vector<int>& Out) const override;  // FieldPadPageState's (CL-470)
-    virtual bool SeatSelectMember(int32 Index) override;
-    virtual void SeatSelectAll() override;
+    virtual bool SeatSelectMember(int32 Index, bool bAdd = false) override;
+    virtual bool SeatSelectAll(uint64& First, AActor*& FirstBody) override;
     virtual void SeatCameraFollowSelected() override;
     virtual int32 SeatOwnLiving() const override;
     virtual AActor* SeatBirdHero() const override;
@@ -129,8 +129,9 @@ public:
     virtual bool SeatLeaveBoxMayShow() const override;
     virtual class SEIMessageBox* SeatLeaveBox() override;
     virtual void SeatLeaveAnswered(int32 Exit, bool bYes, bool bAsked) override;
-    virtual void SeatPadFeedback(TArray<TPair<uint64, bool>>& Party, uint64& Leader, float& Health, float& MaxHealth) const override;
+    virtual void SeatPadFeedback(TArray<TPair<uint64, bool>>& Party, uint64& Leader, float& Health, float& MaxHealth, int32& Level) const override;
     virtual void SeatOwnLivingUnits(TArray<uint64>& Out) const override;
+    virtual AActor* SeatOwnBody(uint64 Unit) const override {return HUDSubject(int64(Unit));}
     virtual void SeatSelectOnlySaid(uint64 Unit) override;
     virtual bool SeatUnitFeet(uint64 Unit, FVector& Out) const override;
     virtual void SeatClearPadTarget() override { GuestPadTarget = FGuestPadTarget(); }
@@ -232,9 +233,9 @@ public:
     virtual void SeatLabelUnits(uint64 Leader, TArray<FEISeatLabelUnit>& Out) const override;
     virtual bool SeatLabelFog() const override { return GuestState.bFog; }
     virtual bool SeatLabelExitOpen(int32 Exit) const override { return GuestState.OpenExits.Contains(Exit); }
-    // A guest leaves by itself only in a multiplayer map (the leave box, CheckLmpExits); in the campaign it follows
-    // the host (CheckAloneExits: 'no_way').
-    virtual bool SeatLeadsExits() const override { return GuestState.bLmp; }
+    // The host's answer for this guest (GuestLeadsExit): in a multiplayer map its open exits, in the campaign only
+    // its trip to the base and back; the party's other exits follow the host (CheckAloneExits: 'no_way').
+    virtual bool SeatLeadsExit(int32 Exit) const override { return GuestState.LeadExits.Contains(Exit); }
 
     int32 GuestViewSlots = 0, GuestMemberSelects = 0;
     UFUNCTION(Server,Reliable) void ServerSessionHello(const FEICoopManifest& Manifest,const FString& Name,const FGuid& ResumeKey);
@@ -243,6 +244,20 @@ public:
     UFUNCTION(Server,Reliable) void ServerSessionReady(int64 Epoch,int64 Revision);
     UFUNCTION(Client,Reliable) void ClientSessionRoster(const FEICoopManifest& Manifest,const TArray<uint8>& Encoded);
     UFUNCTION(Client,Reliable) void ClientSessionRefused(uint8 Reason);
+    // GH-307: refused for its mods; the host's setup, which the guest words against its own (EIMods::JoinRefusal).
+    UFUNCTION(Client,Reliable) void ClientSessionModsRefused(const FString& HostMods);
+    // GH-307: a refused guest's fetch of the host's gameplay packages the catalog does not offer (EICoopModFetch.cpp):
+    // the hello's gates, then each package as a stored archive, in parts the guest asks for a few at a time.
+    UFUNCTION(Server,Reliable) void ServerSessionFetch(const FEICoopManifest& Manifest,const FString& Name,const TArray<FString>& Keys);
+    UFUNCTION(Client,Reliable) void ClientSessionFetchInfo(uint8 Reply,const TArray<int64>& Sizes);
+    UFUNCTION(Server,Reliable) void ServerSessionFetchPart(int32 Package,int32 Part);
+    UFUNCTION(Client,Reliable) void ClientSessionFetchPart(int32 Package,int32 Part,const TArray<uint8>& Bytes);
+    void TickSessionFetch();
+    bool AskNextFetchPart();
+    TArray<TArray<uint8>> FetchPackages;  // the host's archives for this guest; on the guest, as they arrive
+    TArray<int64> FetchSizes;
+    int32 FetchAskPackage=0,FetchAskPart=0,FetchGotPackage=0,FetchGotPart=0;
+    bool bFetchSent=false;
     UFUNCTION(Client,Reliable) void ClientSessionWorldStatus(int64 Epoch,uint8 Phase);
     // Session._rpc_zone_ahead: the zone the host's world change will build, so this guest builds its map meanwhile.
     UFUNCTION(Client,Reliable) void ClientSessionZoneAhead(int64 Epoch,const FString& Zone,const FString& Map,const FString& Mob);
@@ -275,6 +290,7 @@ public:
     virtual ei::coophud::Context HUDContext() const override;
     virtual const ei::unitview::Record* HUDView(int64 Entity) override;
     virtual int64 HUDQuickCastTarget(const ei::unitview::Record& Caster) override;
+    int64 GuestQuickCastPick(const ei::unitview::Record& Caster);  // the nearest of the caster's QuickCastEnemies
     virtual AActor* HUDSubject(int64 Entity) const override;
     virtual bool HUDPanelDetailsSupported() const override;
     virtual void HUDRequestPanelDetails(int64 Entity) override;
@@ -347,6 +363,8 @@ public:
     int64 GuestCharacterRevision() const {return GuestAppliedRevision;}
     int64 GuestCharacterEpoch() const {return GuestViewEpoch;}
     const FEICoopGuestView* GuestEnemyBarView() const;
+    // FieldEnemyBarAimed's primitive: the drawn direct leader's entity in the host's EnemyBarActing (CL-651).
+    virtual bool SeatDirectCombatAction() const override;
     void RecordGuestEnemyBarPointer(const FVector2D& Delta,bool bTouch);
     bool GuestInventoryReady() const {return bGuestInventoryReady;}
 
@@ -407,6 +425,9 @@ public:
     TSharedPtr<class SEIOptions> GuestOptions() const {return GuestOptionsPanel;}
     TSharedPtr<class SEIZoneObjectives> GuestObjectives() const {return GuestObjectiveScreen;}
     int32 GuestBeltAims=0,GuestQuickSent=0,GuestQuickRefused=0,GuestTravelObjectivesOpened=0;
+    FString LastQuickRefusal;  // the English line of the last refused quick save or load (PAR-7727972, tests)
+    // The English refusal of a quick save or load on this guest seat, or null when it goes to the host (PAR-7727972).
+    const TCHAR* GuestQuickRefusal(bool bSave) const;
     int32 GuestAcks=0,GuestAcksRefused=0;  // game.gd "ack" said here, and the ones refused (EICoopGuestAcks.cpp)
     virtual void CancelHUDTarget() override;
     virtual void HUDSpellPicked() override;
@@ -461,7 +482,6 @@ protected:
     void GuestUseLever(const class AEILever& Lever, bool bRun, bool bFirstOnly);
     virtual bool HUDAcceptsDead() const override;
     virtual void HUDEscape() override;
-    virtual void FinishHUDGesture() override;
     virtual bool SeatBeltPicked() const override { return !GuestBelt.IsEmpty(); }  // FieldWorldClick's (CL-494)
     virtual bool HUDForcedCursor() const override;
     virtual int32 HUDDirectAim() const override;
@@ -478,6 +498,7 @@ private:
     friend struct FEICoopSessionGameplayProbe;
 #if WITH_DEV_AUTOMATION_TESTS
     friend class FEICoopExitShownTest;  // GH-314
+    friend class FEICoopGuestQuickReasonTest;  // PAR-7727972
     friend class FEICoopGuestTutorialTest;
     friend class FEICoopGuestStateIsolationTest;
     friend class FEICoopWorldRolesTest;
@@ -539,6 +560,7 @@ private:
     // game.gd "ack" to this player and Game's own selection acks (EICoopGuestAcks.cpp): its hero's or companion's
     // line through that unit's hidden record figure, the face nodding or shaking.
     void ApplyGuestAck(const FEICoopGuestEvent& Event);
+    void ApplyGuestSmile(const FEICoopGuestEvent& Event);
     virtual void HUDSaySelected(int64 Entity) override;
     bool GuestSayAck(int64 Entity, int32 Code, int32 Said, int64 Context = -1);
     void ApplyGuestSpellCue(const FEICoopGuestEvent& Event);

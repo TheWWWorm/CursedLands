@@ -1,5 +1,7 @@
 #include "EILmpWorlds.h"
+#include "EICampaignSubsystem.h"
 #include "EIDaylightSubsystem.h"
+#include "EISaveGame.h"
 #include "EIGameData.h"
 #include "EIGridNav.h"
 #include "EIMapActor.h"
@@ -26,7 +28,8 @@ TSet<TWeakObjectPtr<UWorld>>& Held()
 // The mode's zone fields and its units, as StartPlay sets them for a new zone.
 struct FEILmpWorldBuild
 {
-	static bool Zone(AEIPlayGameMode& Mode, const FString& Root, const ei::daylight::Zone& Record, FString& Error)
+	static bool Zone(AEIPlayGameMode& Mode, const FString& Root, const ei::daylight::Zone& Record, FString& Error,
+		const UEISaveGame* Stored = nullptr)
 	{
 		Mode.CurrentZone = UTF8_TO_TCHAR(Record.id.c_str());
 		Mode.CurrentMap = UTF8_TO_TCHAR(ei::daylight::zoneMap(Record, 0.0f).c_str());
@@ -37,7 +40,7 @@ struct FEILmpWorldBuild
 			if (Error.IsEmpty()) Error = TEXT("map load failed");
 			return false;
 		}
-		Mode.Map->PlaceQuestUnits();
+		Mode.RestoredAddedMobs = EIRestoreStoredLayout(*Mode.Map, Stored);
 		UEIGridNav* Nav = UEIGridNav::Get(&Mode);
 		if (Nav) Nav->BeginBuild();
 		for (int32 I = 0; I < Mode.Map->UnitSpawns.Num(); ++I)
@@ -46,6 +49,23 @@ struct FEILmpWorldBuild
 		return true;
 	}
 	static const FString& MapName(const AEIPlayGameMode& Mode) { return Mode.CurrentMap; }
+	// StartPlay's revisit restore for a held zone: an arrival (the party's records left with it), no party deployed.
+	static void BeginStored(AEIPlayGameMode& Mode, UEISaveGame& Stored)
+	{
+		Mode.LoadedSave = &Stored;
+		Mode.bArrival = true;
+	}
+	static bool RestoreUnits(AEIPlayGameMode& Mode, UEISaveGame& Stored, FString& Error)
+	{
+		Mode.RestoreSnapshot(Stored, {});
+		if (Mode.bScriptIdentityRestoreFailed)
+		{
+			Error = TEXT("the stored zone's script identities do not match");
+			return false;
+		}
+		return true;
+	}
+	static UEISaveGame* Snapshot(AEIPlayGameMode& Mode) { return Mode.MakeSnapshot(); }
 };
 
 namespace EILmpWorlds
@@ -71,7 +91,29 @@ bool DeploySpot(AEIPlayGameMode& Mode, int32 Entrance, FVector& Out)
 	return true;
 }
 
+static UWorld* Build(UGameInstance& Game, const FString& Zone, UEISaveGame* Stored, bool bFrozen, FString& Error);
+
 UWorld* Create(UGameInstance& Game, const FString& Zone, FString& Error)
+{
+	return Build(Game, Zone, nullptr, false, Error);
+}
+
+UWorld* CreateStored(UGameInstance& Game, const FString& Zone, UEISaveGame& Stored, bool bFrozen, FString& Error)
+{
+	return Build(Game, Zone, &Stored, bFrozen, Error);
+}
+
+bool Persist(UWorld& World)
+{
+	AEIPlayGameMode* Mode = IsSubWorld(&World) ? ModeOf(&World) : nullptr;
+	UEICampaignSubsystem* Campaign = Mode ? UEICampaignSubsystem::Get(Mode) : nullptr;
+	UEISaveGame* Snapshot = Mode && Mode->Map ? FEILmpWorldBuild::Snapshot(*Mode) : nullptr;
+	if (!Campaign || !Snapshot) return false;
+	Campaign->StoreZone(Mode->CurrentZone, Snapshot);
+	return true;
+}
+
+static UWorld* Build(UGameInstance& Game, const FString& Zone, UEISaveGame* Stored, bool bFrozen, FString& Error)
 {
 	UEIGameDataSubsystem* Data = Game.GetSubsystem<UEIGameDataSubsystem>();
 	if (!GEngine || !Data || !Data->IsOpen())
@@ -123,12 +165,13 @@ UWorld* Create(UGameInstance& Game, const FString& Zone, FString& Error)
 		Error = FString::Printf(TEXT("no zone %s"), *Zone);
 		return Built = nullptr;
 	}
-	if (!FEILmpWorldBuild::Zone(*Mode, Data->CampaignRoot(), Record, Error)) return Built = nullptr;
+	if (!FEILmpWorldBuild::Zone(*Mode, Data->CampaignRoot(), Record, Error, Stored)) return Built = nullptr;
+	if (Stored) FEILmpWorldBuild::BeginStored(*Mode, *Stored);
 	TArray<AEIUnit*> Npcs;
 	for (AEIUnit* U : Mode->Units)
 		if (U && !U->bPlayerUnit) Npcs.Add(U);
 	UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(Mode);
-	if (!Script || !Script->Start(Mode->Map, Npcs, {}))
+	if (!Script || !Script->Start(Mode->Map, Npcs, {}, Stored ? EIRetiringOnArrival(Npcs, *Stored, Zone) : TArray<AEIUnit*>()))
 	{
 		Error = TEXT("zone script did not start");
 		return Built = nullptr;
@@ -136,13 +179,42 @@ UWorld* Create(UGameInstance& Game, const FString& Zone, FString& Error)
 	// One session.state across LmpTravel's contexts: the held zone's script runs on the session's world's
 	// campaign variables, so a quest a party plays alone here is the base's quest (CL-402). Its first tick
 	// starts the script, after this.
+	UEIScriptSubsystem* SessionScript = nullptr;
 	if (UWorld* Session = Game.GetWorld(); Session && Session != World)
-		Script->ShareCampaignVars(UEIScriptSubsystem::Get(Session));
+		Script->ShareCampaignVars(SessionScript = UEIScriptSubsystem::Get(Session));
+	// GitHub #314: a stored zone's own script state (threads, scenery, quests) as StartPlay's revisit restores it.
+	// Not its variables: the campaign's are the session's, shared above, newer than the stored copy. Its clock is
+	// the session's (Session._enter_zone takes the hour from the elapsed clock).
+	if (Stored)
+	{
+		Script->LastQuest = Stored->LastQuest;
+		Script->RestoreThreads(*Stored, true);
+		Script->RestoreQuests(Stored->Quests, Stored->QuestRecording);
+		Script->WorldHour = SessionScript ? SessionScript->WorldHour : Stored->WorldHour;
+		Script->GameHours = SessionScript ? SessionScript->GameHours : Stored->GameHours;
+		Script->bTimeFixed = Stored->bTimeFixed;
+		if (Script->SceneRestoreFailed())
+		{
+			Error = TEXT("the stored zone's scenery could not be restored");
+			return Built = nullptr;
+		}
+	}
+	Script->SetStoryFrozen(bFrozen);
 	// The zone's own record: quests share their maps (z3q1 and z3q3 are both zone3obr), and their exits differ.
 	if (UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(Mode))
 	{
 		Day->ZoneId = Zone;
 		Day->Start(FEILmpWorldBuild::MapName(*Mode));
+	}
+	if (Stored)
+	{
+		if (!FEILmpWorldBuild::RestoreUnits(*Mode, *Stored, Error)) return Built = nullptr;
+		Script->RestoreScriptOrders(*Stored);
+		if (Script->SceneRestoreFailed())
+		{
+			Error = TEXT("the stored zone's script orders could not be restored");
+			return Built = nullptr;
+		}
 	}
 	return Built;
 }
@@ -150,6 +222,15 @@ UWorld* Create(UGameInstance& Game, const FString& Zone, FString& Error)
 void Step(UWorld& World, float DeltaSeconds)
 {
 	if (!IsSubWorld(&World)) return;
+	// GitHub #314: a frozen base's script does not run its clock; its hour stays the session's, so the sky, the
+	// lights and a later thaw read the time everyone else plays in.
+	if (UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(ModeOf(&World)); Script && Script->StoryFrozen())
+		if (UWorld* Session = World.GetGameInstance() ? World.GetGameInstance()->GetWorld() : nullptr; Session && Session != &World)
+			if (const UEIScriptSubsystem* Clock = UEIScriptSubsystem::Get(Session))
+			{
+				Script->WorldHour = Clock->WorldHour;
+				Script->GameHours = Clock->GameHours;
+			}
 	// EIAbsence's steps: each tick function runs once a frame counter; no frame drains the scene in between.
 	++GFrameCounter;
 	World.Tick(LEVELTICK_All, DeltaSeconds);

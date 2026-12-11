@@ -98,9 +98,18 @@ void AEIPlayGameMode::HeroDied(AEIUnit* Unit)
 	// check_party_defeat: only the party's own heroes (mercenaries too), never
 	// while a save is being put back; every one of them dead ends the game.
 	// In a co-op session every player's hero counts (Session.check_party_defeat).
-	// Session.hero_died in the multiplayer game: the hero stays dead until its zone change.
-	if (EILmp::Active(this)) return;
+	// The multiplayer game: a player's hero gets up at once at the zone's first exit, tolled, its body left where it
+	// fell (PAR-81ec90a: game.exe OnLeaderDied 0x66f480; before, as Godot's Session.hero_died, it lay dead until its
+	// party left the zone). No game over in a network game.
+	if (EILmp::Active(this))
+	{
+		if (Unit && GetGameInstance())
+			if (auto* Lmp = GetGameInstance()->GetSubsystem<UEILmpSubsystem>()) Lmp->LeaderDied(*this, *Unit);
+		return;
+	}
 	UEICoopSessionSubsystem* CoopSession = UEICoopSessionSubsystem::Get(this);
+	// GitHub #314 stage 2 (owner Q-97): a guest's hero fallen at the base it visits alone goes back to the party.
+	if (CoopSession && CoopSession->HeldHeroFell(*this, Unit)) return;
 	const TArray<AEIUnit*> Guests = CoopSession ? CoopSession->GuestHeroes() : TArray<AEIUnit*>();
 	if (bGameOver || PlayFrames <= 0 || !Unit || (!Party.Contains(Unit) && !Guests.Contains(Unit)))
 	{
@@ -189,6 +198,8 @@ void AEIPlayGameMode::GameOver(const FString& TitleKey, const FString& TextKey, 
 	};
 	GameOverTitle = Text(TitleKey);
 	GameOverText = Text(TextKey);
+	// PAR-14f779f: the original stops every sound and the terrain ambience before the box and its gameover.wav.
+	UEIAudioSubsystem::SilenceForGameOver(this);
 	UEIAudioSubsystem::Ui(this, TEXT("buttons\\gameover.wav"));
 	// (box, 1, 1): the frame frozen, the single-player game paused.
 	APlayerController* PC = GetWorld()->GetFirstPlayerController();

@@ -3,6 +3,8 @@
 #include "EICoopMenuDriverInternal.h"
 #include "EIUnitAI.h"
 #include "EICoopSessionSubsystem.h"
+#include "EIText.h"
+#include "EIGameplaySettings.h"
 #include "EIScriptSubsystem.h"
 #include "EIHostilitySubsystem.h"
 #include "EIMusicSubsystem.h"
@@ -17,6 +19,7 @@
 #include "Misc/App.h"
 #include <algorithm>
 #include "EIPortraits.h"
+#include "EISandStorm.h"
 #include "EngineUtils.h"
 
 namespace EICoopMenuDriver
@@ -48,6 +51,31 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 			for (AEIUnit* Candidate : Mode->Units) if (Candidate && Candidate->MercNumber == Number && Candidate->IsAlive()) { U = Candidate; break; }
 		}
 		if (U) U->Kill();else Result = TEXT("no unit");
+	}
+	else if (Cmd == TEXT("raiseguest") && Mode)
+	{
+		// GH-314: the guest's fallen hero respawned explicitly (the session's RespawnHero, as a trip's rise did).
+		auto* Session = UEICoopSessionSubsystem::Get(World);
+		const TArray<AEIUnit*> Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
+		if (Guests.IsEmpty() || !Guests[0] || Guests[0]->IsAlive()) Result = TEXT("no fallen guest");
+		else Session->RespawnHero(*Mode, *Guests[0]);
+	}
+	else if (Cmd == TEXT("exitheld"))
+	{
+		// GH-314 (Q-85): "exitheld TAG" on either seat: the held-trip lines in this seat's field log (a session notice
+		// lands there on both seats in a game); on the host also its leave box, zone and the shared hold.
+		const auto* GS = World->GetGameState<AEIPlayGameState>();
+		const FString Held = EIText::T(TEXT("A fallen hero must be helped up before the party can leave."));
+		D.Report->SetNumberField(Rest + TEXT("_held_lines"), GS ? GS->Messages.FilterByPredicate([&](const FEIMessage& M) { return M.Text == Held; }).Num() : 0);
+		if (Mode)
+		{
+			const auto* Host = Cast<AEIPlayerController>(World->GetFirstPlayerController());
+			const auto* Session = UEICoopSessionSubsystem::Get(World);
+			D.Report->SetBoolField(Rest + TEXT("_box_up"), Host && Host->IsLeaveBoxUp());
+			D.Report->SetStringField(Rest + TEXT("_zone"), Mode->CurrentZone);
+			D.Report->SetBoolField(Rest + TEXT("_holds"), Session && Session->FallenHoldsTrip(*Mode));
+			D.Report->SetBoolField(Rest + TEXT("_revive"), UEIGameplaySettings::FieldReviveAllowed(Mode));
+		}
 	}
 	else if (Cmd == TEXT("storyfail") && Mode)
 	{
@@ -407,6 +435,35 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		Read(TEXT("host_unit"), TEXT("GroupHas(UnitSee(") + HostBody + TEXT("),") + Npc + TEXT(")"));
 		D.Report->SetNumberField(TEXT("sight_m"), FVector::Dist2D(N->GetActorLocation(), Body->GetActorLocation()) / 100.0);
 		if (const auto* AI = Cast<AEIUnitAI>(Body->GetController())) D.Report->SetBoolField(TEXT("sight_guest_noticed"), AI->HasNoticed(N));
+	}
+	else if (Cmd == TEXT("guestnear") && Mode)
+	{
+		// GH-305: "guestnear ID" puts the guest's hero 3 m from the script object ID (zone1's DgunDragon, 1873) and
+		// reports whether that hero is in the story group Heroes and each hero's script distance to the object.
+		auto* Session = UEICoopSessionSubsystem::Get(World);
+		auto* Script = UEIScriptSubsystem::Get(World);
+		const TArray<AEIUnit*> Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
+		AEIUnit* Host = AEIPlayGameMode::MainHero(Mode);
+		AEIUnit* Body = Guests.IsEmpty() ? nullptr : Guests[0];
+		if (!Body || !Host || !Script || !Mode->Map) { Result = TEXT("no guest hero"); return true; }
+		const FString Target = FString::Printf(TEXT("GetObjectByID(\"%s\")"), *Rest);
+		auto Read = [&](const FString& Name, const FString& Expression)
+		{
+			double Value = -1;
+			FString Error;
+			Script->RecordedEval(Expression, true, Value, Error);
+			D.Report->SetNumberField(TEXT("near_") + Name, Value);
+			return Value;
+		};
+		const auto Id = [](const AEIUnit* U) { return FString::Printf(TEXT("GetObjectByID(\"%lld\")"), int64(U->ScriptId)); };
+		Read(TEXT("guest_in_heroes"), TEXT("GroupHas(Heroes,") + Id(Body) + TEXT(")"));
+		Read(TEXT("heroes"), TEXT("GroupSize(Heroes)"));
+		Read(TEXT("host_m"), TEXT("DistanceUnitUnit(") + Id(Host) + TEXT(",") + Target + TEXT(")"));
+		const double X = Read(TEXT("x"), TEXT("GetX(") + Target + TEXT(")")) + 3.0;
+		const double Y = Read(TEXT("y"), TEXT("GetY(") + Target + TEXT(")"));
+		if (auto* AI = Cast<AEIUnitAI>(Body->GetController())) AI->ScriptStop();
+		Body->SetActorLocation(FVector(X * 100.0, -Y * 100.0, Mode->Map->HeightAtEI(float(X), float(Y)) * 100.0f + 100.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		Read(TEXT("guest_m"), TEXT("DistanceUnitUnit(") + Id(Body) + TEXT(",") + Target + TEXT(")"));
 	}
 	else if (Cmd == TEXT("guestnotice") && Mode)
 	{
@@ -1072,6 +1129,70 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 			bHit = true;
 		}
 		if (!bHit) Result = TEXT("no board");
+	}
+	else if (Cmd == TEXT("lootoffer") && (Mode || PC))
+	{
+		// "lootoffer TAG" (AUD-2f31b03): this seat's loot rule and its shown loot marks, the facts its reticle, pad and
+		// marks offer Loot by. TAG_player (this seat), TAG_may_none / _may_self / _may_other (FieldMayLoot for no
+		// player's body, its own, the other player's), TAG_shown (marks shown), TAG_shown_foreign (host: of them, bodies
+		// of another player).
+		AEICampaignViewController* Seat = Mode ? Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World))
+			: static_cast<AEICampaignViewController*>(PC);
+		if (!Seat) Result = TEXT("no seat");
+		else
+		{
+			const int64 Me = Seat->FieldLocalPlayer();
+			int64 Other = 0;
+			if (Mode)
+				if (const auto* Session = UEICoopSessionSubsystem::Get(World); Session && !Session->GuestHeroes().IsEmpty())
+					Other = Session->HeroOwner(Session->GuestHeroes()[0]);
+			D.Report->SetNumberField(Rest + TEXT("_player"), double(Me));
+			D.Report->SetBoolField(Rest + TEXT("_may_none"), Seat->FieldMayLootFor(-1));
+			D.Report->SetBoolField(Rest + TEXT("_may_self"), Seat->FieldMayLootFor(Me));
+			D.Report->SetBoolField(Rest + TEXT("_may_other"), Seat->FieldMayLootFor(Other));
+			TArray<FEISeatInteractUnit> Shown;
+			Seat->FieldShownLoot(Shown);
+			int32 Foreign = 0;
+			for (const FEISeatInteractUnit& S : Shown)
+				if (const AEIUnit* U = Cast<AEIUnit>(S.Body); U && U->LmpBodyOwner >= 0 && U->LmpBodyOwner != Me) ++Foreign;
+			D.Report->SetNumberField(Rest + TEXT("_shown"), Shown.Num());
+			D.Report->SetNumberField(Rest + TEXT("_shown_foreign"), Foreign);
+		}
+	}
+	else if (Cmd == TEXT("sandstorm") && (Mode || PC))
+	{
+		// "sandstorm TAG [STATE]" (CL-547): this seat's storm; with STATE the host holds its storm there (Force), and
+		// a guest shows what the host's view carries through the same ShowStorm. TAG_desert, TAG_state,
+		// TAG_strength (the faded strength), TAG_shown (after the seat's option), TAG_streaks (last frame's).
+		TArray<FString> P;
+		Rest.ParseIntoArray(P, TEXT(" "), true);
+		AEISandStorm* Storm = AEISandStorm::Find(Mode ? static_cast<const UObject*>(Mode) : PC);
+		if (P.Num() < 1 || !Storm) Result = TEXT("no storm");
+		else
+		{
+			if (P.Num() > 1 && Mode) Storm->Force(FCString::Atoi(*P[1]));
+			D.Report->SetBoolField(P[0] + TEXT("_desert"), Storm->bDesert);
+			D.Report->SetNumberField(P[0] + TEXT("_state"), Storm->State());
+			D.Report->SetNumberField(P[0] + TEXT("_strength"), Storm->Strength());
+			D.Report->SetNumberField(P[0] + TEXT("_shown"), Storm->ShownStrength());
+			D.Report->SetNumberField(P[0] + TEXT("_streaks"), Storm->StreaksDrawn);
+		}
+	}
+	else if (Cmd == TEXT("escpad") && (Mode || PC))
+	{
+		// "escpad TAG BUTTON [hold]" (CL-360): a pad button on this seat's Esc signpost through its shared PadPress,
+		// as the gamepad sends it; TAG_taken, and TAG_up / TAG_up_after: the menu before and a moment after.
+		TArray<FString> P;
+		Rest.ParseIntoArray(P, TEXT(" "), true);
+		const auto Menu = Mode ? Mode->EscMenu : PC->GuestEscMenu();
+		if (P.Num() < 2 || !Menu.IsValid()) Result = TEXT("no menu");
+		else
+		{
+			const bool bHold = P.Num() > 2 && P[2] == TEXT("hold");
+			D.Report->SetBoolField(P[0] + TEXT("_up"), Menu->IsUp());
+			D.Report->SetBoolField(P[0] + TEXT("_taken"), Menu->PadPress(P[1], !bHold, bHold));
+			D.Report->SetBoolField(P[0] + TEXT("_up_after"), Menu->IsUp());
+		}
 	}
 	else if (Cmd == TEXT("optionscancel") && PC)
 	{

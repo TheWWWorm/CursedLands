@@ -443,6 +443,17 @@ struct FEIJournalLayout
 	bool bValid = false;
 };
 
+// The journal as last laid out: one "mark<TAB>text" per drawn line (empty mark: none), for a test's report.
+TArray<FString> EIJournalShownLines(const AEIHUD& Hud)
+{
+	TArray<FString> Out;
+	if (Hud.JournalLayout.IsValid() && Hud.JournalLayout->bValid)
+	{
+		for (const FEIJournalLayout::FLine& L : Hud.JournalLayout->Lines) Out.Add(L.Mark + TEXT("\t") + L.Text);
+	}
+	return Out;
+}
+
 void AEIHUD::DrawJournal(UFont* Font, float Scale)
 {
 	++JournalDraws;
@@ -845,13 +856,21 @@ void AEIHUD::DrawMinimap(AEIPlayerController* PC, float Scale)
 		TArray<const AEIUnit*> Roster;
 		for (const TWeakObjectPtr<AEIUnit>& U : PC->PartyUnits()) Roster.Add(U.Get());
 		const AEIUnit* Mine = MinimapObserver(Roster, 0);
-		// Seat primitives: the host's selection, its pending fog pass and is_enemy towards its first hero.
+		// Seat primitives: the host's party, its pending fog pass and is_enemy towards its first hero.
+		const int64 Player = PC->MinimapPlayer();
 		MinimapFeed(*GetWorld(), At, bFog,
 			[Fog](const AActor& A) { return Fog && Fog->Unsettled(Cast<AEIUnit>(&A)); },
-			[](const AActor& A) { const AEIUnit* U = Cast<AEIUnit>(&A); return U && U->IsSelected(); },
+			[Player](const AActor& A) { return MinimapPartyMember(Cast<AEIUnit>(&A), Player); },
 			[Mine, &Zone](const AActor& A) { const AEIUnit* U = Cast<AEIUnit>(&A); return U && U->IsRedOnMinimap(Mine, Zone); },
 			PC->MinimapPlayer(), Units, Quest, Bodies);
 	}, bCursor, MX, MY, Scale);
+}
+
+bool AEIHUD::MinimapPartyMember(const AEIUnit* Unit, int64 Player)
+{
+	// The seat's party list (643d80): every unit this seat's player commands, selected or not (the host's
+	// Commander, as the guest's view record's party flag and owner).
+	return Unit && EICoopCommand::Commander(Unit) == Player;
 }
 
 const AEIUnit* AEIHUD::MinimapObserver(const TArray<const AEIUnit*>& Roster, int64 Player)
@@ -865,7 +884,7 @@ const AEIUnit* AEIHUD::MinimapObserver(const TArray<const AEIUnit*>& Roster, int
 }
 
 void AEIHUD::MinimapFeed(UWorld& World, const FVector& At, bool bFog, TFunctionRef<bool(const AActor&)> Unsettled,
-	TFunctionRef<bool(const AActor&)> Selected, TFunctionRef<bool(const AActor&)> Red, int64 Player,
+	TFunctionRef<bool(const AActor&)> Party, TFunctionRef<bool(const AActor&)> Red, int64 Player,
 	std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)
 {
 	EIUnitView::ForEachPresentation(World, [&](const EIUnitView::Presentation& U)
@@ -886,7 +905,7 @@ void AEIHUD::MinimapFeed(UWorld& World, const FVector& At, bool bFog, TFunctionR
 		ei::hud::MapUnit M;
 		M.pos = {float(Where.X / 100.0), float(-Where.Y / 100.0)};
 		M.facing = FMath::DegreesToRadians(-float(U.Actor->GetActorRotation().Yaw));
-		M.color = ei::hud::minimapColor(Selected(*U.Actor), Red(*U.Actor));
+		M.color = ei::hud::minimapColor(Party(*U.Actor), Red(*U.Actor));
 		Units.push_back(M);
 	});
 	if (const AEIQuestLights* Lights = AEIQuestLights::Find(&World))
@@ -1597,7 +1616,7 @@ void AEIHUD::WeaponTipAt(int32 Hover, float MX, float Scale)
 	TipBottom = Canvas->ClipY - DialSize * 1.5f - 6.0f * Scale;
 }
 
-void AEIHUD::FillBeltItems(const TArray<FString>& Quick)
+void AEIHUD::FillBeltItems(const TArray<FString>& Quick, bool bOwnHero)
 {
 	BeltItems.Init(FString(), ei::hud::BeltSlotCount);
 	for (int32 I = 0; I < FMath::Min(Quick.Num(), 4); ++I)
@@ -1607,14 +1626,14 @@ void AEIHUD::FillBeltItems(const TArray<FString>& Quick)
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
 	const AEIPlayGameState* GS = GetWorld()->GetGameState<AEIPlayGameState>();
 	if (!GS || !Data || !Data->IsOpen() || !Data->Game().db) return;
-	int32 Quest = 0;
+	// The bag in the order received (a TMap keeps its insertion order until an item is removed).
+	std::vector<std::string> Quest;
 	for (const TPair<FString, int32>& Item : GS->Bag)
-	{
-		if (Quest < 4 && Item.Value > 0 && ei::play::itemKind(*Data->Game().db, TCHAR_TO_UTF8(*Item.Key)) == "quest")
-		{
-			BeltItems[4 + Quest++] = Item.Key;
-		}
-	}
+		if (Item.Value > 0 && ei::play::itemKind(*Data->Game().db, TCHAR_TO_UTF8(*Item.Key)) == "quest")
+			Quest.push_back(TCHAR_TO_UTF8(*Item.Key));
+	const auto Row = ei::hud::beltQuestItems(Quest, bOwnHero);
+	for (int32 I = 0; I < int32(Row.size()); ++I)
+		BeltItems[4 + I] = UTF8_TO_TCHAR(Row[I].c_str());
 }
 
 void AEIHUD::BeltTipAt(int32 Hover, float MX, float Scale)
@@ -1723,6 +1742,14 @@ UTexture2D* AEIHUD::RuneIcon(int32 Index, FVector2D& UV0, FVector2D& UV1)
 	return Made;
 }
 
+bool AEIHUD::SpellCellPicked(const AEICampaignViewController* Seat, const FString& Spell)
+{
+	// spell_slots.gd: a cell is picked when game.pending_spell == code, and a picked belt item's key ("belt<uid>:...")
+	// equals no spell code. The seat's SeatArmedSpell is that rule on both seats (PAR-390fbb4: the host had read its
+	// raw PendingSpell, which an armed wand or potion also sets, so the hero's cell of the same spell lit up).
+	return Seat && !Spell.IsEmpty() && Seat->SeatArmedSpell() == Spell;
+}
+
 void AEIHUD::DrawSpells(APlayerController* Controller, float Scale)
 {
 	SpellCells.Reset();
@@ -1757,7 +1784,7 @@ void AEIHUD::DrawSpells(APlayerController* Controller, float Scale)
 	{
 		const FString& Spell = SpellCells.Add_GetRef(U ? U->Spells[I] : FString(UTF8_TO_TCHAR(View->spells[I].code.c_str())));
 		const bool bUsable = Usable(I);
-		const bool bPicked = PC ? PC->PendingSpell == Spell : Peer->HUDSelection().pendingSpell() == View->spells[I].code;
+		const bool bPicked = SpellCellPicked(Seat, Spell);
 		const int32 Texture = SpellTexture(*Data, Spell);
 		const ei::hud::Rect R = ei::hud::spellCell(I, N, Canvas->ClipX, Canvas->ClipY, bPicked);
 		UTexture2D* Icon = SpellIcon(Texture, false);
@@ -1947,7 +1974,7 @@ bool AEIHUD::ClickFieldHud(const FFieldClickSeat& Click, float X, float Y, float
 	bool bOwn = false;
 	if (Click.FaceAt && Click.FaceAt(X, Y, Unit, Body, bOwn))
 	{
-		const EIFaceClick Did = Click.Seat->FieldFaceClick(Unit, Body, bOwn);
+		const EIFaceClick Did = Click.Seat->FieldFaceClick(Unit, Body, bOwn, Click.Seat->FieldShiftHeld());
 		if (Did != EIFaceClick::None)
 		{
 			if (Did == EIFaceClick::Follow) ++FaceFollows;

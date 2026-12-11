@@ -7,6 +7,7 @@
 #include "EICoopSessionGameplayTypes.h"
 #include "EICoopGuestTypes.h"
 #include "EIFormats_coop.h"
+#include "EIFormats_coopguest.h"
 #include "EIFormats_netmenu.h"
 #include "EIFormats_unit_view.h"
 #include "Engine/EngineBaseTypes.h"
@@ -14,6 +15,8 @@
 #include "EIFormats_coop_v4.h"
 #include "EIFormats_playerswap.h"
 #include "EICoopSessionSubsystem.generated.h"
+
+namespace ei::daylight { struct Zone; }
 class AEICoopSessionPlayerController;
 class APlayerController;
 class AController;
@@ -22,7 +25,8 @@ class ULocalPlayer;
 struct FEICoopSessionAuthority;
 class AGameModeBase;class AEIPlayGameMode;class AEICoopSessionPlayGameMode;
 enum class EEICoopSessionWorldPhase:uint8 {Lobby,Loading,Loaded,Failed};
-enum class EEICoopSessionReply:uint8 {Accepted,WaitingForHost,Protocol,Compatibility,Unauthenticated,Capacity,InvalidName,InvalidRoster,NotReady,NoGameplayBackend,Banned,Password};
+// Mods (GH-307): the host's gameplay packages or their options differ; the guest is sent the host's setup.
+enum class EEICoopSessionReply:uint8 {Accepted,WaitingForHost,Protocol,Compatibility,Unauthenticated,Capacity,InvalidName,InvalidRoster,NotReady,NoGameplayBackend,Banned,Password,Mods};
 // A player's name above their hero (ui/player_names.gd).
 struct FEICoopHeroTag {FVector Location=FVector::ZeroVector;FString Name;int32 Seat=0;};
 // Persistent authoritative lobby/transport foundation. This is separate from
@@ -41,6 +45,15 @@ public:
     bool BindLocalHost(APlayerController* Controller);
     bool RegisterRemote(AEICoopSessionPlayerController* Controller);
     EEICoopSessionReply Hello(AEICoopSessionPlayerController* Controller,const FEICoopManifest& Manifest,const FString& Name,const FGuid& ResumeKey={});
+    // The hello's gates before the mods (protocol, the peer's identity, the edition): Accepted and the peer when passed.
+    EEICoopSessionReply Gate(AEICoopSessionPlayerController* Controller,const FEICoopManifest& Manifest,struct FEICoopSessionPeerRef*& Peer);
+    // GH-307: a refused guest's fetch: the same gates and bans, then each asked package from the host's mounted gameplay
+    // set as an archive (EIMods::PackForGuest); the peer stays unadmitted, kept while it asks (FetchContinues).
+    EEICoopSessionReply Fetch(AEICoopSessionPlayerController* Controller,const FEICoopManifest& Manifest,const FString& Name,
+        const TArray<FString>& Keys,TArray<TArray<uint8>>& Packages);
+    bool FetchContinues(AEICoopSessionPlayerController* Controller);
+    // GH-307: the host's mod setup (its manifest's Mods), sent to a guest refused with EEICoopSessionReply::Mods.
+    FString HostModsConfig() const;
     bool ChooseCharacter(AEICoopSessionPlayerController* Controller,const FString& CharacterPrototype);
     bool Acknowledge(AEICoopSessionPlayerController* Controller,int64 Epoch,int64 Revision);
     void Disconnect(AController* Controller);
@@ -168,6 +181,38 @@ public:
     // Session._enter_zone, for the host's party and the guests' heroes alike: a fallen hero, not a mercenary or a
     // pet, of a player who is here (the host, or a connected guest) rises before a trip and pays its toll.
     bool RisesForTrip(const AEIUnit& Unit) const;
+    // GH-314 (owner, Q-85): with the revive option on, an ordinary whole-party trip (an exit) waits while a player's
+    // hero lies fallen, a hero RisesForTrip would raise: the first such hero, or none. Story moves, respawns and the
+    // game-over paths are not ordinary trips; the multiplayer maps keep their zone-change respawn (revive is off there).
+    const AEIUnit* FallenHoldsTrip(const AEIPlayGameMode& Mode) const;
+    // GitHub #314 stage 2 (owner, Q-86, Q-93): outside LMP a guest's own round trip to the allod's base village and
+    // back (ei::coopguest::soloTrip), the rule GuestLeaveExit and both exit ticks ask. ExitTarget is where the exit
+    // leads; bExitOpen is the host's ExitOpen for it.
+    ei::coopguest::SoloTrip SoloTripAt(const AEIPlayGameMode& Mode,int64 Owner,const AEIUnit* Hero,const FString& ExitTarget,bool bExitOpen) const;
+    // Whether a guest's own hero leads out of an exit of the zone it is in (Mode): in a multiplayer map an open exit,
+    // in the campaign only its own trip (SoloTripAt). The one answer for its exit ticks, its click and its stars.
+    bool GuestLeadsExit(const AEIPlayGameMode& Mode,int64 Owner,const AEIUnit* Hero,const FString& ExitTarget,bool bExitOpen) const;
+    bool GuestLeadsExit(const AEIPlayGameMode& Mode,const ei::daylight::Zone& Zone,int64 Owner,const AEIUnit* Hero,int32 Exit) const;
+    // The line under a guest's leave box for its trip to the base while it has companions (owner Q-97): they stay
+    // with the party, still its own, until it comes back. Empty for any other exit.
+    FString SoloTripNote(const AEIPlayGameMode& Mode,int64 Owner,const AEIUnit* Hero,const FString& ExitTarget,bool bExitOpen) const;
+    // The first player away at the base on its own while the party is split, or "" (never in LMP, whose quest
+    // trips are its own rule).
+    FString AwayAtBase() const;
+    // Owner Q-97: a guest's hero fallen in the base it visits alone (Mode, a held zone) is carried back to the party
+    // as it lies: no rising and no toll on the way; the party's own death and respawn rules take it there (HeroFell
+    // at its deployment). True when the fall was such a one (AEIPlayGameMode::HeroDied then does nothing else).
+    bool HeldHeroFell(AEIPlayGameMode& Mode, AEIUnit* Unit);
+    // The carrying back, once each fallen guest's moment on the ground (FallenReturnDelay) is over.
+    void ReturnFallenGuests(double Now);
+    static constexpr double FallenReturnDelay = 2.0;
+    // A session notice on the host's screen and every admitted guest's (NetStatus notices: joined, gone, a held trip).
+    // Traveller: a guest whose own trip the line tells (GitHub #314 stage 2); its copy waits for its next baseline,
+    // whose start clears its field log, so the line is the first of the new zone's log instead of lost while it loads.
+    void NoticeAll(const FString& Line, int64 Traveller = 0);
+    // SmileFaces.unit / party (remake option smile_faces, PAR-b83b28f): the host's seat in World and every guest show
+    // Unit's smile, or with no unit the party of Player (-1 every player's), through the shared FieldSeatSmile*.
+    void SmileAll(UWorld* World, const AEIUnit* Unit, int64 Player = -1);
     void ShowGameOverToGuests(const FString& TitleKey,const FString& TextKey);
     // CL-143: a counted hero lives again after a party-wipe defeat (a revive); the guests' notices go.
     bool DefeatHasSurvivor(const AEIPlayGameMode& Mode) const;
@@ -178,7 +223,8 @@ public:
     void DismissGameOverForGuests();
     void GuestTravelOpened(const FString& Edge,const TArray<struct FEITravelOption>& Options,const TArray<FString>& StartZones);
     void GuestTravelClosed();
-    bool RouteGuestMessage(const FString& Text);
+    // A line of the running guest order goes to that guest; bOwnerOnly keeps it off the host's log (true returned).
+    bool RouteGuestMessage(const FString& Text, bool bOwnerOnly = false);
     void GuestQuestNote(const FString& Label,const FString& Quest,int32 Objective,int32 SoundPriority=0,bool bBird=false);
     // vm.gd "say": a field line spoken on every peer (AUD-3ff485e).
     void GuestSay(const class AEIUnit& Who,const FString& Id,bool bBlock);
@@ -253,9 +299,12 @@ private:
     friend class FEICoopDepartureTest;
     friend class FEICoopTravelRefusalTest;
     friend class FEICoopHeldGameplayTest;
+    friend class FEICoopSplitGuestBaseTripTest;  // CursedLands.Coop.Split.GuestBaseTrip (GitHub #314)
+    friend class FEICoopSplitLoadForgetsAbandonedTest;  // CursedLands.Coop.Split.LoadForgetsAbandonedHeroes (owner Q-97)
     friend class FEICoopNetworkXpTest;
     friend class FEICampaignTravelPreflightTest;
     friend class FEICoopGuestFollowersTest;
+    friend class FEIOwnerMessageTest;  // CursedLands.Coop.Session.OwnerLineStaysWithOwner (PAR-158e7c3)
     friend class FEICoopMobScalingTest;
     friend class FEICampaignSceneryRevisitTest;
     friend class FEICoopDefeatReviveTest;
@@ -295,6 +344,8 @@ private:
     void SyncGuestRoles(AEIPlayGameMode& Mode);
     bool ReplaceGuestHero(struct FEICoopSessionPeerRef& Peer,AEIPlayGameMode& Mode,int64 Owner,const FEISavedUnit& Record);
     void CheckLmpExits(AEIPlayGameMode& Mode);
+    // LmpTravel.check_exits for one player at Exit (-1 none): the box or the leave; true once it left.
+    bool StepGuestExit(AEIPlayGameMode& Mode,int64 Owner,AEIUnit* Unit,int32 Exit,bool bAuto,bool bBusy);
     void ArmGuestExit(int64 Owner,const ei::coop::Command& Command);
     void GuestLeaveExit(AEIPlayGameMode& Mode,int64 Owner,AEIUnit& Hero,int32 Exit);
     // LmpTravel.request/_perform (AUD-039769e): only this player's party leaves the session's world for Target,
@@ -316,6 +367,9 @@ private:
     bool BeginWorldChange(UWorld* Source,const FString& Options,bool bNewCampaign,FString& Error);
     bool SourceTravelActive() const;
     void RemovePeer(int32 Index,bool bReplaced=false);
+    // RemovePeer's part in the gameplay: the connection out of every context that feeds the player, the session's
+    // world's and the held zone its party is in (a guest at the base on its own, GitHub #314 stage 2); its hero stays.
+    void ReleasePeerGameplay(uint64 Handle,int64 Human);
     void RetireAuthority(bool bWorldLost = false);
     void ResetSwapPresentation();
     bool RefundSessionSwaps(TOptional<int64> Departing = {});

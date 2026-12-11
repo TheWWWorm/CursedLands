@@ -46,7 +46,9 @@ void UEIBackgroundSubsystem::ApplyTo(UWorld* World, APlayerController* PC, bool 
 	{
 		if (bCapped)
 		{
-			GEngine->SetMaxFPS(SavedMaxFps);
+			// Only the cap this put there: a limit set behind the window (the options applied during an alt-tab) is
+			// the front one now, and the saved one is out of date.
+			if (GEngine->GetMaxFPS() == AppliedMaxFps) GEngine->SetMaxFPS(SavedMaxFps);
 			bCapped = false;
 		}
 		// Only the pause this held, and only while it still stands (the player may have resumed it from the menu).
@@ -60,6 +62,7 @@ void UEIBackgroundSubsystem::ApplyTo(UWorld* World, APlayerController* PC, bool 
 	}
 	// A co-op host or guest is a listen server or client: its simulation keeps running for the other players.
 	const bool bNetworked = World && World->GetNetMode() != NM_Standalone;
+	if (bCapped && GEngine->GetMaxFPS() != AppliedMaxFps) SavedMaxFps = GEngine->GetMaxFPS();  // set while behind
 	const float Front = bCapped ? SavedMaxFps : GEngine->GetMaxFPS();
 	const ei::options::Background B = ei::options::background(EIOptions::Get("background_mode"), false, bNetworked, int(Front));
 	if (B.fps > 0)
@@ -70,6 +73,7 @@ void UEIBackgroundSubsystem::ApplyTo(UWorld* World, APlayerController* PC, bool 
 			bCapped = true;
 		}
 		GEngine->SetMaxFPS(float(B.fps));
+		AppliedMaxFps = GEngine->GetMaxFPS();
 	}
 	// The pause is the campaign's (its play mode): the menus, the arena and autochess keep their own clocks.
 	if (B.pause && !bPaused && World && World->GetAuthGameMode<AEIPlayGameMode>() && PC && !PC->IsPaused() && PC->SetPause(true))

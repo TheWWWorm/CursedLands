@@ -146,6 +146,8 @@ EI_TEST_CASE(testCampWornIdentity, "camp cells name their own copy of a duplicat
 }
 
 EI_TEST_CASE(testCampDressing, "camp dressing cells and presses") {
+	// PAR-130178b: a right press selects a weapon cell below 4 and below the hero's weapon count.
+	CHECK(camp::weaponCellSelects(1, 2) && !camp::weaponCellSelects(2, 2) && !camp::weaponCellSelects(4, 6) && !camp::weaponCellSelects(-1, 3));
 	const Database db = campDb();
 	CHECK(camp::armorType(db, "mail.iron@1.5") == 1 && camp::armorType(db, "boots") == 5 && camp::armorType(db, "sword") == -1);
 	// Weapons from the left, the belt from the right cell leftwards, armour by type.
@@ -345,7 +347,7 @@ EI_TEST_CASE(testCampItemInfo, "camp item info and help") {
 		{"camphelp 105", "Dressing\r\nPut items on\n and off."},
 	};
 	texts.push_back({"instr sword", "Sword plan\r\n Forge it.\n\nWell. "});
-	for (const char* k : {"item_weapon", "item_armor_lower", "item_potion", "item_loot", "dmg_3", "dmg_4", "damage_1", "item_weapon_shape",
+	for (const char* k : {"item_weapon", "item_armor_lower", "item_potion", "item_loot", "loot_item", "dmg_3", "dmg_4", "damage_1", "item_weapon_shape",
 			"item_armor_shape_lower", "mattype_metal", "mattype_cloth"})
 		texts.push_back({std::string("string ") + k, std::string("[") + k + "]"});
 	for (int n : {0, 1, 2, 3, 6, 10, 14, 15, 20, 24, 25, 37, 38, 39})
@@ -375,7 +377,9 @@ EI_TEST_CASE(testCampItemInfo, "camp item info and help") {
 	const play::ItemText q = play::itemText(g, "potion");
 	CHECK(q.rows.size() == 1 && q.gap == 0 && q.lines == 8 && q.desc == "Restores.");
 	const play::ItemText l = play::itemText(g, "skin");
-	CHECK((l.rows == std::vector<std::string>{"L37 [item_loot]", "L0 3"}) && l.lines == 7 && l.desc == "A hide.");
+	// PAR-75c4e7f: the flavour text, then the edition's "for sale only" note (before: the flavour text alone).
+	CHECK((l.rows == std::vector<std::string>{"L37 [item_loot]", "L0 3"}) && l.lines == 7 && l.desc == "A hide. [loot_item]");
+	CHECK(q.desc == "Restores.");  // only loot carries the note
 	// An enchanted weapon: its spell's title and "(CTRL - view)" after the text.
 	CHECK(play::itemText(g, "sword.bronze|fireball").tail.size() == 2);
 	// Blueprints (_item_info): "instr <prototype>" names it (else the
@@ -766,6 +770,9 @@ EI_TEST_CASE(testSpellCasting, "spell cost, cast timing, damage and slots") {
 		pt.targets = 1;
 		pt.filter = 2;
 		CHECK(!spells::directCast(pt));
+		// PAR-b7f5d71: the zone loader's campfire, a flame on the ground (object height + flame offset under 0.7 m).
+		CHECK(spells::mapCampfire(0.0f, 0.3f) && spells::mapCampfire(-0.2f, 0.6f));
+		CHECK(!spells::mapCampfire(2.0f, 0.3f) && !spells::mapCampfire(0.4f, 0.3f));
 		spells::Lasting w = spells::lastingStart("firewall", 5);
 		CHECK(w.counter == 5 && w.left == -1 && !w.hit);
 		std::string seen;
@@ -912,6 +919,15 @@ EI_TEST_CASE(testSpellCasting, "spell cost, cast timing, damage and slots") {
 		CHECK(spells::buffOf("regeneration", 3.0f, 10, false, name, x));
 		b[name] = x;
 		CHECK(spells::buffRegenMul(b) == 3.0f);
+		// PAR-7750584: a power-0 Regeneration leaves the natural rate (before: the factor 0 stopped it).
+		{
+			spells::Buffs zero;
+			std::string zn;
+			spells::Buff zx;
+			CHECK(spells::buffOf("regeneration", 0.0f, 10, false, zn, zx));
+			zero[zn] = zx;
+			CHECK(spells::buffRegenMul(zero) == 1.0f);
+		}
 		CHECK(spells::buffOf("prot_fire", 20.0f, 10, false, name, x) && x.resist == "fire" && x.armor == 20.0f);
 		b[name] = x;
 		CHECK(spells::buffOf("antimagic", 8.0f, 10, false, name, x) && x.resist == "all");
@@ -1064,7 +1080,8 @@ EI_TEST_CASE(testSpellItemText, "spell, rune and enchantment item info") {
 	// drops the spaces).
 	const Bytes sword = spellNode(0, spellJoin({spellNode(0, spellStr("Sword")), spellNode(1, spellStr("Sword")), spellNode(11, spellNum(2))}));
 	const Bytes potion = spellNode(0, spellJoin({spellNode(0, spellStr("Potion")), spellNode(3, spellStr("None")), spellNode(25, spellStr("Heal {E1}"))}));
-	db.parseFile(spellNode(0, spellJoin({spellNode(0, sword), spellNode(1, Bytes{}), spellNode(2, potion)})), {
+	const Bytes wand = spellNode(0, spellJoin({spellNode(0, spellStr("Wand")), spellNode(3, spellStr("None"))}));
+	db.parseFile(spellNode(0, spellJoin({spellNode(0, sword), spellNode(1, Bytes{}), spellNode(2, spellJoin({potion, wand}))})), {
 		{"weapons", "SSISIIIFFFFIFIXB     IHFFFfHHFF", "name,type,type_id,material_type,unknown,texture1,texture2,price,weight,size,mana,slots,durability,components,shops,deconstructable,actions,unknown2,range,min_damage,max_damage,damage,unknown3,unknown4,attack,defence"},
 		{"armors", "SSISIIIFFFFIFIXB     ffBUHH", "name,type,type_id,material_type,unknown,texture1,texture2,price,weight,size,mana,slots,durability,components,shops,deconstructable,absorption,absorption2,apply_wounds,layer_order,unknown2,unknown3"},
 		{"quick_items", "SSISIIIFFFFIFIXB     IIFFSbH", "name,type,unknown,material_type,unknown2,texture1,texture2,price,weight,size,mana,slots,durability,components,shops,deconstructable,item_id,graphics_level,damage,unknown3,spell,modifiers,unknown4"}});
@@ -1073,6 +1090,7 @@ EI_TEST_CASE(testSpellItemText, "spell, rune and enchantment item info") {
 		{"modifier e1", "Power\nMore effect.\nPow"},
 		{"weapon sword", "Sword\nSharp."},
 		{"qitem potion", "Potion\nDrink."},
+		{"qitem wand", "Wand\nZap."},
 	};
 	for (const char* k : {"item_spell", "item_prototype", "item_modifier", "item_potion", "item_weapon", "school_0", "school_2"})
 		texts.push_back({std::string("string ") + k, std::string("[") + k + "]"});
@@ -1082,7 +1100,7 @@ EI_TEST_CASE(testSpellItemText, "spell, rune and enchantment item info") {
 	g.db = std::make_shared<Database>(std::move(db));
 	g.texts = ResArchive::fromBytes(resArchive(texts));
 	g.codePage = 1252;
-	CHECK(g.texts != nullptr && g.db->table("weapons").size() == 1 && g.db->table("quick_items").size() == 1);
+	CHECK(g.texts != nullptr && g.db->table("weapons").size() == 1 && g.db->table("quick_items").size() == 2);
 	if (!g.texts) return;
 	// Spells.title / mods_of / mod_title / mod_short_title.
 	CHECK((spells::modsOf(" Heal{E1; a1 ,e1} ") == std::vector<std::string>{"e1", "a1", "e1"}) && spells::modsOf("heal").empty());
@@ -1114,6 +1132,8 @@ EI_TEST_CASE(testSpellItemText, "spell, rune and enchantment item info") {
 	const play::ItemText w = play::itemText(g, "sword|bolt{a1}@3", 3);
 	CHECK(w.rows.size() > 4 && w.rows[4] == "L14 5/2" && (w.tail == std::vector<std::string>{"L5 Bolt", "L6"}));
 	CHECK(play::itemTitle(g, "sword|bolt{a1}@3") == "Sword [Bolt]" && play::itemText(g, "sword").rows[4] == "L14 0/2");
+	// PAR-13d9e84: GetItemTexts names a wand "<wand>: <spell>" (before: "Wand [Bolt]"); other items keep the brackets.
+	CHECK(play::itemTitle(g, "wand|bolt{a1}") == "Wand: Bolt" && play::itemTitle(g, "potion|bolt{a1}") == "Potion [Bolt]");
 	g.remakeText = [](const std::string& en) { return "<" + en + ">"; };
 	CHECK(play::itemTitle(g, "rune:e1") == "<Rune: >Power" && play::itemTitle(g, "spell:bolt") == "<Spell: >Bolt");
 }

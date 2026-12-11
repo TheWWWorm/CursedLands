@@ -66,6 +66,32 @@ void UEIBriefingSubsystem::SmokeTick()
 			Smoke.LitLast = Now;
 		}
 	}
+	// -EIPlayTalkCutVoice (AUD-7f21755): the first voiced phrase whose line plays has it stopped (a line that ends
+	// early); the phrase is over with its playback, not after the line's predicted length (the timer left then).
+	if (FParse::Param(FCommandLine::Get(), TEXT("EIPlayTalkCutVoice")) && Panel.IsValid() && !Smoke.bCutDone)
+	{
+		const double Now = FPlatformTime::Seconds();
+		if (Smoke.CutPhrase < 0 && Panel->Mode == SEIDialogBox::EMode::Playing && Panel->bVoiced && UEIAudioSubsystem::SpeechHeld(this))
+		{
+			// Wait until the line really plays (not only decoding; under master 0 too: a culled one stops within a few
+			// ticks), then cut it.
+			if (++Smoke.VoicedSeen >= 30)
+			{
+				Smoke.CutPhrase = Panel->Phrase;
+				Smoke.CutLeft = Panel->Timer;
+				Smoke.CutAt = Now;
+				UEIAudioSubsystem::StopSpeech(this);
+				Smoke.Json->SetBoolField(TEXT("talk_cut_follows_playback"), UEIAudioSubsystem::FollowsSpeech(this));
+			}
+		}
+		else if (Smoke.CutPhrase >= 0 && (Panel->Phrase != Smoke.CutPhrase || Panel->Mode != SEIDialogBox::EMode::Playing))
+		{
+			Smoke.Json->SetNumberField(TEXT("talk_cut_phrase"), Smoke.CutPhrase);
+			Smoke.Json->SetNumberField(TEXT("talk_cut_left_s"), Smoke.CutLeft);
+			Smoke.Json->SetNumberField(TEXT("talk_cut_advance_s"), Now - Smoke.CutAt);
+			Smoke.bCutDone = true;
+		}
+	}
 	const float Steps[9] = {0.4f, 0.45f, 0.5f, 0.56f, 0.62f, 0.68f, 0.74f, 0.8f, 0.86f};
 	UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(this);
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);

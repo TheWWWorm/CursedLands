@@ -618,10 +618,10 @@ void FindIn(const FString& Directory, const FString& Campaign, const FString& Re
 	}
 }
 
-TArray<FSource> FindSources(const FString& Campaign)
+TArray<FSource> FindSources(const FString& Campaign, const TArray<FString>& Users)
 {
 	TArray<FSource> Out;
-	for (const FString& User : UserDirs())
+	for (const FString& User : Users)
 	{
 		const FString Rel = Campaign == TEXT("lost_in_astral") ? TEXT("saves/lost_in_astral") : TEXT("saves");
 		const FString Base = FPaths::Combine(User, Rel);
@@ -702,6 +702,7 @@ struct FPrepared
 	FSource Source;
 	Result Mapped;
 	bool bDamaged = false;
+	DamageCause Cause = DamageCause::Undecodable;  // with bDamaged: whether the next pass tries it again
 	bool bTooLarge = false;
 	FString Error;
 	TArray<uint8> Info, Shot;
@@ -715,6 +716,7 @@ void Prepare(FPrepared& P, Context* Ctx)
 	if (IFileManager::Get().FileSize(*Path) > MaxSaveBytes)
 	{
 		P.bDamaged = true;
+		P.Cause = DamageCause::TooLarge;
 		P.Error = TEXT("the file is too large");
 		return;
 	}
@@ -722,6 +724,7 @@ void Prepare(FPrepared& P, Context* Ctx)
 	if (!FFileHelper::LoadFileToArray(Bytes, *Path, FILEREAD_Silent))
 	{
 		P.bDamaged = true;
+		P.Cause = DamageCause::Unreadable;
 		P.Error = TEXT("the file could not be read");
 		return;
 	}
@@ -729,12 +732,14 @@ void Prepare(FPrepared& P, Context* Ctx)
 	if (!D.ok)
 	{
 		P.bDamaged = true;
+		P.Cause = DamageCause::Undecodable;
 		P.Error = ImportWide(D.error);
 		return;
 	}
 	if (!Ctx)
 	{
 		P.bDamaged = true;
+		P.Cause = DamageCause::NoGameFiles;
 		P.Error = TEXT("no game files for this campaign");
 		return;
 	}
@@ -761,12 +766,16 @@ FString ProtectedName(const FString& Slot, const FString& Campaign, const UEIGam
 	{
 		return FString();
 	}
+	// The open game's line in its language, whichever campaign the save is from (both campaigns' text archives are the
+	// same language edition), else the remake's translation (PAR-9a45d29: before, the other campaign's save and a
+	// closed data set got the English literal, baked into its .info.sav).
+	(void)Campaign;
 	FString Text;
-	if (Data && Data->IsOpen() && Data->CampaignId() == Campaign)
+	if (Data && Data->IsOpen())
 	{
 		Text = const_cast<UEIGameDataSubsystem*>(Data)->TextLine(bQuick ? TEXT("string save_quick") : TEXT("string save_auto_enter"));
 	}
-	return Text.IsEmpty() ? (bQuick ? TEXT("QUICK SAVE") : TEXT("Autosave (when entering)")) : Text;
+	return Text.IsEmpty() ? EIText::T(bQuick ? TEXT("QUICK SAVE") : TEXT("Autosave (when entering)")) : Text;
 }
 
 // The slot's files on the game thread. False leaves nothing behind.
@@ -946,6 +955,7 @@ bool StepImportRun(const TSharedPtr<FRun>& Run)
 			++Run->Report.Refused;
 			Run->Report.Reasons.AddUnique(Translated(refusalKey(Refusal::Damaged)));
 			Run->Report.Lines.Add(FString::Printf(TEXT("refused %s (%s): damaged: %s"), *P.Source.Relative, *P.Source.Campaign, *P.Error));
+			bCommitted = damageFinal(P.Cause);  // a failed read or missing game files are tried again
 		}
 		else if (!P.Mapped.ok())
 		{
@@ -1000,6 +1010,7 @@ bool StepImportRun(const TSharedPtr<FRun>& Run)
 		catch (...)
 		{
 			Item->bDamaged = true;
+			Item->Cause = DamageCause::Unreadable;
 			Item->Error = TEXT("the file could not be read");
 		}
 	});
@@ -1027,7 +1038,7 @@ void Start(UWorld* World, bool bFirstPass, TFunction<void(const FReport&)> Done)
 		{
 			continue;
 		}
-		const TArray<FSource> Found = FindSources(C);
+		const TArray<FSource> Found = FindSources(C, UserDirs());
 		TArray<FSource> Fresh;
 		for (const FSource& S : Found)
 		{
@@ -1215,23 +1226,20 @@ bool Busy()
 	return GRun.IsValid();
 }
 
+bool GodotSavesFound(const TArray<FString>& Users)
+{
+	// The saves the run would look at (FindSources), the rules profiles' mods/<id> folders included (PAR-c15fd71:
+	// before, only saves/ and saves/lost_in_astral/, so a player whose Godot saves were all in a profile never got
+	// the button to look again).
+	for (const TCHAR* Campaign : {TEXT("cursed_lands"), TEXT("lost_in_astral")})  // the run's campaigns
+		if (!FindSources(Campaign, Users).IsEmpty())
+			return true;
+	return false;
+}
+
 bool GodotSavesFound()
 {
-	for (const FString& User : UserDirs())
-	{
-		TArray<FString> Files;
-		IFileManager::Get().FindFiles(Files, *FPaths::Combine(User, TEXT("saves"), TEXT("*.sav")), true, false);
-		if (!Files.IsEmpty())
-		{
-			return true;
-		}
-		IFileManager::Get().FindFiles(Files, *FPaths::Combine(User, TEXT("saves"), TEXT("lost_in_astral"), TEXT("*.sav")), true, false);
-		if (!Files.IsEmpty())
-		{
-			return true;
-		}
-	}
-	return false;
+	return GodotSavesFound(UserDirs());
 }
 
 void MenuEntered(UWorld* World)
@@ -1274,5 +1282,10 @@ void MenuEntered(UWorld* World)
 void RunAgain(UWorld* World, TFunction<void(const FReport&)> Done)
 {
 	Start(World, false, MoveTemp(Done));
+}
+
+FString ProtectedSlotName(const FString& Slot, const FString& Campaign, const UEIGameDataSubsystem* Data)
+{
+	return ProtectedName(Slot, Campaign, Data);
 }
 }  // namespace EIGodotImport

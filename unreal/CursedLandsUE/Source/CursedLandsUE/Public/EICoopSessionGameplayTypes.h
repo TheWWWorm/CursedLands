@@ -31,6 +31,8 @@ struct FEICoopSessionBaseline {
     UPROPERTY() FString Zone;
     UPROPERTY() FString Map;
     UPROPERTY() FString Mob;
+    // PAR-8b08698: the host's arrival entrance (1-based, 0 for none): every seat's camera takes its #view.
+    UPROPERTY() int32 Entrance=0;
     // The host's scene hour when the baseline was taken (CL-160): the guest shows it from the first frame
     // instead of its own clock until the first guest view arrives. < 0: not sent.
     UPROPERTY() float WorldHour=-1.0f;

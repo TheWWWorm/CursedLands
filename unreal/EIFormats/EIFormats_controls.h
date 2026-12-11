@@ -267,12 +267,24 @@ inline bool selfCastTapBlocked(bool castStarted, float clipTime, float clipLengt
 	return orderWaiting || age <= SpellDoubleTapSeconds;
 }
 
+// An exit rectangle (x0, y0, x1, y1) turned by `angle` radians about its centre, grown by `pad` on each side.
+// PAR-38a191b: the point is turned back by the angle (ei-rebuild ZoneExit::Contains); Rect2.has_point's
+// half-open bounds otherwise. Angle 0 is the plain axis-aligned test.
+inline bool exitRectHas(const float* r, float angle, float x, float y, float pad = 0.0f) {
+	if (angle != 0.0f) {
+		const float cx = (r[0] + r[2]) * 0.5f, cy = (r[1] + r[3]) * 0.5f;
+		const float c = std::cos(angle), s = std::sin(angle), dx = x - cx, dy = y - cy;
+		x = cx + dx * c + dy * s;
+		y = cy - dx * s + dy * c;
+	}
+	return x >= r[0] - pad && x < r[2] + pad && y >= r[1] - pad && y < r[3] + pad;
+}
 // Session._exit_at's rectangle: #remove, else a #deploy that doubles as the
-// trigger (campaign_map.gd); an exit to "none" has none. Rect2.has_point.
+// trigger (campaign_map.gd); an exit to "none" has none.
 inline bool exitHas(const daylight::ZoneExit& e, float x, float y) {
 	if (e.to == "none" || e.to.empty()) return false;
-	const float* r = e.hasRemove ? e.removeRect : e.hasDeployRect ? e.deployRect : nullptr;
-	return r && x >= r[0] && x < r[2] && y >= r[1] && y < r[3];
+	if (e.hasRemove) return exitRectHas(e.removeRect, e.removeAngle, x, y);
+	return e.hasDeployRect && exitRectHas(e.deployRect, e.deployRectAngle, x, y);
 }
 inline int exitAt(const daylight::Zone& zone, float x, float y) {
 	for (size_t i = 0; i < zone.exits.size(); ++i) {
@@ -384,7 +396,7 @@ inline bool outsideCircle(const Circle& c, float fromX, float fromY, float toX, 
 inline bool onExitPath(const Circle& c, const daylight::ZoneExit& e, bool open, float x, float y) {
 	if (c.r <= 0.0f || !e.hasRemove || !open) return false;
 	const float* a = e.removeRect;
-	if (x >= a[0] - 0.5f && x < a[2] + 0.5f && y >= a[1] - 0.5f && y < a[3] + 0.5f) return true;
+	if (exitRectHas(a, e.removeAngle, x, y, 0.5f)) return true;
 	const float endX = (a[0] + a[2]) * 0.5f, endY = (a[1] + a[3]) * 0.5f;
 	float startX = endX, startY = endY;
 	clampToCircle(c, startX, startY);

@@ -28,6 +28,9 @@ public:
 	void AwaitFirstPass() { bAwaitingPass = true; }
 	// Dark and Wet from the clock and the weather (AUD-09baf09: also during a revisit's catch-up).
 	void SampleSight();
+	// The unit's sight by the light and weather (m): the eye's reach, and the vision range a party unit reveals
+	// hidden footprints within (PAR-719e62a).
+	float SightReachOf(const class AEIUnit* U) const;
 	bool Unsettled(const class AEIUnit* U) const;
 	// AUD-15a7ba2 (unit_fog.gd _unoccluded): a unit's body for the fog's rays: its stand point (cm), its eye (EI
 	// metres: AEIUnit::EyeZ, the standing eye for an observer, the posture's for a target) and its measured figure

@@ -23,6 +23,9 @@ public:
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments&);
+	// Esc, and the fixed inventory shortcut B while no remapped action owns B (FieldFixedKeys, the field's rule;
+	// PAR-429098b: B closed the camp even when the player had given it to a spell or gait key).
+	static bool ClosesOn(const FKey& Key);
 	// CampView.mode: "weapons" (the dressing screen) or "spells" (the skills
 	// screen); set_mode (the bag's filter starts on spell goods there unless
 	// the player chose one).
@@ -198,6 +201,7 @@ public:
 	// A right-click at an 800 x 600 point (also the smoke's): unlearns the
 	// skill or ability whose cost plate it is on; true when it began.
 	bool UnlearnAt(float X, float Y);
+	bool SelectCellAt(float X, float Y);  // a right press on a weapon cell (PAR-130178b)
 	int32 Unlearns = 0;
 	// The skills screen previews these choices until Accept.
 	struct FPendingTrain

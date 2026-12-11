@@ -7,6 +7,10 @@
 #include "EIFormats_camp.h"
 #include "EIFormats_shops.h"
 #include "EIGameData.h"
+#include "Misc/ScopeExit.h"
+#include "Engine/GameInstance.h"
+#include "EISaveGame.h"
+#include "EIUnit.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -54,4 +58,59 @@ bool FEIUniqueGearTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("an enchanted id is unchanged"), Data->CanonicalItem(TEXT("sword.steel|weak{it}")), FString(TEXT("sword.steel|weak{it}")));
 	return !HasAnyErrors();
 }
+// PAR-f2a069f: an older save keeps a unique item's raw '[spell {..}]' id and its constant spell's countdown under
+// "<raw id>#0". The load gives the item its canonical id (GH-313) but kept the countdown's raw key, which matched
+// nothing (ei::shops::constantSpells keys by the item's id): the constant spell fired again at once. The countdown
+// now follows its item.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIUniqueGearCountdownTest, "CursedLands.Campaign.Items.OldSaveCountdownFollowsItem",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIUniqueGearCountdownTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* GI = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (auto* D = UEIGameDataSubsystem::Get(Context.World()); D && D->IsOpen() && D->Game().db) { GI = Context.World()->GetGameInstance(); break; }
+	if (!TestNotNull(TEXT("open game data"), GI)) return false;
+	UEIGameDataSubsystem* Data = GI->GetSubsystem<UEIGameDataSubsystem>();
+	FString Old;
+	for (const ei::DbRow& Proto : Data->Game().db->table("monster_prototypes"))
+	{
+		const std::string Raw = ei::Database::text(Proto, "weapon");
+		if (Raw.find('[') != std::string::npos) { Old = UTF8_TO_TCHAR(ei::lower(Raw).c_str()); break; }
+	}
+	if (!TestFalse(TEXT("the data has a unique weapon in the raw form"), Old.IsEmpty())) return false;
+	const FString Canonical = Data->CanonicalItem(Old);
+	if (!TestNotEqual(TEXT("its canonical id differs"), Canonical, Old)) return false;
+
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->SetGameInstance(GI);
+	ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+	FActorSpawnParameters Spawn;
+	Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AEIUnit* Hero = World->SpawnActor<AEIUnit>(FVector(0, 0, 100), FRotator::ZeroRotator, Spawn);
+	if (!TestNotNull(TEXT("a hero"), Hero)) return false;
+	Hero->Prototype = TEXT("Human Hero");
+	Hero->ApplyStats(Data->UnitStats(TEXT("Human Hero")));
+	Hero->bPlayerUnit = true;
+	FEISavedUnit In;
+	In.Prototype = Hero->Prototype;
+	In.Location = FVector(0, 0, 100);
+	In.Weapons = {Old};
+	In.ConstantCountdowns.Add(Old + TEXT("#0"), 5);
+	In.ConstantCountdowns.Add(TEXT("ring.gold|weak{it}#1"), 3);  // an ordinary key is kept as it was
+	Hero->RestoreState(In);
+	TestTrue(TEXT("the weapon has its canonical id"), Hero->Weapons.Num() == 1 && Hero->Weapons[0] == Canonical);
+	const std::string Key = ei::shops::unworn(TCHAR_TO_UTF8(*Canonical)) + "#0";
+	const auto Found = Hero->ConstantCountdowns.find(Key);
+	TestTrue(FString::Printf(TEXT("its countdown follows it (before: kept under the raw key; %s)"), UTF8_TO_TCHAR(Key.c_str())),
+		Found != Hero->ConstantCountdowns.end() && Found->second == 5);
+	TestTrue(TEXT("no countdown is left under the raw key"), !Hero->ConstantCountdowns.count(std::string(TCHAR_TO_UTF8(*Old)) + "#0"));
+	TestTrue(TEXT("an ordinary key is unchanged"), Hero->ConstantCountdowns.count("ring.gold|weak{it}#1") && Hero->ConstantCountdowns["ring.gold|weak{it}#1"] == 3);
+	return !HasAnyErrors();
+}
+
 #endif

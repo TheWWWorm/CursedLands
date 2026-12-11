@@ -6,10 +6,13 @@
 #include "EIGameData.h"
 #include "EIFigureComponent.h"
 #include "EIParticles.h"
+#include "EIParticleUpload.h"
 #include "EISaveGame.h"
 #include "EIScriptSubsystem.h"
 #include "EIUnit.h"
 #include "Engine/Engine.h"
+#include "Engine/StaticMesh.h"
+#include "InstancedStaticMeshDelegates.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -90,6 +93,71 @@ bool FEIParticleNumericCarrierTest::RunTest(const FString& Parameters)
     Script->SaveThreads(*Save);
     if (!TestTrue(TEXT("the restore"), Script->RestoreWorldFx(*Save))) return false;
     TestTrue(TEXT("after a load it rides the unit again"), Carried(5) && Carried(6));
+    return !HasAnyErrors();
+}
+// AUD-2f1aff3: every rendered frame Draw cleared every particle group's instance mesh, and ClearInstances marks the
+// render state dirty even on an empty mesh, so each empty group's scene proxy was rebuilt each frame. Quads of
+// emitters behind the camera were built and uploaded too (Godot tests the frustum). An empty group that stays empty
+// is now left alone, and a quad wholly behind the eye is not drawn.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIParticleUploadTest, "CursedLands.Campaign.Fx.EmptyGroupsStayClean",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIParticleUploadTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* W = Context.World(); W && W->GetGameInstance()) { GI = W->GetGameInstance(); break; }
+    if (!TestNotNull(TEXT("game instance"), GI)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    AActor* Owner = World->SpawnActor<AActor>();
+    if (!TestNotNull(TEXT("an owner"), Owner)) return false;
+    UInstancedStaticMeshComponent* Mesh = NewObject<UInstancedStaticMeshComponent>(Owner);
+    Owner->SetRootComponent(Mesh);
+    Mesh->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Plane.Plane")));
+    Mesh->NumCustomDataFloats = 9;
+    Mesh->RegisterComponent();
+    // ClearInstances drops the mesh's instance data (and with a renderer marks its render state dirty); it reports
+    // each clear through the engine's instance index delegate, which needs no renderer to watch.
+    int32 Clears = 0;
+    const FDelegateHandle Watch = FInstancedStaticMeshDelegates::OnInstanceIndexUpdated.AddLambda(
+        [&](UInstancedStaticMeshComponent* Of, TArrayView<const FInstancedStaticMeshDelegates::FInstanceIndexUpdateData> Updates) {
+            for (const auto& U : Updates)
+                if (Of == Mesh && U.Type == FInstancedStaticMeshDelegates::EInstanceIndexUpdateType::Cleared) ++Clears;
+        });
+    ON_SCOPE_EXIT { FInstancedStaticMeshDelegates::OnInstanceIndexUpdated.Remove(Watch); };
+    const bool bRendered = Mesh->IsRenderStateCreated();
+    World->SendAllEndOfFrameUpdates();
+
+    int32 Written = 0;
+    const auto Data = [&](int32 I) { const float D[9] = {}; Mesh->SetCustomData(I, TArrayView<const float>(D, 9), false); ++Written; };
+    for (int32 Frame = 0; Frame < 3; ++Frame) EIParticleUpload::Write(*Mesh, {}, Data);
+    TestEqual(TEXT("an empty group that stays empty is not cleared and rebuilt (before: once a frame)"), Clears, 0);
+    if (bRendered) TestFalse(TEXT("nor its render state dirtied"), Mesh->IsRenderStateDirty());
+    const TArray<FTransform> Two = {FTransform(FVector(0, 0, 100)), FTransform(FVector(0, 50, 100))};
+    EIParticleUpload::Write(*Mesh, Two, Data);
+    TestEqual(TEXT("its quads are drawn"), Mesh->GetInstanceCount(), 2);
+    TestEqual(TEXT("each with its data"), Written, 2);
+    if (bRendered) TestTrue(TEXT("and sent to the renderer"), Mesh->IsRenderStateDirty());
+    World->SendAllEndOfFrameUpdates();
+    EIParticleUpload::Write(*Mesh, Two, Data);
+    TestEqual(TEXT("the next frame's quads replace them"), Mesh->GetInstanceCount(), 2);
+    EIParticleUpload::Write(*Mesh, {}, Data);
+    TestEqual(TEXT("a group whose quads ended is cleared"), Mesh->GetInstanceCount(), 0);
+    TestEqual(TEXT("a clear only where the last frame left quads"), Clears, 2);
+
+    // A 2 m quad (scale 2): its corners reach 141 cm from its centre.
+    const FVector Quad(2.0, 2.0, 1.0);
+    TestFalse(TEXT("in front of the eye it is drawn"), EIParticleUpload::BehindEye(500.0f, Quad));
+    TestFalse(TEXT("its centre just behind the eye, a corner still in view"), EIParticleUpload::BehindEye(-140.0f, Quad));
+    TestTrue(TEXT("wholly behind the eye it is not"), EIParticleUpload::BehindEye(-142.0f, Quad));
+    TestFalse(TEXT("a tall deploy guide reaches by its longest side"), EIParticleUpload::BehindEye(-300.0f, FVector(1.0, 5.0, 1.0)));
     return !HasAnyErrors();
 }
 #endif

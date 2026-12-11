@@ -2,6 +2,8 @@
 // chat line and HUD dispatch a player uses, and records what actually happened.
 #include "EICoopMenuDriver.h"
 #include "EICoopMenuDriverInternal.h"
+#include "EIMods.h"
+#include "EIRayShadows.h"
 
 namespace EICoopMenuDriver
 {
@@ -146,8 +148,12 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
     if(RunInteractionProbe(D,World,Mode,PC,Cmd,Rest,Result)){Step(D,Line,Result);return;}
 	if (RunListScrollCommand(D, Screen, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
 	if (RunCompanionCommand(D, Instance, World, Mode, PC, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
+	if (RunFoeStageCommand(D, Instance, World, Mode, PC, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
 	if (RunLmpWriteCommand(D, Fe, Mode, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
 	if (RunChestCommand(D, Instance, Mode, PC, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
+	if (RunScienceCommand(D, Instance, Mode, PC, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
+	if (RunPadPageCommand(D, Instance, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
+	if (RunPadTargetCommand(D, Instance, PC, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
 	if (Cmd == TEXT("selectparty"))
 	{
 		auto* Field = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
@@ -175,6 +181,9 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 			Record(D, Rest + TEXT("_clicks"), Hud->StripClicks);
 			D.Report->SetBoolField(Rest + TEXT("_follow"), Field->StripFollowOn());
 			D.Report->SetBoolField(Rest + TEXT("_science"), Field->StripScienceOn());
+			// Q-94 (CL-463, CL-472): the seat's strip cells and the Use/Steal level its tip reads, from the shared rule.
+			Record(D, Rest + TEXT("_cells"), Field->FieldStripCells());
+			Record(D, Rest + TEXT("_science_level"), Field->FieldStripScienceLevel());
 		}
 		else if (Rest == TEXT("follow") || Rest == TEXT("science"))
 		{
@@ -293,6 +302,72 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 		auto* Local = Instance->GetFirstLocalPlayerController(World);
 		if (!Local) Result = TEXT("field controller unavailable");
 		else Local->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::MouseWheelAxis, IE_Axis, FCString::Atof(*Rest), 1));
+		Step(D, Line, Result);
+		return;
+	}
+	if (Cmd == TEXT("mouselook"))
+	{
+		// "mouselook DX [DY]": the mouse's motion as the player's (a direct view turns its look with it).
+		auto* Local = Instance->GetFirstLocalPlayerController(World);
+		FString X, Y;
+		if (!Rest.Split(TEXT(" "), &X, &Y)) X = Rest;
+		if (!Local) Result = TEXT("field controller unavailable");
+		else
+		{
+			Local->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::MouseX, IE_Axis, FCString::Atof(*X), 1));
+			if (!Y.IsEmpty()) Local->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::MouseY, IE_Axis, FCString::Atof(*Y), 1));
+		}
+		Step(D, Line, Result);
+		return;
+	}
+	if (Cmd == TEXT("viewreport"))
+	{
+		// "viewreport TAG" (CL-554): this seat's view now: its camera's yaw, its direct view and whether its world is paused.
+		auto* Local = Instance->GetFirstLocalPlayerController(World);
+		const auto* Host = Cast<AEIPlayerController>(Local);
+		const auto* Guest = Cast<AEICoopPlayerController>(Local);
+		D.Report->SetNumberField(Rest + TEXT("_yaw"), Local && Local->PlayerCameraManager ? Local->PlayerCameraManager->GetCameraRotation().Yaw : -999.0);
+		D.Report->SetNumberField(Rest + TEXT("_view"), Host ? Host->DirectViewMode() : Guest ? Guest->GuestDirectMode() : -1);
+		D.Report->SetBoolField(Rest + TEXT("_paused"), World && World->IsPaused());
+		Step(D, Line, Result);
+		return;
+	}
+	if (Cmd == TEXT("aimreport"))
+	{
+		// "aimreport TAG" (CL-555): this seat's aimed-strike wheel now, its selection and what its opening asks.
+		auto* Field = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
+		const auto* Host = Cast<AEIPlayerController>(Field);
+		const auto* Guest = Cast<AEICoopPlayerController>(Field);
+		D.Report->SetBoolField(Rest + TEXT("_wheel"), Field && Field->FieldAimWheelUp());
+		D.Report->SetNumberField(Rest + TEXT("_opens"), Field ? Field->AimWheelOpens : -1);
+		D.Report->SetNumberField(Rest + TEXT("_selected"), Host ? Host->Selection().Num() : Guest ? int32(Guest->HUDSelection().selected().size()) : -1);
+		D.Report->SetBoolField(Rest + TEXT("_leader"), Field && Field->FieldDirectLeader() != 0);
+		D.Report->SetBoolField(Rest + TEXT("_may_open"), Field && Field->FieldAimWheelMayOpen());
+		Step(D, Line, Result);
+		return;
+	}
+	if (Cmd == TEXT("levertipreport"))
+	{
+		// "levertipreport TAG" (CL-361, Q-94): this seat's view and the units its lever tip asks about (the shared
+		// FieldLeverActors): how many, and their best known skill.
+		const auto* Field = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
+		TArray<float> Skills;
+		if (Field) Field->FieldLeverActors(Skills);
+		D.Report->SetBoolField(Rest + TEXT("_direct_view"), Field && Field->FieldDirectView());
+		D.Report->SetBoolField(Rest + TEXT("_leader"), Field && Field->FieldDirectLeader() != 0);
+		D.Report->SetNumberField(Rest + TEXT("_actors"), Skills.Num());
+		D.Report->SetNumberField(Rest + TEXT("_best"), Skills.IsEmpty() ? -1.0 : double(FMath::Max(Skills)));
+		Step(D, Line, Result);
+		return;
+	}
+	if (Cmd == TEXT("shadowbudget"))
+	{
+		// "shadowbudget TAG" (CL-552): the point-light shadow budget's counters now (its lights traced, changes, scans).
+		const AEIRayShadows* Shadows = AEIRayShadows::Find(World);
+		D.Report->SetNumberField(Rest + TEXT("_traced"), Shadows ? Shadows->Traced() : -1);
+		D.Report->SetNumberField(Rest + TEXT("_changes"), Shadows ? Shadows->Changes : -1);
+		D.Report->SetNumberField(Rest + TEXT("_selections"), Shadows ? Shadows->Selections : -1);
+		D.Report->SetNumberField(Rest + TEXT("_candidates"), Shadows ? Shadows->Candidates : -1);
 		Step(D, Line, Result);
 		return;
 	}
@@ -449,7 +524,11 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 			if (!Field->Selection().IsEmpty()) Chosen = Field->Selection()[0].Get();
 		}
 		if (!Camera || !Chosen) Result = TEXT("camera or selection unavailable");
-		else D.Report->SetNumberField(Rest + TEXT("_offset"), FVector::Dist2D(Camera->GetActorLocation(), Chosen->GetActorLocation()));
+		else
+		{
+			D.Report->SetNumberField(Rest + TEXT("_offset"), FVector::Dist2D(Camera->GetActorLocation(), Chosen->GetActorLocation()));
+			D.Report->SetBoolField(Rest + TEXT("_window_focused"), FApp::HasFocus());
+		}
 		Step(D, Line, Result);
 		return;
 	}
@@ -839,6 +918,13 @@ void Tick(UEICoopFrontend* Fe, float DeltaSeconds)
 		}
 	}
 	if (auto* Instance = Fe->GetGameInstance()) CaptureLiveElectricalCue(D, *Instance);
+	if (D.bFrameWatch)
+	{
+		const double Now = FPlatformTime::Seconds();
+		D.FrameWatchLongest = FMath::Max(D.FrameWatchLongest, Now - D.FrameWatchLast);
+		D.FrameWatchLast = Now;
+		++D.FrameWatchFrames;
+	}
 	if (auto* Instance = Fe->GetGameInstance(); Instance && !D.Projectile.Stage.IsEmpty())
 		if (auto* World = Instance->GetWorld()) ObserveProjectile(D.Projectile, *World, GuestPC(Instance, World));
 	// The host's click waits for the camera it just moved to have drawn a frame.
@@ -896,6 +982,14 @@ void Tick(UEICoopFrontend* Fe, float DeltaSeconds)
 			}
 	D.Age += DeltaSeconds;
 	if (D.Age > 900) {Finish(D, TEXT("driver timeout"));FPlatformMisc::RequestExit(false);return;}
+	// GH-307: taking the host's mods restarts the game (after downloads, at any line): the run ends with its record.
+	if (EIMods::RestartRequested())
+	{
+		D.Report->SetBoolField(TEXT("host_mods_restart"), true);
+		if (Fe) D.Report->SetStringField(TEXT("host_mods_status"), Fe->Status);
+		Finish(D, TEXT("PASS"));
+		return;
+	}
 	if (D.Wait > 0) {D.Wait -= DeltaSeconds;return;}
 	const FString Line = D.Lines[D.Next].TrimStartAndEnd();
 	if (Line.IsEmpty() || Line.StartsWith(TEXT("#"))) {++D.Next;return;}

@@ -280,6 +280,8 @@ void SEINetworkPanel::ShowPage(Page P)
 	auto* Fe = Frontend.Get();
 	if (!Fe) return;
 	Fe->Page = P;
+	// An earlier Autochess session's message goes with its page.
+	if (auto* C = Chess(); C && !C->Active()) C->Status.Reset();
 	Focus.Reset();
 	Hover.Reset();
 	BookSelected.Reset();
@@ -331,6 +333,17 @@ FString SEINetworkPanel::ModeDesc(Page P) const
 	case Page::JoinChess: return EIText::T(TEXT("Enter a friend's address and compete with your own army."));
 	default: return FString();
 	}
+}
+FString SEINetworkPanel::StatusLine() const
+{
+	const auto* Fe = Frontend.Get();
+	if (!Fe) return FString();
+	// arena_online_panel.gd _status_text: the Autochess session's message. Before, nothing drew it, so a refused join
+	// left the page as it was (CL-673).
+	const auto* C = ei::netmenu::chessPage(Fe->Page) ? Chess() : nullptr;
+	FString Line = Fe->Status.IsEmpty() && C ? C->Status : Fe->Status;
+	if (Fe->IsHosting() && !Fe->UpnpText.IsEmpty()) Line += (Line.IsEmpty() ? TEXT("") : TEXT("\n")) + Fe->UpnpText;
+	return Line;
 }
 FString SEINetworkPanel::PageDesc() const
 {
@@ -541,8 +554,26 @@ int32 SEINetworkPanel::OnPaint(const FPaintArgs& Args, const FGeometry& G, const
 			D.TextVc(Tr, bCaret ? S + TEXT("|") : S, 1, bOn ? FLinearColor::White : NetGrey, 0, true);
 		}
 	};
-	if (!Fe->Status.IsEmpty() || !Fe->UpnpText.IsEmpty())
-		D.Block(StatusRect, Fe->UpnpText.IsEmpty() || !Fe->IsHosting() ? Fe->Status : Fe->Status + (Fe->Status.IsEmpty() ? TEXT("") : TEXT("\n")) + Fe->UpnpText, 0, NetText, 3);
+	if (const FString Line = StatusLine(); !Line.IsEmpty()) D.Block(StatusRect, Line, 0, NetText, 3);
+	// The sprite sheet and Interface800.vbar, for the character screens and the Join and Internet lists (PAR-8c65a74).
+	const auto Sheet = [&](const FSlateBrush& Brush, float X, float Y, float W, float H, float U0, float V0, float U1, float V1, const FColor& Tint = FColor::White, int32 L = 1)
+	{
+		const float Uv[4] = {U0, V0, U1, V1};
+		D.Sprite(Brush, FVector4f(X, Y, W, H), Uv, Tint, L);
+	};
+	// Interface800.vbar: the track, the arrows and the thumb, when the list can scroll.
+	const auto VBar = [&](const FVector4f& R, int32 Pos, int32 MaxPos, const FString& Id)
+	{
+		if (MaxPos <= 0) return;
+		const float X2 = R.X + R.Z, Y1 = R.Y, Y2 = R.Y + R.W;
+		Sheet(ScrollbarBrush, X2 - 8, Y1 + 4, 6, Y2 - Y1 - 8, 8, 4, 32, 252, FColor::White, 3);
+		Sheet(ScrollbarBrush, X2 - 10, Y1, 10, 12, 40, 176, 80, 128, FColor::White, 3);
+		Sheet(ScrollbarBrush, X2 - 10, Y2 - 12, 10, 12, 40, 128, 80, 176, FColor::White, 3);
+		const float Ty = Y1 + 26.0f + float(Pos) * (R.W - 52.0f) / float(MaxPos);
+		Sheet(ScrollbarBrush, X2 - 10, Ty - 14, 10, 28, 40, 8, 80, 120, FColor::White, 3);
+		Target(Id + TEXT(":up"), FVector4f(X2 - 10, Y1, 10, 12));
+		Target(Id + TEXT(":down"), FVector4f(X2 - 10, Y2 - 12, 10, 12));
+	};
 	if (CharMode)
 	{
 #include "EINetworkCharPaint.inl"
@@ -563,6 +594,9 @@ int32 SEINetworkPanel::OnPaint(const FPaintArgs& Args, const FGeometry& G, const
 		D.Text(FVector4f(110, 181, 580, 20), Dir ? Dir->StatusText() : FString(), 0, NetGrey);
 		const TArray<ei::netmenu::Game> Games = Dir ? Dir->Listed() : TArray<ei::netmenu::Game>();
 		const int32 Top = FMath::Clamp(InternetTop, 0, FMath::Max(0, Games.Num() - 7));
+		InternetCount = Games.Num();
+		InternetRect = FVector4f(List.X, List.Y, List.Z, 24 * 7);
+		VBar(InternetRect, Top, Games.Num() - 7, TEXT("gamelist"));  // internet_panel.gd's scroll bar
 		for (int32 I = 0; I < 7 && Top + I < Games.Num(); ++I)
 		{
 			const int32 N = Top + I;
@@ -845,6 +879,9 @@ int32 SEINetworkPanel::OnPaint(const FPaintArgs& Args, const FGeometry& G, const
 			}
 			if (Items.IsEmpty()) D.Text(FVector4f(X0, By + 2, 330, 18), Fe->IsJoining() ? EIText::T(TEXT("none")) : EIText::T(TEXT("Looking for games on your network…")), 0, NetGrey);
 			const int32 Top = FMath::Clamp(BookTop, 0, FMath::Max(0, Items.Num() - BookRows));
+			BookCount = Items.Num();
+			BookRect = FVector4f(Bx, By, 340, 22 * BookRows);
+			VBar(BookRect, Top, Items.Num() - BookRows, TEXT("booklist"));  // network_panel.gd :861 vbar
 			for (int32 K = 0; K < BookRows && Top + K < Items.Num(); ++K)
 			{
 				const auto& Item = Items[Top + K];
@@ -890,7 +927,10 @@ int32 SEINetworkPanel::OnPaint(const FPaintArgs& Args, const FGeometry& G, const
 				D.Text(FVector4f(Rx, Ry, 230, 20), EIText::T(TEXT("Connection")), 1, NetOrange);
 				Ry += 22;
 				const auto Players = Fe->Players();
-				const FString Text = (Players.IsEmpty() ? EIText::T(TEXT("Connecting to %s…")) : Fe->ChoosingHero() ? EIText::T(TEXT("Connected to %s. The host's save holds heroes for its players: choose yours, then press Choose.")) : EIText::T(TEXT("Connected to %s. Waiting for the host to start the game."))).Replace(TEXT("%s"), *Fe->Address) + TEXT("\n") + (Fe->Page == Page::JoinLmp ? EIText::T(TEXT("Join such a game with your network character.")) : EIText::T(TEXT("The host runs: co-op campaign.")));
+				const FString Connection = (Players.IsEmpty() ? EIText::T(TEXT("Connecting to %s…")) : Fe->ChoosingHero() ? EIText::T(TEXT("Connected to %s. The host's save holds heroes for its players: choose yours, then press Choose.")) : EIText::T(TEXT("Connected to %s. Waiting for the host to start the game."))).Replace(TEXT("%s"), *Fe->Address);
+				// PAR-fc398c1: what the host runs, from its session manifest (before: from this seat's own page).
+				const FString HostRuns = UEICoopFrontend::HostRunsText(Fe, Fe->HostLobby);
+				const FString Text = HostRuns.IsEmpty() ? Connection : Connection + TEXT("\n") + HostRuns;
 				Ry += D.Block(FVector4f(Rx, Ry, 230, 60), Text, 0, NetText, 4) + 4;
 				D.Text(FVector4f(Rx, Ry, 230, 20), EIText::T(TEXT("Players: %d")).Replace(TEXT("%d"), *FString::FromInt(Players.Num())), 1, NetText);
 				Ry += 20;
@@ -1132,6 +1172,9 @@ void SEINetworkPanel::Press(const FString& Id)
 		if (C.FindChar(TEXT('\n'), Nl)) C = C.Left(Nl).TrimEnd();
 		return C.Left(ei::netmenu::AddressMax);
 	};
+	// The lists' scroll bar arrows (network_panel.gd :1338-1347), clamped as the wheel.
+	if (Id == TEXT("booklist:up") || Id == TEXT("booklist:down")) {BookTop = ei::netmenu::listTop(BookTop, Id.EndsWith(TEXT(":up")) ? -1 : 1, BookCount, BookRows);return;}
+	if (Id == TEXT("gamelist:up") || Id == TEXT("gamelist:down")) {InternetTop = ei::netmenu::listTop(InternetTop, Id.EndsWith(TEXT(":up")) ? -1 : 1, InternetCount, 7);return;}
 	if (bInternet)
 	{
 		if (Id == TEXT("url") || Id == TEXT("diraddress")) {Focus = Id;CaretStart = FPlatformTime::Seconds();return;}
@@ -1487,6 +1530,9 @@ void SEINetworkPanel::FieldReport(TArray<FString>& Out) const
 	if (const UEIAudioSubsystem* Audio = Frontend.Get() ? UEIAudioSubsystem::Get(Frontend.Get()->GetGameInstance()->GetWorld()) : nullptr)
 		Out.Add(TEXT("voice_preview=") + Audio->LastVoicePreview);
 	Out.Add(FString::Printf(TEXT("voice_index=%d"), VoiceIndex));  // AUD-68f66d0: the keys move it too
+	// Whose line that was: two voices may share one acknowledgement set, so the line alone cannot tell them apart.
+	Out.Add(TEXT("voice_previewed=") + PreviewedVoice);
+	Out.Add(TEXT("voice_chosen=") + (CharVoices.IsValidIndex(VoiceIndex) ? CharVoices[VoiceIndex] : FString()));
 	// The figure on show: its build as drawn (GitHub #155).
 	if (const AEIUnit* U = CharFigure.Get())
 		Out.Add(FString::Printf(TEXT("doll_complexion=%.3f,%.3f,%.3f"), U->ShownComplexion.X, U->ShownComplexion.Y, U->ShownComplexion.Z));
@@ -1542,7 +1588,11 @@ FReply SEINetworkPanel::OnMouseWheel(const FGeometry&, const FPointerEvent& E)
 	const int32 Step = E.GetWheelDelta() > 0 ? -1 : 1;
 	if (!DropRow.IsEmpty()) {DropFirst += Step;return FReply::Handled();}
 	if (CharMode) {ScrollCharacters(To800(E.GetScreenSpacePosition()), Step, E.IsShiftDown());return FReply::Handled();}
-	if (bInternet) InternetTop = FMath::Max(0, InternetTop + Step);else BookTop = FMath::Max(0, BookTop + Step);
+	// network_panel.gd :1325-1328, internet_panel.gd :174-175: only over the list, clamped to its items (PAR-8c65a74).
+	const FVector2f P = To800(E.GetScreenSpacePosition());
+	const auto Over = [&P](const FVector4f& R) { return P.X >= R.X && P.X < R.X + R.Z && P.Y >= R.Y && P.Y < R.Y + R.W; };
+	if (bInternet) {if (Over(InternetRect)) InternetTop = ei::netmenu::listTop(InternetTop, Step, InternetCount, 7);}
+	else if (Over(BookRect)) BookTop = ei::netmenu::listTop(BookTop, Step, BookCount, BookRows);
 	return FReply::Handled();
 }
 FReply SEINetworkPanel::OnKeyDown(const FGeometry&, const FKeyEvent& E)

@@ -255,6 +255,8 @@ struct MobObject : MobLogic {
 	std::vector<std::string> armors, weapons;
 	// UNIT_QUICK_ITEMS / UNIT_QUEST_ITEMS (0xBBBB0006 / 0xBBBB0005): carried, found as loot.
 	std::vector<std::string> quickItems, questItems;
+	// UNIT_SPELLS (0xBBBB0007): the record's spells, as written (an importing record casts these, CL-638).
+	std::vector<std::string> spells;
 	// UNIT_STATS / UNIT_NEED_IMPORT (0xBBBB0004 / 0xBBBB000A): the record's own
 	// stats block (43 ints) and whether it applies (EIFormats_mobimport.h).
 	std::vector<int32_t> stats;
@@ -273,6 +275,9 @@ struct MobObject : MobLogic {
 	int trapInterval = 15;
 	bool castOnce = false;
 };
+// A non-unit record a map takes in (AddMob, a merged side quest, an LMP binding): one with a model, or a magic trap,
+// which is set up from its logic record whatever its model (0x5927c0's type-7 branch; AUD-6bb464f, PAR-605b312).
+inline bool mobObjectSetUp(const MobObject& o) { return o.kind != "UNIT" && (!o.templ.empty() || o.kind == "MAGIC_TRAP"); }
 
 struct MobLight {
 	uint32_t id = 0xFFFFFFFF;
@@ -442,7 +447,9 @@ public:
 	std::shared_ptr<const std::map<std::string, std::string>> looseOverrides;
 	// Sets looseOverrides and reads config/ai.reg again when a mod replaces it or no longer does (ai is parsed when
 	// the game data opens, before any mod is mounted).
-	void setLooseOverrides(std::shared_ptr<const std::map<std::string, std::string>> overrides);
+	// processTuning: the process's own game (not a wiki or expansion copy) also installs a re-read ai.reg's play tuning
+	// (PAR-764bf87: a mod's config/ai.reg reached game.ai and the wiki but not play::tuning()).
+	void setLooseOverrides(std::shared_ptr<const std::map<std::string, std::string>> overrides, bool processTuning = false);
 	// RemakeText.t for the remake's own texts the rules build (the "Spell: " and
 	// "Rune: " item title prefixes): the front end's translation of the English
 	// key; unset, the English key itself.
@@ -464,6 +471,9 @@ public:
 	// Astral filter and databaselmp.res's quest items, as open builds it. A new table object: copies that borrowed the
 	// old one keep it.
 	void loadDatabase();
+	// GH-308: the mounted mods' entries of databaselmp.res (entry name -> file), laid over it when loadDatabase takes
+	// the multiplayer quests' items; null without such a mod.
+	std::shared_ptr<const std::map<std::string, std::string>> multiplayerDatabaseOverrides;
 	const ResArchive* textArchive() const { return texts ? texts.get() : borrowedTexts_; }
 	const ResArchive* textLmpArchive() const { return textsLmp ? textsLmp.get() : borrowedTextsLmp_; }
 
@@ -806,6 +816,7 @@ struct Tuning {
 	float rotateSpeedMult = 100.0f;                               // [RPG] RotateSpeedMult
 	float skillVal1 = 50.0f, skillVal2 = 5.0f;                    // [RPG] Skill Val 1 / 2 (Skills.curve)
 	float perkPowerBase = 2.0f;                                   // [RPG] Perk Power Base (Perks prices)
+	float considerModifier = 200.0f, considerLogBase = 1.61f;     // [RPG] Consider Modifier / Log Base (unitLevel)
 	std::array<float, 5> hpVal{25.0f, 30.0f, 50.0f, 1.1f, 1.61f};  // [RPG] HP Val 1..5
 	std::array<float, 5> mpVal{25.0f, 30.0f, 50.0f, 1.1f, 1.61f};  // [RPG] MP Val 1..5
 	float callForHelpRadius = 7.0f, callForHelpRadiusDefault = 7.0f;  // [Logic]
@@ -844,6 +855,15 @@ bool swarmCandidate(float distToPoint, bool inAggression);
 // k 2 at the order and while walking, 1.4 while waiting.
 bool followerFar(float dist, float k);
 inline bool namedUnit(int64_t scriptId, bool hero) { return hero || (scriptId >= 1000000000 && scriptId < 2000000000); }
+// UnitStats::Recompute 0x524560: a keyed unit's (0x4613a0: a text-key id, a hero's or a named map unit's) rate base is
+// dexterity x 0.2 + 10, any other unit's 15 (PAR-7eafe02: named map units struck at 15).
+inline float rateBase(bool keyed, float dexterity) { return keyed ? dexterity * 0.2f + 10.0f : 15.0f; }
+// CL-650 / PAR-320ca30, owner Q-178 (B): Recompute 0x524560 sizes a keyed unit's maximum health and stamina from its
+// experience after every landed hit (combat.cpp:480-493) and every regeneration tick that changed a pool
+// (combat_update.cpp:98-101). A named map unit with an npcs row (Merc1, Merc2, the Hadagan mercs, Nalo) follows it.
+// Deliberate difference: a named unit without a row (experience 0) keeps its prototype's health, where game.exe
+// drops it to 1 at the first hit (the bz18h Elder saved with 1 / 1).
+inline bool keyedPools(bool named, bool npcRow) { return named && npcRow; }
 // attack_value / defence_value: int(int(rating) x the multiplier).
 inline int scaledRating(float rating, float k) { return int(float(int(rating)) * k); }
 // unit.gd _movement_byte: value * scale stored as float32, x87 FISTP rounding
@@ -875,8 +895,15 @@ float figureYawStep(float currentDeg, float targetDeg, float dtSeconds);
 // the last "leggings", the remake's slot names "leggins"; both count (GitHub #138: the blueprint filters and the
 // item and blueprint kind texts compared only "leggins", so leggings counted as light).
 bool upperArmorType(const std::string& type);
-// session.gd group_offset: slot 0 is the clicked point; ring k holds 6k slots at 1.6k m.
+// session.gd group_offset: slot 0 is the clicked point; ring k holds 6k slots at 1.6k m. No ground order takes it
+// any more: a move's and a swarm's members take formationOffset (PAR-db92669).
 Vec2 groupOffset(int index);
+// PAR-db92669 (Q-180), game.exe 0x66fd30 FormationOffsets: with two or more movers, each unit's offset from the click
+// is the unit vector from the movers' mean position to it (1 m); a lone mover, or one on the mean, gets none.
+// CommandWalk 0x5d39e0 / GoTo 0x5d3ae0 then take the shifted point only when 0x5d37e0 finds a path from the click
+// to it within twice its distance (formationLimit), else the click itself.
+Vec2 formationOffset(Vec2 unit, Vec2 centre, int movers);
+inline double formationLimit(Vec2 offset) { return 2.0 * std::sqrt(double(offset.x) * offset.x + double(offset.y) * offset.y); }
 // session.gd _deploy_parties: a 3-wide grid, 1.5 m apart, from the deploy centre.
 // Each slot then moves to the nearest walkable cell (NavGrid.nearest_walkable);
 // the port searches the navmesh within this many metres once it is built.
@@ -963,6 +990,8 @@ struct UnitStats {
 	// Shoots from its reach (missiles): attack range over 3 m (archers and
 	// spitters), or a held bow / crossbow.
 	bool ranged = false;
+	// PAR-f6bed84, game.exe DeliverAttack 0x54f450: only a held bow or crossbow item (type 5 / 6) launches a missile
+	// that carries the blow; any other ranged attack (a sling, a spit) lands it at the clip's hit frame.
 	int weaponTypeId = -1;                // 8: an item weapon (heldWeapon)
 	std::string secondWeapon;
 	float radius = 0.45f;                 // figure radius for characters
@@ -998,6 +1027,9 @@ struct UnitStats {
 	float tameSkills = 0;  // the prototype's "tame skills" (taming's threshold)
 	bool npcRow = false;
 	float npcDex = 25;
+	// CL-650: the npcs row's strength and intelligence (0x5136d0 takes them for a map unit too), and its experience
+	// as BuildNpcStats books it (experience x 1.04^(Int - 25)); 0 without a row.
+	float npcStr = 25, npcIntel = 20;
 	int science = 0;
 	// The prototype's "experience": the reward for killing it (XpRules.on_kill, default 1).
 	float killExperience = 1;
@@ -1037,6 +1069,11 @@ float basePool(float totalExp, float attribute, bool mana = false);
 // 0, 1, 3, 4, 5 and skills[0] for Use/Steal; its perks).
 constexpr int SkillCount = 6;
 constexpr const char* SkillList[SkillCount] = {"melee", "archery", "science", "elemental", "sense", "astral"};
+// A unit's trained skill: only a full list of the six (the unit's HasTraining) has one; any other list, 0. One rule for
+// every seat's strip (PAR-ccc3c34: a guest read the third entry of any list, the host only of a trained one).
+inline int trainedSkill(const int* skills, size_t count, int index) {
+	return count == size_t(SkillCount) && index >= 0 && index < SkillCount ? skills[index] : 0;
+}
 struct Training {
 	std::array<int, SkillCount> skills{};
 	std::vector<std::string> perks;
@@ -1056,15 +1093,21 @@ UnitStats heroStats(const Database& db, const std::string& prototype, const std:
 // prototype's weapon and second weapon: its range, and from a bow or crossbow
 // reach max(1, range) and missiles; any other weapon reach max(1.3, range + 1.3).
 void heldWeapon(const Database& db, UnitStats& stats, const std::vector<std::string>* mapWeapons = nullptr);
+inline bool shotCarriesBlow(int heldWeaponType) { return heldWeaponType == 5 || heldWeaponType == 6; }
 // CampaignState.merc_kit / map_unit_record: map files keep editor equipment even where the prototype has changed.
-// A unit wears its prototype's kit; only a record whose "need import" stats apply (mobImports) adds its own armours,
-// each replacing the worn item of its slot, and weapons, up to four. found: there is such a prototype.
+// A unit wears its prototype's kit; a record whose "need import" stats apply (mobImports) wears its own lists instead
+// (477b00 releases the prototype's kit first, PAR-9b0c6af): its armours, a later one replacing an earlier one of the
+// same slot, and its weapons, up to four. found: there is such a prototype.
+// CL-638: an importing record's spells replace the prototype's too (477b00 -> 531820 after the release); ownSpells
+// says the kit's spells apply, spells holds them in lower case.
 struct MapUnitKit {
 	bool found = false;
 	std::vector<std::string> armors, weapons;
+	bool ownSpells = false;
+	std::vector<std::string> spells;
 };
 MapUnitKit mapUnitKit(const Database& db, const std::string& prototype, const std::vector<std::string>& armors,
-	const std::vector<std::string>& weapons, bool imports);
+	const std::vector<std::string>& weapons, bool imports, const std::vector<std::string>& spells = {});
 // Projectile: a weapon's arrow homes on the target's centre + 1 m. game.exe 67aa70 (effect type 0x5b) steps
 // 1.3333334 m of planar distance per logic tick, z scaled with x and y, and arrives when the planar distance is
 // under one step (AUD-e7f0860; the remake flew 28 m/s along the 3D distance).
@@ -1093,6 +1136,13 @@ float partyShareFor(float amount, int members, int option, bool mainHero);
 // to exp and total. Returns the experience added to the total; `gained`
 // receives the whole gain (the floating "EXP" number).
 float gainExperience(Experience& e, float share, float intel, float* gained = nullptr);
+// CUnitServer::Level 0x556760 (PAR-7d9c4ba): a hero's level from its total experience,
+// round-half-even(ln(total / Consider Modifier) / ln(Consider Log Base)) on the x87 (271 -> 1,
+// 1000 -> 3, 10000 -> 8, 100000 -> 13). A total of 0 (or less) gives the FPU's integer
+// indefinite, INT_MIN, as the original's; levelGap compares levels as game.exe's 32-bit
+// subtraction does, so that level is never "too strong" to fight and every target is far below it.
+int unitLevel(float totalExperience);
+inline int levelGap(int targetLevel, int ownLevel) { return int(uint32_t(targetLevel) - uint32_t(ownLevel)); }
 // XpRules._pool: the HP (Str) or MP (Dex) pool at a total, 0 for total <= 0
 // (the refresh after a gain keeps HP at least 1).
 float experiencePool(float total, float attribute, float perkPercent = 0, bool mana = false);
@@ -1135,12 +1185,14 @@ Stack parseStack(const std::string& spec);
 // only when the item, its material and its spell all exist, else the id unchanged (GH-313).
 std::string canonicalEquipment(const Database& db, const std::string& id);
 // Items.roll_loot: the prototype's items (each stack's count), the map
-// record's quick and quest items, then for loot and rare_loot with max > 0
-// "money [n]" when random01() x 100 < chance, n = randomRange(max(1, min),
-// max(1, max)).
+// record's quick and quest items, then the gold as one "money [n]" when n > 0
+// (CHoover::CollectLoot 0x461cb0, PAR-14dbdfa): each of loot and rare_loot
+// [chance, _, min, max] gives round-half-even(min), or the truncated float in
+// [min, max) when max > min, kept when the percent roll is within the chance;
+// the two are summed and clamped at 0.
+int lootGold(const std::array<float, 4>& roll, const std::function<float()>& random01);
 std::vector<std::string> rollLoot(const UnitStats& stats, const std::vector<std::string>& quickItems,
-	const std::vector<std::string>& questItems, const std::function<float()>& random01,
-	const std::function<int(int, int)>& randomRange);
+	const std::vector<std::string>& questItems, const std::function<float()>& random01);
 // Items.kind: "weapon", "armor", "quick", "quest", "material", "loot", "spell",
 // "keystone", "rune" or "" (the table the id's base, before its ".material", is in).
 std::string itemKind(const Database& db, const std::string& id);
@@ -1184,9 +1236,10 @@ std::string itemLogText(const GameData& data, const std::string& id, int count =
 // ScriptVM._interact_reach for a corpse: use radius (figure radius + 0.05 m)
 // + 0.3 x the corpse's use radius (float32); the walk stops 0.1 m inside, at least 0.3 m.
 float lootReach(float unitRadius, float corpseRadius);
-// Session.steal_value: a hero or a character Dex - 25 + its Use/Steal skill,
-// any other unit round(steal_skills).
-float stealValue(const UnitStats& s, bool hero);
+// Session.steal_value: a hero, or a character (a keyed unit, id in [1e9, 2e9), with an npcs row), Dex - 25 + its
+// Use/Steal skill; any other unit round(steal_skills). PAR-3344b50: the split is by the unit's key, not by the
+// prototype's npcs row (session.gd tests the uid range first; ei-rebuild AttributeWithItems IsTextKey).
+float stealValue(const UnitStats& s, bool hero, bool keyed = true);
 // Session.steal: the theft works when the thief's value is above the target's.
 inline bool stealWorks(float thiefValue, float targetValue) { return thiefValue > targetValue; }
 // ACC-2457ef6: game.exe's party state sender 0x66e3f0 counts a hostile unit aiming at a party unit only from that
@@ -1571,7 +1624,13 @@ struct FearInput {
 	// danger_at, when lasting spells are about (empty: none).
 	std::function<bool(Vec2)> danger;
 	bool walking = false;  // a live ordinary walk also skips the kiting spot search
+	// PAR-e75bf61: a flier (size class 0 at 0.5 m or more, ai.gd _flying). 5d2960 takes a new shelter in a lasting
+	// spell area only for a unit of another size class or a lower height; a remembered shelter in danger still counts.
+	bool flier = false;
 };
+// The lasting-spell danger that makes Fear take priority 350 (5d2960): standing in it (not for a flier), or the
+// remembered shelter point being in it (any unit). Updates s.danger / s.hasDanger as fearPriority does.
+bool fearDanger(FearState& s, const FearInput& in);
 // _kiter.
 inline bool kites(bool ranged, int moveClass, bool hasSpells, bool legsBlockRun, float legWound) {
 	return ranged && moveClass < 6 && !hasSpells && !legsBlockRun && legWound > 0.6f;
@@ -1676,6 +1735,13 @@ void callForHelp(std::vector<DelayedSound>& q, const std::vector<Listener>& u, i
 // hearing x loudness exceeds the 3D distance. Returns the hearers.
 int noiseEvent(std::vector<DelayedSound>& q, const std::vector<Listener>& u, int source, float loud,
 	const std::function<bool(int, int)>& isEnemy, int ticks = SoundTicks);
+// The same noise made at a point other than the source's own (game.exe 0x5c98c0's point argument): heard by the
+// source's enemies measured from `at`, who come to look at `at` (PAR-2103cfa: a fireball's blast).
+int noiseEventAt(std::vector<DelayedSound>& q, const std::vector<Listener>& u, int source, Vec3 at, float loud,
+	const std::function<bool(int, int)>& isEnemy, int ticks = SoundTicks);
+// Fireball.lua: the blast's noise, loudness 5 after 4 ticks, at the landing point (decompile 681b70).
+constexpr float BlastLoudness = 5.0f;
+constexpr int BlastNoiseTicks = 4;
 // One logic tick: the sounds now due, in order; the rest wait on.
 std::vector<DelayedSound> soundTick(std::vector<DelayedSound>& q);
 // help_radius: the unit's own (UNIT_LOGIC_HELP) unless it is the default.
@@ -1937,8 +2003,23 @@ float leverSwitchTicks(float requested, float tableTicks);
 struct LeverRow {
 	float switchTicks = 10.0f;
 	std::string switchSound;
+	// PAR-c087c61: the use spots, fields 1-3 (place: up to two {along, across} pairs in the lever's frame; unknown:
+	// the spot count; scale: the spots' distance factor at the far end of the phase).
+	std::vector<float> spots;
+	int spotCount = 0;
+	float farScale = 0.0f;
 };
 LeverRow leverRow(const Database* db, const std::string& templ);
+// PAR-c087c61, game.exe CLeverObject's use spots (ei-rebuild Lever::UseSpots): each record spot, its direction turned
+// by the lever's rotation (its x and y axes), at ((1 - phase) + phase * farScale) * length + the user's radius from
+// the lever. `phase` is the lever's third complection value. No spots: the lever is used from any side in reach.
+std::vector<Vec3> leverUseSpots(const LeverRow& row, const Vec3& at, const Quat& rotation, float phase, float userRadius);
+// A use spot is reached, and a path to it counts, within 0.2 m on the ground (FindUseSpot, PlanAction).
+constexpr float UseSpotReach = 0.2f;
+// The port's grid closes some authored spots that game.exe's leaves open (7 of 543 stock levers have every spot
+// closed: stst28, stwa9, stga6 in bz15h and LiA bz22k, cz4j, gz22k, gz36j). Such a lever keeps the reach rule rather
+// than refusing every use; a lever with an open spot uses it.
+inline bool useSpotsFallBack(int spots, int openSpots) { return spots > 0 && openSpots == 0; }
 // apply's motion: end = now + ticks + 1, t = target - (target - from) (end - now) / ticks;
 // the first whole tick shows `from`, tick ticks + 1 the target.
 float leverMorphT(float from, float target, float ticks, float elapsedTicks);
@@ -2005,8 +2086,9 @@ ObjectiveMark objectiveMark(float state);
 // "string combat_<get|complete|failed>_<quest|subobj>" (2 complete, 3
 // failed, anything else get); empty when the change shows no line (an
 // objective of a quest whose own variable is 0).
-// multiplayer: the field handler checks the parent quest only on its solo branch (AUD-3389430); a co-op or LMP
-// sub-objective note shows even before its quest is given.
+// multiplayer: the field handler's network branch skips the parent-quest check
+// (AUD-3389430): on the original's multiplayer maps (LMP) a sub-objective note shows even before its quest is given.
+// A co-op campaign runs the solo campaign's scripts and keeps the solo rule (CL-542).
 std::string questNoteLabel(const QuestVar& v, float value, float questValue, bool multiplayer = false);
 // The line's colour: objectives 0xffb331, quests 0xeee331 (RGB).
 uint32_t questNoteColor(const QuestVar& v);
@@ -2061,6 +2143,9 @@ struct Unit {
 	std::string texture;             // OBJPRIMTXTR (creatures)
 	int skin = -1, hair = -1;        // -1: the prototype's; PlainSkin: the race's plain face (GitHub #311)
 	bool peaceful = false;           // no helm or weapon
+	// unit_model.gd create: an Autochess rank's look race (ArenaAppearance look_race), whose mask and skins dress the
+	// figure; empty: the prototype's base_race (CL-548: a two-star lava elemental wore the ice prototype's skin).
+	std::string race;
 };
 // GitHub #311: a story NPC whose character a player plays wears a face without its own features: the redress skin
 // 07 for a man (unhuma), 15 for a woman (unhufe), as the issue proposes; its body and head both take it.
@@ -2154,6 +2239,10 @@ struct ZoneExit {
 	// campaign_map.gd: the #remove rectangle and the #deploy rectangle (x0, y0, x1, y1).
 	bool hasRemove = false, hasDeployRect = false;
 	float removeRect[4] = {0, 0, 0, 0}, deployRect[4] = {0, 0, 0, 0};
+	// PAR-38a191b: an optional fifth word on the #remove / #deploy line turns that rectangle about its centre
+	// (degrees in the file, radians here). gz4g "To Tunnel" `113 196 116 200 45`; ei-rebuild map_database.cpp
+	// ExitLine and ZoneExit::Contains.
+	float removeAngle = 0, deployRectAngle = 0;
 	float passtime = 0;  // "#passtime": the route's hours through this exit
 	float viewDegrees = 0;  // camera direction, also the body fallback when #deployangle is absent
 	bool hasDeployAngle = false;
@@ -2245,6 +2334,14 @@ float deployFacingDegrees(const Zone& z, int entrance, Vec2 start, float mapWidt
 // WorldServer::Redeploy's rotation angle (radians): the exit's #deployangle, else facing away from the map's
 // centre, atan2(start - centre) - pi / 2 (rebuild world_party.cpp:142-146).
 float deployLineRadians(const Zone& z, int entrance, Vec2 start, float mapWidth, float mapHeight);
+// RedeployParty's n-th member (EI metres from the first hero's spot): the first on the spot, the others 1.5 m apart in
+// rows of three around it, never two on one point. PAR-add4717: the second took the centre cell (0, 0) again
+// (Godot session.gd:3073 shares that); the original lays them out so (ei-rebuild world_units.cpp:88-108 PlaceInLine).
+inline Vec2 redeploySlotOffset(int slot) {
+	if (slot <= 0) return {0.0f, 0.0f};
+	const int cell = slot == 1 ? 0 : slot;  // (slot % 3 - 1, slot / 3), the centre cell left to the first
+	return {float(cell % 3 - 1) * 1.5f, float(cell / 3) * 1.5f};
+}
 std::string allodOf(const std::string& zoneId);
 // EISky.light_dir_ei: the light's travel direction (EI space): azimuth
 // hour x pi / 12, elevation 60 - |hour - 12| x 3.75 degrees from 4 to 20 h,

@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICamp.h"
+#include "EICoopGuest.h"
+#include "EICoopSessionIdentity.h"
 #include "EICoopSessionPlayerController.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
@@ -193,5 +195,89 @@ bool FEICoopOneTravelObjectivesTest::RunTest(const FString& Parameters)
     Mode->bObjectivesPending = false;
     TestEqual(TEXT("no pick travelled"), Confirms, 0);
     return !HasAnyErrors();
+}
+// PAR-9f7fc04: the travel map took only Esc; H, quick save and quick load fell to the field, which the open map
+// blocks, so they did nothing. travel_map.gd handles them on every peer: H opens the map's guide page, quick save /
+// load work in single player only. Both seats now run the one AEICampaignViewController::FieldTravelKey.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneTravelKeysTest, "CursedLands.Coop.Architecture.OneTravelKeys",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneTravelKeysTest::RunTest(const FString& Parameters)
+{
+    const FRouteMapWorld Setup;
+    if (!TestNotNull(TEXT("isolated world"), Setup.World)) return false;
+    auto* Host = Setup.Spawn<AEIPlayerController>();  // the first controller: the map's seat
+    auto* Guest = Setup.Spawn<AEICoopSessionPlayerController>();
+    AEITravelMap* Map = Setup.Spawn<AEITravelMap>();
+    if (!TestTrue(TEXT("seats and map"), Host && Guest && Map)) return false;
+    if (Setup.World->GetFirstPlayerController() != Host) Setup.World->AddController(Host);
+    const bool bWas = EICoopSessionIdentity::MenuSession();
+    ON_SCOPE_EXIT { EICoopSessionIdentity::SetMenuSession(bWas); };
+    TestEqual(TEXT("F5 is quick save"), AEITravelMap::KeyAction(EKeys::F5), FString(TEXT("quicksave")));
+    TestEqual(TEXT("F8 is quick load"), AEITravelMap::KeyAction(EKeys::F8), FString(TEXT("quickload")));
+    TestEqual(TEXT("H is the help key"), AEITravelMap::KeyAction(EKeys::H), FString(TEXT("tutorial_script")));
+    TestTrue(TEXT("Escape is the menu's"), AEITravelMap::KeyAction(EKeys::Escape).IsEmpty());
+
+    // Single player: the map's F5 reaches its seat (before: nothing took it).
+    EICoopSessionIdentity::SetMenuSession(false);
+    TestTrue(TEXT("the map takes F5"), Map->Key(EKeys::F5));
+    TestEqual(TEXT("and its seat quick-saves"), Host->FieldTravelQuicks, 1);
+    TestTrue(TEXT("the map takes H"), Map->Key(EKeys::H));
+    TestEqual(TEXT("and its seat opens the map's help"), Host->FieldTravelHelps, 1);
+    // A network game, on either seat: help works, the quick keys are taken and do nothing.
+    EICoopSessionIdentity::SetMenuSession(true);
+    for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
+    {
+        const int32 Quicks = Seat->FieldTravelQuicks, Helps = Seat->FieldTravelHelps;
+        TestTrue(TEXT("network game: quick save is taken"), Seat->FieldTravelKey(TEXT("quicksave"), false));
+        TestTrue(TEXT("network game: quick load is taken"), Seat->FieldTravelKey(TEXT("quickload"), false));
+        TestEqual(TEXT("and nothing is saved or loaded"), Seat->FieldTravelQuicks, Quicks);
+        TestTrue(TEXT("help works on every seat"), Seat->FieldTravelKey(TEXT("tutorial_script"), true));
+        TestEqual(TEXT("help counted"), Seat->FieldTravelHelps, Helps + 1);
+        TestFalse(TEXT("other keys stay the field's"), Seat->FieldTravelKey(TEXT("spell1"), false));
+    }
+    TestEqual(TEXT("the guest sent no quick order"), Guest->GuestQuickSent, 0);
+    return !HasAnyErrors();
+}
+
+// PAR-8b25809: the guest's travel event dropped the options' cross-island and return-trip fields, so a guest's map drew
+// neither button (travel_map.gd shows them on every peer, disabled for all but the leader, over "The party leader
+// chooses the destination."). The event now carries every field, and a read-only map's route buttons pick nothing.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneTravelExtrasTest, "CursedLands.Coop.Architecture.GuestTravelExtras",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneTravelExtrasTest::RunTest(const FString& Parameters)
+{
+    TArray<FEITravelOption> Sent;
+    FEITravelOption Plain, Cross, Back;
+    Plain.Zone = TEXT("gz2r"); Plain.Title = TEXT("Swamp"); Plain.Entrance = 2; Plain.Hours = 3.5f;
+    Cross.Zone = TEXT("hz1g"); Cross.Title = TEXT("Ingos shore"); Cross.bCross = true;
+    Back.Zone = TEXT("gz1g"); Back.Title = TEXT("Village"); Back.ReturnAllod = TEXT("gipath"); Back.bRevisit = true;
+    Sent = {Plain, Cross, Back};
+    FEICoopGuestEvent Event;
+    EICoopGuest::PackTravelOptions(Sent, Event);
+    const TArray<FEITravelOption> Got = EICoopGuest::UnpackTravelOptions(Event);
+    if (!TestEqual(TEXT("every option reaches the guest"), Got.Num(), 3)) return false;
+    for (int32 I = 0; I < 3; ++I)
+    {
+        const FString Say = FString::Printf(TEXT("option %d "), I);
+        TestTrue(Say + TEXT("keeps its zone, title, entrance and hours"), Got[I].Zone == Sent[I].Zone && Got[I].Title == Sent[I].Title
+            && Got[I].Entrance == Sent[I].Entrance && FMath::IsNearlyEqual(Got[I].Hours, Sent[I].Hours));
+        TestTrue(Say + TEXT("keeps its return allod, revisit and cross-island flags (before: dropped)"),
+            Got[I].ReturnAllod == Sent[I].ReturnAllod && Got[I].bRevisit == Sent[I].bRevisit && Got[I].bCross == Sent[I].bCross);
+    }
+    const FRouteMapWorld Setup;
+    if (!TestNotNull(TEXT("isolated world"), Setup.World)) return false;
+    AEITravelMap* Map = Setup.Spawn<AEITravelMap>();
+    if (!TestNotNull(TEXT("a route map"), Map)) return false;
+    int32 Picks = 0;
+    Map->Options = Got;
+    Map->OnPicked = [&Picks](const FEITravelOption&) { ++Picks; };
+    Map->bReadOnly = true;
+    TestFalse(TEXT("a guest's return-trip button picks nothing (before: it picked)"), Map->PressExtra(2));
+    TestFalse(TEXT("nor its cross-island one"), Map->PressExtra(1));
+    TestEqual(TEXT("no pick on the guest's map"), Picks, 0);
+    Map->bReadOnly = false;
+    TestTrue(TEXT("the leader's button picks"), Map->PressExtra(2));
+    TestEqual(TEXT("one pick"), Picks, 1);
+    return true;
 }
 #endif

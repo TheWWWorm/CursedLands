@@ -1,5 +1,9 @@
 // Co-op menu driver: Do's menu, report, order, panel and spell commands.
 #include "EICoopMenuDriver.h"
+#include "EIParticles.h"
+#include "EIShaderWarmup.h"
+#include "EICameraPawn.h"
+#include "EIUnrealConvert.h"
 #include "AudioDevice.h"
 #include "EICoopMenuDriverInternal.h"
 #include "EIMods.h"
@@ -208,6 +212,23 @@ bool RunMenuInputCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FS
 		}
 	}
 	else if (Cmd == TEXT("overlay")) {if (!Overlay.IsValid() || !Overlay->PressTarget(Rest)) Result = TEXT("missing");}
+	else if (Cmd == TEXT("hostmods"))
+	{
+		// GH-307: the offer of the host's mod setup after a refusal (its text, "" without one); "yes" or "no" answers
+		// it. Taking the setup restarts the game: the run ends there with what it recorded (-EIModNoRelaunch keeps a
+		// second process from starting).
+		const TSharedPtr<SEIMessageBox> Box = Fe->HostModsBox();
+		const bool bUp = Box.IsValid() && Box->IsUp();
+		D.Report->SetStringField(TEXT("host_mods_offer"), bUp ? Box->Message : FString());
+		if (!Rest.IsEmpty() && !bUp) Result = TEXT("no offer");
+		else if (!Rest.IsEmpty())
+		{
+			Box->Answer(Rest == TEXT("yes"));
+			D.Report->SetStringField(TEXT("host_mods_status"), Fe->Status);
+			D.Report->SetBoolField(TEXT("host_mods_restart"), EIMods::RestartRequested());
+			if (EIMods::RestartRequested()) Finish(D, TEXT("PASS"));
+		}
+	}
 	else if (Cmd == TEXT("mark"))
 	{
 		if (const AActor* Hero = OwnHero(Instance, World)) D.Marks.Add(TEXT("move"), Hero->GetActorLocation());
@@ -234,8 +255,59 @@ bool RunReportOrderCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 			Record(D, Rest + TEXT("_primary"), Device ? Device->GetPrimaryVolume() : -1.0);
 			Record(D, Rest + TEXT("_setting"), EIOptions::Get("volume_master"));
 		}
+		else if (Rest.StartsWith(TEXT("warmup:")))
+		{
+			// The shader warmup's counters (AUD-993fe55: the material preload before the cover), as NAME_FIELD.
+			FJsonObject Fields;
+			EIShaderWarmup::Fields(Fields);
+			const FString Name = Rest.Mid(7);
+			for (const TCHAR* Key : {TEXT("warmup_preload_ms"), TEXT("warmup_preloaded"), TEXT("warmup_startup_ms"), TEXT("warmup_worlds")})
+				Record(D, Name + TEXT("_") + Key, Fields.GetNumberField(Key));
+		}
+		else if (Rest == TEXT("framewatch"))
+		{
+			// The longest frame from here on (a screen's open hitch, WPT-6eeceb0), as "report longest:NAME" reads it.
+			D.bFrameWatch = true;
+			D.FrameWatchLast = FPlatformTime::Seconds();
+			D.FrameWatchLongest = 0.0;
+			D.FrameWatchFrames = 0;
+		}
+		else if (Rest.StartsWith(TEXT("longest:")))
+		{
+			const FString Name = Rest.Mid(8);
+			Record(D, Name + TEXT("_longest_ms"), D.bFrameWatch ? D.FrameWatchLongest * 1000.0 : -1.0);
+			Record(D, Name + TEXT("_frames"), D.FrameWatchFrames);
+		}
+		else if (Rest == TEXT("firelook") && World)
+		{
+			// GitHub #327: this seat's camera over the map's first fire, so a shot shows it.
+			const AEIParticles* Fx = AEIParticles::Find(World);
+			const APlayerController* Local = World->GetFirstPlayerController();
+			auto* Camera = Local ? Cast<AEICameraPawn>(Local->GetViewTarget()) : nullptr;
+			ei::Vec3 First{};
+			if (!Fx || !Camera || Fx->FireEffects(nullptr, &First) == 0) Result = TEXT("no fire or camera");
+			else
+			{
+				Camera->Follow(nullptr);
+				Camera->Focus(EIUnreal::ToUnreal(First));
+			}
+		}
+		else if (Rest.StartsWith(TEXT("fires:")) && World)
+		{
+			// GitHub #327: the map's fires as drawn now (a paused load showed them put out): fire effects, their
+			// particles, the instances the last draw showed, and whether the world is paused.
+			const FString Name = Rest.Mid(6);
+			const AEIParticles* Fx = AEIParticles::Find(World);
+			int32 Particles = 0;
+			if (Fx) Fx->ForEachOrderMarkParticle(0x2001, [&Particles](const ei::Vec3&) { ++Particles; });
+			Record(D, Name + TEXT("_fires"), Fx ? Fx->FireEffects(nullptr, nullptr) : -1);
+			Record(D, Name + TEXT("_fire_particles"), Particles);
+			Record(D, Name + TEXT("_drawn"), Fx ? Fx->DrawnParticles : -1);
+			Record(D, Name + TEXT("_paused"), World->IsPaused() ? 1 : 0);
+		}
 		else if (Rest == TEXT("players")) Record(D, Rest, Fe->Players().Num());
 		else if (Rest == TEXT("status")) D.Report->SetStringField(Rest, Fe->Status);
+		else if (Rest == TEXT("page_status")) D.Report->SetStringField(Rest, Screen.IsValid() ? Screen->StatusLine() : FString());
 		else if (Rest == TEXT("frontend_status")) D.Report->SetStringField(Rest, Fe->Status);  // "status" is the run's own result
 		else if (Rest == TEXT("address")) D.Report->SetStringField(Rest, Fe->Address);
 		else if (Rest == TEXT("upnp")) D.Report->SetStringField(Rest, Fe->UpnpText);

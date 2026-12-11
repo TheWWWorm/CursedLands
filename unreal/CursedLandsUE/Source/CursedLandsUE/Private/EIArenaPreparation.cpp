@@ -50,6 +50,7 @@ void SettlePreparationMove(UWorld* World, AEIUnit& Unit, const FVector& Destinat
 }
 bool ArenaSamePlacement(const FEIArenaPlacement& A,const FEIArenaPlacement& B){return A.Core.team==B.Core.team&&(A.Core.team==0?A.Core.uid==B.Core.uid:A.EnemySlot==B.EnemySlot);}
 }
+bool AEIArenaGameMode::PlacementTakes(const ei::arena::Point& Point)const{return PlacementError(0,0,Point).IsEmpty();}
 FString AEIArenaGameMode::PlacementError(int32 Player,int32 Uid,ei::arena::Point Point,float Radius)const{
     if(!ei::arena::deployContains(Point))return EIArenaText::T(TEXT("Deploy inside the blue half of the battlefield."));
     if(!ei::arena::insideBoard(Point,Radius))return EIArenaText::T(TEXT("Place creatures inside the arena boundary."));

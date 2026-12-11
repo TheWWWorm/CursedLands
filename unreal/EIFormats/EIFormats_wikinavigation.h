@@ -27,6 +27,7 @@ struct Filter {
 struct Visit {
  std::string key,variant;
  double scroll=0;
+ std::string highlight;  // WikiPanel history entry's highlight: the creature a map visit marks (PAR-6515777)
 };
 class History {
 public:
@@ -35,6 +36,8 @@ public:
  const Visit* navigate(std::string key,std::string variant,double currentScroll);
  const Visit* step(int direction,double currentScroll);
  const Visit* current() const;
+ // The current visit's highlight, kept with that visit for Back / Forward.
+ void mark(std::string highlight) {if(position>=0 && size_t(position)<visits.size())visits[size_t(position)].highlight=std::move(highlight);}
  bool back() const {return position>0;}
  bool forward() const {return position>=0 && size_t(position+1)<visits.size();}
  size_t size() const {return visits.size();}

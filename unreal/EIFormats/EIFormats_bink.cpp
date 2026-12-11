@@ -585,7 +585,16 @@ int Movie::huff(int slot) {
 // CHECK_READ_VAL: the number of values to decode now (0 = keep buffered data).
 // The buffer restarts at 0 whenever everything decoded so far was consumed.
 int Movie::count(int b) {
-	if (dec[b] < 0 || dec[b] > ptr[b]) return 0;
+	if (dec[b] < 0) {
+		// PAR-121e2b6: FFmpeg sizes a bundle for the whole plane; this buffer holds one row past BUNDLE_CAP. A stream
+		// that keeps taking values after a 0 count (never a valid one) stops before it reads past the buffer.
+		if (ptr[b] > BUNDLE_CAP) {
+			error = "bundle read past its end";
+			fatal = true;
+		}
+		return 0;
+	}
+	if (dec[b] > ptr[b]) return 0;
 	dec[b] = 0;
 	ptr[b] = 0;
 	const int t = bits(len[b]);

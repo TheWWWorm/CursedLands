@@ -121,6 +121,11 @@ static void HelpOf(UEIGameDataSubsystem* Data, int32 Id, FString& Title, FString
 // The hero's training as ei::training sees it.
 static ei::play::Training TrainingFrom(const FEICharacterView& U) {return U.Training;}
 
+bool SEICampScreen::ClosesOn(const FKey& Key)
+{
+	return Key == EKeys::Escape || AEICampaignViewController::FieldFixedKeys(TEXT("inventory")).Contains(Key);
+}
+
 const FSlateBrush* SEICampScreen::BrushFor(const FString& Texture) const
 {
 	if (FSlateBrush* B = Brushes.Find(Texture))
@@ -634,7 +639,9 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 		const bool bPreview = (PendingUnit && PendingUnit->SameCharacter(*U));
 		const ei::play::Training T = bPreview ? PreviewTraining : TrainingFrom(*U);
 		const float Experience = bPreview ? PreviewExperience : U->Experience;
-		Skills = ei::camp::skillsView(*PerkPrices, T, Experience, bAtCamp, true, KnownScroll, AvailScroll);
+		// PAR-8a7f111: only the first ranks whose attribute floors this hero meets are offered (0x5260a0).
+		const std::array<float, 3> Attributes = ei::training::heroAttributes(*Db, TCHAR_TO_UTF8(*U->Prototype), T);
+		Skills = ei::camp::skillsView(*PerkPrices, T, Experience, bAtCamp, true, KnownScroll, AvailScroll, &Attributes);
 		ei::play::Training Start;
 		const bool bStart = U->StartingTraining(Owner.Get(),Start);
 		Refund = ei::camp::refundButton(*PerkPrices, T, Experience, bStart ? &Start : nullptr, true, !U->IsAlive(), bAtCamp);
@@ -728,11 +735,9 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 			bPerkDesc = true;
 			const std::string Fam = ei::training::family(L.code);
 			Split(Full("perk " + Fam + "0"), DescTitle, DescBody);
-			std::vector<std::string> Known;
-			for (const FString& P : U->TrainedPerks)
-			{
-				Known.push_back(TCHAR_TO_UTF8(*P));
-			}
+			// PAR-0bd7aaa: the training the rows show (the pending preview), not the live hero's ranks.
+			const ei::play::Training Shown = (PendingUnit && PendingUnit->SameCharacter(*U)) ? PreviewTraining : TrainingFrom(*U);
+			const std::vector<int64_t> Costs = ei::camp::perkDescCosts(*PerkPrices, Shown, Fam);
 			const int32 KnownRanks = L.kind == ei::camp::SkillLine::Known ? L.level : 0;
 			const std::vector<ei::training::Perks::Rank> Ranks = PerkPrices->ranks(Fam);
 			for (size_t I = 0; I < Ranks.size(); ++I)
@@ -745,7 +750,7 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 				{
 					R.Effect = FString::Printf(TEXT("     %s %d%s"), *Camp->Text(FString::Printf(TEXT("infoskill_%d"), E.key)), E.value, E.percent ? TEXT("%") : TEXT(""));
 				}
-				const int64 C = PerkPrices->cost(Known, Ranks[I].code);
+				const int64 C = I < Costs.size() ? Costs[I] : 0;
 				R.Cost = FString::Printf(TEXT("     %s %lld"), *Camp->Text(TEXT("infoskill_18")), (long long)C);
 				R.bKnown = int32(I) < KnownRanks;
 			}
@@ -936,6 +941,15 @@ void SEICampScreen::TrainRow(const ei::camp::SkillLine& L)
 		bHoldUnlearn = false;
 		HoldT = -0.5f;
 	}
+}
+
+bool SEICampScreen::SelectCellAt(float X, float Y)
+{
+	for (int32 I = 0; Owner.IsValid() && I < 4; ++I)
+	{
+		if (ei::camp::topRect(I).contains(X, Y)) return Owner->SelectWeapon(I);
+	}
+	return false;
 }
 
 bool SEICampScreen::UnlearnAt(float X, float Y)
@@ -2481,6 +2495,12 @@ FReply SEICampScreen::OnMouseButtonDown(const FGeometry& G, const FPointerEvent&
 		}
 		return FReply::Handled();
 	}
+	if (E.GetEffectingButton() == EKeys::RightMouseButton && Mode == TEXT("weapons"))
+	{
+		const FVector2f P = To800(G, E);
+		SelectCellAt(P.X, P.Y);
+		return FReply::Handled();
+	}
 	if (E.GetEffectingButton() == EKeys::RightMouseButton && IsSkills())
 	{
 		const FVector2f P = To800(G, E);
@@ -2717,7 +2737,7 @@ FReply SEICampScreen::OnKeyDown(const FGeometry&, const FKeyEvent& E)
 		return FReply::Handled();
 	}
 	// Esc leaves as Exit does; B toggles it shut (GameHUD.toggle_inventory).
-	if ((E.GetKey() == EKeys::Escape || E.GetKey() == EKeys::B) && Owner.IsValid())
+	if (ClosesOn(E.GetKey()) && Owner.IsValid())
 	{
 		Owner->Close();
 		return FReply::Handled();
@@ -2809,16 +2829,34 @@ int32 SEICampScreen::OnPaint(const FPaintArgs& Args, const FGeometry& G, const F
 	{
 		Region(R, FLinearColor::White, Layer + 1);
 	}
-	// GitHub #324: the blueprint's material cells nothing fills yet pulse red after the filled ones.
-	if (IsConstr() && ConstrShown.needed > 0)
+	// GitHub #324/#326: with a blueprint, the material cells it still needs show a pulsing red frame (the original
+	// constructor's 80 x 80 highlight, 5 px wide, its alpha going smoothly 130..240) and the cells it does not use a
+	// still, neutral shade; filled cells show their material (ei::camp::constrCellState).
+	if (IsConstr() && !ConstrShown.bp.empty())
 	{
 		const FSlateBrush* White = FCoreStyle::Get().GetBrush("WhiteBrush");
-		const float Alpha = 0.22f + 0.12f * FMath::Sin(float(Args.GetCurrentTime()) * 4.0f);
-		for (int32 I = ConstrShown.mats; I < ConstrShown.mats + ConstrShown.needed && I < ei::camp::ConstrMatCells; ++I)
+		const ei::camp::ConstrPulse Pulse = ei::camp::constrPulse(Args.GetCurrentTime());
+		const FLinearColor PulseColour(0.55f + 0.35f * Pulse.p, 0.10f + 0.06f * Pulse.p, 0.06f, Pulse.alpha);
+		for (int32 I = 0; I < ei::camp::ConstrMatCells; ++I)
 		{
 			const ei::hud::Rect C = ei::camp::constrMatRect(I);
-			FSlateDrawElement::MakeBox(Out, Layer + 2, At(Px({C.x + 6, C.y + 6, C.w - 12, C.h - 12})), White, ESlateDrawEffect::None,
-				FLinearColor(0.85f, 0.12f, 0.08f, Alpha));
+			const float X = C.x + C.w * 0.5f - 40.0f, Y = C.y + C.h * 0.5f - 40.0f;
+			switch (ei::camp::constrCellState(ConstrShown, I))
+			{
+			case ei::camp::ConstrCell::Needed:
+				for (const ei::hud::Rect& Side : {ei::hud::Rect{X, Y, 80, 5}, ei::hud::Rect{X, Y + 75, 80, 5},
+						ei::hud::Rect{X, Y + 5, 5, 70}, ei::hud::Rect{X + 75, Y + 5, 5, 70}})
+				{
+					FSlateDrawElement::MakeBox(Out, Layer + 2, At(Px(Side)), White, ESlateDrawEffect::None, PulseColour);
+				}
+				break;
+			case ei::camp::ConstrCell::Unused:
+				FSlateDrawElement::MakeBox(Out, Layer + 2, At(Px({X, Y, 80, 80})), White, ESlateDrawEffect::None,
+					FLinearColor(0.0f, 0.0f, 0.0f, 0.45f));
+				break;
+			default:
+				break;
+			}
 		}
 	}
 	const bool bBuildPreview = IsConstr() && ei::camp::constrReadyBuilds(Constr);
@@ -2887,9 +2925,10 @@ int32 SEICampScreen::OnPaint(const FPaintArgs& Args, const FGeometry& G, const F
 	// The side buttons (the open mode bright; ui_active_buttons: Exit too; Accept /
 	// Cancel at 0.5 unless the deal can be made / undone).
 	const ei::camp::TradeDeal Dl = Deal();
+	const std::vector<std::string> ShownSides = Sides();  // PAR-5c6eddb: once a paint, not once per side button
 	for (const ei::camp::SideButton& B : ei::camp::sideButtons())
 	{
-		for (const std::string& Shown : Sides())
+		for (const std::string& Shown : ShownSides)
 		{
 			if (Shown == B.id)
 			{

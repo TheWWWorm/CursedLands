@@ -4,7 +4,9 @@
 // 549d00 compares the next strike with the caller's interval. The stock spider (figure unmosp) is the base game's
 // only creature with a hit clip under 0.55 s (uhit, 0.495 s).
 #include "EIFigureComponent.h"
+#include "EIFormats.h"
 #include "EIGameData.h"
+#include "EIGridNav.h"
 #include "EIPlayGameMode.h"
 #include "EITestRolls.h"
 #include "EIUnit.h"
@@ -106,6 +108,41 @@ bool FEIShortHitReactionTest::RunTest(const FString& Parameters)
     AEIUnit* Late = Fighter(0.3f, Tight);
     if (!Late) return false;
     TestFalse(TEXT("a next strike before the clip's end still refuses the reaction"), Late->InAction());
+
+    // AUD-3e1d038: 0x550a80 has no reaction rows for a moving creature, so one struck on its way walks on.
+    UEIGridNav* Nav = UEIGridNav::Get(World);
+    if (!TestNotNull(TEXT("the grid"), Nav)) return false;
+    Nav->AppliesCache = 1;
+    Nav->Grid = MakeUnique<ei::nav::Grid>();
+    Nav->bPrepared = true;
+    ei::nav::CellSource Ground;
+    Ground.quadsX = 32;
+    Ground.quadsY = 12;
+    Ground.vertexWidth = 33;
+    Ground.maxAltitude = 51.1;
+    Ground.heights.assign(33 * 13, 0.0f);
+    Ground.costOf.fill(2);
+    Ground.ground.assign(32 * 12, 0);
+    if (!TestTrue(TEXT("flat ground"), Nav->Grid->build(Ground, {}, 1))) return false;
+    Row.Location = FVector(400.0, -600.0, 0.0);
+    AEIUnit* Walker = AEIPlayGameMode::SpawnUnitIn(World, Row, false);
+    AEIUnitAI* WalkAI = Walker ? Cast<AEIUnitAI>(Walker->GetController()) : nullptr;
+    if (!WalkAI && Walker)
+    {
+        WalkAI = World->SpawnActor<AEIUnitAI>();
+        if (WalkAI) WalkAI->Possess(Walker);
+    }
+    if (!TestTrue(TEXT("a walking spider"), Walker && WalkAI)) return false;
+    Walker->HP = Walker->Stats.MaxHP = 10000.0f;
+    WalkAI->OrderMove(FVector(2700.0, -600.0, 0.0), false);
+    const FAIRequestID Walk = WalkAI->OrdinaryMoveRequest();
+    if (!TestTrue(TEXT("the spider is on its way"), Walk.IsValid())) return false;
+    for (int32 I = 0; I < 10; ++I) Nav->LogicTick(ei::play::LogicTick);
+    if (!TestTrue(TEXT("and stepping"), Walker->HitWhileMoving())) return false;
+    Walker->TakeDamage(5.0f, FDamageEvent(), nullptr, nullptr);
+    TestTrue(TEXT("the blow hurts"), Walker->HP < 10000.0f);
+    TestFalse(TEXT("a walking creature does not flinch (before: it did, and stopped)"), Walker->InAction());
+    TestTrue(TEXT("and its order goes on"), WalkAI->OrdinaryMoveRequest().IsValid() && !Walker->BlocksOrderedMovement());
     return !HasAnyErrors();
 }
 #endif

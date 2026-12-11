@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 #include "EIFormats_wiki.h"
 #include "EIFormats_wikinavigation.h"
 #include "EIFormats_wikisearch.h"
@@ -7,7 +8,8 @@ namespace ei::wiki::browse {
 std::string runeTitle(const GameData& game,const std::string& code);
 using Aliases=std::map<std::string,std::vector<std::string>>;
 std::string itemSubcategory(const Database& database,const std::string& specification);
-std::vector<search::Document> documents(const Catalog& pages,const GameData& game,const Aliases& aliases={});
+// subtitles: the result rows' second lines by page key; WikiCatalog searches them too (PAR-1e19291).
+std::vector<search::Document> documents(const Catalog& pages,const GameData& game,const Aliases& aliases={},const std::map<std::string,std::string>& subtitles={});
 // A context carries the selected inventory specification separately from its
 // family page. Constructed spells are validated by the ordinary constructor.
 struct Context {std::string key,variant,spell;};

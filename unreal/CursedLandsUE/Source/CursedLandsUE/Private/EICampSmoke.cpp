@@ -989,6 +989,23 @@ void UEICampSubsystem::SmokeTick()
 			Screen->TickScreen(FVector2D(1920, 1080), 0.0f);
 			// GitHub #324: with the blueprint and no material every material cell it takes is needed.
 			J.SetNumberField(TEXT("constr_needed_empty"), Screen->ConstrShown.needed);
+			// GitHub #326: the 8 material cells as drawn, F filled, N needed, U unused, . plain.
+			{
+				FString States;
+				for (int32 I = 0; I < ei::camp::ConstrMatCells; ++I)
+				{
+					static const TCHAR Marks[] = TEXT(".FNU");
+					States.AppendChar(Marks[int32(ei::camp::constrCellState(Screen->ConstrShown, I))]);
+				}
+				J.SetStringField(TEXT("constr_cell_states_empty"), States);
+			}
+			// GitHub #326's pictures: -EIPlayCampConstrEmpty takes the constructor's shot here, the blueprint piled and
+			// no material, its needed cells framed and the others shaded (the smoke then goes on without this step's rest).
+			if (FParse::Param(FCommandLine::Get(), TEXT("EIPlayCampConstrEmpty")))
+			{
+				FScreenshotRequest::RequestScreenshot(Base + TEXT("-constr.png"), true, false);
+				break;
+			}
 			J.SetNumberField(TEXT("constr_components"), ei::shops::components(*UEIGameDataSubsystem::Get(this)->Game().db, "bp:hammer"));
 			// With the blueprint piled and no material yet: the rows it cannot be made of are red (issue 125).
 			J.SetNumberField(TEXT("constr_red_rows"), Screen->RedRows);

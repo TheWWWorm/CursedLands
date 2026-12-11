@@ -37,6 +37,14 @@ class UEISaveGame;
 // AUD-4f0cc02: a zone NPC that is a companion this arrival deploys (ei::training::mercLeftWithParty); the arrival
 // retires it from the script start, the id lookup and the restore alike (EIPlayGameModeSaves.cpp).
 bool EIMercLeftWithParty(const AEIUnit& U, const UEISaveGame& Save, const FString& Zone);
+class AEIMapActor;
+// A stored or saved zone's layout on its freshly loaded map, before its units spawn: the saved diplomacy and the
+// save's AddMob files in their order, the quest units placed between them where the save had them (CL-324). Without
+// a save only the quest units. Returns how many added files loaded. StartPlay and a held base (GitHub #314) share it.
+int32 EIRestoreStoredLayout(AEIMapActor& Map, const UEISaveGame* Save);
+// The zone's own records an arrival retires from the script start (AUD-4f0cc02): a companion that left with the party,
+// a record no longer present, a hire, a living pet. StartPlay and a held base (GitHub #314) share it.
+TArray<AEIUnit*> EIRetiringOnArrival(const TArray<AEIUnit*>& Npcs, const UEISaveGame& Save, const FString& Zone);
 class AEIPlayerController;
 // AUD-ce15ed6: the host seat's units after its party records, as Godot's my_units appends the controlled non-roster
 // ones: restored AddUnitUnderControl units, mercenaries and living pets (not a guest's). BindPlayerController and the
@@ -48,6 +56,11 @@ class UEICampaignSubsystem;
 // co-op game without it saves and loads normal speed, running. Before, only a standalone world wrote or read them.
 void EIWriteSavedClock(const AEIPlayGameMode& Mode, const UEICampaignSubsystem& Campaign, UEISaveGame& Save);
 void EIRestoreSavedClock(AEIPlayGameMode& Mode, UEICampaignSubsystem& Campaign, const UEISaveGame& Save);
+// PAR-acd7acc: the first player's armed zone exit into a save, and back on its load (applied by EIApplySavedExit
+// once the first player controller exists).
+void EIWriteSavedExit(const AEIPlayGameMode& Mode, UEISaveGame& Save);
+void EIRestoreSavedExit(AEIPlayGameMode& Mode, const UEISaveGame& Save);
+void EIApplySavedExit(AEIPlayGameMode& Mode);
 #include "EIFormats_mobimport.h"
 #include "EIScript.h"
 #include "EIBriefings.h"

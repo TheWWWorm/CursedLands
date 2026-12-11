@@ -22,6 +22,10 @@ class CURSEDLANDSUE_API AEIHUD : public AHUD
 	GENERATED_BODY()
 
 public:
+	// minimap.gd _center on every seat: a direct view's subject (the host's unit or a guest's replica), else the
+	// camera's look-at point. The picture, the marks and a map click all read it (AUD-1310cf7), and the
+	// ambient particles, wildlife and fish centre on it (PAR-4f2e997).
+	static FVector MinimapCentre(const class AEICameraPawn* Cam);
 	friend class FEIUiDriver;
 	friend class FEISpellTextureCacheTest;  // CursedLands.Campaign.Hud.SpellTextureCached (AUD-adde770)
 	friend class FEILogTabTipKeysTest;  // AUD-1beaee0: the log tabs name their bound keys
@@ -160,6 +164,10 @@ public:
 	// enemy_bars.gd _engaged over this party's links: whether Unit is fighting the party (CL-340: the host's bars and
 	// a guest's view, with its own hero and companions, ask the same rule). Aimed: the seat's aimed target or null.
 	static bool EnemyBarFighting(class AEIUnit& Unit, const TArray<class AEIUnit*>& Party, const class AEIUnit* Aimed);
+	// ei::enemybars::hostileToParty over these units (CL-651: a guest's aimed unit's half of fighting).
+	static bool EnemyBarHostileToParty(const class AEIUnit& Unit, const TArray<class AEIUnit*>& Party);
+	// The spell column's picked cell on either seat: the seat's armed spell (SeatArmedSpell), never a belt item's.
+	static bool SpellCellPicked(const class AEICampaignViewController* Seat, const FString& Spell);
 	// enemy_bars.gd entries(): w.is_enemy(lead, u) and w.is_enemy(u, lead) towards the seat's lead (its first living
 	// unit), the host's bars and a guest's view alike (CL-516: the guest's incoming half had been the quick casts'
 	// visible-enemy list, which leaves out a fogged or hidden unit).
@@ -184,6 +192,8 @@ public:
 	// beside the options file).
 	void RequestTutorial(const FString& Id);
 	void ShowLastTutorial();
+	// TutorialPanel.show_help: the topic `Id` (canonical) becomes the last one and its guide page opens (PAR-9f7fc04).
+	void ShowHelp(const FString& Id);
 	// The pad's "Hide hint" (PadField: hud._tutorial.visible): the card shown, and its "x".
 	bool TutorialHintShown() const { return TutorialCard.bIsValid; }
 	void HideTutorialHint();
@@ -433,21 +443,24 @@ private:
 	void DrawMinimap(class AEIPlayerController* PC, float Scale);
 	// The panel round the camera's look-at point; Feed lists the markers.
 	// Minimap._draw_marks' units on every seat (ONE-minimap): the shown, living bodies the fog lists, with the quest
-	// lights' points. Selected and Red are the seat's (its selection, is_enemy towards its own hero); Unsettled hides
+	// lights' points. Party and Red are the seat's (a unit of its own party, PAR-9cdabe9; is_enemy towards its own
+	// hero); Unsettled hides
 	// a body whose first fog pass is still due (the host's).
 	// Bodies: the seat's own LMP bodies (Player: the seat's player, SeatLocalPlayer), the original's multiplayer list
 	// (AUD-33ac017).
+	friend class FEIMinimapPartyGreenTest;
+	// PAR-9cdabe9: the host seat's party test for the minimap: a unit this seat's player commands.
+	static bool MinimapPartyMember(const class AEIUnit* Unit, int64 Player);
 	static void MinimapFeed(UWorld& World, const FVector& At, bool bFog, TFunctionRef<bool(const AActor&)> Unsettled,
-		TFunctionRef<bool(const AActor&)> Selected, TFunctionRef<bool(const AActor&)> Red, int64 Player,
+		TFunctionRef<bool(const AActor&)> Party, TFunctionRef<bool(const AActor&)> Red, int64 Player,
 		std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies);
 	void PaintMinimap(class APlayerController* PC, const class AEICameraPawn* Cam, TFunctionRef<void(const FVector&, std::vector<ei::hud::MapUnit>&, std::vector<ei::Vec2>&, std::vector<ei::Vec2>&)> Feed, bool bCursor, float MX, float MY, float Scale);
 	class AEICameraPawn* ViewCamera() const;
-	// minimap.gd _center on every seat: a direct view's subject (the host's unit or a guest's replica), else the
-	// camera's look-at point. The picture, the marks and a map click all read it (AUD-1310cf7).
-	static FVector MinimapCentre(const class AEICameraPawn* Cam);
 	bool ClickMinimap(float X, float Y, float W, float H);
 	friend class FEICoopOnePanelLinesTest;  // CursedLands.Coop.Architecture.OnePanelLines (CL-514)
 	friend class FEIPanelExperienceTest;  // CursedLands.Coop.Panel.NetworkExperienceRow (AUD-e6c8893)
+	friend class FEIPanelHeroLevelTest;  // CursedLands.Coop.Panel.ConsiderHeroLevel (PAR-7d9c4ba)
+	friend class FEIPanelMoveKindTest;  // CursedLands.Coop.Panel.SpeedMoveKind (PAR-f3da802)
 	friend class FEIEnemyBarIdReuseTest;  // CursedLands.Campaign.Hud.EnemyBarIdReuse (AUD-e8320de)
 	friend class FEIMinimapDirectCentreTest;  // CursedLands.Campaign.Hud.MinimapDirectCentre (AUD-1310cf7)
 	void DrawUnitPanel(class AEIPlayerController* PC);
@@ -579,7 +592,7 @@ private:
 	unsigned BeltMask() const;
 	// BeltStrip._process and the weapon bar's and belt's _get_tooltip, both seats: the hero's first four quick
 	// items and the party's first four quest items; the tip over a weapon cell or a belt cell (its bound key).
-	void FillBeltItems(const TArray<FString>& Quick);
+	void FillBeltItems(const TArray<FString>& Quick, bool bOwnHero);
 	void WeaponTipAt(int32 Hover, float MX, float Scale);
 	void BeltTipAt(int32 Hover, float MX, float Scale);
 	TWeakObjectPtr<class AEIUnit> WeaponUnit;

@@ -57,6 +57,8 @@ constexpr uint64_t ZipMaxManifest = 1048576;
 ZipIndex zipInspect(const std::filesystem::path& path, uint64_t limit, uint64_t fileLimit);
 // Inflates one member, checking its local header, size and CRC-32.
 std::string zipRead(FileSource& source, const ZipMember& member, Bytes& out);
+// GH-307: a ZIP of stored (uncompressed) members, names with '/', as zipInspect and zipRead read it.
+Bytes zipStore(const std::vector<std::pair<std::string, Bytes>>& files);
 
 // ---- ISO 9660 (2048-byte sectors, primary ASCII tree).
 struct IsoFile { uint64_t offset = 0, size = 0; };

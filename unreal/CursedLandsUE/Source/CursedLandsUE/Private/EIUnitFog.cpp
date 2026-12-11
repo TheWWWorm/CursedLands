@@ -1,4 +1,5 @@
 #include "EIUnitFog.h"
+#include "EICoopFrontend.h"
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionSubsystem.h"
 #include "EILmp.h"
@@ -59,8 +60,14 @@ void UEIUnitFogSubsystem::FogBody(const AEIUnit* U, bool bTarget, FVector& Feet,
 
 bool UEIUnitFogSubsystem::IsActive() const
 {
-	// UnitFog.sight_active: world mode 3 (the village screen) lists every object (issue 170).
-	return EIOptions::Get("unit_fog") != 0 && !FParse::Param(FCommandLine::Get(), TEXT("EINoUnitFog")) && !UEIBriefingSubsystem::IsVillage(this);
+	// UnitFog.sight_active: world mode 3 (the village screen) lists every object (issue 170). A network game always
+	// limits each player to its relevance list (s.multiplayer_game, the original's server); the option "unit_fog"
+	// (Fog of war, single player) only adds it to single player (PAR-b19cdfc: before, the option off showed a co-op
+	// or LMP game's every unit on every seat).
+	const UEICoopFrontend* Coop = UEICoopFrontend::Get(this);
+	const bool bNetworkGame = EILmp::Active(this) || (Coop && Coop->InGame());
+	return (bNetworkGame || EIOptions::Get("unit_fog") != 0) && !FParse::Param(FCommandLine::Get(), TEXT("EINoUnitFog"))
+		&& !UEIBriefingSubsystem::IsVillage(this);
 }
 
 bool UEIUnitFogSubsystem::PointSeen(const FVector& At) const
@@ -99,6 +106,11 @@ UEIUnitFogSubsystem* UEIUnitFogSubsystem::Get(const UObject* WorldContext)
 {
 	const UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
 	return World ? World->GetSubsystem<UEIUnitFogSubsystem>() : nullptr;
+}
+
+float UEIUnitFogSubsystem::SightReachOf(const AEIUnit* U) const
+{
+	return U ? U->SightCm() / 100.0f * ei::fog::sightFactor(Dark, U->NightSight(), Wet) : 0.0f;
 }
 
 void UEIUnitFogSubsystem::SampleSight()
@@ -181,7 +193,7 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 		const FEIUnitStats& S = U->Stats;
 		// The senses with their magic effects (eagle sight, infravision, detect life).
 		E.Range = ei::fog::range(U->SightCm() / 100.0f, ei::fog::sightFactor(Dark, U->NightSight(), Wet), U->LifeSense());
-		E.SightReach = U->SightCm() / 100.0f * ei::fog::sightFactor(Dark, U->NightSight(), Wet);
+		E.SightReach = SightReachOf(U);
 		E.Life = U->LifeSense();
 		E.Owner = bLmp ? EyeOwner(U) : 0;
 		Eyes.Add(E);
@@ -282,7 +294,11 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 				const float EX = float(E.Feet.X / 100.0), EY = float(-E.Feet.Y / 100.0);
 				const float D = FMath::Sqrt((TX - EX) * (TX - EX) + (TY - EY) * (TY - EY));
 				const float Reach = ei::fog::reach(E.SightReach, U->VisFactor(), U->SightDetect(), E.Life);
-				if (D < Reach) Seen |= PlayerBit(E.Owner);
+				// PAR-943bd1d, sight_list_for(player): what this player's own eye has noticed or seen dead shows within
+				// the relevance radius (CL-559, as the shared pass); the pooled bNoticed would leak another player's.
+				const AEIUnitAI* EyeAI = Cast<AEIUnitAI>(E.Unit->GetController());
+				const bool bMine = EyeAI && (EyeAI->HasNoticed(U) || EyeAI->SeenCorpses.Contains(TWeakObjectPtr<AEIUnit>(U)));
+				if (ei::fog::eyeTests(D, Reach, bMine, ei::fog::relevance(E.Range))) Seen |= PlayerBit(E.Owner);
 				bNear |= D < Reach;
 			}
 			LmpSeen.Add(TWeakObjectPtr<const AEIUnit>(U), Seen);

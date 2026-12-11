@@ -64,7 +64,14 @@ inline void mobImport(const std::vector<int32_t>& s, DbRow& proto, DbRow& race) 
 		senses.push_back(f(29 + i));
 		detection.push_back(f(35 + i));
 	}
-	for (size_t i = 0; i < 7; ++i) attack.push_back(f(21 + i));
+	// PAR-be8bb69: 477b00 copies the record's damage-type factors with memmove(stats + 0x90, record + 0x15, 7): 7
+	// BYTES over the race's 7 floats (5136d0). Factor 0 is the record's float, factor 1 takes the record's low 3 bytes
+	// under the race's top byte, factors 2-6 stay the race's. The race's own factors are the base (no "attack": the
+	// strike record's crushing 1.0, as unitStats reads it).
+	attack = Database::floats(race, "attack");
+	if (attack.empty()) attack = {0.0f, 0.0f, 1.0f};
+	attack.resize(7, 0.0f);
+	std::memcpy(attack.data(), s.data() + 21, 7);
 	floats(proto, "senses", senses);
 	floats(proto, "detection", detection);
 	number(proto, "steal_skills", double(s[41] & 0xff));

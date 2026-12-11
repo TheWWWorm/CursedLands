@@ -39,11 +39,12 @@ std::string itemSubcategory(const Database& database,const std::string& specific
  }
  return "other";
 }
-std::vector<search::Document> documents(const Catalog& pages,const GameData& game,const Aliases& aliases) {
+std::vector<search::Document> documents(const Catalog& pages,const GameData& game,const Aliases& aliases,const std::map<std::string,std::string>& subtitles) {
  std::vector<search::Document> out;out.reserve(pages.size());
  for(const auto& [key,page]:pages) {
   const auto split=key.find('/');const std::string kind=key.substr(0,split),value=uriDecode(split==std::string::npos?std::string():key.substr(split+1));
   search::Document row{key,page.title,page.body+" "+game.remake(page.category),page.category,"",kind,{},page.listed};
+  if(const auto line=subtitles.find(key);line!=subtitles.end())row.text+=" "+line->second;  // wiki_catalog.gd: title + subtitle
   if(game.db && kind=="item") {
    row.subcategory=itemSubcategory(*game.db,value);
    for(const auto& choice:itemTypes())if(row.subcategory==choice.id)row.text+=" "+game.remake(choice.label);

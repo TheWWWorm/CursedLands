@@ -5,6 +5,7 @@
 // fade read from a small texture by the fade materials. A chunk wears them only
 // while one of its objects fades, as the remake's material_override: opaque
 // drawing and the whole figure's shadow stay as they were otherwise.
+#include "EIFormats_camera.h"
 #include "EIFormats_camerafade.h"
 #include "PSOPrecache.h"
 #include "LocalVertexFactory.h"
@@ -301,6 +302,19 @@ void AEIMapActor::SeeThroughUpload()
 			FMemory::Free(Bytes);
 			delete Regions;
 		});
+}
+
+void AEIMapActor::CameraObstacles(float X, float Y, float Range, TArray<FVector4f>& Out)
+{
+	if (!bSeeThroughBuilt) SeeThroughBuild();
+	for (const FSeeThroughObject& O : SeeThroughObjects)
+	{
+		const float HX = (O.Box.high.x - O.Box.low.x) * 0.5f, HY = (O.Box.high.y - O.Box.low.y) * 0.5f, HZ = (O.Box.high.z - O.Box.low.z) * 0.5f;
+		if (HX > ei::camera::EyeObjectExtentLimit || HY > ei::camera::EyeObjectExtentLimit || HZ > ei::camera::EyeObjectExtentLimit) continue;
+		const float CX = (O.Box.high.x + O.Box.low.x) * 0.5f, CY = (O.Box.high.y + O.Box.low.y) * 0.5f, Radius = FMath::Sqrt(HX * HX + HY * HY);
+		if (FMath::Sqrt(FMath::Square(CX - X) + FMath::Square(CY - Y)) - Radius > Range) continue;
+		Out.Emplace(CX, CY, Radius, O.Box.high.z);
+	}
 }
 
 void AEIMapActor::SeeThroughUpdate(const FVector& EyeCm, const TArray<FVector>& FeetCm, float Dt)

@@ -39,6 +39,16 @@ namespace
 		return World ? Cast<AEIArenaGameMode>(World->GetAuthGameMode()) : nullptr;
 	}
 
+	// CL-547 (arena_formation_motion.gd _advance: _do_move(dt * pace), _move_speed *= pace): a preparation walk is
+	// paced, its run times clamp(run x 3.5, 7, 14) m/s / run. PrepareMove runs the walker's clips at that pace
+	// (CustomTimeDilation); its steps on the grid take the same pace, or it walked at its own speed on clips 3.5 to 14
+	// times too fast (tiny quick steps, a slow walk-in).
+	double MovePace(const AEIUnit* Unit)
+	{
+		const AEIArenaGameMode* Arena = Unit ? ArenaOf(Unit->GetWorld()) : nullptr;
+		return Arena && Arena->PreparationWalking(Unit) ? FMath::Max(1.0, double(Unit->CustomTimeDilation)) : 1.0;
+	}
+
 	UNavigationSystemV1* RecastOf(const UObject* Context)
 	{
 		UWorld* World = Context ? Context->GetWorld() : nullptr;
@@ -979,8 +989,8 @@ bool UEIGridNav::PredictMove(const AEIUnit* Unit, std::array<ei::Vec2, 100>& Out
 	if (!Row->Mover->hasMotion())
 	{
 		// The unit's speed() and facing, as its next step sets them before it builds the spline.
-		Row->Mover->base = Unit->GridMoveBase(false);
-		Row->Mover->turn = Unit->GridMoveBase(true) * ei::nav::RotateSpeedMult;
+		Row->Mover->base = Unit->GridMoveBase(false) * MovePace(Unit);
+		Row->Mover->turn = Unit->GridMoveBase(true) * ei::nav::RotateSpeedMult * MovePace(Unit);
 		Row->Mover->facing = FacingOf(Unit);
 		if (!Row->Mover->ensureMotion())
 		{
@@ -1580,8 +1590,8 @@ void UEIGridNav::UnitTick(FRow& Row, double Now)
 	const bool bWalking = Row.bOrder && AI && AI->GetMoveStatus() == EPathFollowingStatus::Moving && !U->BlocksOrderedMovement();
 	if (bWalking)
 	{
-		Mover.base = U->GridMoveBase(false);
-		Mover.turn = U->GridMoveBase(true) * ei::nav::RotateSpeedMult;
+		Mover.base = U->GridMoveBase(false) * MovePace(U);
+		Mover.turn = U->GridMoveBase(true) * ei::nav::RotateSpeedMult * MovePace(U);
 		if (Row.AcceptCm > 25.0f && FVector::DistSquared2D(Actor, Row.Goal) <= FMath::Square(Row.AcceptCm))
 		{
 			Finish(Row, true);

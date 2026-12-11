@@ -330,6 +330,9 @@ EI_TEST_CASE(arenaOnlineEliminatedGuestWatches, "autochess online an eliminated 
     CHECK(combatStage("lost", "won") == "lost");
     CHECK(combatStage("prepare", "fight") == "prepare");
     CHECK(combatStage("fight", "fight") == "fight");
+    // PAR-2787960: the guest's projection has no undo stack; its Undo follows the host's flag (before: never offered).
+    CHECK(!view.canUndo() && undoOffered(true, true, view.canUndo()) && !undoOffered(true, false, true));
+    CHECK(undoOffered(false, false, true) && !undoOffered(false, true, false));
     delete t;
 }
 EI_TEST_CASE(arenaOnlineSpectatorAtElimination, "autochess guest can receive the round in which it was eliminated") {
@@ -570,5 +573,23 @@ EI_TEST_CASE(arenaOnlineSharedPoolCount, "autochess online: every seat shows the
     Tournament next(OnlineTestContent());
     CHECK(next.restore(g.project(4)));
     CHECK(next.poolLeft() == t->poolLeft());
+    delete t;
+}
+
+EI_TEST_CASE(arenaOnlineSkinCharacter, "autochess online: a person's skin keeps its character off the computer seats (PAR-708d5bb)") {
+    auto* t = OnlineLeague();
+    Game g(*t);
+    const auto others = opponentCommanders("hero", false);
+    // The host plays another character; Ann plays the hero's jun skin.
+    g.seat({{0, "Host", others[0]}, {4, "Ann", "hero:jun"}}, opponentCommanders(others[0], false));
+    bool heroOnComputer = false, allSeated = true;
+    for (int p = 0; p < Seats; ++p) {
+        if (p == 0 || p == 4) continue;
+        heroOnComputer |= g.run.company(p).commander == "hero";
+        allSeated &= !g.run.company(p).commander.empty();
+    }
+    CHECK(!heroOnComputer);  // before: a computer seat was the hero too
+    CHECK(allSeated);
+    CHECK(g.run.company(4).commander == "hero:jun");
     delete t;
 }

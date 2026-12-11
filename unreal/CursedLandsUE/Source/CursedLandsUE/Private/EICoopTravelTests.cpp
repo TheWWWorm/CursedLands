@@ -454,6 +454,7 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
         Game.OwnerEntity.Add(1, 2);
         Game.Entities.Add(2, Hero);
         FillPurses(A);
+        Session->SetTrading(1, true);  // PAR-62a3932: the departing guest has a trader open
         if (!TestTrue(TEXT("native swap commands reserve both sides and the unrelated pair"),
             OpenPair(0, 1, TEXT("host trade item"), TEXT("guest trade item 1"))
             && OpenPair(2, 3, TEXT("guest trade item 2"), TEXT("guest trade item 3")))) return false;
@@ -478,6 +479,8 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
             TestFalse(TEXT("replacement without the captured transport fails"), Session->RestoreTravelController(17, Returning));
         }
         TestEqual(TEXT("disconnect removes the old roster peer"), A.Peers.Num(), 0);
+        TestFalse(TEXT("PAR-62a3932: the departed guest no longer counts as trading (before: at camp until it traded again)"),
+            A.Guests.FindChecked(1).bTrading);
         TestTrue(TEXT("departure retires the old gameplay connection and keeps its fallen hero as the only record"),
             !Game.Peers.Contains(10) && !Game.PendingReceipts.Contains(10) && !Game.CoreAdmitted.Contains(10)
             && !A.CarriedHeroes.Contains(1) && Game.Entities.FindRef(Game.OwnerEntity.FindRef(1)).Get() == Hero);
@@ -803,6 +806,31 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
         HostFallen->MercNumber = 0;
         TestFalse(TEXT("a fallen mercenary does not rise for a trip"), Session->RisesForTrip(*HostFallen));
         HostFallen->MercNumber = -1;
+        {
+            // GH-314 (owner, Q-85): with the revive option on, an ordinary whole-party trip waits while a player's hero
+            // lies fallen (one rule, FallenHoldsTrip, for the host's party and the guests'); the host's exit does not
+            // lead. Before: the trip went and raised the fallen with a toll, the revival the report names.
+            const FString Line = FCommandLine::Get();
+            ON_SCOPE_EXIT { FCommandLine::Set(*Line); };
+            ei::daylight::Zone Exits;
+            Exits.exits.emplace_back();
+            Exits.exits[0].to = "gz1h";
+            const TArray<const AEIUnit*> HostHeroes = {Leader};
+            FCommandLine::Set(*(Line + TEXT(" -EIRevive=1")));
+            TestTrue(TEXT("revive on: a connected guest's fallen hero holds the trip"), Session->FallenHoldsTrip(*Mode) == Present);
+            TestTrue(TEXT("revive on: the host's exit does not lead"),
+                EILmp::TripHeldByFallen(*Mode, false) && !EILmp::LeaveExitAllowed(*Mode, Exits, 0, 0, HostHeroes));
+            Game.OwnerEntity.Remove(1);
+            TestNull(TEXT("an orphan alone does not hold the trip"), Session->FallenHoldsTrip(*Mode));
+            Mode->Party.Add(HostFallen);
+            TestTrue(TEXT("the host's own fallen hero holds it too"), Session->FallenHoldsTrip(*Mode) == HostFallen);
+            Mode->Party.Remove(HostFallen);
+            Game.OwnerEntity.Add(1, 2);
+            // Off, a fallen hero rises after 5 s anyway: the trip goes and raises it, as before.
+            FCommandLine::Set(*(Line + TEXT(" -EIRevive=0")));
+            TestNull(TEXT("revive off: nothing holds the trip"), Session->FallenHoldsTrip(*Mode));
+            TestTrue(TEXT("revive off: the host's exit leads as before"), EILmp::LeaveExitAllowed(*Mode, Exits, 0, 0, HostHeroes));
+        }
         // The host's departure charges its travel snapshot (ProjectHostRespawn); a guest pays from its purse.
         auto* Departure = NewObject<UEISaveGame>();
         Departure->Money = 1000;
@@ -1111,6 +1139,43 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
                 TestEqual(Tag + TEXT(" the due timer applies only the ordinary debt"), Deployed[2]->ExperienceDebt, Fallen.ExperienceDebt + Toll.debt);
             }
             TestEqual(Tag + TEXT(" does not charge the host purse"), GS->Money, 5000);
+        }
+
+        {
+            // PAR-f187efa: a guest's hero carried through a trip arrives by the host party's one rule
+            // (ArrivalPartyRecord): whole, with full mana (PAR-ea95b6a, game.exe SetStats 0x552f40), and fallen if it
+            // travelled fallen. Before, the fresh deployment kept a fallen orphan alive.
+            FEISavedUnit HostRow = Wounded, Arrived;
+            // Placed at a given spot (a held zone's entrance form): this fixture checks the arrival, not the route.
+            const FVector Entrance = Leader->FeetLocation() + FVector(800.0, -800.0, 0.0);  // clear of the leader's routes
+            AEIPlayGameMode::ArrivalPartyRecord(HostRow);
+            AEIUnit* Traveller = EICoopSessionCharacter::DeployArrival(*Mode, 1, Wounded, Arrived, Error, &Entrance);
+            if (!TestNotNull(FString(TEXT("a carried hero arrives: ")) + Error, Traveller)) return false;
+            TestTrue(TEXT("an arriving guest hero has full mana, as the host's party does"), FMath::IsNearlyEqual(Traveller->Mana, Traveller->Stats.MaxMana, 0.5f));
+            TestTrue(TEXT("the published arrival record has that mana"), FMath::IsNearlyEqual(Arrived.Mana, Traveller->Stats.MaxMana, 0.5f));
+            TestTrue(TEXT("an arriving guest hero comes whole, as the host's party does"),
+                Traveller->IsAlive() && FMath::IsNearlyEqual(Traveller->HP, Traveller->Stats.MaxHP, 0.5f)
+                && Arrived.PartFractions == HostRow.PartFractions);
+            Traveller->Destroy();
+            // A crouched hero carried into a village stands there and walks; into a field it stays crouched. Before,
+            // the record's posture was put back after the village's rule, and a village refuses the crouch commands.
+            for (bool Village : {false, true})
+            {
+                TGuardValue<std::string> ArrivalZone(Day->Zone.type, Village ? "brief" : "game");
+                FEISavedUnit Crouched = Wounded, Entered;
+                Crouched.Gait = 1;
+                AEIUnit* Entering = EICoopSessionCharacter::DeployArrival(*Mode, 1, Crouched, Entered, Error, &Entrance);
+                if (!TestNotNull(FString(TEXT("a crouched hero arrives: ")) + Error, Entering)) return false;
+                const FString Label = Village ? TEXT("village") : TEXT("field");
+                TestEqual(Label + TEXT(" arrival of a carried crouched hero"), Entering->Gait(), Village ? 2 : 1);
+                TestEqual(Label + TEXT(" arrival publishes that posture"), Entered.Gait, Village ? 2 : 1);
+                Entering->Destroy();
+            }
+            FEISavedUnit FallenArrived;
+            AEIUnit* Orphan = EICoopSessionCharacter::DeployArrival(*Mode, 1, Fallen, FallenArrived, Error, &Entrance);
+            if (!TestNotNull(FString(TEXT("a fallen carried hero arrives: ")) + Error, Orphan)) return false;
+            TestTrue(TEXT("a hero that travelled fallen arrives fallen"), !Orphan->IsAlive() && FallenArrived.bDead);
+            Orphan->Destroy();
         }
 
         // CL-36: an LMP return. The host keeps no copy of a guest's hero beside its actor. A player who returns in

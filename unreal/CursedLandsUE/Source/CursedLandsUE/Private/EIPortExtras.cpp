@@ -58,6 +58,13 @@ void AEIPlayGameMode::VillageStartView()
 	if (Cam && Cam->ApplyZoneStartView(CurrentZone, Party.IsEmpty() ? nullptr : Party[0].Get())) ++StartViewsApplied;
 }
 
+void AEICameraPawn::RestoreSavedPose(const FVector& At, float InYaw, float InDistance, float InTilt)
+{
+	SetPose(At, InYaw, InDistance, InTilt);
+	MarkPoseRestored(InTilt);
+	if (UEICampaignSubsystem* Campaign = UEICampaignSubsystem::Get(this)) Campaign->bZoneViewInitialized = true;  // _zone_view_initialized
+}
+
 bool AEICameraPawn::ApplyZoneStartView(const FString& ZoneId, AActor* Leader)
 {
 	bool bApplied = false;
@@ -465,6 +472,10 @@ void AEIPlayGameMode::PortExtrasFields(FJsonObject& J) const
 	{
 		J.SetNumberField(TEXT("camera_max_distance"), Cam->MaxDistance);
 		J.SetNumberField(TEXT("camera_distance"), Cam->GetCameraDistance());
+		// CL-642: how far the camera's pivot stands from the main hero on the ground (metres): a camera scrolled off by
+		// a pointer outside the window ends far from a hero told to stand still.
+		if (const AEIUnit* Hero = MainHero(this))
+			J.SetNumberField(TEXT("camera_pivot_to_hero_m"), FVector::Dist2D(Cam->GetActorLocation(), Hero->GetActorLocation()) / 100.0);
 	}
 	J.SetStringField(TEXT("save_transfer"), SaveTransferResult);
 	J.SetStringField(TEXT("extra_pages"), ExtraPagesShot);

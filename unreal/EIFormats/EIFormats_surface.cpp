@@ -661,31 +661,23 @@ std::array<float, 4> catmullRomWeights(float f) {
 // ------------------------------------------------ gfx_terrain_surface -------
 namespace relief {
 namespace {
-struct Sampler {
-	const Image& image;
-	int stride;  // slot side in pixels
-	// Bilinear RGBA (0..1, still sRGB encoded) of mip `level` at q (level-0 pixels).
-	std::array<float, 4> at(float qx, float qy, int level) const {
-		const int w = std::max(1, image.width >> level), h = std::max(1, image.height >> level);
-		const std::vector<uint8_t>& m = image.mips[size_t(std::min<int>(level, int(image.mips.size()) - 1))];
-		const float x = qx / float(image.width) * float(w) - 0.5f, y = qy / float(image.height) * float(h) - 0.5f;
-		const int x0 = int(std::floor(x)), y0 = int(std::floor(y));
-		const float fx = x - float(x0), fy = y - float(y0);
-		std::array<float, 4> r{};
-		for (int j = 0; j < 2; ++j)
-			for (int i = 0; i < 2; ++i) {
-				const int px = std::clamp(x0 + i, 0, w - 1), py = std::clamp(y0 + j, 0, h - 1);
-				const float k = (i ? fx : 1.0f - fx) * (j ? fy : 1.0f - fy);
-				const uint8_t* t = &m[(size_t(py) * w + px) * 4];
-				for (int c = 0; c < 4; ++c) r[size_t(c)] += k * float(t[c]) / 255.0f;
-			}
-		return r;
+float decode(float c) { return c < 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
+// decode() in tables (CL-620: its three powers per sample took seconds for a texture pack's 2048 px atlases): exact for
+// the mean of four bytes, and interpolated for a filtered value.
+struct DecodeTables {
+	std::array<float, 1021> quad;
+	std::array<float, 4097> fine;
+	DecodeTables() {
+		for (size_t i = 0; i < quad.size(); ++i) quad[i] = decode(float(i) / 1020.0f);
+		for (size_t i = 0; i < fine.size(); ++i) fine[i] = decode(float(i) / 4096.0f);
 	}
-	static float decode(float c) { return c < 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
-	static float brightness(const std::array<float, 4>& c) {
-		return std::sqrt(std::max(0.2126f * decode(c[0]) + 0.7152f * decode(c[1]) + 0.0722f * decode(c[2]), 0.0f));
+	float at(float byteValue) const {
+		const float s = std::clamp(byteValue * (4096.0f / 255.0f), 0.0f, 4096.0f);
+		const int i = std::min(int(s), 4095);
+		return fine[size_t(i)] + (fine[size_t(i) + 1] - fine[size_t(i)]) * (s - float(i));
 	}
 };
+float brightness(float r, float g, float b) { return std::sqrt(std::max(0.2126f * r + 0.7152f * g + 0.0722f * b, 0.0f)); }
 }  // namespace
 
 float baseRoughness(const Traits& t) {
@@ -695,27 +687,52 @@ float baseRoughness(const Traits& t) {
 void buildRows(const Image& packed, int perRow, const std::vector<int32_t>& tileTypes, std::vector<uint8_t>& out,
 	int y0, int y1, bool materialHeights) {
 	if (!packed.valid() || perRow <= 0) return;
-	const Sampler S{packed, packed.width / perRow};
-	const float stride = float(S.stride), texel = 1.0f;  // the original atlas: one source texel a pixel
+	static const DecodeTables T;
+	const int width = packed.width, height = packed.height, slot = width / perRow;  // the slot's side in pixels
+	const float stride = float(slot), texel = 1.0f;  // the original atlas: one source texel a pixel
 	const int lod = int(std::lround(std::log2(BroadTexels * texel)));
 	const float margin = std::exp2(float(lod));
-	for (int py = std::max(y0, 0); py < std::min(y1, packed.height); ++py)
-		for (int px = 0; px < packed.width; ++px) {
-			const float qx = float(px) + 0.5f, qy = float(py) + 0.5f;
-			const int sx = int(std::floor(qx / stride)), sy = int(std::floor(qy / stride));
+	const uint8_t* src = packed.mips[0].data();
+	const int bw = std::max(1, width >> lod), bh = std::max(1, height >> lod);
+	const uint8_t* low = packed.mips[size_t(std::min<int>(lod, int(packed.mips.size()) - 1))].data();
+	const float lowX = float(bw) / float(width), lowY = float(bh) / float(height);
+	for (int py = std::max(y0, 0); py < std::min(y1, height); ++py) {
+		const float qy = float(py) + 0.5f;
+		const int sy = int(std::floor(qy / stride));
+		const float ly = float(sy) * stride + 0.5f, hy = float(sy + 1) * stride - 0.5f;
+		for (int px = 0; px < width; ++px) {
+			const float qx = float(px) + 0.5f;
+			const int sx = int(std::floor(qx / stride));
 			const float lx = float(sx) * stride + 0.5f, hx = float(sx + 1) * stride - 0.5f;
-			const float ly = float(sy) * stride + 0.5f, hy = float(sy + 1) * stride - 0.5f;
-			auto fine = [&](float x, float y) { return Sampler::brightness(S.at(std::clamp(x, lx, hx), std::clamp(y, ly, hy), 0)); };
-			auto broad = [&](float x, float y) {
-				return Sampler::brightness(S.at(std::clamp(x, lx + margin, hx - margin), std::clamp(y, ly + margin, hy - margin), lod));
+			// The bilinear source at a whole or half texel inside the slot: its four texels, one or two of them apart.
+			const auto quad = [&](float x, float y) {
+				const int hx2 = int((std::clamp(x, lx, hx) - 0.5f) * 2.0f), hy2 = int((std::clamp(y, ly, hy) - 0.5f) * 2.0f);
+				const int xa = hx2 >> 1, ya = hy2 >> 1;
+				const int xb = std::min(xa + (hx2 & 1), width - 1), yb = std::min(ya + (hy2 & 1), height - 1);
+				const size_t ra = size_t(ya) * width, rb = size_t(yb) * width;
+				return std::array<const uint8_t*, 4>{src + (ra + xa) * 4, src + (ra + xb) * 4, src + (rb + xa) * 4, src + (rb + xb) * 4};
 			};
-			auto height = [&](float x, float y) { return fine(x, y) - broad(x, y); };
-			auto slopeHeight = [&](float x, float y) {
+			const auto sum = [](const std::array<const uint8_t*, 4>& q, int c) { return size_t(q[0][c]) + q[1][c] + q[2][c] + q[3][c]; };
+			const auto lum = [&](const std::array<const uint8_t*, 4>& q) { return brightness(T.quad[sum(q, 0)], T.quad[sum(q, 1)], T.quad[sum(q, 2)]); };
+			const auto fine = [&](float x, float y) { return lum(quad(x, y)); };
+			const auto broad = [&](float x, float y) {
+				const float u = std::clamp(x, lx + margin, hx - margin) * lowX - 0.5f, v = std::clamp(y, ly + margin, hy - margin) * lowY - 0.5f;
+				const int x0 = int(std::floor(u)), y0b = int(std::floor(v));
+				const float fx = u - float(x0), fy = v - float(y0b);
+				const int xa = std::clamp(x0, 0, bw - 1), xb = std::clamp(x0 + 1, 0, bw - 1);
+				const size_t ra = size_t(std::clamp(y0b, 0, bh - 1)) * bw, rb = size_t(std::clamp(y0b + 1, 0, bh - 1)) * bw;
+				const uint8_t *a = low + (ra + xa) * 4, *b = low + (ra + xb) * 4, *c = low + (rb + xa) * 4, *d = low + (rb + xb) * 4;
+				const float ka = (1.0f - fx) * (1.0f - fy), kb = fx * (1.0f - fy), kc = (1.0f - fx) * fy, kd = fx * fy;
+				const auto channel = [&](int i) { return T.at(ka * float(a[i]) + kb * float(b[i]) + kc * float(c[i]) + kd * float(d[i])); };
+				return brightness(channel(0), channel(1), channel(2));
+			};
+			const auto slopeHeight = [&](float x, float y) {
+				const auto q = quad(x, y);
 				if (materialHeights) {
-					const auto texel = S.at(std::clamp(x, lx, hx), std::clamp(y, ly, hy), 0);
-					if (texel[3] < 0.9f) return texel[3] / ReliefGain;
+					const float alpha = float(sum(q, 3)) / 1020.0f;
+					if (alpha < 0.9f) return alpha / ReliefGain;
 				}
-				return height(x, y);
+				return lum(q) - broad(x, y);
 			};
 			const float step = 1.5f * texel;
 			const float slopeX = slopeHeight(qx + step, qy) - slopeHeight(qx - step, qy);
@@ -727,20 +744,23 @@ void buildRows(const Image& packed, int perRow, const std::vector<int32_t>& tile
 			const Traits t = tileTraits(type);
 			const float sand = type == ground::Sand ? 1.0f : 0.0f;
 			float rough = baseRoughness(t);
-			const float local = height(qx, qy);
+			const float here = fine(qx, qy), local = here - broad(qx, qy);
 			const float cavity = clamp01(-local * 6.0f), crest = clamp01(local * 6.0f);
 			rough += 0.05f * cavity * (1.0f - t.ice);
 			rough -= crest * (0.10f * t.stone + 0.03f * (1.0f - t.stone - t.soft - t.grass - t.ice));
 			// Bright sand grains are slightly smoother than the shaded hollows.
-			const float grain = fine(qx, qy) - 0.25f * (fine(qx + texel, qy) + fine(qx - texel, qy) + fine(qx, qy + texel) + fine(qx, qy - texel));
-			rough -= 0.06f * sand * clamp01(grain * 10.0f);
-			uint8_t* o = &out[(size_t(py) * packed.width + px) * 4];
+			if (sand > 0.0f) {
+				const float grain = here - 0.25f * (fine(qx + texel, qy) + fine(qx - texel, qy) + fine(qx, qy + texel) + fine(qx, qy - texel));
+				rough -= 0.06f * clamp01(grain * 10.0f);
+			}
+			uint8_t* o = &out[(size_t(py) * width + px) * 4];
 			auto unorm = [](float v) { return uint8_t(std::lround(clamp01(v) * 255.0f)); };
 			o[0] = unorm(0.5f + slopeX / (2.0f * SlopeRange));
 			o[1] = unorm(0.5f + slopeY / (2.0f * SlopeRange));
 			o[2] = unorm(std::clamp(rough, 0.08f, 1.0f));
 			o[3] = unorm(sand);
 		}
+	}
 }
 
 Image build(const Image& packed, int perRow, const std::vector<int32_t>& tileTypes) {

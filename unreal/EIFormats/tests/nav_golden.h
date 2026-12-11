@@ -636,6 +636,8 @@ inline bool compareMapFromGame(const std::string& goldens, const GameData& game,
 	nav::Grid grid;
 	// The dump is Godot's, with its relocation bounds kept across edits (the port renews them: AUD-b50ee82).
 	grid.keepRelocationBoundsAcrossEdits(true);
+	// Godot closes all four neighbours of a steep cell to classes 5 and 6; the port follows game.exe (PAR-a549e05).
+	grid.useOriginalSteepClosing(false);
 	if (!grid.build(nav::cellSource(*terrain, game.tiledesc), objects)) return false;
 	grid.buildLayers({0, 1, 2, 3, 4, 5, 6, 7});
 	return compareMap(goldens, grid, objects, map, options, report);

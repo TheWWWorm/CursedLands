@@ -152,7 +152,7 @@ bool UEISpellSubsystem::StepTimed(FTimedSpell& T)
 		TArray<FString> Levels;
 		for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
 		{
-			if (It->IsAlive() && EIArenaHooks::Scope(C, *It, true) && FVector::Dist2D(It->GetActorLocation(), T.At) <= T.Radius * 100.0f)
+			if (It->IsAlive() && EIArenaHooks::Scope(C, *It, true) && FVector::Dist2D(It->LogicLocation(), T.At) <= T.Radius * 100.0f)
 			{
 				if (AEIUnitAI* AI = Cast<AEIUnitAI>(It->GetController()))
 				{
@@ -181,8 +181,10 @@ bool UEISpellSubsystem::StepTimed(FTimedSpell& T)
 		}
 		return true;
 	}
-	// Clairvoyance keeps the area awake while its caster and counter are valid.
-	if (T.Counter < 0 || !C || !C->IsAlive())
+	// Clairvoyance keeps the area awake while its caster exists and its counter is valid. PAR-a9395ab: a caster's
+	// death does not end it; the body stays in the world (ei-rebuild Clairvoyance.lua ends on `not caster`, cleared
+	// only when the object leaves the world; Godot spells.gd "while its caster exists").
+	if (T.Counter < 0 || !C)
 	{
 		return false;
 	}
@@ -211,7 +213,7 @@ void UEISpellSubsystem::ClairvoyanceSeen(TFunctionRef<bool(const AEIUnit*)> bPla
 	{
 		// 0x5c0bd0 on the world's grid: the 2D distance below the radius (spell+0x5c).
 		for (TActorIterator<AEIUnit> It(World); It; ++It)
-			if (FVector::DistSquared2D(It->GetActorLocation(), FVector(A.X, A.Y, 0.0)) < A.Z * A.Z) Out.AddUnique(*It);
+			if (FVector::DistSquared2D(It->LogicLocation(), FVector(A.X, A.Y, 0.0)) < A.Z * A.Z) Out.AddUnique(*It);
 	}
 }
 
@@ -257,6 +259,9 @@ void UEISpellSubsystem::TeleportArrive(AEIUnit* C, const FVector& Dest, int32 St
 	{
 		// Session.failed(c, 16): the edition's "string failed_16" for a player's unit.
 		++TeleportsFailed;
+		// PAR-0061ca8: Teleport.lua's cast:Shout(caster, "cant_teleport"), the ack kind 0x10 (acks_db), which replaces a
+		// queued Cast line. Before, the failure was silent.
+		UEIAudioSubsystem::Ack(C, ei::acks::CANT_TELEPORT);
 		if (C->bPlayerUnit)
 		{
 			UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
@@ -283,7 +288,8 @@ void UEISpellSubsystem::TimedFx(AActor* Caster, const ei::spells::Spell& P, cons
 	const int32 Ticks = FMath::Max(FMath::RoundToInt(float(P.duration)), 1);
 	if (P.code == "fireworks")
 	{
-		FxSpawns += Fx->SpawnSpell(0x2009, Gp, S, 0.0f, Ticks) ? 1 : 0;
+		// game.exe 0x67f830 spawns the fireworks (:836) with k118 1.0 (CL-649; before 0).
+		FxSpawns += Fx->SpawnSpell(0x2009, Gp, S, 1.0f, Ticks) ? 1 : 0;
 	}
 	else if (P.code == "clairvoyence")
 	{
@@ -439,7 +445,8 @@ void UEISpellSubsystem::ReplayTimedFx(const FEISavedSpell& S, AActor* Caster)
 	if (T.Code == TEXT("fireworks"))
 	{
 		Age = T.Duration - Left;
-		FxSpawns += Fx && Fx->SpawnSpell(0x2009, Gp, K, 0.0f, Left) ? 1 : 0;
+		// GitHub #327: the rockets at their age (before: a fresh emitter that launched them again).
+		FxSpawns += Fx && Fx->SpawnSpell(0x2009, Gp, K, 1.0f, Left, Age) ? 1 : 0;  // k118 1.0 as the cast's (CL-649)
 		FFireworkSound& F = FireworkSounds.AddDefaulted_GetRef();
 		F.At = FVector(S.Point.X, S.Point.Y, Gp.z * 100.0f);
 		F.Left = float(Left) * ei::play::LogicTick + ei::play::LogicTick;
@@ -448,7 +455,12 @@ void UEISpellSubsystem::ReplayTimedFx(const FEISavedSpell& S, AActor* Caster)
 	{
 		Age = T.Duration - T.Counter;
 		const float R = FMath::Max(float(P.radius), 1.0f);
-		FxSpawns += Fx && Fx->Spawn(0x2018, Gp, R) ? 1 : 0;
+		// GitHub #327: the opening ring at its age (before: made again from its start).
+		FEIFxRecipe Ring;
+		Ring.Type = 0x2018;
+		Ring.Size = R;
+		Ring.At = Ring.Ofs = Ring.Wp = Gp;
+		FxSpawns += Fx && Fx->SpawnAged(Ring, Age) ? 1 : 0;
 		RingsLater.Add({FMath::Max(T.Counter - 10, 0), Gp, -R});
 		SoundsLater.Add({float(FMath::Max(T.Counter - 10, 0)) * ei::play::LogicTick, nullptr, TEXT("magic\\Clairvoyence\\end.wav"), S.Point});
 	}

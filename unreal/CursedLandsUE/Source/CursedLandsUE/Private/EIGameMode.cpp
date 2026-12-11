@@ -145,6 +145,7 @@ void EISpawnEnvironment(UWorld* World, bool bRaster)
 	// hit distance (ei::gfx::LumenSkyLeaking; -EISkyLeaking=<0..1>).
 	Post->Settings.bOverride_LumenSkylightLeaking = true;
 	float SkyLeaking = ei::gfx::LumenSkyLeaking;
+	SkyLeaking = UEIDaylightSubsystem::TunedSkyLeaking(SkyLeaking);
 	FParse::Value(FCommandLine::Get(), TEXT("EISkyLeaking="), SkyLeaking);
 	Post->Settings.LumenSkylightLeaking = FMath::Clamp(SkyLeaking, 0.0f, 1.0f);
 	Post->Settings.bOverride_LumenFullSkylightLeakingDistance = true;
@@ -534,15 +535,17 @@ void EIWorldPresentation::SpawnTorchFires(AEIParticles& Particles, AEIMapActor& 
             if (!Map.TorchFlameAt(O, Fire)) continue;
             // GitHub #237: the original's opaque lava hides a fire in its bed; the port's lava is translucent.
             if (Map.UnderLavaEI(Fire.x, Fire.y, Fire.z)) continue;
-            const int32 Id = Particles.SpawnAt(0x2001, Fire, O.torchStrength);
+            // GitHub #327: prewarmed, so a load (also a paused one) shows the fire burning.
+            const int32 Id = Particles.SpawnLasting(0x2001, Fire, O.torchStrength);
             Map.BindTorchFire(O, &Particles, Id, Particles.AddHaze(Fire, O.torchStrength));
         }
     // GitHub #270: the map's own lasting effects (PARTICL records): the bases' torch and statue flames.
     for (const ei::MobParticle& P : Mob.particles)
     {
         if (P.type <= 0 || P.size <= 0.0f || Map.UnderLavaEI(P.position.x, P.position.y, P.position.z)) continue;
-        if (Particles.Spawn(P.type, P.position, P.size) && P.type == 0x2001) Particles.AddHaze(P.position, P.size);
+        if (Particles.SpawnLasting(P.type, P.position, P.size) && P.type == 0x2001) Particles.AddHaze(P.position, P.size);
     }
+    Particles.ShowIfPaused();
 }
 
 EIWorldPresentation::Scene EIWorldPresentation::Spawn(AActor& Owner, AEIMapActor& Map, const FString& MapName)

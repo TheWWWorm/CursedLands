@@ -107,6 +107,7 @@ private:
     friend class FEIPeacefulVillageGearTest;  // CursedLands.Campaign.Village.PeacefulGear
     friend class FEIStoryFacePlainTest;  // CursedLands.Coop.Lmp.StoryNpcPlainFace (GitHub #311)
     friend class FEICoopOneWorldFigureTest;  // CursedLands.Coop.Architecture.OneWorldFigure
+    friend class FEIOneFootprintEyesTest;  // CursedLands.Coop.Architecture.OneFootprintEyes (CL-660)
     friend class FEICoopOneFigureRebuildTest;  // CursedLands.Coop.Architecture.OneFigureRebuild
     friend class FEICoopOneHeadFitTest;  // CursedLands.Coop.Architecture.OneHeadFit
     void CommitFigure(UEIFigureComponent* NewFigure, const FEICoopLook& Look);

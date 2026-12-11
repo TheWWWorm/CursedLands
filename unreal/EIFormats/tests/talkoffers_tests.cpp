@@ -188,6 +188,12 @@ EI_TEST_CASE(testGuestTakesNoStoryTopic, "GitHub #315: a co-op campaign guest ta
 	talkoffers::Buyer plain;
 	CHECK(!talkoffers::guestMayTake({"spletnica", "fq9f"}, plain));
 	CHECK(!talkoffers::guestMayTake({"Elder", "s1"}, plain) && talkoffers::guestMayTake({"Trader", "constr"}, plain));
+	// GitHub #314 stage 2 (Q-93): in a frozen base the guest keeps only the trader's rows; the host's list there too.
+	std::vector<std::string> frozen;
+	for (const Topic& t : talkoffers::seatTopics(rows, buyer, true, true)) frozen.push_back(t.owner + "." + t.id);
+	CHECK((frozen == std::vector<std::string>{"Trader.constr_3", "Trader.CONSTR"}));
+	CHECK(talkoffers::seatTopics(rows, buyer, false, true).size() == 2);
+	CHECK(talkoffers::frozenBaseMayTake({"Trader", "constr"}) && !talkoffers::frozenBaseMayTake({"merc2", "n1_2"}));
 }
 
 EI_TEST_CASE(testPaidOffersShippedScripts, "LiA paid offers: the shipped bz5h and bz11g scripts and rows are recognised") {

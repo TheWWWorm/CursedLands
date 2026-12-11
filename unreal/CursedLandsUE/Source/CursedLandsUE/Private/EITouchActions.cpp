@@ -89,7 +89,7 @@ void SEITouchActions::Construct(const FArguments& Args)
 	];
 }
 
-TSharedRef<SWidget> SEITouchActions::Face(TAttribute<FText> Label, const FSlateBrush* Icon, TFunction<bool()> Pressed) const
+TSharedRef<SWidget> SEITouchActions::Face(TAttribute<FText> Label, const FSlateBrush* Icon, TFunction<bool()> Pressed, int32 Part) const
 {
 	// An empty label with no icon is the Aim button: its picture is the armed part's strip.
 	const bool bAimButton = Label.Get().IsEmpty() && !Icon;
@@ -102,7 +102,9 @@ TSharedRef<SWidget> SEITouchActions::Face(TAttribute<FText> Label, const FSlateB
 		[
 			SNew(SBorder)
 			.BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush"))
-			.BorderBackgroundColor_Lambda([Down] { return *Down ? TouchLitColor : TouchFaceColor; })
+			// PAR-f8c713d: an aim part is lit while it is armed, every frame (touch_actions.gd :116-117, :157-158); before,
+			// only by its own press, so a reopened popup marked nothing.
+			.BorderBackgroundColor_Lambda([Down, Self, Part] { return *Down || Self->PartLit(Part) ? TouchLitColor : TouchFaceColor; })
 			.Padding(2)
 			[
 				SNew(SOverlay)
@@ -172,6 +174,17 @@ const FSlateBrush* SEITouchActions::StripBrush(int32 Part, bool bAnimate)
 	return &S.Brush;
 }
 
+bool SEITouchActions::EntryLit(const FString& Name) const
+{
+	const int32 I = Names.IndexOfByKey(Name);
+	return EntryParts.IsValidIndex(I) && PartLit(EntryParts[I]);
+}
+
+bool SEITouchActions::PartLit(int32 Part) const
+{
+	return Part >= 0 && ArmedPart() == Part;
+}
+
 int32 SEITouchActions::ArmedPart() const
 {
 	if (PC.IsValid()) return PC->WheelAim;
@@ -183,14 +196,15 @@ void SEITouchActions::Entry(const FString& Name, TFunction<void()> Action, int32
 	const int32 Index = Names.Num();
 	Names.Add(Name);
 	Actions.Add(Action);
+	EntryParts.Add(Aim);
 	const int32 Columns = bAimOpen ? 3 : 2;
 	const FSlateBrush* Icon = Aim >= 0 ? StripBrush(Aim, false) : nullptr;
 	TSharedRef<SWidget> Button = Face(Aim >= 0 ? FText::GetEmpty() : FText::FromString(EIText::T(*Name)), Icon, [this, Index, Aim]
 	{
 		bPopup = false;
 		if (Actions.IsValidIndex(Index)) Actions[Index]();
-		return Aim >= 0 && ArmedPart() == Aim;
-	});
+		return false;  // an aim part's light follows the armed part (Face's Part)
+	}, Aim);
 	TSharedRef<SBox> Box = SNew(SBox)
 		// custom_minimum_size: a cell at least this wide, wider when its label needs it ("Выбрать всех").
 		.MinDesiredWidth_Lambda([this] { return Cell * (bAimOpen ? 1.0f : 1.8f); })
@@ -208,6 +222,7 @@ void SEITouchActions::Fill()
 	Grid->ClearChildren();
 	Names.Reset();
 	Actions.Reset();
+	EntryParts.Reset();
 	// touch_actions.gd _show_menu / _show_aim: one entry table for the host and a guest; each entry calls the
 	// seat's primitive (its camp, menu, camera and units), ONE-touch.
 	AEICampaignViewController* Seat = PC.IsValid() ? static_cast<AEICampaignViewController*>(PC.Get()) : GuestPC.Get();

@@ -35,6 +35,7 @@ class CURSEDLANDSUE_API UEICoopFrontend : public UGameInstanceSubsystem
 public:
 	static UEICoopFrontend* Get(const UObject* Context);
 	friend class FEIVillageChatKeysTest;  // CursedLands.Coop.VillageChatKeys
+	friend class FEICoopOptionsReturnTest;  // PAR-5054f9c
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
@@ -63,6 +64,8 @@ public:
 	bool KeepingPrivateBase() const {return AwayStep != EAwayStep::None || bReturningToHost;}
 	void BeginRejoin(const FString& HostAddress, const FString& Password);
 	bool LocalOnly() const {return bLocalOnly;}
+	// Guests' trips to their own base that went straight to its lobby, not through the menu (LDP-7c071dd).
+	int32 DirectAwayTrips = 0;
 
 	// The session's worlds report here.
 	void LobbyWorldBegan(UWorld* World);
@@ -73,6 +76,17 @@ public:
 	// The session's gameplay began on either seat (ONE-gameplay): a guest passes its controller, the host none.
 	void GameplayActive(AEICoopSessionPlayerController* Controller);
 	void SessionRefused(const FString& Reason);
+	// GH-307: refused for its mods, with the host's setup. Back on the screen, when every one of the host's gameplay
+	// packages is installed here, a box offers to take the host's setup and restart (EIMods::HostSetupQuestion).
+	void ModsRefused(const FString& Reason, const FString& HostMods);
+	// The offer's box while it is up (smoke runs answer it).
+	TSharedPtr<class SEIMessageBox> HostModsBox() const {return ModsBox;}
+	// GH-307: the host's packages this seat connects again to fetch (EICoopModFetch.cpp); empty unless fetching.
+	const TArray<FString>& HostFetchKeys() const;
+	bool HostFetchStopped() const {return bFetchStop;}
+	void HostModsFetchProgress(int32 Package, int32 Count, float Fraction);
+	void HostModsFetched(const TArray<FString>& Files, const FString& Folder);
+	void HostModsFetchFailed(const FString& Reason);
 	void SessionClosed(const FString& Reason);
 
 	bool MenuSession() const {return bHosting || bJoining;}
@@ -117,6 +131,10 @@ public:
 	// The screen's fields (NetworkPanel).
 	ei::netmenu::Page Page = ei::netmenu::Page::Modes;
 	FString PlayerName = TEXT("Player"), Address, JoinPassword, HostPassword, Status, UpnpText;
+	// Joiner: what the host runs, from its session manifest (FEICoopManifest::Lobby); empty until it arrives.
+	FString HostLobby;
+	// network_panel.gd _connection_text: "The host runs: ..." for a host lobby ("lmp:<base>", "coop"; "" none).
+	static FString HostRunsText(const UObject* Context, const FString& Lobby);
 	TArray<FString> Book;
 	int32 MaxPlayers = ei::netmenu::MaxPlayers, Hero = 0, HostPort = 0;
 	// The chosen co-op class as a prototype, kept in the profile ("class=", GameData.hero_class); Hero is its index in
@@ -190,6 +208,19 @@ public:
 
 private:
 	bool Tick(float DeltaSeconds);
+	void OfferHostMods();
+	void TickHostModsDownload();
+	void FetchFromHost();
+	void FinishHostMods(const FString& Error);
+	FString PendingHostMods;
+	FString DownloadingHostMods;  // the host's setup whose missing packages are being obtained
+	// GH-307: the catalog's downloads, the host sending the rest, their install; then the setup and a restart.
+	enum class EHostMods : uint8 {None, Catalog, Fetch, Install};
+	EHostMods HostModsStep = EHostMods::None;
+	TArray<FString> FetchKeys, FetchDigests;
+	FString FetchFolder, FetchProgress;
+	bool bFetchStop = false;
+	TSharedPtr<class SEIMessageBox> ModsBox;
 	void Attach();
 	void NetworkFailure(UWorld* World, class UNetDriver* Driver, ENetworkFailure::Type Kind, const FString& Text);
 	void TravelFailure(UWorld* World, ETravelFailure::Type Kind, const FString& Text);
@@ -224,6 +255,7 @@ private:
 	bool bReturningToHost = false;
 	FString ReturnFailure;
 	void RecoverPrivateBase();
+	void StartLocalBase();  // host the base alone, bLocalOnly and bAutoStart; undone when hosting fails
 	bool bLocalOnly = false, bAutoStart = false;
 	void TickAway();
 	float FrameDelay = 0;  // The returned menu's first frames are not drawn yet.

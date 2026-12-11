@@ -4,6 +4,8 @@
 // living unit's action to idle; FinishBoard now does the same, for a runner and a striker, and leaves a corpse alone.
 #include "EIArenaGameMode.h"
 #include "EIArenaState.h"
+#include "EIFormats_arena_content.h"
+#include "EIAudioSubsystem.h"
 #include "EIFigureComponent.h"
 #include "EIGameData.h"
 #include "EIUnit.h"
@@ -12,6 +14,7 @@
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Kismet/GameplayStatics.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIArenaFinishIdleTest, "CursedLands.Arena.Board.FinishedFightersStandIdle",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -92,8 +95,23 @@ bool FEIArenaFinishIdleTest::RunTest(const FString& Parameters)
     const FString DeathClip = Fallen->Figure->CurrentClip();
     TestFalse(TEXT("the fallen fighter is dead"), Fallen->IsAlive());
 
+    // PAR-f2edecc: the shown battle's end plays the round cue (Godot's subcomplete.wav for the home side's win) through the
+    // presentation both seats run; before, a battle ended in silence.
+    Mode->Arena->Watched = 2;
+    Mode->Arena->bLanding = false;
+    UEIAudioSubsystem* Audio = UEIAudioSubsystem::Get(World);
+    const int32 CuesBefore = Audio ? Audio->UiSounds : 0;
     Mode->FinishBoard(*Board, 0);
     TestTrue(TEXT("the board is finished"), Board->bFinished && !Board->bFighting);
+    if (TestNotNull(TEXT("the seat's audio"), Audio))
+    {
+        TestEqual(TEXT("the shown battle's end plays one cue (before: none)"), Audio->UiSounds - CuesBefore, 1);
+        TestTrue(FString::Printf(TEXT("the home side's win is subcomplete (%s)"), *Audio->LastUi), Audio->LastUi.Contains(TEXT("subcomplete")));
+        Mode->PresentBoardEnd(3, 1);
+        TestEqual(TEXT("a battle this seat does not show plays none"), Audio->UiSounds - CuesBefore, 1);
+        Mode->PresentBoardEnd(2, 1);
+        TestTrue(TEXT("its loss is gameover"), Audio->LastUi.Contains(TEXT("gameover")));
+    }
     // Before: the runner's move clip and the striker's swing went on looping on the stopped units. Now each plays a
     // standing idle (the standing state may pick another idle than the one it held).
     const auto Idle = [](const AEIUnit* U) { return U->Figure->CurrentClip().Contains(TEXT("idle")); };
@@ -105,4 +123,168 @@ bool FEIArenaFinishIdleTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("a corpse keeps its death"), Fallen->Figure->CurrentClip(), DeathClip);
     return !HasAnyErrors();
 }
+
+// PAR-dbdb73e: an online host kept the battle speed of its offline preference (a player who left Autochess on 2x
+// simulated every board at 2x while the room and every guest said 1x). The room's seat takes the room's battle_speed,
+// as arena_online_screen.gd:61 does on every seat.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIArenaOnlineRoomSpeedTest, "CursedLands.Arena.Online.HostTakesRoomSpeed",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIArenaOnlineRoomSpeedTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* Game = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* Open = UEIGameDataSubsystem::Get(Context.World()); Open && Open->IsOpen()) {Game = Context.World()->GetGameInstance(); break;}
+    if (!TestNotNull(TEXT("game instance with open data"), Game)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true)
+        .CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Game);
+    FURL URL;
+    URL.AddOption(TEXT("game=/Script/CursedLandsUE.EIArenaGameMode"));
+    if (!TestTrue(TEXT("isolated arena game mode"), World->SetGameMode(URL))) {World->DestroyWorld(false); GEngine->DestroyWorldContext(World); return false;}
+    AEIArenaGameMode* Mode = World->GetAuthGameMode<AEIArenaGameMode>();
+    ON_SCOPE_EXIT
+    {
+        if (Mode && Mode->Arena) Mode->EndPlay(EEndPlayReason::Quit);  // releases the arena data, restores the campaign database
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    if (!TestNotNull(TEXT("arena mode"), Mode)) return false;
+    Mode->Arena.Reset(new FEIArenaState());
+    Mode->Arena->Mode = 1;
+    // BeginRun's run without its boards (they need the imported arena meshes): the arena's data and a tournament.
+    UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(World);
+    FString Error;
+    Mode->Arena->DataToken = Data ? Data->ActivateArena(Mode, FString(), Error) : 0;
+    if (!TestTrue(FString::Printf(TEXT("the arena's data (%s)"), *Error), Mode->Arena->DataToken != 0 && Data->ArenaBaseDatabase())) return false;
+    Mode->Arena->Content = std::make_unique<ei::arena::ContentView>(*Data->ArenaBaseDatabase());
+    auto League = std::make_unique<ei::arena::Tournament>(Mode->Arena->Content->stateContent());
+    League->begin(30303, 0, 0);
+    Mode->Arena->Run = std::move(League);
+    if (!TestNotNull(TEXT("an Autochess tournament run"), Mode->Run())) return false;
+    Mode->Arena->Speed = 2;  // the offline preference read at StartPlay
+    Mode->OnlineSeatRoom({});
+    if (!TestTrue(TEXT("the host's room"), Mode->Arena->Room.IsValid())) return false;
+    TestEqual(TEXT("the room starts at 1x"), Mode->Arena->Room->battleSpeed, 1);
+    TestEqual(TEXT("the host fights at the room's speed (before: its own 2x)"), Mode->Arena->Speed, 1.0f);
+    return !HasAnyErrors();
+}
+
+// PAR-bf91c63: after the host's connection was lost, a guest's ordinary menu Continue closed the menu and the projected
+// tournament ran on by itself (offline rounds, or a fight that never ends). arena_online_screen.gd _disconnected offers
+// only the main menu; the lost game keeps its menu and refuses every other action.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIArenaOnlineLostTest, "CursedLands.Arena.Online.LostGameOffersOnlyMainMenu",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIArenaOnlineLostTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* Game = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* W = Context.World(); W && W->GetGameInstance()) {Game = W->GetGameInstance(); break;}
+    if (!TestNotNull(TEXT("game instance"), Game)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false)
+        .CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Game);
+    ON_SCOPE_EXIT {World->DestroyWorld(false); GEngine->DestroyWorldContext(World);};
+    FURL URL;
+    URL.AddOption(TEXT("game=/Script/CursedLandsUE.EIArenaGameMode"));
+    if (!TestTrue(TEXT("isolated arena game mode"), World->SetGameMode(URL))) return false;
+    AEIArenaGameMode* Mode = World->GetAuthGameMode<AEIArenaGameMode>();
+    if (!TestNotNull(TEXT("arena mode"), Mode)) return false;
+    ON_SCOPE_EXIT {if (Mode->Arena) Mode->Arena.Reset();};
+    Mode->Arena.Reset(new FEIArenaState());
+    Mode->Arena->bLanding = false;
+    // Offline the menu opens and Continue closes it.
+    Mode->Action(TEXT("menu"));
+    TestTrue(TEXT("offline: the menu opens"), Mode->Arena->bMenu);
+    Mode->Action(TEXT("menu"));
+    TestFalse(TEXT("offline: Continue closes it"), Mode->Arena->bMenu);
+    // The host's connection is lost.
+    Mode->OnlineClosed(TEXT("The host left the game."));
+    TestTrue(TEXT("the lost game opens its menu"), Mode->Arena->bMenu && Mode->OnlineLost());
+    Mode->Action(TEXT("menu"));
+    TestTrue(TEXT("Continue does not resume the tournament (before: the menu closed and it ran on offline)"), Mode->Arena->bMenu);
+    Mode->Action(TEXT("advance"));
+    TestTrue(TEXT("nor does any other action"), Mode->Arena->bMenu);
+    Mode->Arena->OnlineClosedText.Reset();
+    Mode->OnlineClosed(FString());
+    TestTrue(TEXT("a lost game without a reason still says so"), Mode->OnlineLost());
+    UGameplayStatics::SetGamePaused(World, false);
+    return !HasAnyErrors();
+}
+// PAR-529d868: the Autochess result countdown started as the board finished, so the result showed about 1.6 s shorter
+// than Godot's. arena_pve_match.gd _resolved gives the shown battle settle_remaining = 1.6 s, and arena_pve_screen.gd
+// runs the 4 s result timer and shows the won/lost dock only once it is over.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIArenaResultSettleTest, "CursedLands.Arena.Board.ResultWaitsForSettle",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIArenaResultSettleTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* Game = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* Open = UEIGameDataSubsystem::Get(Context.World()); Open && Open->IsOpen()) {Game = Context.World()->GetGameInstance(); break;}
+    if (!TestNotNull(TEXT("game instance with open data"), Game)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true)
+        .CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Game);
+    FURL URL;
+    URL.AddOption(TEXT("game=/Script/CursedLandsUE.EIArenaGameMode"));
+    if (!TestTrue(TEXT("isolated arena game mode"), World->SetGameMode(URL))) {World->DestroyWorld(false); GEngine->DestroyWorldContext(World); return false;}
+    AEIArenaGameMode* Mode = World->GetAuthGameMode<AEIArenaGameMode>();
+    ON_SCOPE_EXIT
+    {
+        if (Mode && Mode->Arena) Mode->EndPlay(EEndPlayReason::Quit);
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    if (!TestNotNull(TEXT("arena mode"), Mode)) return false;
+    Mode->Arena.Reset(new FEIArenaState());
+    Mode->Arena->Mode = 1;
+    UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(World);
+    FString Error;
+    Mode->Arena->DataToken = Data ? Data->ActivateArena(Mode, FString(), Error) : 0;
+    if (!TestTrue(FString::Printf(TEXT("the arena's data (%s)"), *Error), Mode->Arena->DataToken != 0 && Data->ArenaBaseDatabase())) return false;
+    Mode->Arena->Content = std::make_unique<ei::arena::ContentView>(*Data->ArenaBaseDatabase());
+    auto League = std::make_unique<ei::arena::Tournament>(Mode->Arena->Content->stateContent());
+    League->begin(30303, 0, 0);
+    Mode->Arena->Run = std::move(League);
+    if (!TestNotNull(TEXT("an Autochess tournament run"), Mode->Run())) return false;
+    Mode->Arena->bLanding = false;
+    Mode->Arena->Watched = 0;
+    // The shown battle ends (FinishBoard's presentation, as both seats run it), and the run reaches its result.
+    Mode->PresentBoardEnd(0, 0);
+    TestTrue(FString::Printf(TEXT("the shown battle settles for 1.6 s (%.2f)"), Mode->Arena->SettleLeft), FMath::IsNearlyEqual(Mode->Arena->SettleLeft, 1.6, 1e-6));
+    Mode->Run()->stage = "result";
+    Mode->Arena->ResultLeft = 4;
+    const auto Step = [&]  // a quarter of a second, on the simulation and the real clock alike
+    {
+        Mode->Arena->LastReal = FPlatformTime::Seconds() - 1.0;
+        Mode->Tick(0.25f);
+    };
+    for (int32 I = 0; I < 6; ++I) Step();  // 1.5 s
+    TestEqual(TEXT("the result countdown waits while the battle settles (before: 2.5 s left)"), Mode->Arena->ResultLeft, 4.0f);
+    TestTrue(TEXT("the battle is still settling"), Mode->Arena->SettleLeft > 0);
+    Step();  // the settle is over
+    TestTrue(TEXT("the settle is over"), Mode->Arena->SettleLeft <= 0);
+    Step();
+    TestTrue(FString::Printf(TEXT("then the result counts down (%.2f)"), Mode->Arena->ResultLeft), Mode->Arena->ResultLeft < 4.0f && Mode->Arena->ResultLeft > 3.0f);
+    TestEqual(TEXT("the result is still shown"), Mode->Run()->stage, std::string("result"));
+    // A board this seat does not show gives no settle.
+    Mode->PresentBoardEnd(3, 0);
+    TestTrue(TEXT("an unshown battle does not settle"), Mode->Arena->SettleLeft <= 0);
+    return !HasAnyErrors();
+}
+
 #endif

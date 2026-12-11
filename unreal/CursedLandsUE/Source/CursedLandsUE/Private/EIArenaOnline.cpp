@@ -193,6 +193,7 @@ void UEIArenaOnline::Fail(const FString& Reason)
 {
 	// ArenaOnlineSession.fail: the reason on this computer's screen.
 	(void)ChessWireTexts;
+	UE_LOG(LogTemp, Display, TEXT("EIArenaOnline: session closed: %s"), *Reason);
 	Status = EIArenaText::T(*Reason);
 	const bool bPlaying = Game.IsValid();
 	Close();
@@ -341,6 +342,7 @@ void UEIArenaOnline::FromClient(FPeer& Peer, const FString& Json)
 		if (!Why.empty())
 		{
 			++Refused;
+			UE_LOG(LogTemp, Display, TEXT("EIArenaOnline: a join refused: %s"), *ChessWide(Why));
 			Queue(Peer, ChessText(Value::Object{{"t", "reject"}, {"error", Why}}));
 			return;
 		}
@@ -507,9 +509,14 @@ bool UEIArenaOnline::Tick(float DeltaSeconds)
 		// An admitted peer that takes nothing for the silence timeout, or past the message limit, is let go (AUD-c948f00).
 		// CL-579: a guest still loading the match reads nothing; it has the load's limit until it says it entered.
 		const double Limit = ei::arena::online::silenceLimit(!bStarted || Peer.bEnteredMatch);
-		if (bLost || Peer.Out.stalled(Now, Limit) || (Peer.Seat < 0 && Now - Peer.PendingSince > ei::arena::online::HelloTimeout))
+		const bool bStalled = Peer.Out.stalled(Now, Limit);
+		if (bLost || bStalled || (Peer.Seat < 0 && Now - Peer.PendingSince > ei::arena::online::HelloTimeout))
 		{
 			const int32 Seat = Peer.Seat;
+			// CL-574 (hosted CL-545): which limit let the seat go, so a report shows why a session ended.
+			UE_LOG(LogTemp, Display, TEXT("EIArenaOnline: seat %d let go: %s (entered %d, %d bytes waiting %.1f s, limit %.0f s, overflow %d)"),
+				Seat, bLost ? TEXT("its connection closed") : bStalled ? TEXT("it took no data") : TEXT("no hello"), Peer.bEnteredMatch ? 1 : 0,
+				int32(Peer.Out.wire.size()), Peer.Out.since >= 0 ? Now - Peer.Out.since : 0.0, Limit, Peer.Out.overflow ? 1 : 0);
 			if (auto* Net = ChessNet()) Net->DestroySocket(Peer.Socket);
 			Peers.RemoveAt(I);
 			if (Seat >= 0) SeatGone(Seat);
@@ -530,13 +537,18 @@ bool UEIArenaOnline::Tick(float DeltaSeconds)
 		if (!Remote) return true;
 		if (bConnected && (Remote->Socket->GetConnectionState() == SCS_ConnectionError || ChessClosed(Remote->Socket)))
 		{
+			UE_LOG(LogTemp, Display, TEXT("EIArenaOnline: the host's connection closed"));
 			Fail(TEXT("Connection to the host was lost."));
 			return true;
 		}
 		if (!bConnected && Now - Remote->PendingSince > ei::arena::online::HelloTimeout) Fail(TEXT("Could not connect to the host."));
 		else if (MySeat < 0 && Now - Remote->PendingSince > ei::arena::online::HelloTimeout) Fail(TEXT("Could not connect to the host."));
 		else if (bStarted && LastFrameAt > 0 && Game.IsValid() && Now - LastFrameAt > ei::arena::online::silenceLimit(LastFrameAt >= AttachedAt))
+		{
+			UE_LOG(LogTemp, Display, TEXT("EIArenaOnline: nothing from the host for %.1f s (limit %.0f s)"), Now - LastFrameAt,
+				ei::arena::online::silenceLimit(LastFrameAt >= AttachedAt));
 			Fail(TEXT("Connection to the host was lost."));
+		}
 	}
 	return true;
 }

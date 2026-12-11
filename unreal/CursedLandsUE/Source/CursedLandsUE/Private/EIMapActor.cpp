@@ -1,4 +1,5 @@
 #include "EIMapActor.h"
+#include "EILightRadius.h"
 #include "EILocalPlayer.h"
 #include "EIArtUpscale.h"
 #include "EIDisplayTransform.h"
@@ -103,9 +104,23 @@ struct FEIPreparedTerrainAtlas
 	int32 SourceSize = 0;
 	int32 DrawnSize = 0;
 	bool bMaterialHeights = false;
+	// The transition field and the material heights were prepared (gfx_terrain above Original on SM5); without them
+	// the atlas serves only a load that does not ask for them (AUD-896f13a).
+	bool bTransitions = true;
 	// Load profile (Stats terrain_atlas_*_ms): decode, upscale, material heights, CPU mips, texture.
 	double LoadMs = 0, UpscaleMs = 0, HeightsMs = 0, MipsMs = 0, TextureMs = 0, UpscaleLayerMaxMs = 0;
 	int32 Layers = 0;
+	// Prepared on a worker (LDP-e42b6a8): the drawn albedo waits here until the game thread makes its texture.
+	ei::Image PendingDrawn;
+	bool bTexturePending = false;
+	// gfx_terrain_surface's relief, derived from Packed and the map's ground per slot: the same for every load that
+	// shares this atlas (an Autochess match's nine courtyards, CL-574), so it is built once, for these tile types.
+	TWeakObjectPtr<UTexture2D> Relief;
+	std::vector<int32_t> ReliefTileTypes;
+	// Each slot's mean colour (ei::surface::tileMeans of Packed), made by the first load that reads it (CL-620).
+	std::vector<float> SlotMeans;
+	// The atlases' cliff rules (ei::cliffs::atlasRules), read from the archives by the first load that asks (CL-574).
+	TOptional<std::map<int, ei::cliffs::AtlasRules>> CliffRules;
 };
 
 // An object texture as FigureMaterial made it: decoded, upscaled, with its mips.
@@ -160,6 +175,8 @@ const TCHAR* BasinWaterPath = TEXT("/Game/EI/M_EIBasinWater.M_EIBasinWater");
 const FName TexParam(TEXT("Tex"));
 const FName VillageLightCount(TEXT("VillageLightCount"));
 const FName VillageLightTable(TEXT("VillageLightTable"));
+// The land light table's leading lamp rows; the rows after them are quest lights (GitHub #293).
+const FName LandLampRows(TEXT("LandLampRows"));
 
 double Ms(double Start) { return (FPlatformTime::Seconds() - Start) * 1000.0; }
 
@@ -169,6 +186,8 @@ double Ms(double Start) { return (FPlatformTime::Seconds() - Start) * 1000.0; }
 // LDP-1deeccc (owner, Q-132): the last campaign zone is kept the same way, beside the islands, so a quick load, a
 // death reload or a return to the zone just left skips its atlas and scenery texture preparation (0.6-0.8 s with HD
 // textures; about 40-45 MiB for an HD atlas plus the zone's figure textures). -EINoZoneMapKeep is its control.
+// CL-574: the Autochess courtyard takes the zone's place there, so the match that opens from the lobby (another world
+// than the mode's landing) does not prepare the landing's courtyard a second time.
 constexpr int32 KeptMenuMaps = 2, KeptZoneMaps = 1;
 struct FEIKeptMap
 {
@@ -233,8 +252,20 @@ UTexture2D* TerrainPattern(ETerrainPattern Pattern, int32 Size, int32 Cells, int
 	return Texture;
 }
 
+// The texture of an atlas a worker prepared: UObjects are made on the game thread.
+void FinishTerrainAtlasTexture(FEIPreparedTerrainAtlas& Out)
+{
+	if (!Out.bTexturePending) return;
+	const double Step = FPlatformTime::Seconds();
+	Out.Texture = EIUnreal::MakeTexture(Out.PendingDrawn.valid() ? Out.PendingDrawn : Out.Packed, true, true, true, false);
+	Out.PendingDrawn = ei::Image();
+	Out.bTexturePending = false;
+	Out.TextureMs = Ms(Step);
+}
+
+// bMakeTexture false: everything but the texture, on any thread (the new campaign's start zone under the intro film).
 void PrepareTerrainAtlas(FEIPreparedTerrainAtlas& Out, const ei::GameData& Game, const ei::Terrain& Terrain,
-	int32 AtlasCount, double& TransitionBuildMs)
+	int32 AtlasCount, double& TransitionBuildMs, bool bTransitions, bool bMakeTexture = true)
 {
 	double Step = FPlatformTime::Seconds();
 	std::vector<ei::Image> Atlases(size_t(FMath::Max(0, Terrain.texturesCount)));
@@ -305,11 +336,14 @@ void PrepareTerrainAtlas(FEIPreparedTerrainAtlas& Out, const ei::GameData& Game,
 	}
 	Out.UpscaleMs = Ms(Step);
 	const double TransitionStart = FPlatformTime::Seconds();
-	const auto AtlasRules = ei::transitions::atlasRules(Game, Terrain);
-	Out.Transitions = ei::transitions::build(Terrain, AtlasRules);
+	// AUD-896f13a: Original terrain (and the mobile shader) draws the plain tile and reads only the tile grid; the
+	// classification and the material heights are prepared only for the enhanced modes, as terrain.gd's gates.
+	Out.bTransitions = bTransitions;
+	const auto AtlasRules = bTransitions ? ei::transitions::atlasRules(Game, Terrain) : std::map<int, ei::transitions::Signatures>{};
+	Out.Transitions = bTransitions ? ei::transitions::build(Terrain, AtlasRules) : ei::transitions::tiles(Terrain);
 	TransitionBuildMs = Ms(TransitionStart);
 	Step = FPlatformTime::Seconds();
-	Out.bMaterialHeights = GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5
+	Out.bMaterialHeights = bTransitions && GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5
 		&& ei::transitions::encodeMaterialHeights(Out.Packed, Terrain.tileTypes, AtlasRules, Out.Transitions.donors);
 	if (Drawn.valid())
 	{
@@ -321,11 +355,23 @@ void PrepareTerrainAtlas(FEIPreparedTerrainAtlas& Out, const ei::GameData& Game,
 	if (Drawn.valid()) ei::mmp::generateMips(Drawn);
 	ei::mmp::generateMips(Out.Packed);
 	Out.MipsMs = Ms(Step);
-	Step = FPlatformTime::Seconds();
 	Out.DrawnSize = Drawn.valid() ? AtlasSource * 2 : AtlasSource;
-	Out.Texture = EIUnreal::MakeTexture(Drawn.valid() ? Drawn : Out.Packed, true, true, true, false);
-	Out.TextureMs = Ms(Step);
+	Out.PendingDrawn = std::move(Drawn);
+	Out.bTexturePending = true;
+	if (bMakeTexture) FinishTerrainAtlasTexture(Out);
 }
+
+// LDP-e42b6a8 (owner, Q-92): a new campaign's start-zone atlas is prepared on a worker while the intro film plays;
+// the zone's LoadMap takes it (waiting for the worker under the loading cover if the film was skipped early) and
+// makes only its texture. -EINoStartPrefetch is the control.
+struct FEIAtlasPrefetch
+{
+	FString Key;
+	bool bTransitions = true;
+	double StartedAt = 0.0;
+	TFuture<TSharedPtr<FEIPreparedTerrainAtlas>> Result;
+};
+TOptional<FEIAtlasPrefetch>& AtlasPrefetch() { static TOptional<FEIAtlasPrefetch> Prefetch; return Prefetch; }
 }
 
 AEIMapActor::AEIMapActor()
@@ -1389,11 +1435,23 @@ void AEIMapActor::SetRelation(int32 SideA, int32 SideB, int32 Value)
 
 void AEIMapActor::SpawnLevers()
 {
+	const auto Wanted = [this](const ei::MobObject& O)
+	{
+		const auto SceneObject = Data->Scenery.Objects.find(int64(O.nid));
+		return !(SceneObject != Data->Scenery.Objects.end() && SceneObject->second.bRemoved)
+			&& O.kind == "LEVER" && !O.templ.empty() && O.templ != "stst151" && !Levers.Contains(int64(O.nid));
+	};
+	// LDP-0fe597d: the levers' textures decode together on the workers, as the scenery's do (PrepareFigureImages);
+	// one at a time through FigureMaterial they held a lever zone's load for about 100 ms (zone19: 28 levers).
+	{
+		TArray<FString> Names;
+		for (const ei::MobObject& O : Data->Mob.objects)
+			if (Wanted(O)) Names.AddUnique(UTF8_TO_TCHAR(O.texture.c_str()));
+		PrepareFigureImages(Names);
+	}
 	for (const ei::MobObject& O : Data->Mob.objects)
 	{
-		const auto SceneObject=Data->Scenery.Objects.find(int64(O.nid));
-		if(SceneObject!=Data->Scenery.Objects.end() && SceneObject->second.bRemoved)continue;
-		if (O.kind != "LEVER" || O.templ.empty() || O.templ == "stst151" || Levers.Contains(int64(O.nid)))
+		if (!Wanted(O))
 		{
 			continue;
 		}
@@ -1431,6 +1489,7 @@ void AEIMapActor::SpawnLevers()
 		if (!bPlacingAddedMob && SeeThroughNextId < 65535) L->FadeId = SeeThroughNextId++;
 		L->Setup(O, Origin, std::move(LeverParts), Materials, SwitchTicks);
 		L->SwitchSound = UTF8_TO_TCHAR(Row.switchSound.c_str());
+		L->Row = Row;
 		Levers.Add(int64(O.nid), L);
 	}
 }
@@ -2175,35 +2234,64 @@ void AEIMapActor::UpdateLandLights(const UEIDaylightSubsystem* Day, float DeltaS
 			}
 		}
 	}
-	// In villages, each pool stays anchored to its source as the camera pans.
-	if (bRasterLand && bVillageLightMaterial && Day->Zone.type == "brief" && BindLandLightTable(Pass, Colours))
-	{
-		TerrainMaterial->SetScalarParameterValue(TEXT("QuestRadiance"), 0.0f);
-		bLandLightTableActive = true;
-		bPassPlacesReady = false;
-		return;
-	}
-	// The original terrain shader adds quest light after applying the painted tile colour.
-	// In sampled lighting the physical source supplies only the ordinary illumination of figures.
-	if (!bRasterLand && EIRenderLighting::DrawsSampledLighting())
+	// The original terrain shader adds quest light after applying the painted tile colour, under every lighting mode.
+	// The land light table holds the lamp rows first (LandLampRows of them) and the quest rows after them.
+	// GitHub #293: under Lumen the campaign land is raster-lit on channel 1, so the quest's point light (channel 0)
+	// lit the wagon and tent and never the road under them.
+	std::vector<ei::gfx::PassLight> Quests;
+	TArray<FLinearColor> QuestColours;
+	if (bVillageLightMaterial && (bRasterLand || EIRenderLighting::DrawsSampledLighting()))
 	{
 		if (const auto* Markers = AEIQuestLights::Find(this))
 		{
 			const uint32 Rgb = ei::play::QuestLightRgb;
 			const FLinearColor Colour(((Rgb >> 16) & 255) / 255.f, ((Rgb >> 8) & 255) / 255.f, (Rgb & 255) / 255.f);
-			for (const FVector& At : Markers->ShownPoints()) Register(At, ei::play::QuestLightRadius, Colour);
-			if (!Pass.empty() && BindLandLightTable(Pass, Colours))
+			for (const FVector& At : Markers->ShownPoints())
 			{
-				TerrainMaterial->SetScalarParameterValue(TEXT("QuestRadiance"), EIFullLight() / UE_PI);
-				bLandLightTableActive = true;
-				bPassPlacesReady = false;
-				return;
+				Quests.push_back({ei::Vec3{float(At.X) / 100.0f, float(At.Y) / 100.0f, float(At.Z) / 100.0f}, ei::play::QuestLightRadius});
+				QuestColours.Add(Colour);
 			}
 		}
 	}
-	if (bLandLightTableActive)
+	// CL-145: in a storm the sampled palette loses diffuse light (AUD-ac192ee); the quest's colour loses the same share,
+	// or on the darkened wet road it washed the camp pale pink (road 114/73/124 against the verified 64/40/76).
+	const float QuestOn = Quests.empty() ? 0.0f : EIFullLight() / UE_PI * (Day ? Day->AppliedDiffuseShare : 1.0f);
+	// In villages, each pool stays anchored to its source as the camera pans.
+	if (bRasterLand && bVillageLightMaterial && Day->Zone.type == "brief")
+	{
+		// BindLandLightTable leaves out a source of no range, so the lamp rows are the ones it keeps.
+		int32 Lamps = 0;
+		for (const ei::gfx::PassLight& P : Pass) Lamps += P.range > 0.0f ? 1 : 0;
+		std::vector<ei::gfx::PassLight> Rows = Pass;
+		Rows.insert(Rows.end(), Quests.begin(), Quests.end());
+		TArray<FLinearColor> RowColours = Colours;
+		RowColours.Append(QuestColours);
+		if (Lamps > 0 && BindLandLightTable(Rows, RowColours))
+		{
+			TerrainMaterial->SetScalarParameterValue(LandLampRows, float(Lamps));
+			TerrainMaterial->SetScalarParameterValue(TEXT("QuestRadiance"), QuestOn);
+			bLandLightTableActive = true;
+			bPassPlacesReady = false;
+			return;
+		}
+	}
+	// Elsewhere the table holds only the quest rows; the raster land keeps its four nearest lamps below.
+	if (!Quests.empty() && BindLandLightTable(Quests, QuestColours))
+	{
+		TerrainMaterial->SetScalarParameterValue(LandLampRows, 0.0f);
+		TerrainMaterial->SetScalarParameterValue(TEXT("QuestRadiance"), QuestOn);
+		bLandLightTableActive = true;
+		if (!bRasterLand)
+		{
+			// In sampled lighting the physical source supplies only the ordinary illumination of figures.
+			bPassPlacesReady = false;
+			return;
+		}
+	}
+	else if (bLandLightTableActive)
 	{
 		TerrainMaterial->SetScalarParameterValue(VillageLightCount, 0.0f);
+		TerrainMaterial->SetScalarParameterValue(LandLampRows, 0.0f);
 		TerrainMaterial->SetScalarParameterValue(TEXT("QuestRadiance"), 0.0f);
 		bLandLightTableActive = false;
 	}
@@ -2301,13 +2389,8 @@ void AEIMapActor::UpdateLights(float DeltaSeconds)
 			L->SetIntensity(M.Intensity * Peak * ei::maplightpass::factor(bDayShare, bLandRasterChannel, bLandLightTableActive, PassShare));
 			const float Reach = bDayShare ? ei::gfx::mapLightReach(M.Colour, {Day->SunColor.r, Day->SunColor.g, Day->SunColor.b}, {Day->AmbientColor.r, Day->AmbientColor.g, Day->AmbientColor.b}, DayUp, M.RadiusM, Day->bRasterLit ? M.HeightM : 0.0f) : M.RadiusM;
 			const float Radius = FMath::Max(Reach, 0.01f) * EIUnreal::Scale;
-			if (L->AttenuationRadius != Radius)
-			{
-				L->SetAttenuationRadius(Radius);
-				// UE 5.8 only updates the proxy radius for unshadowed lights. Refresh the
-				// scene bounds as well so GPU Scene uploads the new inverse radius.
-				if (!L->CastShadows) L->MarkRenderTransformDirty();
-			}
+			// UE 5.8 only updates the proxy radius for unshadowed lights (EISetLightRadius, AUD-874a0e9).
+			EISetLightRadius(*L, Radius);
 			// light_code: lin(colour x falloff), a display value. At the engine's linear falloff the lamps' reach stood 3 x too
 			// bright at 0.4 of their strength. The remake's tracer has the linear form.
 			L->SetLightFalloffExponent(bDayShare ? 2.2f : 1.0f);
@@ -2344,7 +2427,7 @@ void AEIMapActor::UpdateLights(float DeltaSeconds)
 					ei::lights::srgbToLinear(Colour.g), ei::lights::srgbToLinear(Colour.b)) : FLinearColor::White);
 				L->SetWorldLocation(T.OriginalPosition + FVector(0.0, 0.0,
 					bDynamicFirelight ? ei::lights::fireLift(Range) * EIUnreal::Scale : 0.0f));
-				L->SetAttenuationRadius(Range * EIUnreal::Scale);
+				EISetLightRadius(*L, Range * EIUnreal::Scale);
 				// PATH_SOURCE_RADIUS: the flame's extent, at most 0.24 m (CL-123: it grew with the range).
 				L->SetSourceRadius(bDynamicFirelight ? ei::lights::fireSourceRadius(Range) * EIUnreal::Scale : 0.0f);
 				L->SetCastShadows(bDynamicFirelight);
@@ -2507,7 +2590,7 @@ FEIUnitSpawn AEIMapActor::UnitSpawnFor(const ei::MobObject& O) const
 	}
 	// CampaignState.map_unit_record: the prototype's kit, the record's own only when its stats import.
 	const ei::Database* KitDb = Data->Game.db.get();
-	const ei::play::MapUnitKit Kit = KitDb ? ei::play::mapUnitKit(*KitDb, O.prototype, O.armors, O.weapons, ei::play::mobImports(O.stats, O.needImport)) : ei::play::MapUnitKit();
+	const ei::play::MapUnitKit Kit = KitDb ? ei::play::mapUnitKit(*KitDb, O.prototype, O.armors, O.weapons, ei::play::mobImports(O.stats, O.needImport), O.spells) : ei::play::MapUnitKit();
 	const std::vector<std::string>& WornOut = Kit.found ? Kit.armors : O.armors;
 	const std::vector<std::string>& HeldOut = Kit.found ? Kit.weapons : O.weapons;
 	S.bHasArmors = Kit.found || O.hasArmors;
@@ -2523,6 +2606,8 @@ FEIUnitSpawn AEIMapActor::UnitSpawnFor(const ei::MobObject& O) const
 	if (ei::play::mobImports(O.stats, O.needImport))
 	{
 		S.ImportStats = TArray<int32>(O.stats.data(), int32(O.stats.size()));
+		S.bImportSpells = Kit.ownSpells;
+		for (const std::string& Spell : Kit.spells) S.ImportSpells.Add(UTF8_TO_TCHAR(Spell.c_str()));
 	}
 	for (const std::string& A : WornOut)
 	{
@@ -2780,7 +2865,7 @@ int32 AEIMapActor::AddMob(const FString& File, ei::Mob& Out)
 	for (const ei::MobObject& O : Out.objects)
 	{
 		// A magic trap is set up from its logic record whatever its model (0x5927c0's type-7 branch, AUD-6bb464f).
-		if (O.kind != "UNIT" && (!O.templ.empty() || O.kind == "MAGIC_TRAP") && Have.insert(O.nid).second)
+		if (ei::mobObjectSetUp(O) && Have.insert(O.nid).second)
 		{
 			New.objects.push_back(O);
 			Data->Mob.objects.push_back(O);
@@ -3071,7 +3156,8 @@ void AEIMapActor::MergeSideQuest(const FString& Terrain, const FString& MobName)
 	WaitingQuestUnits.clear();
 	for (const ei::MobObject& O : Q.objects)
 	{
-		if (Have.count(O.nid) || (O.kind != "UNIT" && O.templ.empty()))
+		// PAR-605b312: a model-less magic trap too, as AddMob (before: dropped here).
+		if (Have.count(O.nid) || (O.kind != "UNIT" && !ei::mobObjectSetUp(O)))
 		{
 			continue;
 		}
@@ -3092,7 +3178,7 @@ void AEIMapActor::MergeSideQuest(const FString& Terrain, const FString& MobName)
 	int32 LmpObjects = 0;
 	for (const ei::MobObject& O : Lmp.objects)
 	{
-		if (O.kind == "UNIT" || O.templ.empty() || Have.count(O.nid)
+		if (!ei::mobObjectSetUp(O) || Have.count(O.nid)
 			|| std::find(Bound.objects.begin(), Bound.objects.end(), O.nid) == Bound.objects.end()) continue;
 		Data->Mob.objects.push_back(O);
 		Have.insert(O.nid);
@@ -3501,6 +3587,36 @@ bool AEIMapActor::LoadHeights(const FString& GameRoot, const FString& MapName, F
 	return true;
 }
 
+void AEIMapActor::PrefetchStartAtlas(const UObject* Context, const FString& MapName)
+{
+	if (FParse::Param(FCommandLine::Get(), TEXT("EINoStartPrefetch")) || MapName.IsEmpty()) return;
+	UEIGameDataSubsystem* Shared = UEIGameDataSubsystem::Get(Context);
+	if (!Shared || !Shared->IsOpen()) return;
+	const FString Key = KeptMapKey(MapName, Shared->Game().root);
+	if (!Key.StartsWith(TEXT("zone|")) || KeptMaps().Contains(Key)) return;
+	FEIAtlasPrefetch Prefetch;
+	Prefetch.Key = Key;
+	// Read here: the options and the feature level belong to the game thread.
+	Prefetch.bTransitions = EIGraphicsSettings::Value("gfx_terrain") > 0 && GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5;
+	Prefetch.StartedAt = FPlatformTime::Seconds();
+	// The open archives and database, as LoadMap shares them (CanShareMapData).
+	const TSharedRef<ei::GameData> Game = MakeShared<ei::GameData>();
+	Game->share(Shared->Game());
+	const std::string Map = TCHAR_TO_UTF8(*MapName.ToLower());
+	const bool bTransitions = Prefetch.bTransitions;
+	Prefetch.Result = Async(EAsyncExecution::ThreadPool, [Game, Map, bTransitions]() -> TSharedPtr<FEIPreparedTerrainAtlas>
+	{
+		const std::unique_ptr<ei::ResArchive> Mpr = ei::ResArchive::open(Game->findFile("maps/" + Map + ".mpr"));
+		const std::unique_ptr<ei::Terrain> Terrain = Mpr ? ei::Terrain::load(*Mpr, Map) : nullptr;
+		if (!Terrain) return nullptr;
+		const TSharedPtr<FEIPreparedTerrainAtlas> Atlas = MakeShared<FEIPreparedTerrainAtlas>();
+		double TransitionMs = 0.0;
+		PrepareTerrainAtlas(*Atlas, *Game, *Terrain, FMath::Max(1, Terrain->texturesCount), TransitionMs, bTransitions, false);
+		return Atlas;
+	});
+	AtlasPrefetch() = MoveTemp(Prefetch);
+}
+
 bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const FString& MobName, bool bUnits,
 	bool bLightShadows, FString& OutError, const AEIMapActor* ArenaAtlasSource)
 {
@@ -3551,7 +3667,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 			*MapName, Terrain.missingSectors, Terrain.sectorsX * Terrain.sectorsY);
 	}
 	// A held LMP zone builds while the player plays; the player's cover is not its (AUD-039769e).
-	UEILoadingScreen* Loading = EILmpWorlds::IsSubWorld(GetWorld()) ? nullptr : UEILoadingScreen::Get(this);
+	UEILoadingScreen* Loading = EILmpWorlds::IsSubWorld(GetWorld()) || bReferenceOnly ? nullptr : UEILoadingScreen::Get(this);
 	if (Loading) Loading->MapRead();
 	Data->QueryHeights.build(Terrain);
 	Stats.Add(TEXT("quantized_height_cells"), double(Data->QueryHeights.width()) * Data->QueryHeights.height());
@@ -3564,24 +3680,53 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 		&& ArenaAtlasSource->Data->Game.root == Data->Game.root && ArenaAtlasSource->Data->Terrain
 		&& ArenaAtlasSource->Data->Terrain->prefix == Terrain.prefix;
 	// A map built from its own terrain (TerrainFactory) is not the archive's: nothing to share.
-	const FString KeepKey = bArenaCoordinates || TerrainFactory ? FString() : KeptMapKey(MapName, Data->Game.root);
+	// Courtyards all have the one factory's terrain: the first of a world is kept (CL-574), the others take its atlas.
+	const FString KeepKey = bSameCourtyard || bReferenceOnly || (TerrainFactory && !bArenaCoordinates) ? FString()
+		: KeptMapKey(bArenaCoordinates ? TEXT("courtyard ") + MapName : MapName, Data->Game.root);
 	const FEIKeptMap* Kept = KeepKey.IsEmpty() ? nullptr : KeptMaps().Find(KeepKey);
 	if (bSameCourtyard)
 		Atlas = ArenaAtlasSource->Data->PreparedAtlas;
 	else if (Kept && Kept->Atlas && Kept->Atlas->Texture.IsValid())
 		Atlas = Kept->Atlas;
-	if (bArenaCoordinates)
-		Data->SharedFigureTextures = bSameCourtyard && ArenaAtlasSource->Data->SharedFigureTextures
-			? ArenaAtlasSource->Data->SharedFigureTextures : MakeShared<TMap<FString, FEISharedFigureTexture>>();
-	else if (!KeepKey.IsEmpty())
+	if (bSameCourtyard && ArenaAtlasSource->Data->SharedFigureTextures)
+		Data->SharedFigureTextures = ArenaAtlasSource->Data->SharedFigureTextures;
+	else if (bArenaCoordinates || !KeepKey.IsEmpty())
 		Data->SharedFigureTextures = Kept && Kept->Figures ? Kept->Figures : MakeShared<TMap<FString, FEISharedFigureTexture>>();
 	KeptMapUses += Kept ? 1 : 0;
-	const bool bBuildAtlas = !Atlas || !Atlas->Texture.IsValid();
+	// gfx_terrain Original draws the plain tile; the ES3.1 shader returns before the transition paths.
+	const bool bTerrainTransitions = EIGraphicsSettings::Value("gfx_terrain") > 0 && GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5;
+	// LDP-e42b6a8: the start zone's atlas prepared under the intro film (PrefetchStartAtlas). A zone load ends any other.
+	bool bPrefetched = false;
+	double PrefetchWaitMs = 0.0;
+	if (TOptional<FEIAtlasPrefetch>& Prefetch = AtlasPrefetch(); Prefetch.IsSet() && KeepKey.StartsWith(TEXT("zone|")))
+	{
+		if (!Atlas && Prefetch->Key == KeepKey && Prefetch->bTransitions == bTerrainTransitions)
+		{
+			const double Wait = FPlatformTime::Seconds();
+			const TSharedPtr<FEIPreparedTerrainAtlas> Ready = Prefetch->Result.Get();
+			PrefetchWaitMs = Ms(Wait);
+			if (Ready)
+			{
+				FinishTerrainAtlasTexture(*Ready);
+				if (Ready->Texture.IsValid())
+				{
+					Atlas = Ready;
+					bPrefetched = true;
+				}
+			}
+		}
+		Prefetch.Reset();
+	}
+	Stats.Add(TEXT("terrain_atlas_prefetched"), bPrefetched ? 1.0 : 0.0);
+	Stats.Add(TEXT("terrain_atlas_prefetch_wait_ms"), PrefetchWaitMs);
+	if (bPrefetched) Stats.Add(TEXT("terrain_atlas_texture_ms"), Atlas->TextureMs);
+	// A kept or shared atlas prepared without the transitions is built again for a load that wants them.
+	const bool bBuildAtlas = !Atlas || !Atlas->Texture.IsValid() || (bTerrainTransitions && !Atlas->bTransitions);
 	double TransitionBuildMs = 0.0;
 	if (bBuildAtlas)
 	{
 		Atlas = MakeShared<FEIPreparedTerrainAtlas>();
-		PrepareTerrainAtlas(*Atlas, Data->Game, Terrain, AtlasCount, TransitionBuildMs);
+		PrepareTerrainAtlas(*Atlas, Data->Game, Terrain, AtlasCount, TransitionBuildMs, bTerrainTransitions);
 	}
 	if (bArenaCoordinates || !KeepKey.IsEmpty()) Data->PreparedAtlas = Atlas;
 	const ei::Image& Packed = Atlas->Packed;
@@ -3589,6 +3734,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	const int32 AtlasSource = Atlas->SourceSize;
 	const bool bMaterialHeights = Atlas->bMaterialHeights;
 	Stats.Add(TEXT("terrain_atlas_builds"), bBuildAtlas ? 1.0 : 0.0);
+	Stats.Add(TEXT("terrain_atlas_transitions"), Atlas->bTransitions ? 1.0 : 0.0);
 	Stats.Add(TEXT("terrain_atlas_prepare_ms"), Ms(T));
 	if (bBuildAtlas)
 	{
@@ -3628,18 +3774,30 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	if (!FParse::Param(FCommandLine::Get(), TEXT("EINoTerrainSurface")) && EIGraphicsSettings::On("gfx_terrain_surface") && Packed.valid() && Terrain.textureSize > 0)
 	{
 		const double R = FPlatformTime::Seconds();
-		const int32 PerRow = 8;  // the land shader's 8 x 8 slots (EITr::tile)
-		ei::Image Relief;
-		Relief.width = Packed.width;
-		Relief.height = Packed.height;
-		Relief.mips.emplace_back(size_t(Packed.width) * Packed.height * 4, uint8_t(0));
-		const int32 Chunk = 32, Chunks = (Packed.height + Chunk - 1) / Chunk;
-		ParallelFor(Chunks, [&](int32 I)
+		// CL-574: a load sharing this atlas for the same tile types takes the relief already built from it.
+		UTexture2D* ReliefTexture = Atlas->ReliefTileTypes == Terrain.tileTypes ? Atlas->Relief.Get() : nullptr;
+		Stats.Add(TEXT("terrain_surface_shared"), ReliefTexture ? 1.0 : 0.0);
+		if (!ReliefTexture)
 		{
-			ei::surface::relief::buildRows(Packed, PerRow, Terrain.tileTypes, Relief.mips[0], I * Chunk, (I + 1) * Chunk, bMaterialHeights);
-		});
-		ei::mmp::generateMips(Relief);
-		if (UTexture2D* ReliefTexture = EIUnreal::MakeTexture(Relief, false, true, true))
+			const int32 PerRow = 8;  // the land shader's 8 x 8 slots (EITr::tile)
+			ei::Image Relief;
+			Relief.width = Packed.width;
+			Relief.height = Packed.height;
+			Relief.mips.emplace_back(size_t(Packed.width) * Packed.height * 4, uint8_t(0));
+			const int32 Chunk = 32, Chunks = (Packed.height + Chunk - 1) / Chunk;
+			ParallelFor(Chunks, [&](int32 I)
+			{
+				ei::surface::relief::buildRows(Packed, PerRow, Terrain.tileTypes, Relief.mips[0], I * Chunk, (I + 1) * Chunk, bMaterialHeights);
+			});
+			ei::mmp::generateMips(Relief);
+			ReliefTexture = EIUnreal::MakeTexture(Relief, false, true, true);
+			if (ReliefTexture)
+			{
+				Atlas->Relief = ReliefTexture;
+				Atlas->ReliefTileTypes = Terrain.tileTypes;
+			}
+		}
+		if (ReliefTexture)
 		{
 			Textures.Add(ReliefTexture);
 			LandMaterial->SetTextureParameterValue(TEXT("Relief"), ReliefTexture);
@@ -3653,11 +3811,12 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	// The baked noise textures (ei::gfx::noiseNormalMap): the terrain's macro
 	// field (MacroNoise, the puddle mask) and the water's two ripple layers
 	// (WaveANoise / WaveBNoise), linear and repeating.
-	int32 ProceduralBuilt = 0;
+	int32 ProceduralBuilt = 0, ProceduralAsked = 0;
 	double ProceduralMs = 0.0;
-	auto Pattern = [this, &ProceduralBuilt, &ProceduralMs](ETerrainPattern Kind, int32 Size, float Frequency,
+	auto Pattern = [this, &ProceduralBuilt, &ProceduralAsked, &ProceduralMs](ETerrainPattern Kind, int32 Size, float Frequency,
 		int32 Octaves, float Bump, uint32 Seed)
 	{
+		++ProceduralAsked;
 		UTexture2D* T = TerrainPattern(Kind, Size, ei::gfx::noiseCells(Size, Frequency), Octaves, Bump, Seed,
 			ProceduralBuilt, ProceduralMs);
 		Textures.Add(T);
@@ -3740,7 +3899,10 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 			}
 			UTexture2D* TilesTexture = bRows ? FloatTexture(Field.width, Field.textureHeight(), &Rows[0].r) : FloatTexture(1, 1, &Rows[0].r);
 			UTexture2D* InfoTexture = FloatTexture(Field.width, Field.height, Info.data());
-			const std::vector<float> SlotMeans = bSteepMeansEnabled ? ei::surface::tileMeans(Packed, 8) : std::vector<float>{};
+			const bool bMeansShared = !Atlas->SlotMeans.empty();
+			if (bSteepMeansEnabled && !bMeansShared) Atlas->SlotMeans = ei::surface::tileMeans(Packed, 8);
+			Stats.Add(TEXT("terrain_means_shared"), bMeansShared ? 1.0 : 0.0);
+			const std::vector<float> SlotMeans = bSteepMeansEnabled ? Atlas->SlotMeans : std::vector<float>{};
 			if (!SlotMeans.empty())
 			{
 				std::vector<float> Means(size_t(Field.width) * Field.height * 4, 0.0f);
@@ -3825,8 +3987,9 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 		if (bCliffDetail)
 		{
 			const double CliffStart = FPlatformTime::Seconds();
-			const std::map<int, ei::cliffs::AtlasRules> CliffRules = ei::cliffs::atlasRules(Data->Game, Terrain);
-			CliffField = ei::cliffs::build(Terrain, CliffRules);
+			Stats.Add(TEXT("cliff_rules_shared"), Atlas->CliffRules.IsSet() ? 1.0 : 0.0);
+			if (!Atlas->CliffRules.IsSet()) Atlas->CliffRules = ei::cliffs::atlasRules(Data->Game, Terrain);
+			CliffField = ei::cliffs::build(Terrain, Atlas->CliffRules.GetValue());
 			const ei::cliffs::Field& Cliffs = CliffField;
 			bool bWallField = false;  // CliffFlatness bound: the steep means read its steepest up
 			if (Cliffs.hasTextures() && Cliffs.eligible.size() == size_t(Cliffs.tileW) * Cliffs.tileH
@@ -4008,6 +4171,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	WaterMaterial->SetTextureParameterValue(TEXT("Foam"), Pattern(ETerrainPattern::Foam, ei::water::FoamNoise.size,
 		ei::water::FoamNoise.frequency, ei::water::FoamNoise.octaves, 0.0f, 0x77617663));
 	Stats.Add(TEXT("procedural_builds"), ProceduralBuilt);
+	Stats.Add(TEXT("procedural_requests"), ProceduralAsked);
 	Stats.Add(TEXT("procedural_ms"), ProceduralMs);
 	UE_LOG(LogEIMap, Log, TEXT("EI map %s procedural patterns built %d (%.1f ms)"), *MapName, ProceduralBuilt, ProceduralMs);
 	if (bVertexWaves)
@@ -4041,7 +4205,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	OtherMaterials.Add(LandMaterial);
 	OtherMaterials.Add(WaterMaterial);
 	// water_reflection.gd: Natural / Mirror follow the option from the first frame.
-	if (UWorld* W = GetWorld(); W && W->IsGameWorld() && !bArenaCoordinates && !Terrain.water.empty())
+	if (UWorld* W = GetWorld(); W && W->IsGameWorld() && !bArenaCoordinates && !bReferenceOnly && !Terrain.water.empty())
 	{
 		FActorSpawnParameters Spawn;
 		Spawn.Owner = this;
@@ -4062,7 +4226,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	// gfx_ground_contact (ground_contact.gd): the land also draws into the
 	// ground runtime virtual texture, whose unit box spans the map; the placed
 	// scenery's figure materials blend into it at their foot.
-	bGroundContact = GroundHeights && GroundCells && !FParse::Param(FCommandLine::Get(), TEXT("EINoGroundContact")) && EIGraphicsSettings::On("gfx_ground_contact");
+	bGroundContact = GroundHeights && GroundCells && !bReferenceOnly && !FParse::Param(FCommandLine::Get(), TEXT("EINoGroundContact")) && EIGraphicsSettings::On("gfx_ground_contact");
 	if (bGroundContact)
 	{
 		GroundRVT = LoadObject<URuntimeVirtualTexture>(nullptr, TEXT("/Game/EI/RVT_EIGround.RVT_EIGround"));
@@ -4462,7 +4626,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	T = FPlatformTime::Seconds();
 	Data->Mob = SceneryFactory ? SceneryFactory() : ei::Mob::load(Data->Game.readFile("maps/" + std::string(TCHAR_TO_UTF8(*MobName.ToLower())) + ".mob"));
 	Data->MobFile = TCHAR_TO_UTF8(*MobName.ToLower());
-	if (!SceneryFactory) MergeSideQuest(MapName, MobName);
+	if (!SceneryFactory && !bReferenceOnly) MergeSideQuest(MapName, MobName);
 	// Match CatacombLift.apply before model placement, lever construction and query stamps.
 	Data->CatacombMoves=ei::catacomb::apply(Data->Game.officialAstral,TCHAR_TO_UTF8(*MapName),TCHAR_TO_UTF8(*MobName),Data->Mob,Terrain);
 	Stats.Add(TEXT("catacomb_relocated_controls"),double(Data->CatacombMoves.size()));
@@ -4674,6 +4838,9 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 				Names.AddUnique(UTF8_TO_TCHAR(P.texture.c_str()));
 			}
 		}
+		// LDP-0fe597d: the levers' textures join the scenery's batch (SpawnLevers takes them prepared).
+		for (const ei::MobObject& O : Data->Mob.objects)
+			if (O.kind == "LEVER" && !O.templ.empty() && O.templ != "stst151") Names.AddUnique(UTF8_TO_TCHAR(O.texture.c_str()));
 		Stats.Add(TEXT("sway_counts_ms"), Ms(SwayStart));
 		const double P0 = FPlatformTime::Seconds();
 		PrepareFigureImages(Names);
@@ -5205,7 +5372,6 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	Stats.Add(TEXT("instance_groups"), Groups.Num());
 	Stats.Add(TEXT("merged_meshes"), double(Merged.size()));
 	Stats.Add(TEXT("contact_parts"), double(ContactParts));
-	PreparedImages.Empty();  // atlases no material asked for
 	// gfx_weather_surfaces rain cover (surface_weather.gd rasterize_cover):
 	// the highest solid scenery triangle per 1 m cell keeps the ground under
 	// roofs and bridges dry (RainCover, read with TerrainCellSize).
@@ -5280,8 +5446,14 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	Stats.Add(TEXT("kept_map_builds"), double(KeptMapUses));
 	Stats.Add(TEXT("missing_models"), Missing);
 
+	const double LeverStart = FPlatformTime::Seconds();
 	SpawnLevers();
+	PreparedImages.Empty();  // atlases no material asked for (kept until the levers took theirs, LDP-0fe597d)
 	Stats.Add(TEXT("levers"), Levers.Num());
+	// LDP-0fe597d: the levers' own time (their textures came from the scenery's batch above).
+	Stats.Add(TEXT("levers_ms"), Ms(LeverStart));
+	UE_LOG(LogEIMap, Log, TEXT("EI map %s levers %d (%.2f ms), objects decoded in %.1f ms, figure images %.1f ms"), *MapName,
+		Levers.Num(), Stats.FindRef(TEXT("levers_ms")), Stats.FindRef(TEXT("objects_decode_ms")), Stats.FindRef(TEXT("figure_images_ms")));
 	// World._register_object: the magic traps, their masks from the diplomacy as loaded.
 	if (UEITrapSubsystem* Traps = UEITrapSubsystem::Get(this))
 	{
@@ -5341,15 +5513,19 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	if (Loading) Loading->Step(4);
 	UE_LOG(LogEIMap, Display, TEXT("Loaded %s: %d sectors, %d parts in %d instance groups, %d meshes, %d lights in %.1f ms"),
 		*MapName, int32(Terrain.sectors.size()), PlacedParts, Groups.Num(), Meshes.Num(), Lights, Stats[TEXT("load_total_ms")]);
-	if ((bArenaCoordinates && FParse::Param(FCommandLine::Get(), TEXT("EIArenaMapTimings"))) || FParse::Param(FCommandLine::Get(), TEXT("EIMapTimings")))
+	// CL-574: an Autochess courtyard always writes its phases into the log (Log verbosity: a player's report carries
+	// them), so a slow courtyard on a player's PC shows which step took the time; the switches print them at Display.
+	const bool bTimingSwitch = (bArenaCoordinates && FParse::Param(FCommandLine::Get(), TEXT("EIArenaMapTimings"))) || FParse::Param(FCommandLine::Get(), TEXT("EIMapTimings"));
+	if (bTimingSwitch || bArenaCoordinates)
 	{
 		FString Times;
 		for (const auto& Entry : Stats)
 		{
-			if (Entry.Key.EndsWith(TEXT("_ms")) || Entry.Key.EndsWith(TEXT("_builds")))
+			if (Entry.Key.EndsWith(TEXT("_ms")) || Entry.Key.EndsWith(TEXT("_builds")) || Entry.Key.EndsWith(TEXT("_shared")))
 				Times += FString::Printf(TEXT(" %s=%.1f"), *Entry.Key, Entry.Value);
 		}
-		UE_LOG(LogEIMap, Display, TEXT("Arena map phases:%s"), *Times);
+		if (bTimingSwitch) { UE_LOG(LogEIMap, Display, TEXT("Arena map phases:%s"), *Times); }
+		else { UE_LOG(LogEIMap, Log, TEXT("Arena map phases:%s"), *Times); }
 	}
 	if (!KeepKey.IsEmpty())
 	{
@@ -5408,6 +5584,13 @@ void AEIMapActor::SetWaterOffset(int32 Mat, float Offset, bool bMoving)
 	}
 	ei::Terrain& T = *Data->Terrain;
 	++WaterOffsetCalls;
+	// AUD-4453371: a level that does not change does nothing, as terrain.gd set_water_offset (an unset material is
+	// at 0). A guest applies every material of the host's state when one moves, and a restore applies them all; each
+	// of those re-uploaded the ground cells and rebuilt the current, the caustic bed and the navigation.
+	if (FMath::Abs(WaterOffset(Mat) - Offset) < 1e-6f)
+	{
+		return;
+	}
 	if (WaterBase.empty())
 	{
 		WaterBase = T.water;

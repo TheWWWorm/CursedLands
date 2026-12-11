@@ -8,6 +8,7 @@
 #include <array>
 #include "EIFormats.h"
 #include "EIFormats_aiopts.h"
+#include "EIFormats_audio.h"
 #include "EIFormats_campaignai.h"
 #include "EIFormats_controls.h"
 #include "EIFormats_direct.h"
@@ -19,6 +20,8 @@ struct FEIGroupMove
 {
 	TArray<TWeakObjectPtr<class AEIUnit>> Members;
 	int32 StartingSlot = INDEX_NONE;
+	// PAR-db92669: the members' mean logic position at the click (FormationOffsets 0x66fd30), before any of them steps.
+	FVector Centre = FVector::ZeroVector;
 };
 
 class AEIUnit;
@@ -63,6 +66,9 @@ public:
 	// Half the vision arc (degrees).
 	float VisionHalfArc() const { return HalfArc; }
 	float SightRadius() const;
+	// UpdateCombat's reach of a unit's senses (0x5d4170, ai.gd sense(2)), centimetres: max(its sight radius x the light's
+	// factor, its life sense with its buffs). One rule for the notice candidates and the party's engage check (PAR-d4b9c4d).
+	static float SensesCm(const AEIUnit& E);
 	// can_notice_with's sight term (cm): the sight (x 1.05 while it is seen) x
 	// this unit's sight factor x the other's vis_factor x its sight detectability.
 	float NoticeRadius(const AEIUnit* Other, bool bWasVisible) const;
@@ -216,6 +222,7 @@ public:
 	FVector2D LastHitAdjust = FVector2D::ZeroVector;
 	// Blows and shots aimed at a part that was already gone (no damage).
 	int32 AimGoneBlows = 0;
+	int32 PlannedPartGoneBlows = 0;  // PAR-0d7af67: an unaimed blow whose planned part was severed before it landed
 	// Smoke: revenge targets dropped once out of notice (a suspicion of their spot).
 	int32 LostTargetsDropped = 0;
 	// Party attack/cast orders ended with NO_TARGET, once per lost order.
@@ -264,6 +271,7 @@ public:
 	void OrderCast(const FString& Spell, AEIUnit* Target, const FVector& Point, const FString& Item = FString(), bool bInPlace = false, bool bRequireKnownSpell = false, int32 ItemSlot = INDEX_NONE);
 	// Cast orders a magic effect refused (feeblemind).
 	int32 CastRefusals = 0;
+	int32 CastRefusalAck = -1;  // the last refusal's ack code (PAR-b7b2d32)
 	int32 CastOrders = 0, CastTicks = 0, ScriptStops = 0, AiTicks = 0, CastsStarted = 0, CastWaits = 0, CastNoPath = 0, CastsLost = 0;
 	// AI.choose (ei::aiopts) for every AI unit in Aggression: in a fight each
 	// logic tick over the noticed enemies (list A: the weapon, damage spells,
@@ -300,7 +308,8 @@ public:
 	double GlanceLeftForCheck() const { return GlanceUntil >= 0.0 ? GlanceUntil - SimNow() : -1.0; }
 	int32 LeverUses = 0, LeverUsesFailed = 0, LeverWalksGaveUp = 0;
 	float LeverGaveUpCm = -1.0f, LeverReachCm = -1.0f;  // smoke: the last give-up distance and reach
-	int32 StealOrders = 0, StealsDone = 0, StealsGaveUp = 0;
+	int32 StealOrders = 0, StealsDone = 0, StealsGaveUp = 0, StealsLeftReach = 0;
+	int32 FollowsKeptAction = 0;  // PAR-3c9dfe4: Follow orders given while a fight, cast or use ran on
 	// AI._hate: the unit turns on the thief's side (its hostility mask, which
 	// spreads to its friends nearby, UEIHostilitySubsystem) and on the thief.
 	void Hate(AEIUnit* Thief);
@@ -516,6 +525,10 @@ private:
 	friend class UEIScriptSubsystem;
 	TSharedPtr<FEIHeroOrderObserver> HeroOrderTrace;
 	friend class FEIArenaAIPolicyTest;
+	friend class FEIAttackSightRangeTest;  // PAR-93ec8fc
+	friend class FEILeverUseSpotTest;  // PAR-c087c61
+	friend class FEIFollowLeaderOverheadTest;  // PAR-ea82e4a
+	friend class FEIPlannedPartTest;  // PAR-0d7af67
 	friend class FEIAiWeaponRefreshTest;
 	friend class FEICampaignTargetLossTest;
 	friend class FEICoopDirectInputTest;
@@ -528,12 +541,14 @@ private:
 	friend class FEIHitSpeedTermTest;  // ACC-edd7267
 	friend class FEIFollowWalkBudgetTest;
 	friend class FEIReviveKneelTest;  // AUD-343a34e
+	friend class FEIInterruptedUseBlowTest;  // PAR-2d32bee
 	friend class FEICampaignSavedStrikeTest;
 	friend class FEICampaignSavedDirectStrikeTest;
 	friend class FEICampaignSavedPetStrikeTest;
 	friend class FEICampaignRaisedStrikeTest;
 	friend class FEIMeleeImpactBlockerTest;
 	friend class FEICampaignSupportPostTest;
+	friend class FEIScriptFollowDeadLeaderTest;  // CursedLands.Campaign.AI.ScriptFollowDeadLeader (PAR-423494f)
 	friend class FEICampaignPatrolCursorTest;
 	friend class FEICampaignEmptyPatrolTest;  // CursedLands.Campaign.AI.EmptyPatrolOwnPoint (ACC-9bf084d)
 	friend class FEIPartyDangerPerOwnerTest;  // CursedLands.Campaign.AI.PartyDangerPerOwner (ACC-2457ef6)
@@ -545,6 +560,8 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEIPathFollowingCompletionTest;
 	friend class FEIInteractionWalkReplacementTest;
+	friend class FEIFollowKeepsActionTest;  // CursedLands.Campaign.Party.FollowKeepsTheAction (PAR-3c9dfe4)
+	friend class FEIStealLeftReachTest;  // CursedLands.Campaign.Interaction.StealNeedsTheVictimInReach (PAR-b1b92f5)
 	friend class FEISwingFacesTargetTest;  // CL-410
 	friend class FEIShortHitReactionTest;  // AUD-874d99e
 	friend class FEICorpseLootReservationTest;  // AUD-c89332d
@@ -554,6 +571,7 @@ private:
 	friend class FEIGameplayCallForHelpOnSightTest;
 	friend class FEIGameplayEscapedBlowMissTest;
 	friend class FEIGameplayArrowFromHandTest;
+	friend class FEIStrikeGaitSpeedTest;  // CursedLands.Campaign.Combat.StrikeLimitGaitSpeed (GH-294)
 	friend class FEILmpFreeRunOwnFightTest;  // CursedLands.Campaign.Stamina.LmpFreeRunOwnFight (AUD-8f4d7b0)
 	friend class FEIGridCasterQueueTest;  // CursedLands.Campaign.Movement.CastersQueueOnSharedTarget (AUD-9d50b8d)
 #endif
@@ -591,6 +609,14 @@ private:
 	void RefreshNoticeCandidates();
 	TArray<TWeakObjectPtr<AEIUnit>> NoticeCandidates;
 	TArray<TWeakObjectPtr<AEIUnit>> FriendCandidates;  // ai.gd _notice_candidates' whole list: a spell's friends
+public:
+	// PAR-dcfa2e9: the voice state of 0x5aea80 (AI +0xb10). UEIAudioSubsystem::React raises it; StepRemarks, once per
+	// tick, says the remark and mutes the nearby allies while it is active.
+	ei::acks::Remarks Remarks;
+	void StepRemarks();
+	int32 RemarksSaid = 0;
+	friend class FEINpcRemarkGroupTest;  // CursedLands.Campaign.AI.RemarkSpeaksForAllies: sets the nearby list
+private:
 	double NoticeCandidatesDue = -1.0;  // ai_near_t, on the double clock as Godot reads it
 	bool bWaitingForTarget = false;  // _approach stands and lets a coming target reach it
 	void Notice(AEIUnit* Other);
@@ -605,13 +631,21 @@ private:
 		std::array<float, 7> Types{};
 		float BackstabFactor = 1.0f;
 		bool bRanged = false;
+		bool bShotFlies = false;  // PAR-f6bed84: a held bow / crossbow (or a direct weapon) at the commit
+		// PAR-0d7af67: an unaimed melee blow's part, drawn when the swing is planned (0x54f970 from the plan builders,
+		// kept at plan+0x2c), -1 when none was drawn: the blow lands on it as on an aimed part, nothing if it is gone.
+		int32 Part = -1;
 	};
+	// PAR-0d7af67: the committed swing's part, for a blow that lands (and is not aimed) on a body with parts.
+	void DrawCommittedPart(const AEIUnit* T);
 	FBlowDamage SampleBlowDamage(bool bBackstab, const FEISavedDirectWeapon* DirectWeapon = nullptr) const;
 	void ResolveHitWith(AEIUnit* T, const ei::direct::Shot* Carried, bool bArrival, bool bCommittedBackstab,
 		const FGuid& LaunchWeapon = FGuid(), const FBlowDamage* Committed = nullptr,
 		const FEISavedDirectWeapon* DirectWeapon = nullptr);
 	void LandBlow(AEIUnit* T, float Reach2, bool bBackstab, const FBlowDamage* Committed);
 	float StrikeLimit2(const AEIUnit* T, float R, float ImpactSeconds) const;
+	// 52f920: the target's gait speed (cm/s) by its stats, standing or moving (the strike limit's speed, GH-294).
+	static float TargetGaitSpeed(const AEIUnit* T);
 	bool StrikeClear(const AEIUnit* T);
 	// CanActFrom's sight test for an attack beyond sqrt(10) m (rebuild combat/combat_sight.cpp:176-189): the AI
 	// map's line of sight from the attacker's eye to the target must be at least 0.1 (ACC-a16fabe).
@@ -761,6 +795,9 @@ private:
 	int32 CastItemSlot = INDEX_NONE;  // AUD-b4c1ab1: its belt slot when it was picked
 	bool bCastRequiresKnownSpell = false;
 	TWeakObjectPtr<AEIUnit> CastTarget;
+	// GH-303's sight-blocked cast with no way to its target: the order fails, and an AI cast ends through AiCastDone
+	// (_fail_order's 15-tick ignore of that target) before the cast's target is cleared (PAR-dcb1ae8).
+	void CastFoundNoWay();
 	FVector CastPoint = FVector::ZeroVector;
 	float CastRange = 0.0f;  // cm
 	// The cast walk's path following acceptance (cm): it walks on until CastTick sees the range.
@@ -772,6 +809,14 @@ private:
 	void CastTick(float DeltaSeconds);
 	TWeakObjectPtr<AEIUnit> LootTarget;
 	TWeakObjectPtr<class AEILever> UseTarget;  // the Looting state's lever, when set
+	// PAR-c087c61: the use spot the order walks to (FindUseSpot); bUseSpot false for a lever without spots.
+	bool bUseSpot = false;
+	FVector UseSpot = FVector::ZeroVector;
+	int32 UseSpotFails = 0;  // tests: orders given up for no reachable spot
+	int32 UseSpotFallbacks = 0;  // tests: levers whose every spot the grid closes, used by the reach rule
+	// FindUseSpot: the reachable spot (its path ends within ei::play::UseSpotReach of it) with the least turning.
+	// False when the lever has spots and none is reachable; true with bUseSpot false when it has none.
+	bool FindLeverUseSpot(const class AEILever* Lever);
 	float UseReachTo(const class AEILever* Lever) const;
 	int32 LootPhase = 0;
 	bool bStealing = false;  // the Looting state's order is a theft
@@ -806,6 +851,7 @@ private:
 #endif
 	enum class EDeferredMove : uint8 { None, Start, Refuse };
 	EDeferredMove DeferredMove = EDeferredMove::None;
+	bool bMoveKeepsCast = false;  // CL-652: a load re-issuing a saved walk behind its restored cast clip
 	void StartOrderPath();
 	double RetryUntil = -1.0, RetryAt = 0.0;
 	// The move order's goal and its replans after a walk that lost its path.
@@ -956,7 +1002,7 @@ public:
 	// event. Self null is a missile whose shooter is gone (553f40 with no attacker): no weapon wears, no instigator,
 	// no counters (Port audit AUD-4589d6e: that shot took natural armour and a torso hit).
 	static void ApplyLandedHit(AEIUnitAI* Self, AEIUnit* T, float Raw, const std::array<float, 7>& Types, int32 Aim,
-		bool bBackstab, float BackstabFactor, const FVector& Direction);
+		bool bBackstab, float BackstabFactor, const FVector& Direction, bool bPlannedPart = false);
 	int32 AttackWaysFailed = 0;
 	int32 BlowsEscaped = 0;
 	int32 StrikesPredicted = 0;  // melee strikes begun before the target was in reach (54ca40, GitHub #252)

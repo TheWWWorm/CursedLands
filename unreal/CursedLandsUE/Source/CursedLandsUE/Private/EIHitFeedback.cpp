@@ -75,6 +75,9 @@ int32 EIHitFeedback::Present(AActor& Body, const FEIHitShown& Hit, TArray<FEIFly
 		if (Fx->SpawnOn(0x2043, &Body, 7, {0.0f, 0.0f, 0.0f}, Size, 10.0f, 0.0f, 0, Hit.AgeSeconds)
 			|| Fx->SpawnOn(0x2043, &Body, INDEX_NONE, {0.0f, 0.0f, Size}, Size, 10.0f, 0.0f, 0, Hit.AgeSeconds))
 			Spawned |= Spark;
+		// PAR-f91a243: and the struck figure lit for 4 ticks (game.gd:1444 marks.flash(u, 4); the original's
+		// electrical wound handler 0x537c00), less the time the seat heard it late.
+		Shown.Figure->FlashLit(4.0f * AEIParticles::TickSeconds - FMath::Max(0.0f, Hit.AgeSeconds));
 	}
 	if (PresentBlood(Body, Hit, Fx, Marks)) Spawned |= Blood;
 	return Spawned;

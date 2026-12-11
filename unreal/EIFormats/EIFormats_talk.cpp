@@ -282,6 +282,11 @@ float phraseSeconds(int nameChars, int textChars, bool first) {
 	return float(13 + nameChars + textChars) * 0.05f + (first ? 1.0f : 0.0f);
 }
 
+bool phraseOver(bool voiced, bool followsPlayback, bool speechHeld, float timer) {
+	if (voiced && followsPlayback) return !speechHeld;
+	return timer < 0.0f;
+}
+
 void applyShows(std::vector<ItemShow>& shown, const std::vector<std::pair<std::string, int>>& shows,
 	const std::function<bool(const std::string&)>& showable) {
 	for (const auto& [item, n] : shows) {
@@ -553,8 +558,14 @@ int fallbackEye(const std::vector<int>& clearProbes, const std::vector<bool>& ab
 }
 
 Shot shot(const ShotCast& cast, int camera, const std::vector<float>& camArgs, int speaker, bool first) {
+	const auto missing = [&cast](char who) { return (who == 'b' && !cast.hasB) || (who == 'c' && !cast.hasC); };
+	Shot kept;
+	kept.keep = true;
+	// A speaker who is not one of the shown speakers: the loop that sets the camera never matches (PAR-74d614e).
+	if (speaker == NotShown) return kept;
 	if (camArgs.size() >= 3) {
 		const char who = camera == 2 ? 'a' : camera == 3 ? 'b' : camera == 4 ? 'c' : 't';
+		if (missing(who)) return kept;  // "#camera N a d h" on an actor who is not there
 		return place(cast, who, camArgs[0] * 3.14159265358979f / 180.0f, camArgs[1], camArgs[2], false);
 	}
 	int n = camera;
@@ -563,6 +574,10 @@ Shot shot(const ShotCast& cast, int camera, const std::vector<float>& camArgs, i
 	}
 	n = n >= 1 && n <= 12 ? n : 1;
 	const Preset& p = Presets[n];
+	if (missing(p.who)) {
+		kept.hide = Hide[n];  // ViewPreset sinks its actors before it asks for the one to view
+		return kept;
+	}
 	Shot s = place(cast, p.who, p.angle, p.distance, p.height, p.who == 't');
 	s.hide = Hide[n];
 	return s;

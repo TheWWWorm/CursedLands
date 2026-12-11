@@ -20,8 +20,9 @@ public:
 	virtual void Tick(float DeltaSeconds, bool bIdleMode) override;
 	// The world to split, or null (none, paused, a guest, no simulation clock).
 	static UWorld* SteppedWorld(UGameInstance* Instance);
-	// Plays the frame's steps before the last on World; returns the last step's undilated seconds.
-	static float RunEarlySteps(UWorld& World, float DeltaSeconds, int32& OutSteps);
+	// Plays the frame's steps before the last on World, at most MaxEarly (CL-553: ei::play::FrameGenerationEarlySteps
+	// while DLSS frame generation runs); returns the last step's undilated seconds.
+	static float RunEarlySteps(UWorld& World, float DeltaSeconds, int32& OutSteps, int32 MaxEarly = MAX_int32);
 	int32 FramesSplit = 0, StepsRun = 0;
 	// CL-557: the whole frame's real seconds (Tick's DeltaSeconds). In a split frame FApp::GetDeltaTime holds the last
 	// step's slice, so the frame rate shown and the 30 s pace line read this; 0 before the first frame.

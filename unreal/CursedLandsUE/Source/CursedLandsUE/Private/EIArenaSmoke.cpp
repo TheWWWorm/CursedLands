@@ -260,6 +260,9 @@ struct FEIArenaSmoke
     std::string EquipmentKind;
     int32 EquipmentItemUid=0;
     bool Retired=false,DatabaseRestored=false,CampaignUnchanged=false,ForeignDamageRejected=false,ForeignCastRejected=false;int32 RetiredTimers=-1;
+    // CL-547: the single deployment walk's speed from the order to its arrival and the pace arena_formation_motion.gd
+    // gives it (m/s).
+    double WalkSpeed=0,WalkPacedSpeed=0;
     TArray<AEIUnit*> SeenCasters; // identity comparison only, never dereferenced after retirement
     float NativeDamage=0;int32 NativeWinner=-2,NativeAlive[2]{0,0};double PausedBoardTime=0;
     int32 SavedGold=0,SavedWave=0,SavedArmy=0,LockedFamily=-1,TrainingBefore=0;
@@ -540,6 +543,7 @@ struct FEIArenaSmoke
         J->SetBoolField(TEXT("database_restored"),DatabaseRestored);J->SetBoolField(TEXT("campaign_unchanged"),CampaignUnchanged);
         J->SetNumberField(TEXT("retired_timers"),RetiredTimers);
         J->SetBoolField(TEXT("foreign_damage_rejected"),ForeignDamageRejected);J->SetBoolField(TEXT("foreign_cast_rejected"),ForeignCastRejected);
+        J->SetNumberField(TEXT("deployment_walk_speed"),WalkSpeed);J->SetNumberField(TEXT("deployment_walk_paced_speed"),WalkPacedSpeed);
         IFileManager::Get().MakeDirectory(*FPaths::GetPath(M->State()->SmokeFile),true);
         if(CompleteOnRetire&&Retired){FEIArenaRetiredExit::Start(M->GetWorld(),M->State()->SmokeFile,J);return;}
         FString Text;FJsonSerializer::Serialize(J,TJsonWriterFactory<>::Create(&Text));
@@ -1035,17 +1039,19 @@ void AEIArenaGameMode::SmokeTick()
             P.Record(this,TEXT("battle"),true);P.Next(P.FxFinishProbe?800:139);
         }else P.Next(15);break;}
     case 131:case 132:{
-        static TWeakObjectPtr<AEIUnit> Walker;static FVector Slot;
+        static TWeakObjectPtr<AEIUnit> Walker;static FVector Slot,Start;static double StartedAt=0;
         auto& Board=*S->Boards.at(0);
         if(P.Phase==131){
             AEIUnit* U=nullptr;for(auto& Actor:Board.Actors)if(Actor->Placement.Core.team==0&&Actor->Unit.IsValid()&&!Board.PreparationMoves.Contains(Actor->Unit.Get())){U=Actor->Unit.Get();break;}
             if(!U){Fail(TEXT("No standing deployed fighter for the single move order"));break;}
-            Walker=U;Slot=U->FeetLocation()+FVector(0,-200,0);
+            Walker=U;Slot=U->FeetLocation()+FVector(0,-200,0);Start=U->FeetLocation();StartedAt=GetWorld()->GetTimeSeconds();
             PrepareMove(Board,U,Slot,false);
             if(!Board.PreparationMoves.Contains(U)){Fail(TEXT("Deployment movement was not queued"));break;}
+            {const double Run=FMath::Max(.05,double(U->RunSpeed)*.01);P.WalkPacedSpeed=FMath::Clamp(Run*3.5,7.,14.);P.WalkSpeed=0;}
             P.Next(132);break;}
         AEIUnit* U=Walker.Get();if(!U){Fail(TEXT("The walking fighter is gone"));break;}
-        if(!Board.PreparationMoves.Contains(U)&&FVector::Dist2D(U->FeetLocation(),Slot)<60){P.Record(this,TEXT("deployment-single-order-arrived"),true);P.Next(133);break;}
+        if(!Board.PreparationMoves.Contains(U)&&FVector::Dist2D(U->FeetLocation(),Slot)<60){
+            P.WalkSpeed=FVector::Dist2D(U->FeetLocation(),Start)/100./FMath::Max(.001,GetWorld()->GetTimeSeconds()-StartedAt);P.Record(this,TEXT("deployment-single-order-arrived"),true);P.Next(133);break;}
         if(P.PhaseTime()>5){Fail(*FString::Printf(TEXT("A single deployment order did not walk the fighter (%.0f cm from its slot, queued %d)"),FVector::Dist2D(U->FeetLocation(),Slot),Board.PreparationMoves.Contains(U)?1:0));break;}
         break;}
     case 133:{
@@ -1140,9 +1146,14 @@ void AEIArenaGameMode::SmokeTick()
     case 27:Click(TEXT("item/1"),28);break;
     case 28:Click(TEXT("unit/1"),29);break;
     case 29:if(R->itemFor(1)!="vitality"){Fail(TEXT("Actual item/creature clicks did not equip"));break;}P.Record(this,TEXT("equipped"),true);P.Next(30);break;
-    case 30:Click(TEXT("item/1"),31);break;
+    // After the equip the pointer rests where case 27 clicked; a creature that walks under it opens its rail, which
+    // covers the tray (pkg-20261208e: the package runs past t.MaxFPS, so the 0.25 s hover delay passed before this
+    // click and item/1 had no place to click). As a player moving to the tray, the probe parks its pointer on the item
+    // and drops that rail first (case 80, CL-588).
+    case 30:if(auto At=S->Screen->WidgetCentre(TEXT("item/1")))S->Screen->SetTestPointer(*At);
+        S->Screen->ClearSelectionUi();Click(TEXT("item/1"),31);break;
     case 31:Click(TEXT("unequip"),32);break;
-    case 32:if(!R->itemFor(1).empty()){Fail(TEXT("Unequip left item on the creature"));break;}P.Record(this,TEXT("unequipped"));P.Next(S->Mode?80:33);break;
+    case 32:if(!R->itemFor(1).empty()){Fail(TEXT("Unequip left item on the creature"));break;}P.Record(this,TEXT("unequipped"));S->Screen->ClearTestPointer();P.Next(S->Mode?80:33);break;  // the pointer case 30 parked goes
     // The rival's board from case 24's Continue may still be queued (PendingBoards); its creature is hovered at 82.
     // CL-588: after the unequip the pointer rests where the tray's 'Return to stash' row was, now over the field; a
     // creature there opens its rail, which covers the standings (as Godot's _hover_inspector), so watch/1 has no place

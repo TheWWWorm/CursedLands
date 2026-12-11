@@ -25,6 +25,44 @@ float settledFrame(float r, float g, float rate, bool guarded, ei::play::StepCos
 }
 }
 
+EI_TEST_CASE(testFrameGenerationEarlyStepsKeepStreamlinesView, "CL-553: with frame generation a hitch at 2x no longer frees DLSS-G every frame") {
+    using namespace ei::play;
+    const float rate = 55.0f / 27.0f;  // the 2x speed
+    // The owner's frames: 23 ms to render with frame generation, a world step 4 ms. A frame that moves the engine's
+    // frame counter by more than 5 (early steps + 2) makes Streamline free its DLSS-G view, and the next frame pays
+    // ~200 ms to rebuild it (the 2.1.0 log: a release and a rebuild every ~0.4 s after a reload hitch).
+    const auto run = [&](std::size_t limit, int& rebuilds) {
+        StepCostGuard guard;
+        float acc = 0.0f, frame = 5.0f, tail = 0.0f;  // a 5 s reload hitch first
+        rebuilds = 0;
+        for (int i = 0; i < 400; ++i) {
+            const auto steps = worldSteps(acc, frame * rate, rate);
+            const std::size_t early = steps.size() - 1;
+            const std::size_t played = guard.allow(early, rate, LogicTick, limit);
+            for (std::size_t k = 0; k < played; ++k) guard.measured(0.004f);
+            float world = 0.0f;
+            for (std::size_t k = 0; k < played; ++k) world += steps[k];
+            world += played == early ? steps.back() : steps[played];
+            acc = std::fmod(acc + world, LogicTick);
+            const bool freed = played + 2 > 5;
+            rebuilds += freed && i >= 300;
+            frame = 0.023f + float(played + 1) * 0.004f + (freed ? 0.2f : 0.0f);
+            if (i >= 300) tail += frame;
+        }
+        return tail / 100.0f;
+    };
+    int before = 0, after = 0;
+    // Before: every frame plays 6-7 early steps, frees the view and rebuilds it (~250 ms, 4 fps), and stays there.
+    CHECK(run(static_cast<std::size_t>(-1), before) > 0.2f && before == 100);
+    // Now: at most 3 early steps, the view is kept, and the frames return to the render's pace.
+    CHECK(run(FrameGenerationEarlySteps, after) < 0.035f && after == 0);
+    // The cap itself: the rest is dropped and counted.
+    StepCostGuard g;
+    CHECK(g.allow(9, rate, LogicTick, FrameGenerationEarlySteps) == 3 && g.droppedTicks == 6);
+    CHECK(g.allow(2, rate, LogicTick, FrameGenerationEarlySteps) == 2 && g.droppedTicks == 6);
+    CHECK(g.allow(9, rate, LogicTick) == 9);  // no frame generation: worldSteps' own budget
+}
+
 EI_TEST_CASE(testStepCostGuardBreaksTheSpiral, "CL-557: early world steps that cost more than they cover are held back after a hitch at 2x") {
     const float rate = 55.0f / 27.0f;  // the 2x speed
     // A world step of 30 ms (more than the 27 ms a tick takes at 2x), 6 ms to render.
@@ -57,4 +95,31 @@ EI_TEST_CASE(testStepCostGuardBreaksTheSpiral, "CL-557: early world steps that c
     g.measured(0.005f);
     CHECK(!g.holding && g.allow(3, rate, ei::play::LogicTick) == 3);
     CHECK(g.allow(0, rate, ei::play::LogicTick) == 0);
+}
+
+EI_TEST_CASE(testStepCostGuardForgetsALoadHitchSoon, "CL-669: a step measured in a reload's hitch no longer holds a cheap world's early steps for 30 frames") {
+    using namespace ei::play;
+    const float rate = 55.0f / 27.0f;  // the 2x speed
+    // The dev run's frames: 80 ms each (13 fps on a shared GPU), a world step 5 ms, but the last step measured before
+    // the load took 45 ms (more than the 27 ms it covers at 2x).
+    StepCostGuard guard;
+    guard.measured(0.045f);
+    float acc = 0.0f, real = 0.0f;
+    int frames = 0;
+    for (; frames < 100; ++frames) {
+        const auto steps = worldSteps(acc, 0.080f * rate, rate);
+        const std::size_t early = steps.size() - 1;
+        const std::size_t played = guard.allow(early, rate, LogicTick, static_cast<std::size_t>(-1), 0.080f);
+        for (std::size_t k = 0; k < played; ++k) guard.measured(0.005f);
+        float world = 0.0f;
+        for (std::size_t k = 0; k < played; ++k) world += steps[k];
+        world += played == early ? steps.back() : steps[played];
+        acc = std::fmod(acc + world, LogicTick);
+        real += 0.080f;
+        if (played > 0 && !guard.holding) break;
+    }
+    // Before: 30 held frames, 2.4 s of the world at about a third of its speed. Now a quarter of a second.
+    CHECK(frames < 30);
+    CHECK(real < 0.4f);
+    CHECK(!guard.holding && guard.cost < 0.01f);
 }

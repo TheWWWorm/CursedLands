@@ -386,4 +386,11 @@ std::string sourceLedgerKey(const std::string& campaignId, const std::string& fu
 // damaged) is final and goes into the ledger; one that other game files, mods or a newer version could
 // lift is retried, as is a save that could not be written.
 bool refusalFinal(Refusal reason);
+// Why a save could not be prepared at all ("This save file is damaged."). The bytes themselves (too large, not a
+// Godot save) are final; a read that failed (the file locked, an unexpected error) or a campaign whose game files
+// would not open are retried by the next pass and the Load screen's button (PAR-382dd6f: before, all were ledgered).
+enum class DamageCause { TooLarge, Unreadable, Undecodable, NoGameFiles };
+inline bool damageFinal(DamageCause cause) {
+	return cause == DamageCause::TooLarge || cause == DamageCause::Undecodable;
+}
 }  // namespace ei::godotimport

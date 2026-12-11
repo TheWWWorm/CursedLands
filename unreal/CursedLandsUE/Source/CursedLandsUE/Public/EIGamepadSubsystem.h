@@ -24,8 +24,10 @@ class CURSEDLANDSUE_API UEIGamepadSubsystem : public UTickableWorldSubsystem
     friend class FEICoopOnePadExamineTest;  // AUD-d83bb06: leaving the pad ends the examination
     friend class FEITutorialWheelGateTest;  // AUD-f35284f
     friend class FEICoopOnePadFieldStepTest;
+    friend class FEICoopOnePadFieldGateTest;  // PAR-ccccfe5: the D-pad in every view
     friend class FEICoopOnePadInteractTest;  // CL-501: the spell point
     friend class FEICoopOneFieldOpenTest;
+    friend class FEICoopPadDisconnectNoticeTest;  // PAR-9c5613f: the notice on every seat
     // PadField._confirm: the modifier as it was when the wheel was confirmed, while the picked entry runs (closing
     // clears the held input); otherwise the held modifier now. Both seats' spell and belt use ask this (AUD-a0a5146).
     bool ActionModifier() const { return bWheelRunning ? bWheelModifier : State.down("mod"); }
@@ -186,6 +188,12 @@ class CURSEDLANDSUE_API UEIGamepadSubsystem : public UTickableWorldSubsystem
     double LastTime = 0, PointerAcceleration = 0, RumbleUntil = 0;
     float OldHealth = -1;
     uint64 FeedbackLeader = 0;
+    int32 OldLevel = -1;
+
+public:
+    int32 LevelPulses = 0;  // level-up pulses given (PAR-740417a)
+
+private:
     TMap<uint64, bool> PartyDeaths;
     ei::pad::Rumble LastRumble;
     int32 FeedbackController = -1;

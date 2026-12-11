@@ -228,6 +228,24 @@ EI_TEST_CASE(testControlsExits, "controls zone exit rectangles and the leave flo
 		CHECK(exitAt(*z, 55, 55) == 2);      // only #deploy: it doubles as the trigger
 		CHECK(!z->hasRestrict && villageCircle(*z).r == 0.0f);
 	}
+	// PAR-38a191b: a fifth word turns the area about its centre (gz4g "To Tunnel", texts.res).
+	const Campaign turned = parseCampaign(
+		"#zone gz4 a game\n#exit\ngz3 1\n#remove\n113 196 116 200 45\n"
+		"#exit\ngz5 1\n#deploy\n52.6 80.1 55.4 85.4 30\n");
+	const Zone* tz = turned.zone("gz4");
+	CHECK(tz && tz->exits.size() == 2);
+	if (tz && tz->exits.size() == 2) {
+		CHECK(std::fabs(tz->exits[0].removeAngle - 0.7853982f) < 1e-5f);
+		CHECK(exitAt(*tz, 114.5f, 198.0f) == 0);     // the centre does not move
+		CHECK(exitAt(*tz, 113.1f, 196.1f) == -1);    // a corner of the unturned box is outside the turned area
+		CHECK(exitAt(*tz, 114.15f, 200.3f) == 0);    // past the unturned box, inside the turned area
+		CHECK(std::fabs(tz->exits[1].removeAngle - 0.5235988f) < 1e-5f);  // a #deploy-only trigger keeps its angle
+		CHECK(exitAt(*tz, 52.7f, 80.2f) == -1);
+		CHECK(exitAt(*tz, 54.0f, 82.75f) == 1);
+		const Circle village{114.5f, 150.0f, 10.0f};
+		CHECK(!onExitPath(village, tz->exits[0], true, 112.7f, 196.0f));  // the corridor's area test turns too
+		CHECK(onExitPath(village, tz->exits[0], true, 114.15f, 200.3f));
+	}
 	const Zone* b = map.zone("bz1");
 	CHECK(b && b->hasRestrict);
 	if (b) {

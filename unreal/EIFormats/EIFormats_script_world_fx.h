@@ -74,8 +74,25 @@ public:
    if(source!=sources_.end())sources_.erase(source); // recreate goes LAST, drops old modifiers
    sources_.push_back({type,command.id,{std::move(command)}});return true;
   }
-  if(source!=sources_.end())source->commands.push_back(std::move(command));
+  if(source!=sources_.end()){
+   auto& list=source->commands;
+   list.erase(std::remove_if(list.begin()+1,list.end(),[&](const Command& old){return supersedes(command,old,list);}),list.end());
+   list.push_back(std::move(command));
+  }
   return true; // missing source modifier is ignored, never becomes a source
+ }
+ // AUD-ecd7457: a modifier that sets what an earlier one set drops it, so a long-lived source keeps one of each instead
+ // of every update (10,000 moves were 10,001 commands to save and replay). A light's move and a source's size are
+ // absolute; a source's move replaces the live step and tick count (game.exe 0x4bdbb0 writes them in place) and a
+ // replay applies the moves with no tick between them, so only the last counts, unless an attachment came between
+ // (a move then starts from the carrier offset, not the point).
+ static bool supersedes(const Command& next,const Command& old,const std::vector<Command>& list){
+  if(next.name!=old.name)return false;
+  if(next.name=="MovePointLight"||next.name=="SetParticleSourceSize")return true;
+  if(next.name!="MoveParticleSource")return false;
+  for(auto later=list.begin()+(&old-list.data())+1;later!=list.end();++later)
+   if(later->name=="AttachParticles"||later->name=="AttachParticleSource")return false;
+  return true;
  }
  std::vector<Command> commands()const {
   std::vector<Command> out;for(const auto& source:sources_)out.insert(out.end(),source.commands.begin(),source.commands.end());return out;
@@ -124,7 +141,11 @@ inline bool settleMotion(std::vector<Command>& commands,float x,float y,float z,
  }
  commands=std::move(out);return true;
 }
-inline bool localReplay(const Command& command){return family(command.name)!='s';}
+// AUD-78ae33b: a load replays every kept source, the script's sound loops too. game.exe keeps a CreateFXSource loop
+// as a class 0x48 world object in the script's list (0x4bd310); the script save writes the object's id with the
+// loop's record (0x4c0f90, 0x4b1c50) and the load takes the restored object back by that id (0x4b1b40), so the loop
+// plays on after a reload. Godot dropped it (session.gd _replay_local), which is not the original's behaviour.
+inline bool localReplay(const Command& command){return family(command.name)!=0;}
 inline bool sameCommand(const Command& a,const Command& b){
  if(a.name!=b.name||a.id!=b.id||a.args.size()!=b.args.size())return false;
  for(size_t i=0;i<a.args.size();++i){const auto& x=a.args[i];const auto& y=b.args[i];
@@ -147,8 +168,18 @@ inline std::vector<Command> replicaSteps(const Journal& shown,const Journal& wan
  for(const auto& next:wanted.sources()){
   size_t from=0;const auto old=find(shown,next);
   if(old!=shown.sources().end()){
-   const bool lead=old->commands.size()<=next.commands.size()&&std::equal(old->commands.begin(),old->commands.end(),next.commands.begin(),sameCommand);
-   if(lead)from=old->commands.size();else out.push_back(deleteOf(*old));
+   // The fewest of the wanted modifiers that take the shown source to the wanted one (a new modifier may have
+   // dropped one it supersedes, AUD-ecd7457, so the shown commands need not lead the wanted ones).
+   from=0;
+   for(size_t tail=next.commands.size();tail>=1&&!from;--tail){
+    Journal step;
+    if(!step.restore(old->commands))break;
+    for(size_t i=tail;i<next.commands.size();++i)step.track(next.commands[i]);
+    const auto& got=step.sources();
+    if(got.size()==1&&got[0].commands.size()==next.commands.size()
+     &&std::equal(got[0].commands.begin(),got[0].commands.end(),next.commands.begin(),sameCommand))from=tail;
+   }
+   if(!from)out.push_back(deleteOf(*old));
   }
   out.insert(out.end(),next.commands.begin()+std::ptrdiff_t(from),next.commands.end());
  }

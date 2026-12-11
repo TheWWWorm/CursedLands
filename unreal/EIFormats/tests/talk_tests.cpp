@@ -54,6 +54,16 @@ EI_TEST_CASE(testTalkTopics, "talk pending topics, order and cast") {
 	CHECK(near(talk::phraseSeconds(3, 10, true), 2.3f) && near(talk::phraseSeconds(0, 0, false), 0.65f));
 }
 
+EI_TEST_CASE(testTalkPhraseFollowsPlayback, "a voiced phrase ends with its playback, not its predicted length (AUD-7f21755)") {
+	// Voiced, with playback to follow: still preparing or playing holds it whatever the timer; the end of the playback
+	// ends it with time left (a line cut short, or one that never started).
+	CHECK(!talk::phraseOver(true, true, true, -2.0f));  // a late start: the predicted time is up, the line plays
+	CHECK(talk::phraseOver(true, true, false, 5.0f));   // ended early or failed to start
+	// No playback to follow (no device, a muted voice) or no voice: the countdown.
+	CHECK(!talk::phraseOver(true, false, false, 0.5f) && talk::phraseOver(true, false, true, -0.01f));
+	CHECK(!talk::phraseOver(false, true, false, 0.5f) && talk::phraseOver(false, true, true, -0.01f));
+}
+
 EI_TEST_CASE(testTalkBoundOwner, "talk owner stays bound to its script id") {
 	const std::vector<std::pair<std::string, float>> vars = {{"b.pig.p0", 1.0f}, {"b..stray", 1.0f}};
 	const auto namedId = script::nameId("Pig");
@@ -213,6 +223,21 @@ EI_TEST_CASE(testTalkCamera, "talk conversation camera shots") {
 	// A free camera on b: 90 degrees, 2 m, 1 up.
 	const talk::Shot f = talk::shot(c, 3, {90, 2, 1}, 1, false);
 	CHECK(near(f.target[0], 2) && near(f.target[2], 4.5f) && near(f.eye[0], 2, 1e-3f) && near(f.eye[1], 2) && near(f.eye[2], 5.5f) && f.hide.empty());
+	// PAR-74d614e: a third-actor preset (4, 8, 12) without a third actor keeps the camera; 12 still takes a and b out
+	// of view. A preset or a free camera on b without b keeps it too, and so does a speaker not among the shown ones.
+	CHECK(talk::shot(c, 4, {}, 0, false).keep && talk::shot(c, 8, {}, 0, false).keep && talk::shot(c, 4, {}, 0, false).hide.empty());
+	CHECK(talk::shot(c, 12, {}, 0, false).keep && talk::shot(c, 12, {}, 0, false).hide == "ba");
+	CHECK(talk::shot(c, 4, {0, 3, 1}, 0, false).keep && !talk::shot(c, 3, {0, 3, 1}, 1, false).keep);
+	CHECK(talk::shot(c, -1, {}, -1, false).keep && talk::shot(c, -1, {}, -1, false).hide.empty() && talk::shot(c, 2, {}, -1, true).keep);
+	CHECK(!talk::shot(c, -1, {}, 0, false).keep && !talk::shot(c, 1, {}, 0, false).keep);
+	// A shown speaker outside the cast: the partner's shot (3), as before.
+	const talk::Shot other = talk::shot(c, -1, {}, talk::ShownSpeaker, false);
+	CHECK(!other.keep && other.hide == "a" && near(other.eye[0], talk::shot(c, 3, {}, 1, false).eye[0]));
+	talk::ShotCast trio = c;
+	trio.hasC = true;
+	trio.pos[2][0] = 1;
+	trio.pos[2][1] = 2;
+	CHECK(!talk::shot(trio, 4, {}, 0, false).keep && !talk::shot(trio, 12, {}, 0, false).keep);
 	// Without b the two-shot is a's own, along a's facing.
 	talk::ShotCast solo;
 	solo.facingA = 3.14159265f * 0.5f;

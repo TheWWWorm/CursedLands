@@ -146,7 +146,7 @@ EI_TEST_CASE(testOptionsTable, "options table and file") {
         {"gfx_clouds",1,4,15, 0,0}, {"gfx_ssao",1,2,14, 4,1}, {"gfx_contact_shadows",1,2,14, 5,1}
     };
     // The graphics rows with a real Unreal counterpart (records/gfx-settings-compare.txt), Godot's pages and rows.
-    const options::Option GfxRows[] = {{"auto_graphics", 1, 2, 30, 4, 1}, {"graphics_preset", 1, 9, 0, 0, 0}, {"q_aa", 1, 6, 30, 44, 5}, {"gfx_hd_textures", 1, 2, 0, 5, 1}, {"gfx_materials", 1, 2, 13, 0, 1}, {"gfx_sharp_units", 1, 2, 13, 1, 1}, {"gfx_detailed_heads", 1, 2, 13, 2, 1}, {"gfx_sky", 1, 2, 13, 3, 1}, {"gfx_far_view", 1, 2, 0, 10, 1}, {"q_aniso", 1, 5, 13, 4, 4}, {"gfx_ambient_wildlife", 1, 2, 13, 5, 1}, {"gfx_ambient_particles", 1, 2, 13, 6, 1}, {"gfx_terrain", 1, 3, 0, 6, 1}, {"gfx_wind", 1, 2, 22, 2, 1}, {"gfx_soft_ground", 1, 2, 22, 3, 1}, {"gfx_ground_contact", 1, 2, 22, 4, 1}, {"gfx_terrain_cliffs", 1, 2, 22, 5, 1}, {"gfx_terrain_surface", 1, 2, 22, 6, 0}, {"gfx_firelight", 1, 2, 14, 0, 1}, {"gfx_torch_glow", 1, 2, 14, 1, 1}, {"gfx_lava_light", 1, 2, 14, 2, 1}, {"gfx_foliage_light", 1, 2, 14, 3, 1}, {"gfx_volumetric", 1, 2, 0, 8, 1}, {"gfx_bloom", 1, 2, 14, 6, 1}, {"gfx_depth_of_field", 1, 2, 0, 9, 1}, {"q_shadows", 1, 4, 0, 4, 3}, {"rt_shadows", 1, 2, 28, 0, 0}, {"rt_gi", 1, 2, 30, 51, 1}, {"q_rt_lighting", 1, 3, 0, 3, 0}, {"pt_accumulation", 1, 2, 28, 4, 0}, {"pt_restir", 1, 2, 28, 5, 0}, {"pt_target_fps", 1, 4, 28, 6, 0}, {"pt_sharc", 1, 2, 28, 7, 0}, {"pt_refraction", 1, 2, 28, 8, 0}, {"gfx_water", 1, 2, 23, 0, 1}, {"gfx_water_reflections", 1, 4, 0, 7, 3}, {"gfx_water_interaction", 1, 2, 23, 1, 1}, {"gfx_water_caustics", 1, 2, 23, 2, 1}, {"gfx_water_current", 1, 2, 23, 3, 1}, {"gfx_water_waves", 1, 2, 23, 4, 1}, {"gfx_waterfalls", 1, 2, 23, 5, 1}, {"gfx_weather_surfaces", 1, 2, 15, 2, 1}, {"gfx_heat_haze", 1, 2, 15, 5, 1}, {"gfx_soft_particles", 1, 2, 15, 6, 1}, {"gfx_lit_particles", 1, 2, 15, 7, 1}, {"gfx_severed_limbs", 1, 2, 18, 11, 1}, {"gfx_rain_puddles", 1, 2, 15, 3, 1}, {"gfx_cloud_shadows", 1, 2, 15, 1, 1}, {"gfx_weather_mist", 1, 2, 15, 4, 1}, {"gfx_weather_sand", 1, 2, 15, 8, 1}, {"gfx_fire_burns", 1, 2, 15, 9, 1}};
+    const options::Option GfxRows[] = {{"auto_graphics", 1, 2, 30, 4, 1}, {"graphics_preset", 1, 9, 0, 0, 0}, {"q_aa", 1, 6, 30, 44, 5}, {"gfx_hd_textures", 1, 2, 0, 5, 1}, {"gfx_materials", 1, 2, 13, 0, 1}, {"gfx_sharp_units", 1, 2, 13, 1, 1}, {"gfx_detailed_heads", 1, 2, 13, 2, 1}, {"gfx_sky", 1, 2, 13, 3, 1}, {"gfx_far_view", 1, 2, 0, 10, 1}, {"q_aniso", 1, 5, 13, 4, 4}, {"gfx_ambient_wildlife", 1, 2, 13, 5, 1}, {"gfx_ambient_particles", 1, 2, 13, 6, 1}, {"gfx_terrain", 1, 3, 0, 6, 1}, {"gfx_wind", 1, 2, 22, 2, 1}, {"gfx_soft_ground", 1, 2, 22, 3, 1}, {"gfx_ground_contact", 1, 2, 22, 4, 1}, {"gfx_terrain_cliffs", 1, 2, 22, 5, 1}, {"gfx_terrain_surface", 1, 2, 22, 6, 0}, {"gfx_firelight", 1, 2, 14, 0, 1}, {"gfx_torch_glow", 1, 2, 14, 1, 1}, {"gfx_lava_light", 1, 2, 14, 2, 1}, {"gfx_foliage_light", 1, 2, 14, 3, 1}, {"gfx_volumetric", 1, 2, 0, 8, 1}, {"gfx_bloom", 1, 2, 14, 6, 1}, {"figure_lighting", 1, 2, 14, 7, 0}, {"gfx_depth_of_field", 1, 2, 0, 9, 1}, {"q_shadows", 1, 4, 0, 4, 3}, {"rt_shadows", 1, 2, 28, 0, 0}, {"rt_gi", 1, 2, 30, 51, 1}, {"q_rt_lighting", 1, 3, 0, 3, 0}, {"pt_accumulation", 1, 2, 28, 4, 0}, {"pt_restir", 1, 2, 28, 5, 0}, {"pt_target_fps", 1, 4, 28, 6, 0}, {"pt_sharc", 1, 2, 28, 7, 0}, {"pt_refraction", 1, 2, 28, 8, 0}, {"gfx_water", 1, 2, 23, 0, 1}, {"gfx_water_reflections", 1, 4, 0, 7, 3}, {"gfx_water_interaction", 1, 2, 23, 1, 1}, {"gfx_water_caustics", 1, 2, 23, 2, 1}, {"gfx_water_current", 1, 2, 23, 3, 1}, {"gfx_water_waves", 1, 2, 23, 4, 1}, {"gfx_waterfalls", 1, 2, 23, 5, 1}, {"gfx_weather_surfaces", 1, 2, 15, 2, 1}, {"gfx_heat_haze", 1, 2, 15, 5, 1}, {"gfx_soft_particles", 1, 2, 15, 6, 1}, {"gfx_lit_particles", 1, 2, 15, 7, 1}, {"gfx_severed_limbs", 1, 2, 18, 11, 1}, {"gfx_rain_puddles", 1, 2, 15, 3, 1}, {"gfx_cloud_shadows", 1, 2, 15, 1, 1}, {"gfx_weather_mist", 1, 2, 15, 4, 1}, {"gfx_weather_sand", 1, 2, 15, 8, 1}, {"gfx_fire_burns", 1, 2, 15, 9, 1}};
 	CHECK(std::size(Legacy) == 55 && std::size(Gamepad) == 17);
 	const options::Option Path[]={{"pt_mode",1,4,30, 50,0}};
 	const options::Option Fsr[] = {{"fsr_upscaling", 1, 3, 30, 46, 0}, {"fsr_quality", 1, 4, 30, 47, 1}, {"fsr_frame_generation", 1, 3, 30, 48, 0}, {"rtx_frame_generation", 1, 2, 30, 49, 0}};
@@ -214,6 +214,9 @@ EI_TEST_CASE(testOptionsTable, "options table and file") {
 	CHECK(options::applied("travel_previews") && options::choices("travel_previews").size() == 2);
 	CHECK(options::applied("hover_outline") && options::choices("hover_outline").size() == 3);
 	CHECK(options::applied("talk_outline") && options::choices("talk_outline").size() == 2);
+	// GitHub #293 (Q-95): the figure lighting row, Strong (the coefficient 2.0) by default, Moderate 1.0.
+	CHECK(options::applied("figure_lighting") && !options::live("figure_lighting") && options::choices("figure_lighting").size() == 2);
+	CHECK(options::defaults().at("figure_lighting") == 0);
 	CHECK(options::parent(options::CoopGroup) == -1);  // a tab of its own (Multiplayer) since 2026-11-13
 	CHECK(options::choices("coop_scale").size() == 4 && options::choices("coop_guest_clock").size() == 4 && options::choices("coop_guest_saves").size() == 4 && options::choices("coop_full_xp").size() == 3);
     CHECK(options::applied("mechanism_motion") && !options::live("mechanism_motion"));
@@ -277,6 +280,16 @@ EI_TEST_CASE(testOptionsTable, "options table and file") {
 	auto is = [](const options::Size& s, int w, int h) { return s.w == w && s.h == h; };
 	CHECK(res.size() == 13 && is(res[0], 2560, 1440) && is(res[1], 800, 600) && is(res.back(), 2560, 1080));
 	CHECK(options::resolutions({1920, 1080}).size() == 10);
+	{
+		// CL-637: this machine's layout, a portrait 2160 x 3840 primary at 0,0 and a 3840 x 2160 screen to its left.
+		const std::vector<options::ScreenRect> screens = {{0, 0, 2160, 3840}, {-3840, 920, 0, 3080}};
+		CHECK(options::screenAt(screens, -3800 + 640, 920 + 360) == 1);  // a 1280 x 720 window on the landscape screen
+		CHECK(options::screenAt(screens, 1080, 1920) == 0);
+		CHECK(options::screenAt(screens, -1000, 500) == 1);  // in neither: the nearest (420 px above the landscape one)
+		CHECK(options::screenAt(screens, -100, 500) == 0);   // in neither: 100 px left of the primary
+		CHECK(options::screenAt(screens, 0, 500) == 0);                  // the primary's left edge is its own
+		CHECK(options::screenAt({}, 0, 0) == -1);
+	}
 	CHECK(options::resolutionCode(res, 0) == 0 && options::resolutionCode(res, 3) == 12800720 && options::resolutionIndex(res, 12800720) == 3);
 	CHECK(options::resolutionIndex(res, 38402160) == 0 && options::resolutionIndex(res, 0) == 0);  // a size the monitor lacks: native
 	CHECK(options::parse("resolution=12800720\n").at("resolution") == 12800720 && options::parse("render_scale=12\n").at("render_scale") == 7);

@@ -7,6 +7,10 @@
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionState.h"
 #include "EICoopSessionSubsystem.h"
+#include "EIDaylightSubsystem.h"
+#include "EIFormats_netstatus.h"
+#include "EIText.h"
+#include "EITextKeyed.h"
 #include "EIGameData.h"
 #include "EILmp.h"
 #include "EILmpWorlds.h"
@@ -112,7 +116,10 @@ bool FEICoopHeldGameplayTest::RunTest(const FString& Parameters)
 	for (AEIUnit* U : Held->Units) if (U && U->IsAlive() && !U->bPet) {Fallen = U;break;}
 	if (!TestTrue(TEXT("a unit to stand for the guest's hero"), Lmp && Again.IsValid() && Fallen)) return false;
 	const auto CycleWas = Lmp->Cycle;
-	ON_SCOPE_EXIT {Lmp->Cycle = CycleWas;};
+	const bool bActiveWas = Lmp->bActive;
+	ON_SCOPE_EXIT {Lmp->Cycle = CycleWas; Lmp->bActive = bActiveWas;};
+	// An LMP game: its own departure rule (outside LMP a guest's party leaves only for the base, GitHub #314).
+	Lmp->bActive = true;
 	// The base is the session's world (its zone named as the LMP base; the test world is gz1g itself).
 	const FString ZoneWas = WorldMode->CurrentZone;
 	ON_SCOPE_EXIT {WorldMode->CurrentZone = ZoneWas;};
@@ -132,12 +139,66 @@ bool FEICoopHeldGameplayTest::RunTest(const FString& Parameters)
 	Fallen->Kill();
 	const int32 BodiesBefore = Lmp->BodiesLeft, TollsBefore = Lmp->Tolls;
 	TestEqual(TEXT("the guest's hero is its entity"), Again->OwnerEntity.FindRef(2), Again->EntityForUnit.FindRef(Fallen));
-	bool bDeparted = false;
+	// PAR-c495fb8: the away player's own bag recharges with the session's tick (_recharge_items over every present
+	// player), as the other players' do; before, only a player in the session world's context was stepped.
+	{
+		auto& Away = State->Guests.FindOrAdd(2);
+		TGuardValue<bool> OwnPurse(Away.bOwnPurse, true);
+		const int32 StepsBefore = State->GuestBagSteps;
+		Session->RechargeGuestBags(3);
+		TestTrue(TEXT("the away player is in the held quest, not the session's world"), State->Gameplay == Primary && !Primary->OwnerEntity.Contains(2) && Again->OwnerEntity.Contains(2));
+		TestEqual(TEXT("its own bag recharges while it is away (before: none)"), State->GuestBagSteps, StepsBefore + 3);
+	}
+	// PAR-d63a308: the strip's status follows each player's own zone and context (net_status.gd player_zone): a guest
+	// loaded in the held quest is playing there, not connecting (before: the session world's peers and the host's
+	// zone for everyone); and a swap request to a player in another zone is ignored (player_swap.gd _request).
+	{
+		constexpr uint64 AwayHandle = 77;
+		auto Away = MakeUnique<FEICoopSessionAuthority::FPeer>();
+		Away->Handle = ei::cooprost::Connection{AwayHandle};
+		Away->Owner = ei::cooprost::Owner{2};
+		Away->Admitted = true;
+		State->Peers.Add(MoveTemp(Away));
+		Again->Peers.FindOrAdd(AwayHandle).Ready = true;
+		ON_SCOPE_EXIT
+		{
+			State->Peers.RemoveAll([](const TUniquePtr<FEICoopSessionAuthority::FPeer>& P) { return P && P->Handle.value == AwayHandle; });
+			Again->Peers.Remove(AwayHandle);
+		};
+		Session->TickStatus(*WorldMode, true);
+		const uint8* Status = Session->PlayerStates.Find(2);
+		TestTrue(TEXT("a guest playing in its held zone is not connecting (before: Connect)"), Status && *Status != uint8(ei::netstatus::State::Connect));
+		TestTrue(TEXT("its status is its quest zone's"), Status && *Status == uint8(ei::netstatus::State::Zone));
+		Session->SwapCommand(2, 0, 0, {}, 0);
+		TestTrue(TEXT("its swap request to the host in another zone is ignored"), State->SwapOffers.empty());
+	}
+	// PAR-102335a: it leaves by the guest's own exit order (GuestLeaveExit's held-zone branch), through a one-exit
+	// zone to the base around its hero, and its "goes back to the base" line goes to every seat (NoticeAll), the
+	// traveller's own copy after its next baseline. Before, Frontend->Notice showed it on the host alone.
+	auto* HeldDay = UEIDaylightSubsystem::Get(Held);
+	if (!TestNotNull(TEXT("the held zone's exits"), HeldDay)) return false;
+	ei::daylight::Zone ToBase;
+	{
+		ei::daylight::ZoneExit E;
+		E.to = "bz1mpg";
+		E.toExit = 1;
+		E.hasRemove = true;
+		const float X = float(Fallen->GetActorLocation().X) / 100.0f, Y = -float(Fallen->GetActorLocation().Y) / 100.0f;
+		E.removeRect[0] = X - 5.0f; E.removeRect[1] = Y - 5.0f; E.removeRect[2] = X + 5.0f; E.removeRect[3] = Y + 5.0f;
+		ToBase.exits.push_back(E);
+	}
+	TGuardValue<ei::daylight::Zone> HeldExits(HeldDay->Zone, ToBase);
+	const int32 TakenBefore = State->LmpExitsTaken;
+	if (auto* Record = State->Guests.Find(2)) Record->AfterBaseline.Reset();
 	{
 		FEICoopGameplayScope Scope(*State, Again);
-		bDeparted = Session->DepartIndependent(*Held, 2, *Fallen, WorldMode->CurrentZone, 1);
+		Session->GuestLeaveExit(*Held, 2, *Fallen, 0);
 	}
+	const bool bDeparted = State->LmpExitsTaken == TakenBefore + 1;
 	TestTrue(TEXT("its party leaves the held quest for the base"), bDeparted);
+	const FString Line = EIText::Keyed(TEXT("%s goes back to the base."), Session->OwnerLabelOf(2));
+	const auto* Traveller = State->Guests.Find(2);
+	TestTrue(*FString::Printf(TEXT("its departure line waits for its baseline (%s)"), *Line), Traveller && Traveller->AfterBaseline.Contains(Line));
 	TestTrue(TEXT("its hero rose to travel"), Fallen->IsAlive());
 	TestEqual(TEXT("the LMP toll was taken once"), Lmp->Tolls, TollsBefore + 1);
 	TestEqual(TEXT("one body left"), Lmp->BodiesLeft, BodiesBefore + 1);

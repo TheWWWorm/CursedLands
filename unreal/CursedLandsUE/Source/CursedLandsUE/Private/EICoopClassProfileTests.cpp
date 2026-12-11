@@ -4,6 +4,7 @@
 // unrelated prototype by its old index. Godot saves the prototype (GameData.hero_class) and finds it in the open
 // edition's list when the screen opens (network_panel.gd open). The frontend now does the same.
 #include "EICoopFrontend.h"
+#include "EINetDriver.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -67,6 +68,28 @@ bool FEICoopClassProfileTest::RunTest(const FString& Parameters)
 	// Stepping back from the first class wraps to the last.
 	Fe->StepHeroClass(-1);
 	TestEqual(TEXT("the arrows wrap"), Fe->HeroClass(), Choices.Last());
+	return !HasAnyErrors();
+}
+// PAR-dea99f9: a pair script's wait with its argument forgotten (`until 30 chess_wave`) read P[1] past the array, and the
+// bounds assert ended the run. Each such condition is now malformed and no success, so the wait times out and fails.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopDriverWaitArgumentTest, "CursedLands.Coop.Session.DriverWaitNeedsArgument",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEICoopDriverWaitArgumentTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* GI = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (UWorld* Existing = Context.World(); Existing && Existing->GetGameInstance()) { GI = Existing->GetGameInstance(); break; }
+	if (!TestNotNull(TEXT("game instance"), GI)) return false;
+	UEICoopFrontend* Fe = GI->GetSubsystem<UEICoopFrontend>();
+	if (!TestNotNull(TEXT("co-op frontend"), Fe)) return false;
+	for (const TCHAR* Name : {TEXT("lmp_topics"), TEXT("lmp_quest"), TEXT("lmp_left_or"), TEXT("lmp_done_or"), TEXT("chess_members"),
+		TEXT("chess_stage"), TEXT("chess_wave"), TEXT("chess_army"), TEXT("chess_rival_army"), TEXT("chess_boards"),
+		TEXT("chess_echoes"), TEXT("chess_frames")})
+		TestFalse(*FString::Printf(TEXT("'%s' with no argument is no success (before: read past the array)"), Name),
+			EINetDriver::Holds(Fe, {Name}));
+	TestFalse(TEXT("an empty condition is no success"), EINetDriver::Holds(Fe, {}));
 	return !HasAnyErrors();
 }
 #endif

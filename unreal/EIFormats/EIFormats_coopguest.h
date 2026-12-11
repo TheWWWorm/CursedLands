@@ -6,6 +6,7 @@
 #include "EIFormats_field_input.h"
 #include "EIFormats_progression.h"
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstddef>
@@ -341,8 +342,42 @@ inline bool sharedClock(bool coopSession, bool optionOn, bool village = false) {
 }
 // Session.set_coop_clock: a speed permission alone never resumes a paused game.
 inline bool clockKeepsPause(int sector, bool paused, int mask) { return sector != 0 && paused && (mask & 1) == 0; }
-// Session.can_quick_save_load on a guest; bits save 4, load 8; LMP keeps no saves.
-inline bool quickPermitted(bool save, int mask, bool lmp) { return !lmp && (mask & (save ? 4 : 8)) != 0; }
+// Session.can_quick_save_load on a guest; bits save 4, load 8; LMP keeps no saves. GitHub #314 stage 2 (owner Q-86):
+// no save either while the party is split (a guest away at the base), an interim limit the player is told about.
+// PAR-7727972: the reason, in that order (LMP keeps no saves, a split party, the host's permission), so a refusal says
+// why; before, every one said the host had not allowed it, and no guest knew the party was split.
+enum class QuickRefusal { None, Lmp, Split, Host };
+inline QuickRefusal quickRefusal(bool save, int mask, bool lmp, bool split) {
+    if (lmp) return QuickRefusal::Lmp;
+    if (split) return QuickRefusal::Split;
+    return (mask & (save ? 4 : 8)) != 0 ? QuickRefusal::None : QuickRefusal::Host;
+}
+inline bool quickPermitted(bool save, int mask, bool lmp, bool split = false) {
+    return quickRefusal(save, mask, lmp, split) == QuickRefusal::None;
+}
+
+// GitHub #314 stage 2 (owner Q-86, Q-93): a guest's own round trip from the host's zone to the allod's base village
+// and back, the host staying. ToBase: a guest outside LMP, alive, in the host's zone, at an open exit that leads
+// straight to the base, which has a saved campaign state to rebuild from (a base never visited is refused, Q-97).
+// BackToHost: any exit of the base while the guest is there and the host is not, whatever the base's story lock says,
+// so the guest is never stranded. Everything else is the party's ordinary travel (None).
+enum class SoloTrip { None, ToBase, BackToHost };
+struct SoloTripCase {
+    bool guest = false, lmp = false, heroAlive = false, exitOpen = false, baseStored = false;
+    std::string playerZone, hostZone, exitTarget, base;
+};
+inline SoloTrip soloTrip(const SoloTripCase& c) {
+    const auto low = [](std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
+        return s;
+    };
+    const std::string player = low(c.playerZone), host = low(c.hostZone), target = low(c.exitTarget), base = low(c.base);
+    if (!c.guest || c.lmp || base.empty() || player.empty() || host.empty()) return SoloTrip::None;
+    if (player == base && host != base) return SoloTrip::BackToHost;
+    if (player == host && host != base && target == base && c.exitOpen && c.heroAlive && c.baseStored)
+        return SoloTrip::ToBase;
+    return SoloTrip::None;
+}
 
 // CoopGuestRoles: a guest's counterpart of the story's temporary parties.
 inline bool temporaryParty(bool astral, const std::string& party) {
@@ -466,11 +501,6 @@ inline std::string mainParty(bool astral, const std::string& currentParty, bool 
 }
 
 // ---------------------------------------------------------------- progress credit
-// CoopProgress._settle: a change of the campaign's quest item (had -> has) is this joiner's when it
-// shares the host's story there and its own copy stood as the host's did before the change.
-inline bool creditQuestItem(bool inSync, bool joinerHas, bool had, bool has) {
-    return had != has && inSync && joinerHas == had;
-}
 // CoopProgress.zone_entered: the zone left is credited as it was left to a joiner that was there,
 // in step and clean the whole time (not after a load, and not on the session's first zone).
 inline bool creditZoneState(bool first, bool loading, bool inSync, bool clean, bool present) {
@@ -503,18 +533,27 @@ inline void detach(Joiner& j) { j.active = false; j.present = false; j.clean = f
 inline void reattach(Joiner& j, bool matching, bool reachedHere) {
     j.active = true; j.present = matching; j.clean = matching; j.inSync = matching || reachedHere;
 }
-enum class Credit : uint8_t { Skip, Give, Dirty };
+// CoopProgress._settle: a change of the campaign's quest item (had -> has) is this joiner's when it is still in the
+// session (e.active; PAR-e9ba709: a disconnected joiner was still credited, AUD-bf4c5be's guard had missed this
+// rule), shares the host's story there (e.in_sync) and its own copy stood as the host's did before the change.
+inline bool creditQuestItem(const Joiner& j, bool joinerHas, bool had, bool has) {
+    return had != has && j.active && j.inSync && joinerHas == had;
+}
+// GiveWithQuest: Give, and the objective's parent quest q.<zone>.<quest> at the host's value too (PAR-48a629c).
+enum class Credit : uint8_t { Skip, Give, Dirty, GiveWithQuest };
 inline bool sameFloat(float a, float b) { return std::fabs(a - b) <= 1e-4f * std::max(1.0f, std::max(std::fabs(a), std::fabs(b))); }
 // CoopProgress._credit_var: `mine` the joiner's value, `questMine` its value of
-// the quest the variable belongs to, `reachedQuestZone` _reached for its zone.
+// the quest the variable belongs to, `reachedQuestZone` _reached for its zone, `hostQuest` the host's value of that quest.
 inline Credit creditVar(const std::string& key, float oldValue, float newValue, float mine, float questMine,
-    const Joiner& j, bool reachedQuestZone) {
+    const Joiner& j, bool reachedQuestZone, float hostQuest = 0.0f) {
     if (!j.active || excludedVar(key) || sameFloat(mine, newValue)) return Credit::Skip;
     if (j.inSync && j.clean && j.present && sameFloat(mine, oldValue)) return Credit::Give;
     const bool quest = key.rfind("q.", 0) == 0 && std::count(key.begin(), key.end(), '.') >= 2;
     if (quest) {
         if (questMine >= 2.0f || !(j.inSync || reachedQuestZone) || !(newValue > mine || sameFloat(mine, oldValue))) return Credit::Dirty;
-        return Credit::Give;
+        // The host had the quest already: the joiner gets it now too (an objective's, not the quest's own change).
+        const bool objective = std::count(key.begin(), key.end(), '.') >= 3;
+        return objective && hostQuest > questMine && hostQuest < 2.0f ? Credit::GiveWithQuest : Credit::Give;
     }
     return j.inSync && sameFloat(mine, oldValue) ? Credit::Give : Credit::Dirty;
 }

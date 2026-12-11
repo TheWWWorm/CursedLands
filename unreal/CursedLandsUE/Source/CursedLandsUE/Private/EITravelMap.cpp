@@ -1,5 +1,6 @@
 // The global travel map (ui/travel_map.gd TravelMap) and its screen.
 #include "EITravelMap.h"
+#include "EIPlayerController.h"  // PAR-9f7fc04: the field key bindings
 #include "EITravelClouds.h"
 #include "EIPadPanel.h"
 
@@ -321,7 +322,9 @@ public:
 		auto Button = [&](const FString& S, float Cx, float Cy, int32 Option, const FString& TipText)
 		{
 			const float Tw = TextW(S), Bw = Tw + 24.0f * k;
-			const bool bHot = FMath::Abs(Pointer.X - Cx) < Bw * 0.5f && FMath::Abs(Pointer.Y - Cy) < Sh * 0.5f;
+			// travel_map.gd: a guest's map shows the routes disabled (b.disabled = not leader), PAR-8b25809.
+			const bool bDisabled = M->bReadOnly && Option >= 0;
+			const bool bHot = !bDisabled && FMath::Abs(Pointer.X - Cx) < Bw * 0.5f && FMath::Abs(Pointer.Y - Cy) < Sh * 0.5f;
 			// StyleBoxFlat: the translucent fill inside its 1 px border.
 			const float X0 = Cx - Bw * 0.5f, Y0 = Cy - Sh * 0.5f;
 			const FLinearColor Edge = bHot ? TravelText : FLinearColor(0.43f, 0.36f, 0.2f);
@@ -330,7 +333,8 @@ public:
 			{
 				FSlateDrawElement::MakeBox(Out, Layer + 6, Px(R.X, R.Y, R.Z, R.W), White, ESlateDrawEffect::None, Edge);
 			}
-			FSlateDrawElement::MakeText(Out, Layer + 8, Px(Cx - Tw * 0.5f, Cy - LineH * 0.5f, Tw + 8.0f, Sh * 2.0f), S, Font, ESlateDrawEffect::None, TravelText);
+			FSlateDrawElement::MakeText(Out, Layer + 8, Px(Cx - Tw * 0.5f, Cy - LineH * 0.5f, Tw + 8.0f, Sh * 2.0f), S, Font, ESlateDrawEffect::None,
+				bDisabled ? TravelText.CopyWithNewOpacity(0.5f) : TravelText);
 			Extras.Add({FVector2f(Cx, Cy), FVector2f(Bw, Sh), Option, TipText});
 		};
 		TArray<int32> Cross, Returns;
@@ -350,6 +354,18 @@ public:
 		if (!M->bReadOnly)
 		{
 			Button(EIText::T(TEXT("Stay here")), Size.X * 0.5f, Bottom - Sh * 0.5f, -1, FString());
+		}
+		else
+		{
+			// travel_map.gd: a guest reads who picks, centred with a black outline (PAR-8b25809).
+			const FString Leader = EIText::T(TEXT("The party leader chooses the destination."));
+			const float Lw = TextW(Leader), Lx = Size.X * 0.5f - Lw * 0.5f, Ly = Bottom - Sh * 0.5f - LineH * 0.5f;
+			for (const FVector2f D : {FVector2f(-Shadow, 0.0f), FVector2f(Shadow, 0.0f), FVector2f(0.0f, -Shadow), FVector2f(0.0f, Shadow)})
+			{
+				FSlateDrawElement::MakeText(Out, Layer + 7, Px(Lx + D.X, Ly + D.Y, Lw + 8.0f, LineH * 2.0f), Leader, Font, ESlateDrawEffect::None, FLinearColor::Black);
+			}
+			FSlateDrawElement::MakeText(Out, Layer + 8, Px(Lx, Ly, Lw + 8.0f, LineH * 2.0f), Leader, Font, ESlateDrawEffect::None, TravelText);
+			++M->LeaderNotes;
 		}
 		Bottom -= Sh + Gap;
 		if (!Returns.IsEmpty())
@@ -500,6 +516,10 @@ public:
 			M->OnMenu();  // Esc: the game menu
 			return FReply::Handled();
 		}
+		if (M && !E.IsRepeat() && M->Key(E.GetKey()))
+		{
+			return FReply::Handled();  // H, quick save / load (PAR-9f7fc04)
+		}
 		return FReply::Unhandled();
 	}
 };
@@ -516,7 +536,8 @@ AEITravelMap::AEITravelMap()
 
 bool AEITravelMap::PressExtra(int32 Option)
 {
-	if (!Options.IsValidIndex(Option))
+	// A guest's map is read-only: its route buttons are shown disabled and pick nothing (PAR-8b25809).
+	if (bReadOnly || !Options.IsValidIndex(Option))
 	{
 		return false;
 	}
@@ -1422,4 +1443,24 @@ void AEITravelMap::PadTurn(float Radians)
 {
 	Angle = FMath::Fmod(Angle + Radians + UE_TWO_PI, UE_TWO_PI);
 	PlaceAll();
+}
+
+FString AEITravelMap::KeyAction(const FKey& InKey)
+{
+	for (const TCHAR* Name : {TEXT("tutorial_script"), TEXT("quicksave"), TEXT("quickload")})
+	{
+		TArray<FKey> Keys = AEIPlayerController::OptionKeysNow(Name);
+		if (Keys.IsEmpty()) Keys = AEICampaignViewController::FieldFixedKeys(Name);
+		if (Keys.Contains(InKey)) return Name;
+	}
+	return FString();
+}
+
+bool AEITravelMap::Key(const FKey& InKey)
+{
+	const FString Action = KeyAction(InKey);
+	UWorld* W = GetWorld();
+	// The seat is this process's own controller, host or guest (both show their map as this actor).
+	auto* Seat = W ? Cast<AEICampaignViewController>(W->GetFirstPlayerController()) : nullptr;
+	return !Action.IsEmpty() && Seat && Seat->FieldTravelKey(Action, bNoCamp);
 }

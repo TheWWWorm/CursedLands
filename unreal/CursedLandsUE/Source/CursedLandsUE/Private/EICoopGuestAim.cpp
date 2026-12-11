@@ -138,7 +138,3 @@ void AEICoopSessionPlayerController::SeatForcedSwarm(const FVector& To, bool bRu
 	GuestSwarms += SubmitGroundOrder(To, bRun, ei::coop::Action::Swarm, Aim);
 }
 
-void AEICoopSessionPlayerController::FinishHUDGesture()
-{
-    ArmedAim=WheelAim=-1;
-}

@@ -32,6 +32,10 @@ void AEIPlayerController::DirectMusicSmoke()
 	static const bool bOn = FParse::Param(FCommandLine::Get(), TEXT("EIPlayDirectMusic"));
 	if (!bOn || Selected.IsEmpty() || !Selected[0].IsValid() || !DirectUsable()) return;
 	AEIUnit* U = Selected[0].Get();
+	// The zone's opening story blocks the hero while its line plays (a SCENARIO_BLOCK ack). The Russian voice's opening
+	// outlasts the whole run, so the fight never began (no swing, test_unreal_combat_sound). Once he is up from the
+	// floor the smoke clears it, as the aim wheel's and the click smokes do (CL-639).
+	if (!GMusic.bStarted && !U->InAction()) U->bScriptBlocked = false;
 	if (U->bScriptBlocked || (!GMusic.bStarted && U->InAction())) return;
 	AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController());
 	if (!AI) return;

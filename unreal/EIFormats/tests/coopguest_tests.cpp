@@ -163,6 +163,33 @@ EI_TEST_CASE(testCoopGuestPermissions, "a guest's clock and quick keys ask the h
     CHECK(clockKeepsPause(1, true, 2) && !clockKeepsPause(1, true, 3) && !clockKeepsPause(0, true, 2) && !clockKeepsPause(1, false, 2));
     CHECK(quickPermitted(true, 4, false) && !quickPermitted(true, 8, false) && quickPermitted(false, 8, false));
     CHECK(!quickPermitted(true, 15, true));
+    // GitHub #314 stage 2: a split party (a guest away at the base) refuses quick saves and loads too.
+    CHECK(!quickPermitted(true, 15, false, true) && !quickPermitted(false, 15, false, true));
+    // PAR-7727972: the refusal's reason, LMP first, then the split party, then the host's permission.
+    CHECK(quickRefusal(true, 15, true, true) == QuickRefusal::Lmp && quickRefusal(false, 0, true, false) == QuickRefusal::Lmp);
+    CHECK(quickRefusal(true, 15, false, true) == QuickRefusal::Split && quickRefusal(false, 0, false, true) == QuickRefusal::Split);
+    CHECK(quickRefusal(true, 8, false, false) == QuickRefusal::Host && quickRefusal(true, 4, false, false) == QuickRefusal::None);
+}
+
+EI_TEST_CASE(testSoloTripToTheBase, "GitHub #314 stage 2: a guest's own trip to the base and back follows soloTrip") {
+    SoloTripCase c;
+    c.guest = true; c.heroAlive = true; c.exitOpen = true; c.baseStored = true;
+    c.playerZone = "gz4h"; c.hostZone = "GZ4H"; c.exitTarget = "bz4h"; c.base = "BZ4H";
+    CHECK(soloTrip(c) == SoloTrip::ToBase);
+    // The host's own exits, LMP's travel, a fallen hero, a closed exit, an unvisited base, another target: none.
+    auto t = c; t.guest = false; CHECK(soloTrip(t) == SoloTrip::None);
+    t = c; t.lmp = true; CHECK(soloTrip(t) == SoloTrip::None);
+    t = c; t.heroAlive = false; CHECK(soloTrip(t) == SoloTrip::None);
+    t = c; t.exitOpen = false; CHECK(soloTrip(t) == SoloTrip::None);
+    t = c; t.baseStored = false; CHECK(soloTrip(t) == SoloTrip::None);
+    t = c; t.exitTarget = "gz5g"; CHECK(soloTrip(t) == SoloTrip::None);
+    // A guest who is not with the host takes no new trip from there.
+    t = c; t.playerZone = "gz5g"; CHECK(soloTrip(t) == SoloTrip::None);
+    // At the base without the host: every exit goes back, even one the story keeps closed, so no one is stranded.
+    t = c; t.playerZone = "bz4h"; t.exitOpen = false; t.exitTarget = "gz9"; CHECK(soloTrip(t) == SoloTrip::BackToHost);
+    t.heroAlive = false; CHECK(soloTrip(t) == SoloTrip::BackToHost);
+    // The whole party at the base: ordinary travel.
+    t = c; t.playerZone = "bz4h"; t.hostZone = "bz4h"; CHECK(soloTrip(t) == SoloTrip::None);
 }
 
 EI_TEST_CASE(testCoopGuestRoles, "a guest's role in the story's temporary parties follows CoopGuestRoles") {
@@ -269,6 +296,13 @@ EI_TEST_CASE(testCoopGuestCredit, "progress credit follows CoopProgress._credit_
     CHECK(creditVar("q.gz2g.q5", 0, 1, 0, 0, behind, false) == Credit::Dirty);
     CHECK(creditVar("q.gz2g.q5", 0, 1, 0, 0, behind, true) == Credit::Give);
     CHECK(creditVar("q.gz2g.q5", 2, 1, 3, 0, sync, true) == Credit::Dirty);  // moves backwards
+    // PAR-48a629c: an objective credited through the quest rule brings the host's open parent quest along.
+    CHECK(creditVar("q.gz2g.q5.n1", 0, 1, 0, 0, behind, true, 1) == Credit::GiveWithQuest);  // before: Give alone
+    CHECK(creditVar("q.gz2g.q5.n1", 0, 1, 0, 1, behind, true, 1) == Credit::Give);   // the joiner has the quest
+    CHECK(creditVar("q.gz2g.q5.n1", 0, 1, 0, 0, behind, true, 2) == Credit::Give);   // the host finished it
+    CHECK(creditVar("q.gz2g.q5.n1", 0, 1, 0, 0, behind, true, 0) == Credit::Give);   // the host has none
+    CHECK(creditVar("q.gz2g.q5", 0, 1, 0, 0, behind, true, 1) == Credit::Give);      // the quest itself
+    CHECK(creditVar("q.gz2g.q5.n1", 0, 1, 0, 0, shared, true, 1) == Credit::Give);   // the whole shared step
     CHECK(reachedZone(true, 0) && reachedZone(false, 1) && !reachedZone(false, 0));
     // AUD-bf4c5be: a player who left is credited nothing until it is back, then only where it is in step.
     Joiner gone{true, true, true};
@@ -300,11 +334,20 @@ EI_TEST_CASE(testCoopFallbackHero, "Session.coop_classes' Human Hero fallback bu
 
 EI_TEST_CASE(testCoopGuestQuestAndZoneCredits, "coop_progress.gd _settle and zone_entered credit quest items and zones") {
     // A quest item the host gains or uses up is the joiner's when it shares the story and stood as the host.
-    CHECK(creditQuestItem(true, false, false, true));    // gained, the joiner had none
-    CHECK(creditQuestItem(true, true, true, false));     // used up, the joiner had it
-    CHECK(!creditQuestItem(false, false, false, true));  // not in step with the host's story
-    CHECK(!creditQuestItem(true, true, false, true));    // the joiner already had it
-    CHECK(!creditQuestItem(true, false, false, false));  // no change
+    Joiner sync; sync.inSync = true;
+    Joiner behind; behind.inSync = false;
+    CHECK(creditQuestItem(sync, false, false, true));     // gained, the joiner had none
+    CHECK(creditQuestItem(sync, true, true, false));      // used up, the joiner had it
+    CHECK(!creditQuestItem(behind, false, false, true));  // not in step with the host's story
+    CHECK(!creditQuestItem(sync, true, false, true));     // the joiner already had it
+    CHECK(!creditQuestItem(sync, false, false, false));   // no change
+    // PAR-e9ba709: a joiner that left keeps inSync, but is credited nothing until it is back (_settle: e.active).
+    Joiner gone; gone.inSync = true; gone.present = true; gone.clean = true;
+    detach(gone);
+    CHECK(gone.inSync);
+    CHECK(!creditQuestItem(gone, false, false, true));    // before: credited while away
+    reattach(gone, false, true);
+    CHECK(creditQuestItem(gone, false, false, true));     // back, and it reached the zone
     // The zone left is credited only after a clean, shared stay, never on the first zone or after a load.
     CHECK(creditZoneState(false, false, true, true, true));
     CHECK(!creditZoneState(true, false, true, true, true));

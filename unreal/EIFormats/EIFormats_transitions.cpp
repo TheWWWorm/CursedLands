@@ -1030,14 +1030,11 @@ bool Field::pairSectorAllowed(int ox, int oy) const {
 	return true;
 }
 
-Field build(const LandGrid& land, const std::vector<int32_t>& tileTypes, const std::map<int, Signatures>& rules,
-		int textureSize, int tileSize) {
-	using surface::TransitionNeighbours;
+Field tiles(const LandGrid& land, const std::vector<int32_t>& tileTypes) {
 	Field f;
 	f.width = land.width;
 	f.height = land.height;
-	const int w = land.width, h = land.height;
-	const long long count = (long long)w * h;
+	const long long count = (long long)land.width * land.height;
 	if (count > 0 && land.codes.size() == size_t(count)) {
 		f.landTile = land.codes;
 		f.tileGround.resize(size_t(count));
@@ -1046,6 +1043,19 @@ Field build(const LandGrid& land, const std::vector<int32_t>& tileTypes, const s
 			f.tileGround[i] = type < int(tileTypes.size()) ? tileTypes[size_t(type)] : 0;
 		}
 	}
+	return f;
+}
+
+Field tiles(const Terrain& terrain) {
+	return tiles(landGrid(terrain), terrain.tileTypes);
+}
+
+Field build(const LandGrid& land, const std::vector<int32_t>& tileTypes, const std::map<int, Signatures>& rules,
+		int textureSize, int tileSize) {
+	using surface::TransitionNeighbours;
+	Field f = tiles(land, tileTypes);
+	const int w = land.width, h = land.height;
+	const long long count = (long long)w * h;
 	const size_t vertexCount = size_t(w * 2 + 1) * size_t(h * 2 + 1);
 	if (count <= 0 || count > MaxTiles || w <= 0 || h <= 0 || textureSize != 512 || tileSize != 64
 		|| land.heights.size() != vertexCount || land.xy.size() != vertexCount || land.normals.size() != vertexCount

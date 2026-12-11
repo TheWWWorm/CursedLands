@@ -147,6 +147,12 @@ inline bool vramWarn(const std::map<std::string,int>& now,const std::map<std::st
 }
 }
 
+namespace ei::graphics_options {
+// figure_lighting (GitHub #293, Q-95): the figure lighting coefficient game.exe applies to the sun and the point lights
+// on units and map objects before its clamp (FigureMeshDrawer::DrawLit, registry ObjectsLightingCoeff). Strong (0) is
+// 2.0, the CD 1.06 installer's value the port has shown since CL-258; Moderate (1) is game.exe's own 1.0.
+inline float objectsLightingCoeff(int figureLighting) {return figureLighting==1?1.0f:2.0f;}
+}
 // gfx_presets.gd, gfx_detect.gd: the ladder, the presets and the first-run test.
 namespace ei::gfx_presets {
 using Values=std::map<std::string,int>;

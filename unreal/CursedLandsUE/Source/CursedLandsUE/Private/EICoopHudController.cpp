@@ -228,7 +228,8 @@ void AEICoopPlayerController::HUDFields(FJsonObject& Json) const
 
 bool AEICoopPlayerController::GuestFollowOn(int64 Target, ei::coop::Action Action)
 {
-	// Game.cast_on FOLLOW: a living unit; every selected unit but itself walks after it.
+	// Game.cast_on FOLLOW: a living unit; every selected unit walks after it, and the clicked unit, if selected, drops its
+	// own leader (the host's OrderFollow on itself, PAR-f32faf8; FormationFollow keeps skipping it).
 	const auto* View = Target ? HUDView(Target) : nullptr;
 	if (!View || !View->alive) return false;
 	int32 Sent = 0;
@@ -236,7 +237,7 @@ bool AEICoopPlayerController::GuestFollowOn(int64 Target, ei::coop::Action Actio
 	const double X = View->feet[0] / 100.0, Y = -View->feet[1] / 100.0;
 	for (const auto Actor : Selected)
 	{
-		if (int64(Actor) == Target) continue;
+		if (int64(Actor) == Target && Action != ei::coop::Action::Follow) continue;
 		ei::coop::Command Command;
 		Command.actor = Actor;
 		Command.action = Action;

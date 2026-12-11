@@ -155,7 +155,10 @@ void AEIPlayerController::DoubleStand(AEIUnit* Unit, bool bRun, const FVector& A
 
 bool EICoopCommand::CanFollow(const AEIUnit* Unit, const AEIUnit* Leader)
 {
-	return Unit && Unit->IsAlive() && Leader && Leader->IsAlive() && Unit != Leader
+	// PAR-f32faf8: Unit == Leader is game.exe's Follow sent to the clicked unit of the selection (ei-rebuild ui_battle
+	// PendingAction::Follow: every selected member; CommandFollow 0x5d3de0 releases a unit's own leader when it is told to
+	// follow itself), so a hero following B, selected with B and Follow clicked on it, stops following B.
+	return Unit && Unit->IsAlive() && Leader && Leader->IsAlive()
 		&& Cast<AEIUnitAI>(Unit->GetController()) && AEIPlayerController::Obeys(Unit, "follow");
 }
 
@@ -163,7 +166,7 @@ void EICoopCommand::IssueFollow(AEIUnit* Unit, AEIUnit* Leader, bool bFeedback, 
 {
 	if (!CanFollow(Unit, Leader)) return;
 	CastChecked<AEIUnitAI>(Unit->GetController())->OrderFollow(Leader, VillageMoveLimit(Unit));
-	if (bFeedback)
+	if (bFeedback && Unit != Leader)
 	{
 		UEIAudioSubsystem::Ack(Unit, ei::acks::FOLLOW);
 		if (Presenter) Presenter->ShowOrderMarks(Unit, Leader->GetActorLocation(), ei::marks::Follow, 200.0f, CommandOwner);
@@ -177,7 +180,8 @@ void AEIPlayerController::IssueFollowOrder(AEIUnit* Unit, AEIUnit* Leader, bool 
 
 void AEIPlayerController::FollowOn(AEIUnit* Clicked)
 {
-	// Game.cast_on FOLLOW: a living unit; the selected units (but itself) follow it.
+	// Game.cast_on FOLLOW: a living unit; the selected units follow it, and the clicked unit, if selected, drops its own
+	// leader (OrderFollow on itself, PAR-f32faf8).
 	if (!Clicked || !Clicked->IsAlive())
 	{
 		return;
@@ -447,8 +451,50 @@ bool EIProjectBox(const APlayerController& PC, const FBox& Box, ei::controls::Sc
 	return bAny;
 }
 
+// Lever picks that scanned the levers (AUD-28dd400; the rendered test reads it).
+int32 GEIPickLeverScans = 0;
+
+namespace
+{
+// AUD-28dd400: the cursor, its tooltip and the seat's field checks each scanned every lever and projected its
+// sections at the same pointer in one frame. A seat keeps its lever pick for the rest of the frame while the pointer
+// and the camera stay the same (Godot's game.gd caches the pick per camera and pointer), as the unit pick does.
+struct FLeverPickMemo
+{
+	uint64 Frame = MAX_uint64;
+	float X = 0.0f, Y = 0.0f;
+	FMinimalViewInfo View;
+	TWeakObjectPtr<AEILever> Lever;
+	bool Same(const FMinimalViewInfo& Now, float AtX, float AtY) const
+	{
+		return Frame == GFrameCounter && X == AtX && Y == AtY && View.Location == Now.Location && View.Rotation == Now.Rotation
+			&& View.FOV == Now.FOV && View.OrthoWidth == Now.OrthoWidth && View.AspectRatio == Now.AspectRatio;
+	}
+};
+TMap<FObjectKey, FLeverPickMemo> GLeverPicks;
+AEILever* ScanLevers(const APlayerController& PC, float X, float Y);
+}
+
 AEILever* EIPickLever(const APlayerController& PC, float X, float Y)
 {
+	if (!PC.PlayerCameraManager) return ScanLevers(PC, X, Y);
+	const FMinimalViewInfo& Now = PC.PlayerCameraManager->GetCameraCacheView();
+	FLeverPickMemo& Memo = GLeverPicks.FindOrAdd(FObjectKey(&PC));
+	if (Memo.Same(Now, X, Y) && !Memo.Lever.IsStale()) return Memo.Lever.Get();
+	AEILever* Picked = ScanLevers(PC, X, Y);
+	Memo.Frame = GFrameCounter;
+	Memo.X = X;
+	Memo.Y = Y;
+	Memo.View = Now;
+	Memo.Lever = Picked;
+	return Picked;
+}
+
+namespace
+{
+AEILever* ScanLevers(const APlayerController& PC, float X, float Y)
+{
+	++GEIPickLeverScans;
 	TArray<AEILever*> Levers;
 	std::vector<ei::controls::LeverSight> Sights;
 	const FVector Eye = PC.PlayerCameraManager ? PC.PlayerCameraManager->GetCameraLocation() : FVector::ZeroVector;
@@ -498,6 +544,7 @@ AEILever* EIPickLever(const APlayerController& PC, float X, float Y)
 	}
 	const int32 Best = ei::controls::pickLever(Sights);
 	return Best >= 0 ? Levers[Best] : nullptr;
+}
 }
 
 // The key: each quest item's script id in the party bag.
@@ -681,7 +728,7 @@ void AEIPlayerController::SeatLeverQuestIds(TArray<int32>& Out) const
 
 // ---------------------------------------------------------------- frames and faces
 
-void AEIPlayerController::BoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd)
+AEIUnit* AEIPlayerController::BoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd)
 {
 	// AUD-51d6be1: Game.my_units' order, the face strip's: the roster (Party) first, then other commanded units in
 	// world order. The first hit is the first selected, whose belt, spells and commands the HUD shows; the actor
@@ -699,12 +746,21 @@ void AEIPlayerController::BoxSelect(const FVector2D& A, const FVector2D& B, bool
 		for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
 			if (!Seen.Contains(*It) && CommandsUnit(*It) && It->IsAlive()) Visit(*It, *It);
 	});
-    if(Inside.empty())return;
+    if(Inside.empty())return nullptr;
     std::vector<AEIUnit*> Before;
     for(const auto& Unit:Selected)if(Unit.IsValid())Before.push_back(Unit.Get());
     const auto After=ei::controls::frameSelection(Before,Inside,bAdd);
     ClearSelection();for(auto* Unit:After)AddToSelection(Unit);
+    return Inside.front();
 
+}
+
+bool AEIPlayerController::SeatBoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd, uint64& First, AActor*& FirstBody)
+{
+	AEIUnit* U = BoxSelect(A, B, bAdd);
+	First = U ? uint64(U->GetUniqueID()) : 0;
+	FirstBody = U;
+	return U != nullptr;
 }
 
 bool AEIPlayerController::PortraitTargetValid(AEIUnit* Unit)
@@ -949,7 +1005,7 @@ void AEIPlayerController::TickExits(float DeltaTime)
 		V.busy = bBusy;
 		V.closed = !IsOpen(0);
 		const int32 Leave = ei::controls::checkVillageExit(ExitState, V);
-		if (Leave >= 0)
+		if (Leave >= 0 && !EILmp::TripHeld(*Mode, true))  // GH-314: as a field exit's
 		{
 			++ExitsLeft;
 			Mode->LeaveToZone(UTF8_TO_TCHAR(Zone.exits[size_t(Leave)].to.c_str()), Zone.exits[size_t(Leave)].toExit);
@@ -978,7 +1034,8 @@ void AEIPlayerController::TickExits(float DeltaTime)
 	// CL-341: the same party exit the guests' alone-exit check compares with.
 	F.partyExit = EILmp::PartyExit(this, Zone, Heroes);
 	const int32 Ask = ei::controls::checkFieldExit(ExitState, F);
-	if (Ask >= 0)
+	// GH-314 (Q-85): no box while a player's hero lies fallen; every seat is told why, once for this exit.
+	if (Ask >= 0 && !EILmp::TripHeld(*Mode, true))
 	{
 		FieldAskLeave(Ask);
 	}
@@ -1729,7 +1786,13 @@ void AEIPlayerController::ControlsSmoke()
 			P.Foe->SetFogged(false);
 			FieldGesture.lastClick = -1.0;
 			P.Set(TEXT("foe_under_cursor"), UnitUnderCursor() == P.Foe.Get() ? TEXT("1") : TEXT("0"));
+			// Controls 12: a click attacks at the hero's own crawl; the second click of a double click stands it up.
+			First->SetStance(ei::play::StanceCrawl, false, false);
 			SmokeClick();
+			P.Set(TEXT("foe_click_crawls"), First->Stance == ei::play::StanceCrawl ? TEXT("1") : TEXT("0"));
+			P.Set(TEXT("foe_click_distance_m"), FString::Printf(TEXT("%.1f"), Dist(First->GetActorLocation(), P.Foe->GetActorLocation())));
+			SmokeClick();
+			P.Set(TEXT("foe_double_click_stands"), First->Stance == ei::play::StanceStand ? TEXT("1") : TEXT("0"));
 		}
 		break;
 	case 4:

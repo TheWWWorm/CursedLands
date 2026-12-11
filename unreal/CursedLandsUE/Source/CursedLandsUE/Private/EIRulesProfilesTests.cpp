@@ -88,7 +88,7 @@ bool FEIRulesProfileAcceptance::RunTest(const FString& Parameters) {
  auto EnvelopeRules=Rules;EnvelopeRules["free_run"]=0;EnvelopeRules["difficulty"]=1;
  const auto EnvelopeText=ei::ruleprofiles::encode(ei::ruleprofiles::Snapshot{TCHAR_TO_UTF8(*Data->CampaignId()),TCHAR_TO_UTF8(*EIRulesProfiles::SelectedId()),EnvelopeRules});
  Envelope->RulesSnapshot=UTF8_TO_TCHAR(EnvelopeText.c_str());
- for(const int32 UnsupportedVersion:{UEISaveGame::CurrentVersion-1,UEISaveGame::CurrentVersion+1}){
+ for(const int32 UnsupportedVersion:{0,UEISaveGame::CurrentVersion+1}){  // LDP-4ab7259: every version from 1 up is read
   Envelope->Version=UnsupportedVersion;
   TestFalse(TEXT("native old/future version cannot apply valid rules"),EIRulesProfiles::RestoreReadableSave(*Envelope,Error));
   TestEqual(TEXT("discarded old/future archive preserves active run"),EIRulesProfiles::Capture(),Run);

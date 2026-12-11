@@ -68,9 +68,8 @@ class CURSEDLANDSUE_API AEICoopPlayerController : public AEICampaignViewControll
     void HUDLeftClick();
     void HUDLeftRelease();
     bool HUDSelectionBox(FVector2D& A,FVector2D& B) const;
-    void HUDBoxSelect(const FVector2D& A,const FVector2D& B,bool Add);
+    uint64 HUDBoxSelect(const FVector2D& A,const FVector2D& B,bool Add);  // the first own unit inside, or 0
     virtual void FlushPressedKeys() override;
-    virtual void FinishHUDGesture() {}
     void HUDStop();
     // Every living selected unit stops (FieldPadAction's B and the local seat's S, CL-503): one stop for the co-op
     // seats (the session guest and the local fixture controller).
@@ -188,7 +187,12 @@ class CURSEDLANDSUE_API AEICoopPlayerController : public AEICampaignViewControll
     virtual void SeatFollowClick(const FEIForcedTarget& On) override { GuestFollowOn(int64(On.Unit)); }
     virtual void SeatFollowLeader(uint64 Leader) override { GuestFollowOn(int64(Leader), ei::coop::Action::FormationFollow); }
     virtual void SeatCastClick(const FEIForcedTarget& On, const FVector* Ground) override;
-    virtual void SeatBoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd) override { HUDBoxSelect(A, B, bAdd); }
+    virtual bool SeatBoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd, uint64& First, AActor*& FirstBody) override
+    {
+        First = HUDBoxSelect(A, B, bAdd);
+        FirstBody = First ? HUDSubject(int64(First)) : nullptr;
+        return First != 0;
+    }
 public:
     // The field cursor for a unit with no pointer state (ei::cursor::field), as the probes ask it.
     ei::cursor::Kind HUDContextCursor(int64 Target);
@@ -231,6 +235,7 @@ protected:
     virtual void SeatSetDirectPointer(bool bOn) override { GuestDirect.Pointer = bOn; }
     virtual void SeatCancelFieldGesture() override;
     virtual bool SeatDirectPointer() const override { return GuestDirect.Pointer; }  // Tab's pointer (FieldDirectCursor)
+    virtual const TMap<FString, TArray<FKey>>* SeatDirectBindings() const override { return &GuestDirect.Keys; }
     virtual AActor* SeatDirectBody(uint64 Leader) const override;  // FieldDirectBody's: the drawn replica (CL-437)
     // FieldCoverDirect's guest primitives (CL-451): the direct-move stop for a walk this seat steers, the stick
     // waiting for neutral and the posture's hold ended.
@@ -241,6 +246,7 @@ protected:
     virtual uint64 SeatDirectHeld() const override { return uint64(FMath::Max<int64>(GuestDirect.Entity, 0)); }
     virtual AActor* SeatDirectHeldBody() const override { return GuestDirect.Entity ? HUDSubject(GuestDirect.Entity) : nullptr; }
     virtual void SeatDirectHold(uint64 Leader, AActor* Body, float Heading, float Tilt) override;
+    virtual float SeatDirectTiltNow() const override { return GuestDirect.Tilt; }
     virtual void SeatDirectLetGo() override;
     virtual void SeatDirectFollow(uint64 Leader, AActor* Body) override { FollowHUD(int64(Leader)); }
     // The seat's own input record. Its pad drive is read into it by the readers (FieldInputUse -> SeatRefreshInputUse,

@@ -1,5 +1,4 @@
 #if WITH_DEV_AUTOMATION_TESTS
-#if WITH_EDITOR
 // CL-429: pad_field.gd _candidates (every peer builds its soft targets around leader() with the same rule) was two
 // copies, the host's UpdatePadTarget and a guest's UpdateGuestPadTarget; only the scores were shared. Both seats call
 // AEICampaignViewController::FieldPadCandidates and FieldPadPick now, over SeatPadUnits (the seat's shown units and the
@@ -7,17 +6,25 @@
 // script-hidden one too) and GuestPadLeader on a guest (the first living selected record) beside the seats' shared
 // FieldDirectLeader; both resolve FieldDirectLeader's key now.
 #include "EICampaignViewController.h"
+#include "EICoopTestSeat.h"
 #include "EICoopGuest.h"
+#include "EICoopSessionIdentity.h"
+#include "Engine/LocalPlayer.h"
 #include "EICoopGuestTypes.h"
 #include "EICoopHudState.h"
 #include "EICoopReplica.h"
 #include "EICoopSessionPlayerController.h"
+#include "EICoopSessionSubsystem.h"
 #include "EICoopState.h"
 #include "EICoopViewWire.h"
 #include "EIGameData.h"
 #include "EIGamepadSubsystem.h"
+#include "EIText.h"
 #include "EIGameplaySettings.h"
 #include "EIHostilitySubsystem.h"
+#include "EIHUD.h"
+#include "EIOptions.h"
+#include "EIPlayGameState.h"
 #include "EIMapActor.h"
 #include "EIPlayerController.h"
 #include "EIUnit.h"
@@ -26,6 +33,7 @@
 #include "EIFormats_spells.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "EILever.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
@@ -44,10 +52,35 @@ struct FEICoopOnePadSeats
     AEIUnit* Hidden = nullptr;
     static constexpr int64 LeadId = 41, EnemyId = 42, Epoch = 3;
 
-    void AsHost() const { World->SetPlayInEditorInitialNetMode(NM_Standalone); }
-    void AsGuest() const { World->SetPlayInEditorInitialNetMode(NM_Client); }
+    void AsHost() const { EICoopTestSeat::Set(World, NM_Standalone); }
+    void AsGuest() const { EICoopTestSeat::Set(World, NM_Client); }
     void GuestPicks(const TCHAR* Belt) const { Guest->GuestBelt = Belt; }  // CL-493: the guest's picked belt item
     void GuestPlayer(int64 Player) const { Guest->CoopClient->LocalPlayer = Player; }  // CL-438: the seat's player
+    // PAR-2b4b436: the host's tutorial facts for the guest's player, current for its hero and epoch.
+    void GuestTutorialFacts() const
+    {
+        Guest->GuestState.bHero = true;
+        Guest->GuestState.TutorialEpoch = Epoch;
+        Guest->GuestState.TutorialHero = LeadId;
+    }
+    void GuestVillage(bool bOn) const { Guest->GuestState.bVillage = bOn; }  // PAR-5dbddf7: the host says it is a village
+    // PAR-23c899b: the host's quick-cast facts for the guest and the guest's pick for one of its casters.
+    void GuestQuickCastEnemies(const TMap<int64, FEICoopEntityList>& Enemies) const { Guest->GuestState.QuickCastEnemies = Enemies; }
+    int64 GuestQuickPick(int64 Caster) const
+    {
+        const auto* View = Guest->HUDView(Caster);
+        return View ? Guest->GuestQuickCastPick(*View) : -1;
+    }
+    // PAR-b83b28f: the host's party roster, the guest's current epoch, and an event the host sends the guest.
+    void HostParty(AEIUnit* U) const { Host->Party.AddUnique(U); }
+    void GuestEpoch() const { Guest->PendingGameplay.Epoch = Epoch; }
+    int32 GuestSmiles(const FEICoopGuestEvent& Event) const
+    {
+        // ClientGuestEvent's Smile case (the isolated seat is no local client controller).
+        const int32 Before = Guest->SeatSmiles;
+        Guest->ApplyGuestSmile(Event);
+        return Guest->SeatSmiles - Before;
+    }
     // CL-444 to CL-446: each seat's view (its mode, the leader it drives, Tab's pointer), the host's soft and ring targets,
     // its ring's ground, its ground ahead and its ring entries.
     void HostView(int32 Mode, AEIUnit* Driven, bool bPointer) const
@@ -90,9 +123,9 @@ struct FEICoopOnePadSeats
         if (!Test.TestNotNull(TEXT("loaded native game instance"), GI)) return false;
         const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
             .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
-        World = UWorld::CreateWorld(EWorldType::PIE, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+        World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
         if (!Test.TestNotNull(TEXT("isolated two-seat world"), World)) return false;
-        GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+        GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
         World->SetGameInstance(GI);
         return true;
     }
@@ -284,6 +317,30 @@ bool FEICoopOnePadCandidatesTest::RunTest(const FString& Parameters)
             AEICampaignViewController::FieldPadPick(GuestFound, -1, false), AEICampaignViewController::FieldPadPick(HostFound, -1, false));
     }
 
+    {
+        // CL-439: pad_field.gd:373-375: with a friendly spell picked that may target it, the leader is the first
+        // candidate (-100, ahead of the enemy); an offensive pick never offers it (before: the leader was always skipped).
+        S.AsHost();
+        // A caster that may use both spells (as CursedLands.Coop.Player.NormalHUD's): the picked spell's preview needs it.
+        S.Lead->Stats.MaxMana = 1000; S.Lead->Mana = 1000; S.Lead->Stats.Intel = 100; S.Lead->Skills.Init(100, 6);
+        S.Lead->Spells = {TEXT("healing"), TEXT("fireball")};
+        if (!TestTrue(TEXT("host: the leader may cast Healing"), S.Lead->CanUseSpell(TEXT("healing")))) return false;
+        const auto LeaderScore = [&](const TCHAR* Spell, double& Score)
+        {
+            Host->PendingSpell = Spell;
+            TArray<FEIPadCandidate> Found;
+            Host->FieldPadCandidates(FVector::ZeroVector, Found);
+            Host->PendingSpell.Reset();
+            const FEIPadCandidate* Leader = Found.FindByPredicate([&](const FEIPadCandidate& C) {return C.Body.Get() == S.Lead;});
+            Score = Leader ? Leader->Score : 0.0;
+            return Leader != nullptr;
+        };
+        double Score = 0.0;
+        if (TestTrue(TEXT("host: a picked Healing offers the leader"), LeaderScore(TEXT("healing"), Score)))
+            TestEqual(TEXT("host: the leader first (-100)"), Score, ei::pad::LeaderFirst);
+        TestFalse(TEXT("host: a picked Fireball never offers the leader"), LeaderScore(TEXT("fireball"), Score));
+    }
+
     S.AsHost();
     Host->UpdatePadTarget(FVector::ZeroVector);
     TestTrue(TEXT("host: the soft target is the enemy"), Host->PadSoftTarget().Unit.Get() == S.Enemy);
@@ -293,6 +350,45 @@ bool FEICoopOnePadCandidatesTest::RunTest(const FString& Parameters)
     TArray<AEICoopSessionPlayerController::FGuestPadTarget> GuestList;
     Guest->UpdateGuestPadTarget(FVector::ZeroVector, true, &GuestList);
     TestEqual(TEXT("guest: the cycled list is the candidates"), GuestList.Num(), 1);
+    return !HasAnyErrors();
+}
+
+// PAR-2baef0c, game.exe 0x63a0a5 / 0x63923a: a lever flagged 0xBBAC0007 (IsDirectUseBlocked) takes no direct use. On
+// both seats the pad's candidates leave it out, and the armed Use-skill aim still lists it.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOnePadBlockedLeverTest, "CursedLands.Coop.Architecture.OnePadBlockedLever",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOnePadBlockedLeverTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    AEILever* Lever = S.World->SpawnActor<AEILever>(S.Lead->GetActorLocation() + FVector(0, 150, 0), FRotator::ZeroRotator);
+    if (!TestNotNull(TEXT("a lever beside the hero"), Lever)) return false;
+    Lever->Rules.science = {1, 0, 0};
+    if (!TestTrue(TEXT("the lever is usable"), Lever->IsUsable())) return false;
+    S.AsHost();
+    S.HostSelects({S.Lead});
+    S.AsGuest();
+    if (!TestTrue(TEXT("guest: selects its hero"), S.Guest->SelectHUD(S.LeadId))) return false;
+    const auto Listed = [&](AEICampaignViewController& Seat)
+    {
+        TArray<FEIPadCandidate> Found;
+        Seat.FieldPadCandidates(FVector::ZeroVector, Found);
+        return Found.ContainsByPredicate([&](const FEIPadCandidate& C) { return C.Lever.Get() == Lever; });
+    };
+    for (const bool bBlocked : {false, true})
+    {
+        Lever->bDoor = bBlocked;
+        TestTrue(FString::Printf(TEXT("blocked %d: the direct use rule"), bBlocked), (EIDirectUseLever(Lever) == nullptr) == bBlocked);
+        S.AsHost();
+        TestEqual(FString::Printf(TEXT("blocked %d: host's pad lists it only when not blocked (before: always)"), bBlocked), Listed(*S.Host), !bBlocked);
+        S.AsGuest();
+        TestEqual(FString::Printf(TEXT("blocked %d: guest's pad, the same"), bBlocked), Listed(*S.Guest), !bBlocked);
+    }
+    S.AsHost();
+    const bool bArmed = S.Host->ArmFieldTarget(EIFieldTargetMode::Science, true) && S.Host->StripScienceOn();
+    if (TestTrue(TEXT("host: Use/Steal armed"), bArmed))
+        TestTrue(TEXT("host: the Use-skill aim still lists the blocked lever"), Listed(*S.Host));
     return !HasAnyErrors();
 }
 
@@ -489,6 +585,17 @@ bool FEICoopOneSpellCasterTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("host: the spell key picks the leader's spell (before: the hidden hero's)"), Host->SeatArmedSpell(),
         FString(TEXT("healing")));
     Host->SeatDisarmSpell();
+    // PAR-390fbb4: the spell column lights the hero's cell for its picked spell, and not for a belt item of the same
+    // spell (spell_slots.gd: a belt key equals no spell code). Before, the host read its raw PendingSpell.
+    Host->FieldUseSpell(0, false);
+    TestTrue(TEXT("host: the picked spell's cell is picked"), AEIHUD::SpellCellPicked(Host, TEXT("healing")));
+    Host->SeatDisarmSpell();
+    Host->PendingSpell = TEXT("healing");
+    Host->PendingBelt = TEXT("belt-wand");
+    TestFalse(TEXT("host: an armed wand of the same spell lights no spell cell (before: it did)"), AEIHUD::SpellCellPicked(Host, TEXT("healing")));
+    Host->PendingSpell.Reset();
+    Host->PendingBelt.Reset();
+    TestFalse(TEXT("host: nothing picked"), AEIHUD::SpellCellPicked(Host, TEXT("healing")));
 
     // The guest's view of its hero with the same spells.
     if (!S.Show(*this, *S.Lead, S.LeadId, 1)) return false;
@@ -504,6 +611,376 @@ bool FEICoopOneSpellCasterTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("guest: a hero no longer its own is no caster"), Guest->FieldDirectLeader() == 0);
     Guest->FieldSpellShortcut(0, false);
     TestTrue(TEXT("guest: no caster, no spell picked"), Guest->SeatArmedSpell().IsEmpty());
+    return !HasAnyErrors();
+}
+
+// PAR-fe79266: the shared quick cast (FieldUseSpell with bNow) counts what the seat's SeatCastNow reports. The host's
+// drops the spell when CastOn refuses and reports no cast; the guest's armed the spell, ignored HUDCastAt's refusal
+// and reported a cast, leaving the spell picked.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneQuickCastRefusedTest, "CursedLands.Coop.Architecture.OneQuickCastRefused",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneQuickCastRefusedTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    AEICoopSessionPlayerController* Guest = S.Guest;
+    S.Lead->Stats.Intel = 100;
+    S.Lead->Stats.MaxMana = 1000;
+    S.Lead->Mana = 1000;
+    S.Lead->Skills.Init(100, 6);
+    S.Lead->Spells = {TEXT("healing")};
+    if (!S.Show(*this, *S.Lead, S.LeadId, 1)) return false;
+    S.AsGuest();
+    if (!TestTrue(TEXT("guest: selects its hero"), Guest->SelectHUD(S.LeadId))) return false;
+    // The guest's submit is refused here (no session takes the order), as any cast its request refuses is.
+    const int32 Casts = Guest->SpellCastsNow;
+    Guest->FieldUseSpell(0, true);
+    TestEqual(TEXT("guest: a refused quick cast is no cast (before: counted)"), Guest->SpellCastsNow, Casts);
+    TestTrue(TEXT("guest: and leaves no spell picked (before: healing stayed picked)"), Guest->SeatArmedSpell().IsEmpty());
+    TestFalse(TEXT("guest: its primitive reports the refusal, as the host's does"),
+        Guest->SeatCastNow(uint64(S.LeadId), TEXT("healing"), false));
+    TestTrue(TEXT("guest: still nothing picked"), Guest->SeatArmedSpell().IsEmpty());
+    return !HasAnyErrors();
+}
+
+// PAR-2b4b436: tutorial_context.gd sample() runs on every peer over game.my_units(), whoever lies down. The host's HUD
+// samples whatever living units it commands; the guest's returned at once while its own hero was down, so its tutorial
+// stopped watching its companions and its fights until the hero rose.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneTutorialDownedHeroTest, "CursedLands.Coop.Architecture.OneTutorialDownedHero",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneTutorialDownedHeroTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    S.AsHost();
+    S.Lead->Kill();
+    if (!TestFalse(TEXT("the hero lies down"), S.Lead->IsAlive())) return false;
+    // The guest's view of its fallen hero, and the host's facts for its player.
+    if (!S.Show(*this, *S.Lead, S.LeadId, 1)) return false;
+    S.AsGuest();
+    const auto* View = S.Guest->HUDView(S.LeadId);
+    if (!TestTrue(TEXT("guest: its view shows the hero down"), View && !View->alive)) return false;
+    S.GuestTutorialFacts();
+    for (const bool bHost : {true, false})
+    {
+        const TCHAR* Seat = bHost ? TEXT("host") : TEXT("guest");
+        bHost ? S.AsHost() : S.AsGuest();
+        FActorSpawnParameters Params;
+        Params.Owner = bHost ? static_cast<AActor*>(S.Host) : static_cast<AActor*>(S.Guest);
+        AEIHUD* Hud = S.World->SpawnActor<AEIHUD>(Params);
+        if (!TestNotNull(*FString::Printf(TEXT("%s: a HUD"), Seat), Hud)) continue;
+        Hud->PlayerOwner = Cast<APlayerController>(Params.Owner);  // as the seat's ClientSetHUD gives it
+        if (!TestTrue(*FString::Printf(TEXT("%s: on the seat"), Seat), Hud->GetOwningPlayerController() == Params.Owner)) continue;
+        Hud->SampleTutorial(0.3f);
+        TestEqual(*FString::Printf(TEXT("%s: the tutorial samples with the hero down (before: the guest did not)"), Seat),
+            Hud->TutorialSamples, 1);
+        Hud->Destroy();
+    }
+    return !HasAnyErrors();
+}
+
+// PAR-5dbddf7: a guest whose hero lies dead in a village gave no cursor facts at all, so its companion got the plain
+// arrow over villagers and exits; the host's facts have no such gate (ei::cursor::field decides the village).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneCursorFactsDownedVillageTest, "CursedLands.Coop.Architecture.OneCursorFactsDownedVillage",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneCursorFactsDownedVillageTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    S.AsHost();
+    S.Lead->Kill();
+    if (!S.Show(*this, *S.Lead, S.LeadId, 1)) return false;
+    S.AsGuest();
+    S.GuestTutorialFacts();
+    S.GuestVillage(true);
+    ON_SCOPE_EXIT {S.GuestVillage(false);};
+    // EICoopGuest::IsGuest: a menu session whose first local controller in this world is the guest seat.
+    const bool bWasMenu = EICoopSessionIdentity::MenuSession();
+    EICoopSessionIdentity::SetMenuSession(true);
+    ON_SCOPE_EXIT {EICoopSessionIdentity::SetMenuSession(bWasMenu);};
+    // The world's first local controller is the seat's: with no net driver, the one with a local player.
+    ULocalPlayer* Local = S.World->GetGameInstance() ? S.World->GetGameInstance()->GetFirstGamePlayer() : nullptr;
+    if (!TestNotNull(TEXT("a local player for the guest seat"), Local)) return false;
+    S.Guest->Player = Local;
+    S.World->AddController(S.Guest);  // the isolated world lists no controllers of its own
+    ON_SCOPE_EXIT {S.World->RemoveController(S.Guest); S.Guest->Player = nullptr;};
+    if (!TestTrue(TEXT("this world's guest is the seat"), EICoopGuest::Guest(S.World) == S.Guest)) return false;
+    ei::cursor::FieldHover F;
+    ei::cursor::FieldProbes P;
+    TestTrue(TEXT("guest, hero down in a village: the cursor facts are read (before: none, the plain arrow)"),
+        S.Guest->HUDCursorFacts(S.LeadId, F, P));
+    TestTrue(TEXT("and they name the unit under the pointer"), F.unit && F.unitDead && F.unitOwn);
+    return !HasAnyErrors();
+}
+
+// PAR-b83b28f: smile_faces on every seat. The host decides who smiles (AEIPlayGameState::Smile / SmileParty) and every
+// seat shows it on its own faces through the shared FieldSeatSmile*; before, the host acknowledged only its own portraits
+// and a guest's faces never smiled (no event, no loot copy smile).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneSmileTest, "CursedLands.Coop.Architecture.OneSmile",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneSmileTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    const int32 Option = EIOptions::Get("smile_faces");
+    ON_SCOPE_EXIT {EIOptions::Set("smile_faces", Option);};
+    EIOptions::Set("smile_faces", 1);
+    S.AsHost();
+    S.HostParty(S.Lead);
+    FActorSpawnParameters Params;Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto* GS = S.World->SpawnActor<AEIPlayGameState>(Params);
+    if (!TestNotNull(TEXT("the host's game state"), GS)) return false;
+    TestTrue(TEXT("the option is on"), EIOptions::Get("smile_faces") != 0);
+    // The isolated world never begins play: its seat joins the world's controllers as the host's login would.
+    S.World->AddController(S.Host);
+    TestTrue(TEXT("the host's seat is the world's first"), S.World->GetFirstPlayerController() == S.Host);
+    TestNotNull(TEXT("the session service"), UEICoopSessionSubsystem::Get(GS));
+    // The host's moments: one hero (a loot, a theft) and the party (a quest, a won fight).
+    GS->Smile(S.Lead);
+    TestEqual(TEXT("host: its hero's smile shows on its own seat (before: the seat showed none)"), S.Host->SeatSmiles, 1);
+    GS->SmileParty();
+    TestEqual(TEXT("host: every player's party smile shows its living hero"), S.Host->SeatSmiles, 2);
+    GS->SmileParty(1);
+    TestEqual(TEXT("host: another player's party smile is not its own"), S.Host->SeatSmiles, 2);
+    S.Host->FieldSeatSmileCopy();
+    TestTrue(TEXT("host: a loot copy's smile goes to its main hero when it has one"), S.Host->SeatSmiles >= 2);
+
+    // The guest gets the host's event and shows it through the same functions.
+    S.AsGuest();
+    S.GuestEpoch();
+    FEICoopGuestEvent Event;
+    Event.Kind = EEICoopGuestEvent::Smile;
+    Event.Entity = S.Epoch;
+    Event.Entities = {S.LeadId};
+    S.GuestSmiles(Event);
+    TestEqual(TEXT("guest: its hero's smile shows on its faces (before: no smile event)"), S.Guest->SeatSmiles, 1);
+    Event.Entities.Reset();
+    Event.Number = -1;
+    S.GuestSmiles(Event);
+    TestEqual(TEXT("guest: every player's party smile shows its own hero"), S.Guest->SeatSmiles, 2);
+    Event.Number = 1;
+    S.GuestSmiles(Event);
+    TestEqual(TEXT("guest: its own player's party smile"), S.Guest->SeatSmiles, 3);
+    Event.Number = 0;
+    S.GuestSmiles(Event);
+    TestEqual(TEXT("guest: the host's party smile is not its own"), S.Guest->SeatSmiles, 3);
+    Event.Entity = S.Epoch + 1;
+    Event.Number = -1;
+    S.GuestSmiles(Event);
+    TestEqual(TEXT("guest: a smile from another world is dropped"), S.Guest->SeatSmiles, 3);
+    return !HasAnyErrors();
+}
+
+// PAR-23c899b: a guest's quick cast and offensive belt target is the host's NearestEnemy for the caster. The host lists
+// the visible enemies per living unit of the player (EICoopGuest::AddQuickCastEnemy) and the guest picks from its
+// caster's list; before, one list was published for the hero, empty while it was down, so a living companion found no
+// enemy on the guest seat while the host's companion in the same state cast at the nearest.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneQuickCastCompanionTest, "CursedLands.Coop.Architecture.OneQuickCastCompanion",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneQuickCastCompanionTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    constexpr int64 CompanionId = 43;
+    AEIUnit* Companion = S.AddHero(FVector(1100, -1000, 100), TEXT("Companion"));
+    if (!TestNotNull(TEXT("the guest's companion"), Companion)) return false;
+    auto* Hostility = UEIHostilitySubsystem::Get(S.World);
+    Hostility->Register(Companion);
+    Hostility->RestoreMask(Companion, {7});
+    Hostility->RestoreMask(S.Enemy, {1});  // the enemy fights the party's side
+    S.Lead->Kill();
+    if (!TestFalse(TEXT("the hero lies down"), S.Lead->IsAlive())) return false;
+    TestTrue(TEXT("host: its NearestEnemy for the living companion is the enemy"), AEIPlayerController::NearestEnemy(Companion) == S.Enemy);
+
+    // The host's facts for the guest's player: its hero and companion, by entity.
+    const TArray<TPair<const AEIUnit*, int64>> Party{{S.Lead, S.LeadId}, {Companion, CompanionId}};
+    TMap<int64, FEICoopEntityList> Enemies;
+    for (const TPair<AEIUnit*, int64>& U : TArray<TPair<AEIUnit*, int64>>{{S.Lead, S.LeadId}, {S.Enemy, S.EnemyId}, {Companion, CompanionId}})
+        EICoopGuest::AddQuickCastEnemy(Party, U.Key, U.Value, Enemies);
+    const FEICoopEntityList* Of = Enemies.Find(CompanionId);
+    TestTrue(TEXT("host: the companion's list holds the enemy (before: none while the hero was down)"), Of && Of->Ids.Contains(S.EnemyId));
+    TestFalse(TEXT("host: a fallen hero casts at nothing"), Enemies.Contains(S.LeadId));
+
+    // The guest's pick for that caster from those facts.
+    if (!S.Show(*this, *Companion, CompanionId, 1)) return false;
+    S.AsGuest();
+    S.GuestQuickCastEnemies(Enemies);
+    TestEqual(TEXT("guest: the companion's quick target is the host's (before: none)"), S.GuestQuickPick(CompanionId), S.EnemyId);
+    S.GuestQuickCastEnemies({});
+    TestEqual(TEXT("guest: no list for the caster, no target"), S.GuestQuickPick(CompanionId), int64(0));
+    return !HasAnyErrors();
+}
+
+// PAR-d4bc273: a guest's enemy bars count a foe as fighting when it engages any living unit of the guest's player, as the
+// host's own bars do over its living party (enemy_bars.gd over game.my_units()). Before, the host sent an empty engaged
+// list while the guest's hero was down, so a foe fighting its companion lost its bar on the guest seat.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneEnemyBarsDownedHeroTest, "CursedLands.Coop.Architecture.OneEnemyBarsDownedHero",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneEnemyBarsDownedHeroTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    AEIUnit* Companion = S.AddHero(FVector(1100, -1000, 100), TEXT("Companion"));
+    if (!TestNotNull(TEXT("the guest's companion"), Companion)) return false;
+    auto* Hostility = UEIHostilitySubsystem::Get(S.World);
+    Hostility->Register(Companion);
+    Hostility->RestoreMask(Companion, {7});
+    Hostility->RestoreMask(S.Enemy, {1});
+    Cast<AEIUnitAI>(Companion->GetController())->OrderAttack(S.Enemy);
+    S.Lead->Kill();
+    if (!TestFalse(TEXT("the hero lies down"), S.Lead->IsAlive())) return false;
+    // The host's own bars over its living party and the facts it sends a guest whose living party is the companion.
+    const TArray<AEIUnit*> Living{Companion};
+    TestTrue(TEXT("host: the foe fights its living companion"), AEIHUD::EnemyBarFighting(*S.Enemy, Living, nullptr));
+    TestTrue(TEXT("guest: the foe counts as fighting (before: no engaged list while the hero was down)"),
+        EICoopGuest::EnemyBarEngaged(*S.Enemy, Living, 1));
+    TestFalse(TEXT("guest: no living unit, nothing fights it"), EICoopGuest::EnemyBarEngaged(*S.Enemy, {}, 1));
+    TestFalse(TEXT("guest: its own companion is no foe"), EICoopGuest::EnemyBarEngaged(*Companion, Living, 1));
+    return !HasAnyErrors();
+}
+
+// CL-651: an unhurt foe that nobody fights yet counts as fighting on either seat once the seat's direct leader aims at
+// it while attacking (enemy_bars.gd aimed, on every peer). The host decides it with its own aim; a guest gets the
+// host's facts (the party hostile to the foe, its leader's attack action) and picks its own aim. Before, a guest's bars
+// had no aim at all (the host built its engaged list with none).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneEnemyBarAimTest, "CursedLands.Coop.Architecture.OneEnemyBarAim",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneEnemyBarAimTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    auto* Hostility = UEIHostilitySubsystem::Get(S.World);
+    Hostility->RestoreMask(S.Enemy, {1});
+    const TArray<AEIUnit*> Party{S.Lead};
+    using namespace ei::enemybars;
+    TestFalse(TEXT("nobody fights the foe yet"), EICoopGuest::EnemyBarEngaged(*S.Enemy, Party, 1));
+    // The host's seat: its aim at the foe makes it fighting.
+    TestTrue(TEXT("host: aimed at, the foe is fighting"), AEIHUD::EnemyBarFighting(*S.Enemy, Party, S.Enemy));
+    TestFalse(TEXT("host: not aimed at, it is not"), AEIHUD::EnemyBarFighting(*S.Enemy, Party, nullptr));
+    // The guest's seat: the host's facts for its player, then the same rule with the guest's own aim.
+    const bool bHostile = EICoopGuest::EnemyBarAimable(*S.Enemy, Party, 1);
+    TestTrue(TEXT("the host sends the guest that its party is hostile to the foe (before: no such fact)"), bHostile);
+    TestTrue(TEXT("guest: its aim at the foe makes it fighting, as on the host"),
+        fighting(EICoopGuest::EnemyBarEngaged(*S.Enemy, Party, 1), true, bHostile) == AEIHUD::EnemyBarFighting(*S.Enemy, Party, S.Enemy));
+    TestTrue(TEXT("guest: without the aim, as the host without it"),
+        fighting(EICoopGuest::EnemyBarEngaged(*S.Enemy, Party, 1), false, bHostile) == AEIHUD::EnemyBarFighting(*S.Enemy, Party, nullptr));
+    TestFalse(TEXT("a friendly unit aimed at is not fighting on either seat"), EICoopGuest::EnemyBarAimable(*S.Lead, Party, 1));
+    TestFalse(TEXT("host: nor its own hero under the aim"), AEIHUD::EnemyBarFighting(*S.Lead, Party, S.Lead));
+    return !HasAnyErrors();
+}
+
+// PAR-0bb11eb: pad_field.gd hints() on both seats: a picked spell first (with X's "Cast on self" for a friendly one and RS
+// aiming in a direct view), then the direct view, then a pending Use / Steal or Follow with Cancel; greyed entries as
+// Godot's third field. Before, a direct view hid the picked spell's hints, X had no hint, and Use / Follow showed the
+// target's strip.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOnePadHintsTest, "CursedLands.Coop.Architecture.OnePadHints",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOnePadHintsTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    // The strip without the pad's pointer (the pad subsystem reads the game's world, not this one).
+    const auto Strip = [&](const AEICampaignViewController& Seat, TSet<int32>* Off = nullptr)
+    {
+        TArray<TPair<FString, FString>> Out;
+        Seat.FieldPadStrip(false, [](const char* Action) { return FString(UTF8_TO_TCHAR(Action)); }, Out, Off);
+        TArray<FString> Labels;
+        for (const auto& P : Out) Labels.Add(P.Value);
+        return Labels;
+    };
+    const auto Has = [](const TArray<FString>& L, const TCHAR* Key) { return L.Contains(EIText::T(Key)); };
+    S.AsHost();
+    S.HostSelects({S.Lead});
+    S.Lead->Spells = {TEXT("healing")};
+    // A friendly spell picked in a direct view: the spell's strip, not the direct view's.
+    S.HostView(2, S.Lead, false);
+    S.Host->PendingSpell = TEXT("healing");
+    ON_SCOPE_EXIT {S.Host->PendingSpell.Reset(); S.HostView(1, nullptr, false);};
+    if (TestTrue(TEXT("host: a direct view"), S.Host->FieldDirectView()))
+    {
+        const TArray<FString> L = Strip(*S.Host);
+        TestTrue(TEXT("host: the picked spell's strip leads in a direct view (before: Attack / cast)"), L.Num() > 0 && L[0] == EIText::T(TEXT("Cast")));
+        TestFalse(TEXT("host: not the direct view's strip"), Has(L, TEXT("Attack / cast")));
+        TestTrue(TEXT("host: Cancel"), Has(L, TEXT("Cancel")));
+        TestEqual(TEXT("host: a friendly spell shows Cast on self (before: no X hint)"), Has(L, TEXT("Cast on self")), static_cast<const AEICampaignViewController*>(S.Host)->SeatPendingFriendly());
+    }
+    S.Host->PendingSpell.Reset();
+    {
+        const TArray<FString> L = Strip(*S.Host);
+        TestTrue(TEXT("host: nothing picked in a direct view: its strip"), L.Num() > 0 && L[0] == EIText::T(TEXT("Attack / cast")));
+    }
+    // Use / Steal pending in the tactical view, on both seats: the verb, the targets and Cancel.
+    S.HostView(1, nullptr, false);
+    for (AEICampaignViewController* Seat : TArray<AEICampaignViewController*>{S.Host, S.Guest})
+    {
+        const TCHAR* Name = Seat == S.Host ? TEXT("host") : TEXT("guest");
+        if (Seat == S.Guest) S.AsGuest(); else S.AsHost();
+        Seat->FieldTargetMode = EIFieldTargetMode::Science;
+        const TArray<FString> L = Strip(*Seat);
+        TestTrue(FString::Printf(TEXT("%s: pending Use / Steal shows Cancel (before: the target's strip)"), Name), Has(L, TEXT("Cancel")));
+        TestFalse(FString::Printf(TEXT("%s: and not the field's Movement"), Name), Has(L, TEXT("Movement")));
+        Seat->FieldTargetMode = EIFieldTargetMode::Follow;
+        TestTrue(FString::Printf(TEXT("%s: pending Follow shows Cancel"), Name), Has(Strip(*Seat), TEXT("Cancel")));
+        Seat->FieldTargetMode = EIFieldTargetMode::None;
+        // The field strip's Pause greyed as the seat's clock gate says.
+        TSet<int32> Off;
+        const TArray<FString> Field = Strip(*Seat, &Off);
+        const int32 Pause = Field.IndexOfByPredicate([](const FString& X) { return X == EIText::T(TEXT("Pause")) || X == EIText::T(TEXT("Resume")); });
+        if (TestTrue(FString::Printf(TEXT("%s: the field strip has Pause"), Name), Pause >= 0))
+        {
+            const int32 Sector = Seat->SeatFieldPaused() ? 1 : 0;
+            TestEqual(FString::Printf(TEXT("%s: Pause greyed as the clock gate"), Name), Off.Contains(Pause), !(Seat->SeatClockAllowed(Sector) && Seat->SeatClockPermitted(Sector)));
+        }
+    }
+    return !HasAnyErrors();
+}
+
+// PAR-740417a: _rumble_poll's level-up on either seat: each seat's SeatPadFeedback gives its leader's Game.unit_level
+// (the host from its unit, a guest from the host's view row, which now carries it), and the shared poll pulses
+// ei::pad::levelRumble when it rises. Before, no seat had the level and no pulse was given.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneLevelRumbleTest, "CursedLands.Coop.Architecture.OneLevelRumble",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneLevelRumbleTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    const auto Feedback = [](const AEICampaignViewController& Seat, uint64& Leader)
+    {
+        TArray<TPair<uint64, bool>> Units;
+        float Health = 0, MaxHealth = 0;
+        int32 Level = -1;
+        Seat.SeatPadFeedback(Units, Leader, Health, MaxHealth, Level);
+        return Level;
+    };
+    S.AsHost();
+    S.HostSelects({S.Lead});
+    S.Lead->bPlayerUnit = true;
+    S.Lead->TotalExperience = 5000;  // a hero with some experience (none is ei::play::unitLevel's INT_MIN)
+    uint64 Leader = 0;
+    const int32 Before = Feedback(*S.Host, Leader);
+    TestEqual(TEXT("host: the leader's level"), Before, S.Lead->Level());
+    S.Lead->TotalExperience = 2000000;
+    const int32 After = Feedback(*S.Host, Leader);
+    if (!TestTrue(TEXT("host: the level rises with experience"), After > Before)) return false;
+    TestTrue(TEXT("the rise pulses the pad"), ei::pad::levelRumble(Before, After).seconds > 0.0f);
+    // The host's view row carries it to a guest, and the guest's seat reads it for its leader.
+    const FEICoopViewMetadata Meta = EICoopViewWire::Capture(*S.Lead, S.LeadId, 1);
+    TestEqual(TEXT("the view row carries the level (before: none)"), Meta.Level, After);
+    if (!S.Show(*this, *S.Lead, S.LeadId, 1)) return false;
+    S.AsGuest();
+    if (!TestTrue(TEXT("guest: selects its hero"), S.Guest->SelectHUD(S.LeadId))) return false;
+    uint64 GuestLeader = 0;
+    TestEqual(TEXT("guest: its leader's level is the host's"), Feedback(*S.Guest, GuestLeader), After);
+    TestEqual(TEXT("guest: that leader is its hero"), GuestLeader, uint64(S.LeadId));
     return !HasAnyErrors();
 }
 
@@ -685,6 +1162,28 @@ bool FEICoopOneLocalSpellSlotTest::RunTest(const FString& Parameters)
     Guest->HUDSpell(1, true);
     TestEqual(TEXT("guest: the same refusal"), Guest->SpellRefusals, GuestRefusals + 1);
     TestTrue(TEXT("guest: nothing picked"), Guest->SeatArmedSpell().IsEmpty());
+
+    // PAR-4ed969f: a double press on a spell the hero cannot use refuses once on every seat (before: the line and
+    // nomagic.wav twice, the second press refusing again).
+    S.AsHost();
+    S.Lead->Stats.Intel = 0;
+    S.Lead->Skills.Init(0, 6);
+    if (!TestFalse(TEXT("the leader can no longer use fireball"), S.Lead->CanUseSpell(TEXT("fireball")))) return false;
+    if (!S.Show(*this, *S.Lead, S.LeadId, 1)) return false;
+    Local->Replicas = static_cast<AEICoopPlayerController*>(Guest)->Replicas;  // the new row
+    const auto Twice = [&](AEICampaignViewController* Seat, const TCHAR* Name, bool bGuest)
+    {
+        bGuest ? S.AsGuest() : S.AsHost();
+        Seat->FieldLastSpellCell = -1;
+        const int32 Was = Seat->SpellRefusals;
+        Seat->FieldSpellCellClick(1);
+        TestEqual(FString(Name) + TEXT(": the first press refuses the dimmed spell"), Seat->SpellRefusals, Was + 1);
+        TestTrue(FString(Name) + TEXT(": the second press is the double press"), Seat->FieldSpellCellClick(1));
+        TestEqual(FString(Name) + TEXT(": PAR-4ed969f, it refuses once (before: twice)"), Seat->SpellRefusals, Was + 1);
+    };
+    Twice(Host, TEXT("host"), false);
+    Twice(Guest, TEXT("guest"), true);
+    Twice(Local, TEXT("local"), true);
     return !HasAnyErrors();
 }
 
@@ -1449,5 +1948,4 @@ bool FEICoopOneLmpBodyLootTest::RunTest(const FString& Parameters)
     }
     return !HasAnyErrors();
 }
-#endif
 #endif

@@ -67,6 +67,8 @@ public:
 	enum EModal { ModalNone, ModalMenu, ModalGuide, ModalEquipment, ModalConfirm, ModalLeave, ModalOptions };
 	int32 Modal = ModalNone;
 
+	// The header's phase line, for the co-op driver's reports.
+	FString ShownPhase() const { return PhaseText(); }
 private:
 	struct FHoverRow { TWeakPtr<SWidget> Widget; FString Key, Help, Title, Item; bool bInModal = false; };
 	struct FNotice { int32 Uid = 0, Family = -1, OldRank = 0, Rank = 0; FString From, To; bool bNextRound = false; };

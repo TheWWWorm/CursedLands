@@ -44,4 +44,22 @@ bool FEICoopDepartureTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("handoff consumed"),Session->HostLeavePending());
     return !HasAnyErrors();
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopLmpProgressTest,"CursedLands.Coop.Architecture.LmpGuestsTakeNoProgress",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+bool FEICoopLmpProgressTest::RunTest(const FString& Parameters)
+{
+    // PAR-aad2ff0: an LMP player keeps its own purse (AdoptLmpPurse) but is no CoopProgress joiner (session.gd): it takes
+    // no progress package and the host's leave does not wait for its receipt. Before, the purse made it one, its frontend
+    // answered "not saved" and every host leave in an LMP game with a guest failed with "(2)".
+    FEICoopSessionGuest Campaign;Campaign.bOwnPurse=true;
+    FEICoopSessionGuest Lmp;Lmp.bOwnPurse=true;
+    FEICoopSessionGuest Shared;
+    FEICoopSessionGuest Role;Role.RoleParty=TEXT("story");Role.bOwnPurse=false;Role.bNormalOwnPurse=true;
+    TestTrue(TEXT("a co-op campaign player on its own purse takes packages"),TakesProgressPackages(Campaign,false));
+    TestFalse(TEXT("an LMP player on its own purse takes none"),TakesProgressPackages(Lmp,true));
+    TestFalse(TEXT("a player on the campaign purse takes none"),TakesProgressPackages(Shared,false));
+    TestTrue(TEXT("a story role asks its normal purse"),TakesProgressPackages(Role,false));
+    TestFalse(TEXT("nor does a story role in LMP"),TakesProgressPackages(Role,true));
+    return !HasAnyErrors();
+}
 #endif

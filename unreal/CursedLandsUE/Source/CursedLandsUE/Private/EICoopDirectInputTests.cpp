@@ -96,6 +96,24 @@ bool FEICoopDirectInputTest::RunTest(const FString& Parameters)
         TestFalse(TEXT("released unit rejects stale submit"),AI->SubmitDirectAttack(FVector::ForwardVector,0,false));
         AI->SetDirectControlled(true);Submit(1,0,2);U->bScriptBlocked=true;AI->TickDirectInput();
         TestFalse(TEXT("script block clears queued input"),AI->DirectInputPending());
+        if (Remote)
+        {
+            // PAR-d32b5c5: a guest's let-go releases its unit whatever has become of it, as the host's own let-go
+            // (SeatDirectLetGo) and Godot's direct_control do. Before, the facade refused a blocked, hidden or dead unit's
+            // release, and the revived hero stayed direct-controlled, without self-defence.
+            ei::coop::Command Release;Release.action=ei::coop::Action::DirectRelease;
+            for (const int32 Case : {0, 1, 2})
+            {
+                const FString Label = Case == 0 ? TEXT("script-blocked") : Case == 1 ? TEXT("script-hidden") : TEXT("fallen");
+                AI->SetDirectControlled(true);
+                U->bScriptBlocked = Case == 0;
+                U->bScriptHidden = Case == 1;
+                if (Case == 2) U->Kill();
+                TestTrue(TEXT("the guest's release of a ") + Label + TEXT(" unit is admitted"), EICoopCommand::CanExecute(*Mode, U, nullptr, Release));
+                EICoopCommand::Execute(*Mode, *U, nullptr, Release, false);
+                TestFalse(TEXT("the ") + Label + TEXT(" unit is its AI's again"), AI->bDirectControlled);
+            }
+        }
     }
     for (bool Remote : {false, true})
     {

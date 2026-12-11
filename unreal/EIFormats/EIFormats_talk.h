@@ -104,6 +104,12 @@ Reward reward(const DbRow* row);
 // (lengths in characters).
 float phraseSeconds(int nameChars, int textChars, bool first);
 
+// DialogPanel._process (AUD-7f21755): a voiced phrase lasts while its line is still being prepared or plays
+// (game_sound.speaking) and is over when the playback is, early or late, or when the line never started. With no
+// playback to follow (no sound device, or a voice the player muted: a silent one-shot is dropped) and for an
+// unvoiced phrase, its timer (phraseSeconds, or the line's length) counts down.
+bool phraseOver(bool voiced, bool followsPlayback, bool speechHeld, float timer);
+
 // EIAudio.speech: phrase n's voice in speech.res, "briefing/<id>/<n>.mp3"
 // (the English / German archives), else the Russian edition's "t/" or "s/"
 // copy of it (pick 0 or 1, random in the original); empty when it has none.
@@ -205,6 +211,10 @@ struct ShotCast {
 struct Shot {
 	float eye[3] = {0, 0, 0}, target[3] = {0, 0, 0};
 	std::string hide;  // the actors taken out of view ("b", "ba", ...)
+	// PAR-74d614e: the camera stays where the last shot put it (only `hide` applies). game.exe views an actor only
+	// when it is there (ViewPreset 2-12: `if (third) view(third, ...)`), and only for a phrase whose speaker is one
+	// of the shown speakers (ei-rebuild ui_briefing_dialogue.cpp:174-218, ui_briefing_phrases.cpp:255-287).
+	bool keep = false;
 };
 // Briefings._face: the protagonist's mark is d = the partner's "dialog cam
 // distance" + 2.5 m in front of the partner (along its facing), facing it; in
@@ -223,6 +233,10 @@ Stage stage(const float a[2], float facingA, const float b[2], float facingB, fl
 // "#camera N angle distance height" places a free shot (N 2 / 3 / 4 = a / b /
 // c, else the two-shot); otherwise preset N (1..12), or, without one, 1 on
 // the first phrase, else 2 / 4 / 3 by the speaker (0 a, 1 b, 2 c, -1 other).
+// speaker: the cast slot (0 a, 1 b, 2 c), ShownSpeaker for a shown speaker who is none of them (the partner's preset,
+// game.exe's else branch), NotShown for a name that is no shown speaker (the camera stays, PAR-74d614e).
+constexpr int NotShown = -1;
+constexpr int ShownSpeaker = 3;
 Shot shot(const ShotCast& cast, int camera, const std::vector<float>& camArgs, int speaker, bool first);
 // DialogCamera._clear_shot's eyes in the order tried: the shot's own, then
 // turned about the target by 0, 30, -30, 60, -60, 90, -90, 135, -135 and 180

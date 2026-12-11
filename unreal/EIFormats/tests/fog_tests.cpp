@@ -19,6 +19,9 @@ EI_TEST_CASE(testFogRange, "unit fog range") {
 	CHECK(near(range(13.0f, 1.0f, 0.0f), 13.0f) && near(range(13.0f, sightFactor(1.0f, 100.0f, 1.0f), 0.0f), 13.0f));
 	CHECK(near(range(13.0f, sightFactor(0.0f, 100.0f, weatherFactor(true)), 0.0f), 11.7f));
 	CHECK(near(range(15.0f, 0.2f, 10.0f), 10.0f) && near(range(20.0f, 0.5f, 3.0f), 10.0f));
+	// PAR-93ec8fc: an AI unit attacks within 1.05 x its sight range; a 13 m sight halved at night reaches 6.825 m.
+	CHECK(!outOfSightRange(13.6f, 13.0f) && outOfSightRange(13.7f, 13.0f) && !outOfSightRange(0.0f, 0.0f));
+	CHECK(outOfSightRange(7.0f, range(13.0f, sightFactor(1.0f, 50.0f, 1.0f), 0.0f)) && !outOfSightRange(6.8f, range(13.0f, 0.5f, 0.0f)));
 	// Per target: a crawling one shows at half the reach, a kneeling one at three quarters, a caster at 1.5 times;
 	// the life sense still reaches it.
 	CHECK(near(reach(13.0f, 1.0f, 1.0f, 0.0f), 13.0f) && near(reach(13.0f, 0.5f, 1.0f, 0.0f), 6.5f) && near(reach(13.0f, 0.75f, 1.0f, 0.0f), 9.75f));

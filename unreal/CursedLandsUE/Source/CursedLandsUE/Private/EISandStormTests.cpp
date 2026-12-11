@@ -1,5 +1,4 @@
 #if WITH_DEV_AUTOMATION_TESTS
-#if WITH_EDITOR
 #include "EIDaylightSubsystem.h"
 #include "EIOptions.h"
 #include "EISandStorm.h"
@@ -17,9 +16,9 @@ bool FEISandStormTest::RunTest(const FString& Parameters)
 {
 	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
 		.CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
-	UWorld* World = UWorld::CreateWorld(EWorldType::PIE, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
 	if (!TestNotNull(TEXT("isolated sand storm world"), World)) return false;
-	GEngine->CreateNewWorldContext(EWorldType::PIE).SetCurrentWorld(World);
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
 	const int32 OldOption = EIOptions::Get("gfx_weather_sand");
 	ON_SCOPE_EXIT
 	{
@@ -99,5 +98,4 @@ bool FEISandStormTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("no sand shown"), Away->Strength(), 0.0f);
 	return true;
 }
-#endif
 #endif

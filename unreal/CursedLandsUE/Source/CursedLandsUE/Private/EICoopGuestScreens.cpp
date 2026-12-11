@@ -67,8 +67,8 @@ bool AEICoopSessionPlayerController::SeatBeltAllowed() const
 
 bool AEICoopSessionPlayerController::SeatBeltHasEnemy(uint64 Holder) const
 {
-	// QuickCastEnemies is published for the primary hero. The host resolves the nearest visible enemy from the
-	// acting unit when it applies the order.
+	// QuickCastEnemies is published per caster (PAR-23c899b). The host resolves the nearest visible enemy from the
+	// acting unit again when it applies the order.
 	const auto* Caster = const_cast<AEICoopSessionPlayerController*>(this)->HUDView(int64(Holder));
 	return Caster && const_cast<AEICoopSessionPlayerController*>(this)->HUDQuickCastTarget(*Caster) > 0;
 }
@@ -283,14 +283,29 @@ void AEICoopSessionPlayerController::GuestQuick(bool bSave, bool bLatest)
 {
 	// Session.can_quick_save_load, with the host's own check behind it.
 	if (!EICoopGuest::IsGuest(this)) return;
-	if (SeatQuickAllowed(bSave))
+	const TCHAR* Line = GuestQuickRefusal(bSave);
+	if (!Line)
 	{
 		++GuestQuickSent;
 		ServerSessionCommand(bSave ? uint8(ei::netmenu::PermSave) : bLatest ? uint8(ei::netmenu::GuestLoadLatest) : uint8(ei::netmenu::PermLoad));
 		return;
 	}
 	++GuestQuickRefused;
-	if (auto* Frontend = UEICoopFrontend::Get(this)) Frontend->Notice(EIText::T(bSave ? TEXT("The host has not allowed you to trigger quicksave.") : TEXT("The host has not allowed you to trigger quickload.")));
+	LastQuickRefusal = Line;
+	if (auto* Frontend = UEICoopFrontend::Get(this)) Frontend->Notice(EIText::T(Line));
+}
+const TCHAR* AEICoopSessionPlayerController::GuestQuickRefusal(bool bSave) const
+{
+	// PAR-7727972: the refusal names its reason (ei::coopguest::quickRefusal, the rule SeatQuickAllowed asks); before,
+	// every refusal said the host had not allowed it, also in LMP, and the split party was never known here.
+	using ei::coopguest::QuickRefusal;
+	switch (ei::coopguest::quickRefusal(bSave, GuestState.Permissions, GuestState.bLmp, GuestState.bSplit))
+	{
+	case QuickRefusal::None: return nullptr;
+	case QuickRefusal::Lmp: return bSave ? TEXT("The original multiplayer campaign keeps no saves.") : TEXT("The original multiplayer campaign has no saves to load.");
+	case QuickRefusal::Split: return bSave ? TEXT("The game cannot be saved while a player is away at the base.") : TEXT("The game cannot be loaded while a player is away at the base.");
+	default: return bSave ? TEXT("The host has not allowed you to trigger quicksave.") : TEXT("The host has not allowed you to trigger quickload.");
+	}
 }
 bool AEICoopSessionPlayerController::GuestMenuUp() const
 {
@@ -348,8 +363,9 @@ bool AEICoopSessionPlayerController::HUDVillage() const
 
 bool AEICoopSessionPlayerController::HUDCursorFacts(int64 Target, ei::cursor::FieldHover& F, ei::cursor::FieldProbes& P)
 {
-	if (!EICoopGuest::IsGuest(this) || (GuestState.bVillage && !GuestHeroAlive())
-		|| GuestState.TutorialEpoch != ReplicaEpoch() || GuestState.TutorialHero != GuestOwnEntity()) return false;
+	// PAR-5dbddf7: no village-and-dead-hero gate; the host's SeatCursorFacts has none and ei::cursor::field decides the
+	// village itself (a companion still talks and walks to exits there).
+	if (!EICoopGuest::IsGuest(this) || GuestState.TutorialEpoch != ReplicaEpoch() || GuestState.TutorialHero != GuestOwnEntity()) return false;
 	// The selection, the village and the armed choice are FieldCursorHover's (every seat); the unit is this seat's.
 	const auto& Selected = HUDSelection().selected();
 	if (const auto* View = Target ? HUDView(Target) : nullptr)
@@ -367,7 +383,13 @@ bool AEICoopSessionPlayerController::HUDCursorFacts(int64 Target, ei::cursor::Fi
 	P.lever = [this]
 	{
 		float PX = 0.0f, PY = 0.0f;
-		return !GuestState.bVillage && HUDPointer(PX, PY) && EIPickLever(*this, PX, PY);
+		// PAR-5dbddf7: in a village too, as the host's probe (the shared rule asks it before its village branch).
+		return HUDPointer(PX, PY) && EIPickLever(*this, PX, PY);
+	};
+	P.directLever = [this]
+	{
+		float PX = 0.0f, PY = 0.0f;
+		return HUDPointer(PX, PY) && EIDirectUseLever(EIPickLever(*this, PX, PY));  // PAR-2baef0c, as the host's probe
 	};
 	auto Exit = [this](bool bOpenOnly)
 	{
@@ -375,7 +397,7 @@ bool AEICoopSessionPlayerController::HUDCursorFacts(int64 Target, ei::cursor::Fi
 		const auto* Day = UEIDaylightSubsystem::Get(this);
 		if (!Day || !HUDGround(Ground)) return false;
 		const int32 Index = ei::controls::exitAt(Day->Zone, float(Ground.X / 100.), float(-Ground.Y / 100.));
-		return Index >= 0 && (!bOpenOnly || GuestState.OpenExits.Contains(Index));
+		return Index >= 0 && (!bOpenOnly || GuestState.OpenExits.Contains(Index) || GuestState.LeadExits.Contains(Index));
 	};
 	P.anyExit = [Exit] { return Exit(false); };
 	P.openExit = [Exit] { return Exit(true); };
@@ -396,7 +418,7 @@ void AEICoopSessionPlayerController::SeatOwnUnitStates(TArray<TPair<uint64, bool
 	for (const int64 Id : Self->HUDSubjects())
 		if (const auto* View = Self->HUDView(Id); View && View->identity.owner == Me) Out.Add({uint64(Id), View->alive});
 }
-void AEICoopSessionPlayerController::SeatPadFeedback(TArray<TPair<uint64, bool>>& Party, uint64& Leader, float& Health, float& MaxHealth) const
+void AEICoopSessionPlayerController::SeatPadFeedback(TArray<TPair<uint64, bool>>& Party, uint64& Leader, float& Health, float& MaxHealth, int32& Level) const
 {
 	// pad_field.gd _rumble_poll / _light_poll on a guest: its own units, its direct-control or first living selected
 	// unit and that unit's health.
@@ -408,6 +430,7 @@ void AEICoopSessionPlayerController::SeatPadFeedback(TArray<TPair<uint64, bool>>
 	Leader = View->identity.entity;
 	Health = View->health;
 	MaxHealth = View->maxHealth;
+	Level = View->level;  // the host's Game.unit_level for it (PAR-740417a)
 }
 void AEICoopSessionPlayerController::GuestOpenMenu()
 {

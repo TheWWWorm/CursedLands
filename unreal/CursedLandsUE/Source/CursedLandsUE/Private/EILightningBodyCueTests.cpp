@@ -720,6 +720,35 @@ bool FEICampaignHitVoiceTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("every eligible damaging strike starts a hit reaction"), Reactions, Impacts);
     TestEqual(TEXT("every eligible damaging strike reaches a hit voice cue"),
         Audio->UnitVoicesByAct.FindRef(ei::unitsound::HIT) - Before, Impacts);
+
+    // PAR-6cd23eb: 553ac0 has no chance roll for a creature either; a standing spider reacts to every damaging strike
+    // outside the arena (before: Godot's 50 % roll, about half of them).
+    FEIUnitSpawn Beast;
+    FEIUnitStats BeastStats;
+    for (const TCHAR* Name : {TEXT("spiderf10"), TEXT("spiderf13"), TEXT("spiderf14"), TEXT("spiderf15")})
+    {
+        BeastStats = Data->UnitStats(Name);
+        if (BeastStats.bFound && BeastStats.Figure.Equals(TEXT("unmosp"), ESearchCase::IgnoreCase)) {Beast.Prototype = Name;break;}
+    }
+    if (!TestFalse(TEXT("a stock spider prototype"), Beast.Prototype.IsEmpty())) return false;
+    Beast.Template = BeastStats.Figure;
+    Beast.Complexion = BeastStats.Complexion;
+    Beast.Side = 2;
+    Beast.Location.X = 600.0;
+    auto* Spider = AEIPlayGameMode::SpawnUnitIn(World, Beast, false);
+    if (!TestTrue(TEXT("a standing spider with its figure"), Spider && Spider->Figure && !Spider->Stats.bCharacter)) return false;
+    Spider->HP = 1000.0f;
+    const FString SpiderIdle = Spider->Figure->CurrentClip();
+    int32 BeastReactions = 0;
+    for (int32 Index = 0; Index < Impacts; ++Index)
+    {
+        Spider->HoldActionAtMost(0.0f);
+        Spider->Figure->Play(SpiderIdle, 1.0f, 0.0f, true);
+        Spider->TakeDamage(1.0f, Hit, nullptr, nullptr);
+        const auto* Clip = Data->AdbRecord(Beast.Template, Spider->Figure->CurrentClip());
+        BeastReactions += Clip && int32(Clip->action()) == ei::unitsound::HIT ? 1 : 0;
+    }
+    TestEqual(TEXT("a creature reacts to every damaging strike (before: about half)"), BeastReactions, Impacts);
     return !HasAnyErrors();
 }
 

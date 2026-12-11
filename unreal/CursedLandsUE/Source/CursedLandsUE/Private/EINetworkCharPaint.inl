@@ -31,24 +31,6 @@ const auto PerkPair = [&](const FString& Code)
 	return TPair<FString, FString>(Title, FString::Join(Lines, TEXT(" ")));
 };
 // Interface800.sprite: a piece of a 256-unit sheet.
-const auto Sheet = [&](const FSlateBrush& Brush, float X, float Y, float W, float H, float U0, float V0, float U1, float V1, const FColor& Tint = FColor::White, int32 L = 1)
-{
-	const float Uv[4] = {U0, V0, U1, V1};
-	D.Sprite(Brush, FVector4f(X, Y, W, H), Uv, Tint, L);
-};
-// Interface800.vbar: the track, the arrows and the thumb, when the list can scroll.
-const auto VBar = [&](const FVector4f& R, int32 Pos, int32 MaxPos, const FString& Id)
-{
-	if (MaxPos <= 0) return;
-	const float X2 = R.X + R.Z, Y1 = R.Y, Y2 = R.Y + R.W;
-	Sheet(ScrollbarBrush, X2 - 8, Y1 + 4, 6, Y2 - Y1 - 8, 8, 4, 32, 252, FColor::White, 3);
-	Sheet(ScrollbarBrush, X2 - 10, Y1, 10, 12, 40, 176, 80, 128, FColor::White, 3);
-	Sheet(ScrollbarBrush, X2 - 10, Y2 - 12, 10, 12, 40, 128, 80, 176, FColor::White, 3);
-	const float Ty = Y1 + 26.0f + float(Pos) * (R.W - 52.0f) / float(MaxPos);
-	Sheet(ScrollbarBrush, X2 - 10, Ty - 14, 10, 28, 40, 8, 80, 120, FColor::White, 3);
-	Target(Id + TEXT(":up"), FVector4f(X2 - 10, Y1, 10, 12));
-	Target(Id + TEXT(":down"), FVector4f(X2 - 10, Y2 - 12, 10, 12));
-};
 // Paperdoll.set_camp_place: the room's figure at pixel Px of the screen, clipped to one rect.
 const auto DrawCharFigure = [&](float Px, const FVector4f& Clip)
 {

@@ -1,15 +1,18 @@
 #include "EILmp.h"
+#include "EILmpHits.h"
 #include "EICampaignSubsystem.h"
 #include "EICoopFrontend.h"
 #include "EICoopSessionCharacter.h"
 #include "EICoopSessionPlayerController.h"
 #include "EICoopSessionSubsystem.h"
 #include "EILmpWorlds.h"
+#include "Components/CapsuleComponent.h"
 #include "EIFormats_astralscript.h"
 #include "EIFormats_camp.h"
 #include "EIFormats_sidequests.h"
 #include "EIDaylightSubsystem.h"
 #include "EIMapActor.h"
+#include "EIMods.h"
 #include "EngineUtils.h"
 #include "EIGameData.h"
 #include "EIOptions.h"
@@ -19,6 +22,7 @@
 #include "EIScriptSubsystem.h"
 #include "EISideQuests.h"
 #include "EIText.h"
+#include "EITextKeyed.h"
 #include "EIUnit.h"
 #include "EIFigureComponent.h"
 #include "EIUnitAI.h"
@@ -164,6 +168,16 @@ void UEILmpSubsystem::FollowData(const UEIGameDataSubsystem& Data)
 	MergedMapBytes.clear();
 	bDataOn = false;
 }
+bool UEILmpSubsystem::ReadNetworkData(const std::string& Table, const std::string& Field, const std::string& Text, double& Sum, ei::Bytes& Read, FString& Error)
+{
+	auto* Data = LmpData(GetGameInstance());
+	if (bDataOn || !SwapData(true, Error)) return false;
+	Sum = 0;
+	if (Data->Game().db)
+		for (const ei::DbRow& Row : Data->Game().db->table(Table)) Sum += ei::Database::number(Row, Field);
+	Read = TextsLmp ? TextsLmp->read(Text) : ei::Bytes();
+	return SwapData(false, Error);
+}
 bool UEILmpSubsystem::SwapData(bool bOn, FString& Error)
 {
 	auto* Data = LmpData(GetGameInstance());
@@ -181,15 +195,35 @@ bool UEILmpSubsystem::SwapData(bool bOn, FString& Error)
 		bDataOn = false;
 		return true;
 	}
+	// GH-308: what was read under other mounted mods goes; the mods' databaselmp.res and textslmp.res overrides
+	// hold in the network game.
+	if (ModsRevision != EIMods::MountRevision())
+	{
+		ModsRevision = EIMods::MountRevision();
+		LmpDatabase.reset();
+		TextsLmp.reset();
+		MergedMapBytes.clear();
+	}
 	if (!LmpDatabase)
 	{
 		const std::unique_ptr<ei::ResArchive> Arc = ei::ResArchive::fromBytes(Game.readFile("res/databaselmp.res"));
 		if (!Arc) {Error = TEXT("databaselmp"); return false;}
-		LmpDatabase = std::make_shared<ei::Database>(ei::Database::load(*Arc));
+		EIMods::Overlay("databaselmp.res", *Arc);
+		auto Loaded = std::make_shared<ei::Database>(ei::Database::load(*Arc));
+		// GameData.use_lmp_database: the mounted packages' multiplayer patches ("database": "multiplayer"); one
+		// that does not fit keeps the network game from starting, with the reason.
+		if (const ei::modstore::Msg Refused = EIMods::PatchDatabase(EIMods::Current(), *Loaded, true))
+		{
+			Error = EIMods::Text(Refused);
+			return false;
+		}
+		LmpDatabase = MoveTemp(Loaded);
 	}
 	if (!TextsLmp)
 	{
-		TextsLmp = std::shared_ptr<ei::ResArchive>(ei::ResArchive::fromBytes(Game.readFile("res/textslmp.res")));
+		// The game data's own textslmp.res, which carries the mods' overlay (EIMods ApplyMounted); a second copy
+		// read from the file did not, so a mod's multiplayer texts were lost in the network game.
+		TextsLmp = Game.textsLmp ? Game.textsLmp : std::shared_ptr<ei::ResArchive>(ei::ResArchive::fromBytes(Game.readFile("res/textslmp.res")));
 		if (!TextsLmp) {Error = TEXT("textslmp"); return false;}
 	}
 	if (MergedMapBytes.empty())
@@ -481,24 +515,36 @@ void UEILmpSubsystem::PayAll(AEIPlayGameMode& Mode, int32 Money, float Experienc
 {
 	// SideQuests._lmp_complete: every player in the game, into its own purse (ei::lmp::handInPayees). A
 	// disconnected guest's kept hero takes nothing; a guest at its own base takes it on its return.
-	if (auto* GS = Mode.GetWorld()->GetGameState<AEIPlayGameState>()) GS->Money += Money;
-	if (AEIUnit* Hero = AEIPlayGameMode::MainHero(&Mode)) Hero->GainExperience(Experience);
-	if (auto* Session = UEICoopSessionSubsystem::Get(&Mode))
+	// PAR-94b7f79: each player takes its share, the reward divided by the players (game.exe CompleteZone,
+	// ei::lmp::handInShare); the whole reward to everyone multiplied the economy by the player count.
+	auto* Session = UEICoopSessionSubsystem::Get(&Mode);
+	ei::lmp::HandInPayees Payees;
+	if (Session)
 	{
 		std::vector<long long> Cached, Connected, AtBase;
 		for (const auto& Pair : GuestCharacters) Cached.push_back(Pair.Key);
 		for (const int64 Owner : Session->ConnectedGuestOwners()) Connected.push_back(Owner);
 		for (const int64 Owner : AtPrivateBase) AtBase.push_back(Owner);
-		const ei::lmp::HandInPayees Payees = ei::lmp::handInPayees(Cached, Connected, AtBase);
-		for (const long long Owner : Payees.live) GuestPurse(Owner) += Money;
+		Payees = ei::lmp::handInPayees(Cached, Connected, AtBase);
+	}
+	const ei::lmp::HandInShare Share = ei::lmp::handInShare(Money, Experience, 1 + Payees.live.size() + Payees.atBase.size());
+	LastHandInShare = Share.money;
+	LastHandInWhole = Money;
+	LastHandInExpShare = Share.exp;
+	LastHandInExpWhole = Experience;
+	if (auto* GS = Mode.GetWorld()->GetGameState<AEIPlayGameState>()) GS->Money += Share.money;
+	if (AEIUnit* Hero = AEIPlayGameMode::MainHero(&Mode)) Hero->GainExperience(Share.exp);
+	if (Session)
+	{
+		for (const long long Owner : Payees.live) GuestPurse(Owner) += Share.money;
 		for (const long long Owner : Payees.atBase)
 		{
 			ei::lmp::HandInCredit& Credit = BaseCredits.FindOrAdd(Owner);
-			Credit.money += Money;
-			Credit.exp += Experience;
+			Credit.money += Share.money;
+			Credit.exp += Share.exp;
 		}
 		for (AEIUnit* Guest : Session->ConnectedGuestHeroes())
-			if (Guest) Guest->GainExperience(Experience);
+			if (Guest) Guest->GainExperience(Share.exp);
 		HandInsPaid += int32(Payees.live.size());
 		HandInsHeld += int32(Payees.atBase.size());
 	}
@@ -519,6 +565,42 @@ bool UEILmpSubsystem::RespawnForDeparture(AEIPlayGameMode& Mode, AEIUnit& Unit, 
 	Unit.Respawn();
 	++BodiesLeft;
 	++Tolls;
+	return true;
+}
+
+bool UEILmpSubsystem::LeaderDied(AEIPlayGameMode& Mode, AEIUnit& Hero)
+{
+	if (!bActive || Hero.IsAlive()) return false;
+	auto* Session = UEICoopSessionSubsystem::Get(&Mode);
+	auto* GS = Mode.GetWorld() ? Mode.GetWorld()->GetGameState<AEIPlayGameState>() : nullptr;
+	const bool bHost = !Mode.Party.IsEmpty() && Mode.Party[0].Get() == &Hero;
+	const int64 Owner = bHost ? 0 : Session ? Session->HeroOwner(&Hero) : -1;
+	if ((bHost && !GS) || (!bHost && Owner <= 0)) return false;
+	// 66f480: the money toll (ROUND(money x LostMoney)) and every find go into a shared object at the death spot,
+	// the death penalty is taken, and the party is redeployed at the zone's first exit (WorldServer::Redeploy,
+	// entrance 0 in a network game). The same toll and body as a departure's (RespawnForDeparture), now, so the
+	// departure finds the hero alive and takes nothing more (CL-416: one toll).
+	bool bLeft = false;
+	if (bHost)
+	{
+		int32 Purse = GS->Money;
+		bLeft = RespawnForDeparture(Mode, Hero, Purse, 0, &GS->Bag, true);
+		GS->Money = Purse;
+	}
+	else
+	{
+		if (Session) Session->CancelSwapsForDeparture(Owner);
+		bLeft = RespawnForDeparture(Mode, Hero, GuestPurse(Owner), Owner, Session ? Session->LiveBag(Owner) : nullptr, true);
+	}
+	if (!bLeft) return false;
+	FVector Spot;
+	if (EILmpWorlds::DeploySpot(Mode, 1, Spot))
+	{
+		const float Half = Hero.GetCapsuleComponent() ? Hero.GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 0.0f;
+		Hero.SetActorLocation(Spot + FVector(0, 0, Half + 2.0f), false, nullptr, ETeleportType::TeleportPhysics);
+	}
+	++LeaderRespawns;
+	SendParties(Mode);
 	return true;
 }
 
@@ -632,21 +714,30 @@ FString UEILmpSubsystem::QuestForMob(const UObject* Context, const FString& Mob)
 }
 void UEILmpSubsystem::Tick(UWorld* World, float DeltaSeconds)
 {
-	// Session._mp_tick: about every 50-99 s, the party back to its file.
-	if (!bActive || !World || World->GetNetMode() == NM_Client) return;
-	// LmpTravel.physics: every held zone with its players ticks with the session's frame.
+	if (!World || World->GetNetMode() == NM_Client) return;
+	// LmpTravel.physics: every held zone with its players ticks with the session's frame. Outside LMP too: the
+	// campaign's base a guest visits alone (GitHub #314).
 	for (const auto& Held : HeldWorlds)
 		if (Held.Value && !World->IsPaused()) EILmpWorlds::Step(*Held.Value, DeltaSeconds);
+	TMap<FString, bool> Releases = MoveTemp(PendingReleases);
+	PendingReleases.Reset();
+	for (const auto& Release : Releases) ReleaseHeldWorld(Release.Key, Release.Value);
+	// Session._mp_tick: about every 50-99 s, the party back to its file.
+	if (!bActive) return;
 	if ((Resend -= DeltaSeconds) > 0) return;
 	Resend = FMath::FRandRange(50.0f, 99.0f);
 	if (auto* Mode = Cast<AEIPlayGameMode>(World->GetAuthGameMode())) SendParties(*Mode);
 }
-UWorld* UEILmpSubsystem::EnsureHeldWorld(const FString& Zone, FString& Error)
+UWorld* UEILmpSubsystem::EnsureHeldWorld(const FString& Zone, FString& Error, UEISaveGame* Stored, bool bFrozen)
 {
 	const FString Key = Zone.ToLower();
+	PendingReleases.Remove(Key);
 	if (UWorld* Have = HeldWorld(Key)) return Have;
-	UWorld* World = EILmpWorlds::Create(*GetGameInstance(), Key, Error);
-	if (World) HeldWorlds.Add(Key, World);
+	UWorld* World = Stored ? EILmpWorlds::CreateStored(*GetGameInstance(), Key, *Stored, bFrozen, Error)
+		: EILmpWorlds::Create(*GetGameInstance(), Key, Error);
+	if (!World) return nullptr;
+	HeldWorlds.Add(Key, World);
+	if (Stored) StoredWorlds.Add(Key);
 	return World;
 }
 UWorld* UEILmpSubsystem::HeldWorld(const FString& Zone) const
@@ -654,19 +745,29 @@ UWorld* UEILmpSubsystem::HeldWorld(const FString& Zone) const
 	UWorld* const* Have = HeldWorlds.Find(Zone.ToLower());
 	return Have ? *Have : nullptr;
 }
-void UEILmpSubsystem::ReleaseHeldWorld(const FString& Zone)
+void UEILmpSubsystem::ReleaseHeldWorld(const FString& Zone, bool bPersist)
 {
 	const FString Key = Zone.ToLower();
 	UWorld* World = HeldWorld(Key);
+	// Godot lmp_travel.gd _drop_world(zone, persist): the zone as it is goes to the campaign before it goes.
+	if (World && bPersist && !EILmpWorlds::Persist(*World))
+		UE_LOG(LogTemp, Warning, TEXT("GitHub #314: the held %s could not be stored"), *Key);
 	if (auto* Session = GetGameInstance()->GetSubsystem<UEICoopSessionSubsystem>()) Session->ReleaseHeldGameplay(Key);
 	HeldWorlds.Remove(Key);
+	StoredWorlds.Remove(Key);
+	PendingReleases.Remove(Key);
 	EILmpWorlds::Release(World);
+}
+void UEILmpSubsystem::ReleaseHeldWorldLater(const FString& Zone, bool bPersist)
+{
+	const FString Key = Zone.ToLower();
+	if (HeldWorlds.Contains(Key)) PendingReleases.FindOrAdd(Key) |= bPersist;
 }
 void UEILmpSubsystem::ReleaseHeldWorlds()
 {
 	TArray<FString> Zones;
 	HeldWorlds.GetKeys(Zones);
-	for (const FString& Zone : Zones) ReleaseHeldWorld(Zone);
+	for (const FString& Zone : Zones) ReleaseHeldWorld(Zone, StoredWorlds.Contains(Zone));
 }
 namespace
 {
@@ -1277,6 +1378,23 @@ bool Active(const UObject* Context)
 	const auto* Lmp = UEILmpSubsystem::Get(Context);
 	return Lmp && Lmp->Active();
 }
+int64 HumanPlayerOf(const AEIUnit& Unit)
+{
+	if (!Unit.bPlayerUnit) return -1;
+	const auto* Session = UEICoopSessionSubsystem::Get(&Unit);
+	if (!Session) return 0;
+	if (const int64 Hero = Session->HeroOwner(&Unit); Hero >= 0) return Hero;
+	const int64 Follower = Session->FollowerOwnerOf(&Unit);
+	return Follower > 0 ? Follower : 0;
+}
+bool SparedFrom(const AEIUnit& Victim, const AEIUnit* Source)
+{
+	// 553f40: a hit with no source, or from a unit no player owns, lands; so does one between two of a player's own.
+	if (!Source || Source == &Victim || !Active(&Victim)) return false;
+	const int64 Hurt = HumanPlayerOf(Victim);
+	const int64 By = Hurt >= 0 ? HumanPlayerOf(*Source) : -1;
+	return Hurt >= 0 && By >= 0 && Hurt != By;
+}
 int32 PlainStoryFaces(UWorld* World)
 {
 	if (!World) return 0;
@@ -1367,11 +1485,31 @@ int32 PartyExit(const UObject* Context, const ei::daylight::Zone& Zone, const TA
 	return bAny && bSame && Shared >= 0 && ExitOpen(Context, Zone, Shared) ? Shared : -1;
 }
 
+bool TripHeldByFallen(const AEIPlayGameMode& Mode, bool bTell)
+{
+	UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(&Mode);
+	if (!Session || !Session->FallenHoldsTrip(Mode)) return false;
+	if (bTell) Session->NoticeAll(EIText::Keyed(TEXT("A fallen hero must be helped up before the party can leave.")));
+	return true;
+}
+
+bool TripHeldBySplit(const AEIPlayGameMode& Mode, bool bTell)
+{
+	UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(&Mode);
+	const FString Away = Session ? Session->AwayAtBase() : FString();
+	if (Away.IsEmpty()) return false;
+	if (bTell) Session->NoticeAll(EIText::Keyed(TEXT("The party cannot leave while %s is at the base."), Away));
+	return true;
+}
+bool TripHeld(const AEIPlayGameMode& Mode, bool bTell)
+{
+	return TripHeldByFallen(Mode, bTell) || TripHeldBySplit(Mode, bTell);
+}
 bool LeaveExitAllowed(const AEIPlayGameMode& Mode, const ei::daylight::Zone& Zone, int32 Exit, int64 Leader, const TArray<const AEIUnit*>& Party)
 {
 	if (Exit < 0 || Exit >= int32(Zone.exits.size())) return false;
 	// session.gd "leave_exit": lmp_travel != null or player == leave_player() (0, the host).
-	if (!Active(&Mode)) return Leader == 0;
+	if (!Active(&Mode)) return Leader == 0 && !TripHeld(Mode, true);
 	if (Mode.HasPendingTravel() || !ExitOpen(&Mode, Zone, Exit)) return false;
 	const bool bLiving = Party.ContainsByPredicate([](const AEIUnit* U) { return U && U->IsAlive() && U->IsPartyHero(); });
 	return !bLiving || PartyExit(&Mode, Zone, Party) == Exit;

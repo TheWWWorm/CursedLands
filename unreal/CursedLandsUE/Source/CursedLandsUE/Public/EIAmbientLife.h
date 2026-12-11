@@ -37,6 +37,9 @@ class CURSEDLANDSUE_API AEIAmbientLife : public AActor
 	GENERATED_BODY()
 
 public:
+	// ambient_life.gd: the centre is game.rig, which stands on the direct view's subject (PAR-4f2e997); the tactical
+	// view's camera pawn otherwise. The one view centre, AEIHUD::MinimapCentre, for a camera pawn; else the actor.
+	static FVector ViewCentre(const AActor* Rig);
 	AEIAmbientLife();
 	void Setup(AEIMapActor* InMap, const FString& MapName);
 	// ambient_life.gd refresh: a changed gfx_ambient_wildlife or gfx_ambient_particles clears the zone's ambient

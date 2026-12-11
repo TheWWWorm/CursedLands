@@ -50,7 +50,10 @@ private:
 	TSharedPtr<SVerticalBox> BodyHost;
 	TSharedPtr<SScrollBox> Scroll;
 	TSharedPtr<SScrollBox> StatusScroll;
-	TSharedPtr<SWidget> ApplyButton;
+	// ModPanel._apply's visible / disabled: the button and the pad's Y read one rule (PAR-53ffd64: Y never applied).
+	bool ApplyShown() const;
+	bool ApplyEnabled() const;
+	friend class FEIModPanelPadApplyTest;
 	EIMods::FPackageJobs& Packages = EIMods::PackageJobs();
 	TArray<TSharedPtr<FString>> Slots;
 	TSharedPtr<FString> SelectedSlot;

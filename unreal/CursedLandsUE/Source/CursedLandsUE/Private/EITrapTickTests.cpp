@@ -1,10 +1,12 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EIFormats_arena_terrain.h"
 #include "EIFormats_traps.h"
+#include "EIGameData.h"
 #include "EIMapActor.h"
 #include "EITraps.h"
 #include "EIUnit.h"
 #include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
@@ -108,6 +110,26 @@ bool FEITrapTickLiveTargetsTest::RunTest(const FString& Parameters)
 	const int32 Leaving = Traps->Casts;
 	Traps->TickAuthority(ei::play::LogicTick);
 	TestEqual(TEXT("a target whose logic spot left the area is not hit where it is still drawn"), Traps->Casts, Leaving);
+
+	// AUD-af178f2: with the campaign's spells at hand, a trap whose spell is none of them casts nothing and is not spent.
+	UGameInstance* Game = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (auto* Data = UEIGameDataSubsystem::Get(Context.World()); Data && Data->IsOpen())
+			{
+				Game = Context.World()->GetGameInstance();
+				break;
+			}
+	if (!TestNotNull(TEXT("open campaign data"), Game)) return false;
+	World->SetGameInstance(Game);
+	Place(InArea, InArea);
+	Traps->TestFire = nullptr;
+	Traps->Traps = {MakeTrap(950)};
+	Traps->Traps[0].T.spell = "no_such_spell";
+	const int32 Unknown = Traps->Casts;
+	Traps->TickAuthority(ei::play::LogicTick);
+	TestEqual(TEXT("an unknown spell is no cast (before: counted)"), Traps->Casts, Unknown);
+	TestEqual(TEXT("and its trap is ready still (before: 15 ticks spent)"), Traps->Traps[0].T.timer, 0);
 	return !HasAnyErrors();
 }
 #endif

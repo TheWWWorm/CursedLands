@@ -41,6 +41,7 @@
 #include "EIScript.h"
 #include "EIAudioSubsystem.h"
 #include "EIText.h"
+#include "EITextKeyed.h"
 #include "EITravelMap.h"
 #include "EIUnit.h"
 #include "EIUnitView.h"
@@ -64,6 +65,7 @@
 #include "Serialization/MemoryReader.h"
 #include "Serialization/MemoryWriter.h"
 #include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#include "EISavedEffects.h"
 
 namespace
 {
@@ -84,11 +86,11 @@ bool UnframeView(const TArray<uint8>& Frame,int64& Serial,TArray<uint8>& Payload
     if(Reader.IsError() || Serial<=0)return false;
     Payload.Append(Frame.GetData()+sizeof(int64),Frame.Num()-sizeof(int64));return true;
 }
-const FEICoopGuestView& FWorldViewProducer::Capture(uint64 InEpoch,uint64 InFrame,bool Force,TFunctionRef<void(FEICoopGuestView&)> Read)
+const FEICoopGuestView& FWorldViewProducer::Capture(uint64 InEpoch,uint64 InFrame,bool Force,const void* InWorld,TFunctionRef<void(FEICoopGuestView&)> Read)
 {
-    if(!Last || Epoch!=InEpoch || Frame!=InFrame || Force) {
+    if(!Last || Epoch!=InEpoch || Frame!=InFrame || World!=InWorld || Force) {
         Last=MakeShared<FEICoopGuestView>();Read(*Last);
-        Epoch=InEpoch;Frame=InFrame;++Captures;
+        Epoch=InEpoch;Frame=InFrame;World=InWorld;++Captures;
     }
     return *Last;
 }
@@ -153,7 +155,9 @@ uint32 LeverSignature(const AEIMapActor& Map)
 		{
 			FEISavedLever Row;
 			Lever->Capture(Row);
-			const int64 Key[] = {L.Key, Row.State, Row.bEnabled ? 1 : 0, Row.MotionKind};
+			// PAR-65a6450: the switches sounded too, so a sound always travels with its moment (CL-517's count); before,
+			// a sound whose state and motion matched a sampled one waited for an unrelated change.
+			const int64 Key[] = {L.Key, Row.State, Row.bEnabled ? 1 : 0, Row.MotionKind, Row.SwitchSounds};
 			Crc = FCrc::MemCrc32(Key, sizeof(Key), Crc);
 			Crc = FCrc::MemCrc32(&Row.MotionTarget, sizeof(float), Crc);
 			if (!Row.Science.IsEmpty()) Crc = FCrc::MemCrc32(Row.Science.GetData(), Row.Science.Num() * sizeof(int32), Crc);
@@ -319,7 +323,7 @@ bool MergeInto(UEISaveGame& Save, const FEICoopGuestProgress& P, const UObject* 
 	Merged.Location = Old.Location;
 	Merged.Yaw = Old.Yaw;
 	Merged.Gait = Old.Gait;
-	Merged.Effects.Reset();
+	EISavedEffects::Drop(Merged);
 	(*Main.Roster)[0] = Merged;
 	*Main.Money = P.Money;
 	*Main.Bag = P.Bag;
@@ -713,9 +717,9 @@ bool RestoreOpeningZone(UEISaveGame& Save, bool* Applied)
 		Credit = &Row;
 	}
 	if (!Credit) return true;
-	if (Save.Version != UEISaveGame::CurrentVersion) return false;
+	if (!UEISaveGame::Readable(Save.Version)) return false;
 	auto* Scene = Cast<UEISaveGame>(UGameplayStatics::LoadGameFromMemory(Credit->Bytes));
-	if (!Scene || Scene->Version != UEISaveGame::CurrentVersion || Scene->CampaignId != Save.CampaignId ||
+	if (!Scene || !UEISaveGame::Readable(Scene->Version) || Scene->CampaignId != Save.CampaignId ||
 		!Scene->Zone.Equals(Save.Zone, ESearchCase::IgnoreCase) ||
 		(Scene->bImportedGodot && !Save.bImportedGodot) ||
 		!EIMods::SavedError(Scene->ModConfig).IsEmpty() ||
@@ -895,7 +899,8 @@ const FEICoopGuestView* AEICoopSessionPlayerController::GuestEnemyBarView() cons
 		|| GuestState.TutorialHero != Own || GuestState.TutorialEpoch != PendingGameplay.Epoch
 		|| GuestState.EnemyBarBaseline != PendingGameplay.Baseline
 		|| GuestState.EnemyBarEngaged.Num() > int32(ei::coopgame::MaxRows)
-		|| GuestState.EnemyBarOutgoing.Num() > int32(ei::coopgame::MaxRows) || GuestState.EnemyBarIncoming.Num() > int32(ei::coopgame::MaxRows)) return nullptr;
+		|| GuestState.EnemyBarOutgoing.Num() > int32(ei::coopgame::MaxRows) || GuestState.EnemyBarIncoming.Num() > int32(ei::coopgame::MaxRows)
+		|| GuestState.EnemyBarPartyHostile.Num() > int32(ei::coopgame::MaxRows) || GuestState.EnemyBarActing.Num() > int32(ei::coopgame::MaxRows)) return nullptr;
 	return &GuestState;
 }
 
@@ -1473,6 +1478,7 @@ void AEICoopSessionPlayerController::ClientGuestEvent_Implementation(const FEICo
 	case EEICoopGuestEvent::Ack:
 		ApplyGuestAck(Event);
 		break;
+	case EEICoopGuestEvent::Smile: ApplyGuestSmile(Event); break;
 	case EEICoopGuestEvent::Saved: AEIHUD::NotifyLine(this, TEXT("string notify_saving"), TEXT("Game saved.")); break;  // the host's own line
 	case EEICoopGuestEvent::MagicFx: ApplyGuestMagicFx(Event); break;
 	case EEICoopGuestEvent::HitFeedback:
@@ -1511,17 +1517,7 @@ void AEICoopSessionPlayerController::ClientGuestEvent_Implementation(const FEICo
 			}
 		}
 		if (!GuestMap) break;
-		TArray<FEITravelOption> Options;
-		for (int32 I = 0; I < Event.Names.Num(); ++I)
-		{
-			FEITravelOption O;
-			O.Zone = Event.Names[I];
-			O.Title = Event.Values.IsValidIndex(I) ? Event.Values[I] : FString();
-			O.Entrance = Event.Numbers.IsValidIndex(I) ? Event.Numbers[I] : 1;
-			O.Hours = Event.Hours.IsValidIndex(I) ? Event.Hours[I] : 0.0f;
-			Options.Add(O);
-		}
-		GuestMap->Open(Event.A, Options, Event.Names2);
+		GuestMap->Open(Event.A, EICoopGuest::UnpackTravelOptions(Event), Event.Names2);
 		bShowMouseCursor = true;
 		GuestState.bMapOpen = true;
 		break;
@@ -1531,11 +1527,15 @@ void AEICoopSessionPlayerController::ClientGuestEvent_Implementation(const FEICo
 		if (GuestMap) GuestMap->Close();
 		GuestState.bMapOpen = false;
 		break;
-	case EEICoopGuestEvent::Message: FieldMessage(Event.A);break;
+	case EEICoopGuestEvent::Message: FieldMessage(EIText::Shown(Event.A));break;  // PAR-1f92ad9: in this seat's language
 	case EEICoopGuestEvent::Swap: case EEICoopGuestEvent::States: EIPlayerSwap::ReadEvent(*this, Event);break;
 	case EEICoopGuestEvent::Movie: case EEICoopGuestEvent::MovieRelease: case EEICoopGuestEvent::Music: case EEICoopGuestEvent::Tutorial:
 	case EEICoopGuestEvent::EndOfGame: case EEICoopGuestEvent::Ending: case EEICoopGuestEvent::FormulaStop: EICoopBroadcast::ReadEvent(*this, Event);break;
-	case EEICoopGuestEvent::LootCopy: FieldMessage(UEICoopSessionSubsystem::CopyText(this, Event));++GuestLootCopies;break;
+	case EEICoopGuestEvent::LootCopy:
+		FieldMessage(UEICoopSessionSubsystem::CopyText(this, Event));
+		FieldSeatSmileCopy();  // SmileFaces.copy, as the host's seat (PAR-b83b28f)
+		++GuestLootCopies;
+		break;
 	case EEICoopGuestEvent::Received:
 	{
 		// Session.take_loot's lines, in the guest's own language: the host's own rule (CL-218).
@@ -1544,7 +1544,7 @@ void AEICoopSessionPlayerController::ClientGuestEvent_Implementation(const FEICo
 	}
 	case EEICoopGuestEvent::GameOver: ShowGuestGameOver(Event);break;
 	case EEICoopGuestEvent::Dismiss: if (GuestNotice.IsValid() && GuestNotice->IsUp()) GuestNotice->Close();break;  // CL-143: a revive ended it
-	case EEICoopGuestEvent::LeaveBox: FieldAskLeave(Event.Number);break;
+	case EEICoopGuestEvent::LeaveBox: FieldAskLeave(Event.Number, EIText::Shown(Event.A));break;
 	case EEICoopGuestEvent::QuestNote:
 	{
 		// GameHUD._quest_note on a client: the host's own rule, the host's facts (CL-253; the bird and sound,

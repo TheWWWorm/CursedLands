@@ -1,7 +1,9 @@
 #include "EIFrameGenSmoke.h"
 
 #include "Dom/JsonObject.h"
+#include "EIDlss.h"
 #include "EIDlssFG.h"
+#include "HAL/IConsoleManager.h"
 #include "EIFormats_options.h"
 #include "EIOptions.h"
 #include "EIOptionsScreen.h"
@@ -90,11 +92,104 @@ void TickResizes(float Elapsed, float PlaySeconds)
 	S.Steady = 0.0f;
 	S.Clock = 0.0f;
 }
+
+// UPS-8c444f1: -EIPlayUpscalerToDlss chooses NVIDIA DLSS on the anti-aliasing and upscaling row once, the player's way
+// (Esc > Options > Display, the row's control clicked until DLSS is the choice, Accept), from whatever filter the
+// options file stored. It logs "EIFrameGenSmoke: DLSS chosen in Options" before Accept, so a run's log shows whether
+// the DLSS plugin created its NGX feature after the choice ("Creating   NGX DLSS Feature").
+struct FUpscalerState
+{
+	EStep Step = EStep::Wait;
+	float Clock = 0.0f;
+	int32 Clicks = 0, QaaBefore = -1, AaBefore = -1, AaAfter = -1, Chosen = 0;
+	bool bDlssAfter = false;
+	FString Row, Log;
+};
+FUpscalerState& UpscalerState()
+{
+	static FUpscalerState S;
+	return S;
+}
+int32 AaMethod()
+{
+	const IConsoleVariable* V = IConsoleManager::Get().FindConsoleVariable(TEXT("r.AntiAliasingMethod"));
+	return V ? V->GetInt() : -1;
+}
+void TickUpscaler(AEIPlayGameMode& Mode, float Elapsed, float PlaySeconds)
+{
+	static int32 bWanted = -1;
+	if (bWanted < 0) bWanted = FParse::Param(FCommandLine::Get(), TEXT("EIPlayUpscalerToDlss")) ? 1 : 0;
+	FUpscalerState& S = UpscalerState();
+	if (!bWanted || S.Step == EStep::Done) return;
+	S.Clock += FApp::GetDeltaTime();
+	switch (S.Step)
+	{
+	case EStep::Wait:
+		if (EIShaderWarmup::Active() || Elapsed < PlaySeconds * 0.15f || S.Clock < 3.0f) return;
+		S.QaaBefore = EIOptions::Get("q_aa");
+		S.AaBefore = AaMethod();
+		Mode.OpenOptions();
+		S.Step = EStep::Open;
+		S.Clock = 0.0f;
+		return;
+	case EStep::Open:
+		if (S.Clock < 1.0f) return;
+		if (!Mode.OptionsPanel.IsValid() || !Mode.OptionsPanel->IsUp())
+		{
+			S.Log += TEXT(" [options did not open]");
+			S.Step = EStep::Done;
+			return;
+		}
+		Mode.OptionsPanel->ClickAt(SEIOptions::GroupPoint(ei::options::ScreenGroup), false);
+		S.Step = EStep::Flip;
+		S.Clock = 0.0f;
+		return;
+	case EStep::Flip:
+	{
+		if (S.Clock < 0.5f) return;
+		SEIOptions& O = *Mode.OptionsPanel;
+		const auto* Found = O.Rows.Find(ei::options::MethodRow);
+		S.Row = Found ? Found->Name : FString(TEXT("none"));
+		// The row steps through its choices (Off, FXAA, TAA, TSR, NVIDIA DLSS, ...): click until DLSS is chosen.
+		for (; S.Clicks < 8 && O.Values["rtx_upscaling"] <= 0; ++S.Clicks)
+			O.ClickAt(SEIOptions::RowPoint(ei::options::MethodRow, true), false);
+		S.Chosen = O.Values["rtx_upscaling"];
+		S.Step = EStep::Accept;
+		S.Clock = 0.0f;
+		return;
+	}
+	case EStep::Accept:
+		if (S.Clock < 0.5f) return;
+		UE_LOG(LogTemp, Display, TEXT("EIFrameGenSmoke: DLSS chosen in Options (rtx_upscaling %d after %d clicks)"), S.Chosen, S.Clicks);
+		Mode.OptionsPanel->Accept();
+		S.Step = EStep::Close;
+		S.Clock = 0.0f;
+		return;
+	case EStep::Close:
+		if (S.Clock < 1.0f) return;
+		if (Mode.OptionsPanel.IsValid() && Mode.OptionsPanel->IsUp()) Mode.OptionsPanel->Close();
+		Mode.CloseEscMenu();
+		S.Step = EStep::Watch;
+		S.Clock = 0.0f;
+		return;
+	case EStep::Watch:
+		if (S.Clock < 5.0f) return;
+		S.AaAfter = AaMethod();
+		S.bDlssAfter = EIDlss::Enabled();
+		S.Log += FString::Printf(TEXT(" [row=%s q_aa=%d aa %d->%d rtx_upscaling=%d dlss=%d]"), *S.Row, S.QaaBefore, S.AaBefore,
+			S.AaAfter, S.Chosen, S.bDlssAfter ? 1 : 0);
+		S.Step = EStep::Done;
+		return;
+	default:
+		return;
+	}
+}
 }
 
 void Tick(AEIPlayGameMode& Mode, float Elapsed, float PlaySeconds)
 {
 	TickResizes(Elapsed, PlaySeconds);
+	TickUpscaler(Mode, Elapsed, PlaySeconds);
 	FToggleState& S = ToggleState();
 	const int32 N = Wanted();
 	if (N <= 0 || S.Step == EStep::Done) return;
@@ -177,5 +272,13 @@ void Fields(FJsonObject& J)
 	const FResizeState& R = ResizeState();
 	J.SetNumberField(TEXT("fg_resize_cycles"), R.Cycles);
 	J.SetNumberField(TEXT("fg_resize_generated"), R.Generated);
+	const FUpscalerState& U = UpscalerState();
+	J.SetBoolField(TEXT("upscaler_flip_done"), U.Step == EStep::Done && U.AaAfter >= 0);
+	J.SetNumberField(TEXT("upscaler_flip_q_aa"), U.QaaBefore);
+	J.SetNumberField(TEXT("upscaler_flip_aa_before"), U.AaBefore);
+	J.SetNumberField(TEXT("upscaler_flip_aa_after"), U.AaAfter);
+	J.SetNumberField(TEXT("upscaler_flip_rtx_upscaling"), U.Chosen);
+	J.SetBoolField(TEXT("upscaler_flip_dlss"), U.bDlssAfter);
+	J.SetStringField(TEXT("upscaler_flip_log"), U.Log.TrimStart());
 }
 }

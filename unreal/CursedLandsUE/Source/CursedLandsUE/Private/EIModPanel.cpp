@@ -132,21 +132,11 @@ void SEIModPanel::Construct(const FArguments&, float Scale, bool bInGameIn)
 				+ SHorizontalBox::Slot().AutoWidth().Padding(0, 0, 12 * K, 0)[Button(EIText::T(TEXT("Back")), TEXT("mod.back"), [this] { Close(); })]
 				+ SHorizontalBox::Slot().AutoWidth()
 				[
-					SNew(SBox).Visibility_Lambda([this] { return Page == TEXT("profiles") || (bInGame && (Page == TEXT("mods") || Page == TEXT("rules"))) ?EVisibility::Collapsed : EVisibility::SelfHitTestInvisible; })
+					SNew(SBox).Visibility_Lambda([this] { return ApplyShown() ? EVisibility::SelfHitTestInvisible : EVisibility::Collapsed; })
 					[
 						EIStone::Button(TAttribute<FString>::CreateLambda([this] { return EIText::T(Page == TEXT("mods") ? TEXT("Apply & restart") : TEXT("Apply changes")); }),
 							TEXT("mod.apply"), K, FSimpleDelegate::CreateLambda([this] { Apply(); }),
-							TAttribute<bool>::CreateLambda([this]
-							{
-								if (Page == TEXT("options")) return !DraftValues.empty();
-								if (Packages.Busy()) return false;
-								TArray<FString> Now;
-								for (const std::string& Key : EIMods::Settings().of(EIMods::ToUtf8(EIRulesProfiles::SelectedId())).packages) Now.Add(EIMods::ToF(Key));
-								TArray<FString> A = Draft, B = Now;
-								A.Sort();
-								B.Sort();
-								return A != B;
-							}))
+							TAttribute<bool>::CreateLambda([this] { return ApplyEnabled(); }))
 					]
 				]
 			]
@@ -154,6 +144,23 @@ void SEIModPanel::Construct(const FArguments&, float Scale, bool bInGameIn)
 	];
 	ShowPage(bInGame ? TEXT("rules") : TEXT("mods"));
 	if (!EIMods::StartupError().IsEmpty()) Status = EIMods::StartupError();
+}
+
+bool SEIModPanel::ApplyShown() const
+{
+	return !(Page == TEXT("profiles") || (bInGame && (Page == TEXT("mods") || Page == TEXT("rules"))));
+}
+
+bool SEIModPanel::ApplyEnabled() const
+{
+	if (Page == TEXT("options")) return !DraftValues.empty();
+	if (Packages.Busy()) return false;
+	TArray<FString> Now;
+	for (const std::string& Key : EIMods::Settings().of(EIMods::ToUtf8(EIRulesProfiles::SelectedId())).packages) Now.Add(EIMods::ToF(Key));
+	TArray<FString> A = Draft, B = Now;
+	A.Sort();
+	B.Sort();
+	return A != B;
 }
 
 TSharedRef<SWidget> SEIModPanel::Button(const FString& Label, FName ButtonTag, TFunction<void()> Action, TAttribute<bool> Enabled)
@@ -484,7 +491,7 @@ bool SEIModPanel::PadPress(const FString& Action, bool bDown)
 	}
 	if (Action == TEXT("pause"))
 	{
-		if (bDown && ApplyButton.IsValid() && ApplyButton->IsEnabled() && ApplyButton->GetVisibility().IsVisible()) Apply();
+		if (bDown && ApplyShown() && ApplyEnabled()) Apply();  // PAR-53ffd64: the button's own rule (mod_panel.gd)
 		return true;
 	}
 	return false;

@@ -69,6 +69,13 @@ bool FEICoopOneHitFeedbackTest::RunTest(const FString& Parameters)
         TestEqual(FString::Printf(TEXT("%s: a head hit by lightning sparks and bleeds"), Seat.Name),
             EIHitFeedback::Present(*Seat.Body, Hit, *Seat.Numbers, Fx, nullptr), EIHitFeedback::Blood | EIHitFeedback::Spark);
         TestEqual(FString::Printf(TEXT("%s: two effects on the body"), Seat.Name), Fx->Spawned - Before, 2);
+        // PAR-f91a243: the shock lights the struck figure for 4 ticks on either seat (before: sparks only).
+        UEIFigureComponent* Fig = Seat.Body == Unit ? Unit->Figure.Get() : Replica->Figure.Get();
+        TestTrue(FString::Printf(TEXT("%s: the shocked figure is lit"), Seat.Name), Fig->LitBy(UEIFigureComponent::LitShock));
+        Fig->AdvanceFlash(3.0f * AEIParticles::TickSeconds);
+        TestTrue(FString::Printf(TEXT("%s: still lit after 3 ticks"), Seat.Name), Fig->LitBy(UEIFigureComponent::LitShock));
+        Fig->AdvanceFlash(1.5f * AEIParticles::TickSeconds);
+        TestFalse(FString::Printf(TEXT("%s: dark again after 4"), Seat.Name), Fig->LitBy(UEIFigureComponent::LitShock));
         // CL-473: a unit counts the number it shows (the report's hero_flying_numbers); TakeDamage no longer added it
         // through AddFlyingNumber, so the count stayed 0.
         if (Seat.Body == Unit) TestEqual(TEXT("host unit: the shown number is counted"), Unit->FlyingNumbersAdded, Counted + 1);

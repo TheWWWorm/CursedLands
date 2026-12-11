@@ -234,6 +234,124 @@ bool FEIDollContinuityTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
+// GitHub #328: turning the dressing screen's doll round and round walked it off the pedestal, out of the frame. Each
+// turn step went round the torso as it stood in that frame; the idle's sway moved that point between the steps, so a
+// full circle did not bring the feet back and every circle added to the drift. The doll is turned five full circles in
+// small steps, its idle running between them; at every step its mean torso stands on the pedestal's point, and back at
+// the first angle its feet stand where they stood.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIDollTurnsWithoutDriftTest, "CursedLands.Camp.DollTurnsWithoutDrift",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::CommandletContext) |
+    EAutomationTestFlags::EngineFilter)
+
+bool FEIDollTurnsWithoutDriftTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    for (const FWorldContext& Context : GEngine->GetWorldContexts())
+    {
+        if (UWorld* Active = Context.World(); Active && Active->GetGameInstance())
+        {
+            GI = Active->GetGameInstance();
+            break;
+        }
+    }
+    if (!TestNotNull(TEXT("game instance"), GI)) return false;
+    auto* Data = GI->GetSubsystem<UEIGameDataSubsystem>();
+    if (!TestTrue(TEXT("original game data open"), Data && Data->IsOpen())) return false;
+    const auto Stats = Data->UnitStats(TEXT("Human Hero"));
+    if (!TestTrue(TEXT("actual protagonist prototype"), Stats.bFound && !Stats.Figure.IsEmpty())) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    auto* Unit = World->SpawnActor<AEIUnit>();
+    auto* Portraits = World->SpawnActor<AEIPortraits>();
+    if (!TestTrue(TEXT("native character and preview stage"), Unit && Portraits)) return false;
+    Unit->bPlayerUnit = true;
+    Unit->SpawnRecord.Template = Stats.Figure;
+    Unit->SpawnRecord.Prototype = TEXT("Human Hero");
+    Unit->SpawnRecord.Complexion = Stats.Complexion;
+    Unit->Weapons.Add(TEXT("battle axe.adamantium"));  // a weapon held out, as the report's dagger
+
+    constexpr float Scale = 3.6f;
+    if (!TestNotNull(TEXT("the dressing screen's doll"), Portraits->Doll(Unit, 0.0f, Scale))) return false;
+    const auto& Doll = Portraits->CampDoll;
+    FString Clip = Doll.Figure->CurrentClip();
+    float Length = Doll.Figure->ClipLength();
+    const float Rate = Doll.Figure->ClipRate();
+    if (!TestTrue(TEXT("the doll idles"), !Clip.IsEmpty() && Length > 0.0f)) return false;
+    const auto Torso = [&Doll]()
+    {
+        // The hips and body as drawn now, on the stage's floor.
+        const TArray<FString> Names = Doll.Figure->PartNames();
+        FBox Box(ForceInit);
+        for (int32 I = 0; I < Doll.Figure->Parts().Num(); ++I)
+            if (const UStaticMeshComponent* P = Doll.Figure->Parts()[I]; P && P->IsVisible() && Names.IsValidIndex(I) && (Names[I] == TEXT("hp") || Names[I] == TEXT("bd")))
+                Box += P->CalcBounds(P->GetComponentTransform()).GetBox();
+        return Box.IsValid ? FVector2D(Box.GetCenter().X, Box.GetCenter().Y) : FVector2D::ZeroVector;
+    };
+    const FVector Feet0 = Doll.Figure->GetComponentLocation();
+    const FVector Anchor = Doll.Figure->GetComponentTransform().TransformPosition(Doll.Pivot);
+    const FVector Pivot0 = Doll.Pivot;
+    // Five full circles, 24 steps each, the idle moving on between the steps as it plays while the player turns.
+    constexpr int32 Steps = 24, Circles = 5;
+    double Sway = 0.0, AnchorOff = 0.0;
+    // The fixture's idle sways: the torso over 48 even points of the clip at the first angle. (The five points the
+    // circles below land on could all fall on near-still poses of a calm idle, 0.3 cm, a false failure.)
+    const auto SwayOf = [&](const FString& Idle)
+    {
+        double Most = 0.0;
+        FVector2D FirstTorso(0, 0);
+        Doll.Figure->Resume(Idle, Rate, 0.0f);
+        const float IdleLength = Doll.Figure->ClipLength();
+        for (int32 I = 0; I < 48; ++I)
+        {
+            Doll.Figure->Resume(Idle, Rate, IdleLength * float(I) / 48.0f);
+            Portraits->Doll(Unit, 0.0f, Scale);
+            const FVector2D T = Torso();
+            if (I == 0) FirstTorso = T;
+            Most = FMath::Max(Most, (T - FirstTorso).Size());
+        }
+        return Most;
+    };
+    // CL-659: the doll's idle is a random pick by the adb's chances (PickDollIdle), and one of the hero's axe idles
+    // sways 0.5 cm, so the precondition failed now and then (the package check of b81ae4278). The circles use the
+    // pickable idle that sways most, whichever the doll drew.
+    {
+        TSet<FString> Idles{Clip};
+        const int32 Bit = int32(ei::gear::weaponBit(TCHAR_TO_UTF8(*Doll.Figure->WeaponType())));
+        for (int32 I = 0; I < 64; ++I)
+            if (const FString Pick = Data->PickClip(Doll.Figure->Template(), TEXT("idle"), int32(ei::anim::ST_NEUTRAL), Bit); !Pick.IsEmpty())
+                Idles.Add(Pick);
+        for (const FString& Idle : Idles)
+        {
+            const double Of = SwayOf(Idle);
+            AddInfo(FString::Printf(TEXT("idle %s sways %.2f cm"), *Idle, Of));
+            if (Of > Sway) { Sway = Of; Clip = Idle; }
+        }
+        Doll.Figure->Resume(Clip, Rate, 0.0f);
+        Length = Doll.Figure->ClipLength();
+    }
+    for (int32 I = 1; I <= Steps * Circles; ++I)
+    {
+        Doll.Figure->Resume(Clip, Rate, FMath::Fmod(0.11f * float(I), Length));
+        const float Angle = float(I % Steps) * UE_TWO_PI / float(Steps);
+        Portraits->Doll(Unit, Angle, Scale);
+        AnchorOff = FMath::Max(AnchorOff, FVector::Dist2D(Doll.Figure->GetComponentTransform().TransformPosition(Doll.Pivot), Anchor));
+    }
+    // GitHub #329: the idle may pick again as it wraps; the pivot is still the one measured when the doll was built.
+    TestTrue(TEXT("the pivot was not measured again"), Doll.Pivot.Equals(Pivot0, 0.001));
+    // The idle's sway is what moved the turn's centre; without it the old rule did not drift either.
+    TestTrue(FString::Printf(TEXT("the torso sways over the idle (%.1f cm at one angle)"), Sway), Sway > 0.5);
+    TestTrue(FString::Printf(TEXT("the idle's mean torso stays on the pedestal's point at every angle (%.2f cm)"), AnchorOff), AnchorOff < 0.1);
+    const double Drift = FVector::Dist2D(Doll.Figure->GetComponentLocation(), Feet0);
+    TestTrue(FString::Printf(TEXT("five full circles bring the feet back where they stood (%.2f cm)"), Drift), Drift < 0.1);
+    Portraits->ReleaseDoll();
+    return !HasAnyErrors();
+}
+
 // GitHub #282: the equipment preview stood still when the camp was opened from the travel map, which pauses the world.
 // The preview's idle runs on under a paused world.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIDollIdlesPausedTest, "CursedLands.Camp.DollIdlesWhenPaused",
@@ -436,4 +554,111 @@ bool FEIDollKeyTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
+// GitHub #329 (owner, Q-159): the dressing doll's idle picks again each time it wraps, by the chances and weapon of its
+// first pick as a standing unit in the field (GitHub #232), and blends into the next. Before, one idle looped for as
+// long as the screen was open. The doll is played through many wraps at two angles: it shows more than one idle, each
+// one an idle variant for its weapon, every wrap counted; its pivot stays the build's, its feet do not move at a change
+// of idle, and its idle's mean torso stays on the pedestal's point.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIDollCyclesIdlesTest, "CursedLands.Camp.DollCyclesIdles",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::CommandletContext) |
+    EAutomationTestFlags::EngineFilter)
+
+bool FEIDollCyclesIdlesTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    for (const FWorldContext& Context : GEngine->GetWorldContexts())
+    {
+        if (UWorld* Active = Context.World(); Active && Active->GetGameInstance())
+        {
+            GI = Active->GetGameInstance();
+            break;
+        }
+    }
+    if (!TestNotNull(TEXT("game instance"), GI)) return false;
+    auto* Data = GI->GetSubsystem<UEIGameDataSubsystem>();
+    if (!TestTrue(TEXT("original game data open"), Data && Data->IsOpen())) return false;
+    const auto Stats = Data->UnitStats(TEXT("Human Hero"));
+    if (!TestTrue(TEXT("actual protagonist prototype"), Stats.bFound && !Stats.Figure.IsEmpty())) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    auto* Unit = World->SpawnActor<AEIUnit>();
+    auto* Portraits = World->SpawnActor<AEIPortraits>();
+    if (!TestTrue(TEXT("native character and preview stage"), Unit && Portraits)) return false;
+    Unit->bPlayerUnit = true;
+    Unit->SpawnRecord.Template = Stats.Figure;
+    Unit->SpawnRecord.Prototype = TEXT("Human Hero");
+    Unit->SpawnRecord.Complexion = Stats.Complexion;
+
+    constexpr float Scale = 3.6f;
+    for (const float Angle : {0.0f, 1.3f})
+    {
+        Portraits->ReleaseDoll();
+        if (!TestNotNull(TEXT("the dressing screen's doll"), Portraits->Doll(Unit, Angle, Scale))) return false;
+        const auto& Doll = Portraits->CampDoll;
+        const FString First = Doll.Figure->CurrentClip();
+        if (!TestTrue(TEXT("the doll idles"), !First.IsEmpty() && Doll.Figure->ClipLength() > 0.0f)) return false;
+        const FVector Pivot0 = Doll.Pivot, Feet0 = Doll.Figure->GetComponentLocation();
+        const FVector Anchor = Doll.Figure->GetComponentTransform().TransformPosition(Doll.Pivot);
+        const int32 Repicks0 = Portraits->DollIdleRepicks, Changes0 = Portraits->DollIdleChanges;
+        TSet<FString> Shown{First};
+        constexpr int32 Wraps = 40;
+        double FeetOff = 0.0, AnchorOff = 0.0;
+        for (int32 W = 0; W < Wraps; ++W)
+        {
+            // The idle plays through its end as on screen: the figure's own tick advances the clock past the clip's
+            // length, which never goes down by itself (the first version wound it back with Resume and so never
+            // caught that the wrap was missed on a ticking doll), and the screen redraws the doll every step.
+            const FString Clip = Doll.Figure->CurrentClip();
+            const float Length = Doll.Figure->ClipLength(), Rate = Doll.Figure->ClipRate();
+            const int32 Steps = FMath::CeilToInt(Length * 1.05f / 0.05f / FMath::Max(Rate, 0.05f)) + 1;
+            for (int32 Step = 0; Step < Steps && Doll.Figure->CurrentClip() == Clip; ++Step)
+            {
+                Doll.Figure->TickComponent(0.05f, LEVELTICK_All, nullptr);
+                Portraits->Doll(Unit, Angle, Scale);
+            }
+            Shown.Add(Doll.Figure->CurrentClip());
+            FeetOff = FMath::Max(FeetOff, FVector::Dist2D(Doll.Figure->GetComponentLocation(), Feet0));
+            AnchorOff = FMath::Max(AnchorOff, FVector::Dist2D(Doll.Figure->GetComponentTransform().TransformPosition(Doll.Pivot), Anchor));
+        }
+        const FString Where = FString::Printf(TEXT(" (angle %.1f)"), Angle);
+        TestEqual(TEXT("every wrap picks again") + Where, Portraits->DollIdleRepicks - Repicks0, Wraps);
+        TestTrue(FString::Printf(TEXT("the idle changes (%d of %d wraps)"), Portraits->DollIdleChanges - Changes0, Wraps) + Where,
+            Portraits->DollIdleChanges - Changes0 > 0);
+        TestTrue(FString::Printf(TEXT("more than one idle is shown (%d)"), Shown.Num()) + Where, Shown.Num() > 1);
+        for (const FString& Clip : Shown)
+            TestTrue(TEXT("an idle variant: ") + Clip + Where, Clip.Contains(TEXT("idle")));
+        // Each idle shown, sampled over its length on the planted feet: its mean torso stays near the pedestal's point
+        // (the idles differ in where their weight sits, not by a step off the pedestal).
+        for (const FString& Clip : Shown)
+        {
+            const float Length = Doll.Figure->ClipLength(), Rate = Doll.Figure->ClipRate();
+            FVector2D Sum(0, 0);
+            int32 N = 0;
+            for (int32 S = 0; S < 12; ++S)
+            {
+                Doll.Figure->Resume(Clip, Rate, Doll.Figure->ClipLength() * float(S) / 12.0f);
+                const TArray<FString> Names = Doll.Figure->PartNames();
+                FBox Box(ForceInit);
+                for (int32 I = 0; I < Doll.Figure->Parts().Num(); ++I)
+                    if (const UStaticMeshComponent* P = Doll.Figure->Parts()[I]; P && P->IsVisible() && Names.IsValidIndex(I) && (Names[I] == TEXT("hp") || Names[I] == TEXT("bd")))
+                        Box += P->CalcBounds(P->GetComponentTransform()).GetBox();
+                if (Box.IsValid) { Sum += FVector2D(Box.GetCenter().X, Box.GetCenter().Y); ++N; }
+            }
+            const double Off = N ? (Sum / double(N) - FVector2D(Anchor.X, Anchor.Y)).Size() : -1.0;
+            AddInfo(FString::Printf(TEXT("%s mean torso %.2f cm off the pedestal's point%s"), *Clip, Off, *Where));
+            TestTrue(FString::Printf(TEXT("%s stays centred (%.2f cm)"), *Clip, Off) + Where, Off >= 0.0 && Off < 15.0);
+            (void)Length;
+        }
+        TestTrue(TEXT("the pivot stays the build's") + Where, Doll.Pivot.Equals(Pivot0, 0.001));
+        TestTrue(FString::Printf(TEXT("the feet do not move at a change of idle (%.2f cm)"), FeetOff) + Where, FeetOff < 0.1);
+        TestTrue(FString::Printf(TEXT("the mean torso stays on the pedestal's point (%.2f cm)"), AnchorOff) + Where, AnchorOff < 0.1);
+    }
+    Portraits->ReleaseDoll();
+    return !HasAnyErrors();
+}
 #endif

@@ -76,4 +76,74 @@ bool FEIGonePartBlowTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("the victim answers the blow: it calls for help (before: no answer)"), Hostility->HelpCalls > CallsBefore);
 	return !HasAnyErrors();
 }
+
+// PAR-0d7af67: an unaimed swing's part is drawn when the swing is planned (game.exe 0x54f970, only from the plan
+// builders; FinishAction and DeliverAttack never draw it) and the blow keeps it. A part severed between the plan and
+// the impact takes nothing; before, the port drew at impact and always struck an intact part.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIPlannedPartTest, "CursedLands.Campaign.Combat.PlannedPartSevered",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIPlannedPartTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* Game = nullptr;
+	UEIGameDataSubsystem* Data = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (auto* Open = UEIGameDataSubsystem::Get(Context.World()); Open && Open->IsOpen() && Open->Game().db)
+			{
+				Game = Context.World()->GetGameInstance();
+				Data = Open;
+				break;
+			}
+	if (!TestTrue(TEXT("open campaign data"), Game && Data)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->SetGameInstance(Game);
+	ON_SCOPE_EXIT
+	{
+		World->EndPlay(EEndPlayReason::Quit);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	World->InitializeActorsForPlay(FURL());
+	FEIUnitSpawn Body;
+	Body.Prototype = TEXT("Human Hero");
+	Body.Template = Data->UnitStats(Body.Prototype).Figure;
+	Body.Texture = TEXT("default0");
+	Body.Side = 0;
+	AEIUnit* Attacker = AEIPlayGameMode::SpawnUnitIn(World, Body, true);
+	Body.Location = FVector(150, 0, 0);
+	Body.Side = 1;
+	AEIUnit* Victim = AEIPlayGameMode::SpawnUnitIn(World, Body, false);
+	if (!TestTrue(TEXT("attacker and victim"), Attacker && Victim)) return false;
+	AEIUnitAI* AI = Cast<AEIUnitAI>(Attacker->GetController());
+	if (!TestNotNull(TEXT("attacker controller"), AI) || !TestFalse(TEXT("a body with parts"), Victim->Body.empty)) return false;
+	// The swing is planned: it lands, unaimed, and its damage and part are committed now.
+	AI->bBlowLands = true;
+	AI->BlowAim = -1;
+	AI->BlowDamage = AI->SampleBlowDamage(false);
+	AI->BlowDamage.Raw = FMath::Max(AI->BlowDamage.Raw, 10.0f);
+	AI->DrawCommittedPart(Victim);
+	const int32 Planned = AI->BlowDamage.Part;
+	if (!TestTrue(TEXT("the planned swing keeps a part"), Planned >= 0 && Planned < 6)) return false;
+	// Another blow severs that part before this one lands.
+	Victim->Body.parts[size_t(Planned)].state = 1;
+	const float HpBefore = Victim->HP;
+	AI->bRollCarried = true;
+	AI->bCarriedLands = true;
+	AI->CarriedAim = -1;
+	AI->LandBlow(Victim, -1.0f, false, &AI->BlowDamage);
+	TestEqual(TEXT("PAR-0d7af67: the severed planned part takes nothing (before: an intact part was drawn at impact)"),
+		Victim->HP, HpBefore);
+	TestEqual(TEXT("the blow is the planned part's, not an aimed one"), AI->PlannedPartGoneBlows, 1);
+	TestEqual(TEXT("no aimed blow is counted"), AI->AimGoneBlows, 0);
+	// With the part intact the same committed blow lands on it.
+	Victim->Body.parts[size_t(Planned)].state = 3;
+	AI->LandBlow(Victim, -1.0f, false, &AI->BlowDamage);
+	TestTrue(TEXT("an intact planned part takes the blow"), Victim->HP < HpBefore);
+	TestEqual(TEXT("on the planned part"), AI->LastHitPart, Planned);
+	return !HasAnyErrors();
+}
 #endif

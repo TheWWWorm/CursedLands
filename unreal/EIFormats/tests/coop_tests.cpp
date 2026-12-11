@@ -283,11 +283,12 @@ EI_TEST_CASE(coopSwarmAndFollowIntents,"Coop swarm move and follow: the guest's 
     CHECK(send(swarm).applied==1 && applied.back().action==Action::Swarm && applied.back().aim==2 && applied.back().run);
     Command outside=swarm;outside.x=140;auto bad=send(outside);CHECK(bad.rejected.size()==1 && bad.rejected[0]==Reject::Position);
     Command part=swarm;part.aim=6;bad=send(part);CHECK(bad.rejected.size()==1 && bad.rejected[0]==Reject::Aim);
-    // Game.cast_on FOLLOW: another unit to walk after, never none or itself.
+    // Game.cast_on FOLLOW: another unit to walk after, never none. Follow on the unit itself is game.exe's leader release
+    // for the clicked unit of the selection (CommandFollow 0x5d3de0, PAR-f32faf8), so it is admitted.
     Command follow;follow.action=Action::Follow;follow.actor=10;follow.target=20;
     CHECK(send(follow).applied==1 && applied.back().action==Action::Follow && applied.back().target==20);
     Command none=follow;none.target=0;bad=send(none);CHECK(bad.rejected.size()==1 && bad.rejected[0]==Reject::Target);
-    Command self=follow;self.target=10;bad=send(self);CHECK(bad.rejected.size()==1 && bad.rejected[0]==Reject::Target);
+    Command self=follow;self.target=10;CHECK(send(self).applied==1 && applied.back().action==Action::Follow && applied.back().target==10);
     // Another player's unit still cannot be ordered to follow.
     Command other=follow;other.actor=20;other.target=11;bad=send(other);CHECK(bad.rejected.size()==1 && bad.rejected[0]==Reject::Ownership);
     follow.action=Action::FormationFollow;
@@ -295,7 +296,7 @@ EI_TEST_CASE(coopSwarmAndFollowIntents,"Coop swarm move and follow: the guest's 
     follow.target=follow.actor;bad=send(follow);CHECK(bad.rejected.size()==1 && bad.rejected[0]==Reject::Target);
     follow.target=0;bad=send(follow);CHECK(bad.rejected.size()==1 && bad.rejected[0]==Reject::Target);
     follow.actor=20;follow.target=11;bad=send(follow);CHECK(bad.rejected.size()==1 && bad.rejected[0]==Reject::Ownership);
-    CHECK(applied.size()==3);
+    CHECK(applied.size()==4);  // swarm, follow, the self-follow release (PAR-f32faf8), formation follow
 }
 
 EI_TEST_CASE(coopDirectCamera,"Coop direct camera: full ray survives ordered admission and invalid views cannot mutate") {

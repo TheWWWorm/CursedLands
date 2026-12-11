@@ -332,6 +332,8 @@ struct FEISavedEffect
 	UPROPERTY() bool bStun = false;
 	// From an automatic cast: no expiry warning after loading (AUD-cdcb969).
 	UPROPERTY() bool bQuiet = false;
+	// The copy's own end flag (ei::spells::Buff::ending, PAR-040ab49).
+	UPROPERTY() bool bEnding = false;
 };
 
 USTRUCT()
@@ -492,6 +494,9 @@ struct FEISavedUnit
 	// as an older unlabelled pet): only that party's deployment takes it.
 	UPROPERTY() FString PetParty;
 	UPROPERTY() TArray<int32> ImportStats;
+	// CL-638: that record's own spells. Without the flag (an older save) the prototype's stay.
+	UPROPERTY() bool bImportSpells = false;
+	UPROPERTY() TArray<FString> ImportSpells;
 	// Pet equipment uses the MOB spawn kit. An empty override differs from
 	// an absent override, which lets the prototype supply the equipment.
 	UPROPERTY() bool bHasPetArmors = false;
@@ -573,6 +578,14 @@ struct FEISavedUnit
 	// CorpsePools "noticed": whom it knows of, a party index or a spawn index (-1 in the other list).
 	UPROPERTY() TArray<int32> NoticedParty;
 	UPROPERTY() TArray<int32> NoticedSpawn;
+	UPROPERTY() TArray<FGuid> NoticedPet;  // a noticed tamed pet's key, beside its (-1, -1) locator (PAR-105bfef)
+	// PAR-fafc114: the calls for help and noises it has heard that are still on their way (AIMemory's heard calls):
+	// the point in metres, the logic ticks left, and the threat as a party row / spawn index / pet key (-1: none).
+	UPROPERTY() TArray<FVector2D> HeardAt;
+	UPROPERTY() TArray<int32> HeardTicks;
+	UPROPERTY() TArray<int32> HeardThreatParty;
+	UPROPERTY() TArray<int32> HeardThreatSpawn;
+	UPROPERTY() TArray<FGuid> HeardThreatPet;
 	UPROPERTY() FGuid AttackPet;
 	UPROPERTY() FGuid PhaseBlowPet;
 	// body_state phase "cast_target" / "cast_left": a paid cast's enemy-bar target and the seconds its relationship
@@ -732,6 +745,10 @@ struct FEISavedSpell
 	// party or another order finds the same actor, or none (AUD-aba1ed7). Empty in older saves: the index alone.
 	UPROPERTY() FString CasterParty;
 	UPROPERTY() FString TargetParty;
+	// A pending cast (kind 3): what it still owes at its release (PAR-5f4ba87). Older saves and imports: nothing.
+	UPROPERTY() float CastCost = 0.0f;
+	UPROPERTY() FString CastItem;
+	UPROPERTY() int32 CastItemSlot = -1;
 };
 
 UENUM()
@@ -822,7 +839,10 @@ class CURSEDLANDSUE_API UEISaveGame : public USaveGame
 
 public:
 	virtual void Serialize(FArchive& Ar) override;
-	static constexpr int32 CurrentVersion = 1;
+	// 2 (LDP-4ab7259): the unit rows travel in the EIUR section (EISaveGame.cpp). A build reads every version up to its own
+	// (Readable) and writes its own, so an older build refuses a newer save instead of loading it without its units.
+	static constexpr int32 CurrentVersion = 2;
+	static bool Readable(int32 SavedVersion) { return SavedVersion >= 1 && SavedVersion <= CurrentVersion; }
 	// The remake's quick save slot ("quick"); the F5 / F8 keys use it.
 	static const TCHAR* QuickSlot;
 	static const TCHAR* AutoSlot;  // the zone autosave ("autosave")
@@ -862,6 +882,8 @@ public:
 	// the route map masks) and the active pause. Absent in older saves: normal, running.
 	UPROPERTY() int32 FieldSpeed = 0;
 	UPROPERTY() bool bClockPaused = false;
+	// PAR-acd7acc: the zone exit the first player's move order armed (-1 none; older saves have none).
+	UPROPERTY() int32 ExitArmed = -1;
 	UPROPERTY() int32 Money = 0;
 	UPROPERTY() TMap<FString, int32> Bag;
 	// The message log's lines and the zone's trophies (the items taken in this zone since entering it, by id in the
@@ -886,6 +908,9 @@ public:
 	UPROPERTY() bool bQuestBags = false;
 	UPROPERTY() FString QuestParty;
 	UPROPERTY() TMap<FString, FEIQuestBag> PartyQuestItems;
+	// Q-138: PartyQuestItems holds only the quest items not in the bag. Older saves (and Godot imports) also kept
+	// the bag owner's items there as a snapshot; their load drops that duplicate.
+	UPROPERTY() bool bQuestStoreMoves = false;
 	UPROPERTY() bool bRedeploy = false;
 	// The party rows' FieldFollowRow is written (a village save); older village saves carry only the live order.
 	UPROPERTY() bool bFieldFollowKept = false;

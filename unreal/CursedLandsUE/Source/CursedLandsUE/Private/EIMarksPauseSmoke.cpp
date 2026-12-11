@@ -57,6 +57,9 @@ void Tick(AEIPlayGameMode& Mode, float Elapsed, float PlaySeconds)
 	{
 		if (Elapsed < PlaySeconds * 0.25f) return;
 		PC->SelectAll();
+		// CL-644: zone1's opening line keeps the hero script-blocked past this step with the Russian voice; the order
+		// was refused and no mark drawn. As the other smokes do, the smoke clears it.
+		for (const TWeakObjectPtr<AEIUnit>& U : PC->PartyUnits()) if (U.IsValid()) U->bScriptBlocked = false;
 		S.From = Hero->GetActorLocation();
 		PC->SmokeOrderMove(Goal(Mode, Hero, S.From));
 		S.Clock = 0.0f;

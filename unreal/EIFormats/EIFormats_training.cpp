@@ -216,11 +216,60 @@ std::array<int, 3> copiedGrants(const Database& db, const std::string& fromProto
 	return out;
 }
 
-void storeQuestBags(QuestBags& bags, std::map<std::string, int>& live, const std::string& current) {
-	bags.stored[bags.owner] = live;
-	const auto it = bags.stored.find(current);
-	live = it != bags.stored.end() ? it->second : std::map<std::string, int>();
+void storeQuestBags(QuestBags& bags, std::map<std::string, int>& live) {
+	std::map<std::string, int>& store = bags.stored[bags.owner];
+	for (const auto& [item, n] : live) store[item] += n;
+	live.clear();
+}
+
+bool questItemsStoredOnLeaving(const std::string& zoneType) {
+	return zoneType != "edge";
+}
+
+std::vector<int> zoneKeyIds(const std::vector<std::vector<int32_t>>& leverSciences) {
+	std::vector<int> out;
+	for (const std::vector<int32_t>& lock : leverSciences) {
+		if (lock.empty() || lock[0] == 0) continue;  // Lever::NeedsKey: no lock, not usable
+		const int id = (lock[0] & 8) && lock.size() > 1 ? int(lock[1]) : 0;
+		if (std::find(out.begin(), out.end(), id) == out.end()) out.push_back(id);
+	}
+	return out;
+}
+
+bool questItemReturns(const QuestItemZone& zone, const std::vector<std::string>& itemZones, int scriptId) {
+	if (zone.type == "edge") return false;
+	if (zone.type != "game" || zone.multiplayer) return true;
+	auto lowered = [](std::string t) {
+		for (char& ch : t) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+		return t;
+	};
+	const std::string here = lowered(zone.zone);
+	for (const std::string& z : itemZones)
+		if (lowered(z) == here) return true;
+	return std::find(zone.keyIds.begin(), zone.keyIds.end(), scriptId) != zone.keyIds.end();
+}
+
+bool questItemReturns(const Database& db, const QuestItemZone& zone, const std::string& item) {
+	const DbRow* row = db.find("quest_items", item);
+	std::vector<std::string> zones;
+	if (row)
+		if (const auto it = row->find("zones"); it != row->end()) zones = it->second.strings;
+	return questItemReturns(zone, zones, row ? int(Database::number(*row, "script_id", -1.0f)) : -1);
+}
+
+void restoreQuestBags(QuestBags& bags, std::map<std::string, int>& live, const std::string& current,
+	const std::function<bool(const std::string&)>& returns) {
 	bags.owner = current;
+	const auto it = bags.stored.find(current);
+	if (it == bags.stored.end()) return;
+	for (auto item = it->second.begin(); item != it->second.end();) {
+		if (returns(item->first)) {
+			live[item->first] += item->second;
+			item = it->second.erase(item);
+		} else {
+			++item;
+		}
+	}
 }
 
 void moveQuestLoot(QuestBags& bags, const std::string& from, const std::string& to, bool copy) {
@@ -318,12 +367,24 @@ std::string Perks::required(const std::string& code) const {
 	return r ? lower(Database::text(*r, "required_perk")) : std::string("none");
 }
 
-std::vector<std::string> Perks::available(const play::Training& t) const {
+std::array<float, 3> heroAttributes(const Database& db, const std::string& prototype, const play::Training& t) {
+	const play::UnitStats s = play::heroStats(db, prototype, nullptr, nullptr, &t);
+	return {s.str, s.dex, s.intel};
+}
+
+std::vector<std::string> Perks::available(const play::Training& t, const std::array<float, 3>* attributes) const {
 	std::vector<std::string> out;
 	auto known = [&t](const std::string& c) { return std::find(t.perks.begin(), t.perks.end(), c) != t.perks.end(); };
+	static const char* Floors[3] = {"str", "dex", "int"};
+	auto meets = [attributes](const DbRow& r) {
+		if (!attributes) return true;
+		for (size_t k = 0; k < 3; ++k)
+			if (Database::number(r, Floors[k], 0.0f) > (*attributes)[k]) return false;
+		return true;
+	};
 	for (size_t i = 0; i < rows_.size(); ++i) {
 		const std::string& code = codes_[i];
-		if (known(code) || Database::number(*rows_[i], "active", 1) == 0) continue;
+		if (known(code) || Database::number(*rows_[i], "active", 1) == 0 || !meets(*rows_[i])) continue;
 		const std::string req = required(code);
 		if (req == "none" || req.empty() || known(req)) out.push_back(code);
 	}
@@ -476,8 +537,8 @@ int64_t Perks::cost(const std::vector<std::string>& known, const std::string& co
 	return std::max<int64_t>(1, int64_t(std::min(MaxPrice, total(after) - before)));
 }
 
-bool Perks::learn(play::Training& t, float& exp, const std::string& code) {
-	const std::vector<std::string> open = available(t);
+bool Perks::learn(play::Training& t, float& exp, const std::string& code, const std::array<float, 3>* attributes) {
+	const std::vector<std::string> open = available(t, attributes);
 	if (std::find(open.begin(), open.end(), code) == open.end()) return false;
 	const int64_t c = cost(t.perks, code);
 	if (double(exp) < double(c)) return false;

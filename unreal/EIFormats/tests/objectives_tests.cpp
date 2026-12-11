@@ -73,6 +73,15 @@ EI_TEST_CASE(testObjectivesQuests, "zone objectives quests") {
 	const std::vector<std::pair<std::string, float>> vars = {{"q.gz1g.q1g", 1}, {"q.gz1g.q0g", 2}, {"q.gz1g.q1g.1", 1},
 		{"q.gz2g.q5g", 1}, {"q.gz1g.qx", 0}, {"q.gz11k.q20k", 1}, {"z.gz1g", 2}};
 	CHECK((objectives::questRows(vars, "gz1g", {}) == objectives::QuestZones{{"q0g", "gz1g"}, {"q1g", "gz1g"}}));
+	{
+		// PAR-0648c19: SortQuests, by the record's order field, the highest first; a quest without a record first.
+		// Before, the screen kept the id order (a_side, q0g, q1g, q2g, q9g).
+		const objectives::QuestZones rows{{"q0g", "gz1g"}, {"q1g", "gz1g"}, {"q2g", "gz1g"}, {"q9g", "gz1g"}, {"a_side", "gz1g"}, {"m_mod", "gz1g"}};
+		const std::map<std::string, float> order{{"q0g", 2}, {"q1g", 4}, {"q2g", 5}, {"q9g", 4}};
+		const auto orderOf = [&](const std::string& id, float& o) { const auto it = order.find(id); if (it == order.end()) return false; o = it->second; return true; };
+		CHECK((objectives::sortedQuests(rows, orderOf) == std::vector<std::string>{"a_side", "m_mod", "q2g", "q1g", "q9g", "q0g"}));
+		CHECK((objectives::sortedQuests(rows, nullptr) == std::vector<std::string>{"a_side", "m_mod", "q0g", "q1g", "q2g", "q9g"}));
+	}
 	auto allodOf = [](const std::string& z) { return z == "gz11k" ? std::string("ingos") : std::string("gipat"); };
 	CHECK((objectives::browseZones(vars, allodOf, "gipat", "", {}) == std::vector<std::string>{"gz1g", "gz2g"}));
 	CHECK((objectives::browseZones(vars, allodOf, "suslanger", "q20k", {}) == std::vector<std::string>{"gz11k"}));

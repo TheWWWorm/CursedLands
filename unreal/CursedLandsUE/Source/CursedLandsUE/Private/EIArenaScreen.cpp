@@ -438,7 +438,7 @@ FString SEIArenaScreen::StateKey() const
 	// The evolution notice is not in the key: it opens and closes in its own host (CL-582).
 	K << *S->Message << '|' << *S->Commander << '|' << Modal << bShopOpen << bStandingsExpanded << *Picker << bSeedOpen << EquipmentChoice.IsSet();
 	if (!Run) return FString(K.ToString());
-	K << Run->stage.c_str() << Run->wave << Run->gold << Run->lives << Run->preparingBattle << Run->canUndo() << Run->training << int32(Run->rewards.size()) << int32(Run->pendingItems.size());
+	K << Run->stage.c_str() << Run->wave << Run->gold << Run->lives << Run->preparingBattle << M->CanUndo() << Run->training << int32(Run->rewards.size()) << int32(Run->pendingItems.size());
 	for (const auto& O : Run->shop) K << O.family << O.rank << O.locked;
 	for (const auto& E : Run->army) { K << E.uid << E.rank << E.deployed << E.benchSlot.value_or(-1) << E.item.c_str(); }
 	for (const auto& I : Run->items) K << I.uid << I.unitUid;
@@ -577,7 +577,8 @@ void SEIArenaScreen::Refresh()
 			Root->AddSlot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(FMargin(aui::SidebarLeft + aui::SidebarWidth + 12, aui::SidebarTop, 0, 0))
 				[SAssignNew(NoticeHost, SBox).Visibility_Lambda([this] { return bNotice ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
 					[bNotice ? BuildEvolution() : SNullWidget::NullWidget]];
-			if (Run->stage == "reward" || Concluded())
+			// arena_pve_screen.gd: the outcome dock waits for the shown battle to settle (PAR-529d868).
+			if ((Run->stage == "reward" || Concluded()) && (!Mode.IsValid() || !Mode->State() || Mode->State()->SettleLeft <= 0))
 			{
 				if (Run->stage == "reward") Root->AddSlot()[SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor(FLinearColor(.0015f, .0019f, .0015f, .32f))];
 				Root->AddSlot()[BuildOutcome()];
@@ -608,6 +609,11 @@ void SEIArenaScreen::Refresh()
 		RailKey.Reset();
 		if (!Again.IsEmpty() && !S.bOverview && !S.bLanding) BuildRail(Again);
 	}
+	// SWidget::Paint ticks this widget and then paints it, and its Tick rebuilds (a dropped reserve or item, the
+	// camp's item choice, a changed state key): a new tree there has had no prepass and would be drawn at zero size
+	// for a frame, the whole HUD blinking with every figure's picture cleared (CL-582, CL-549). Every rebuild is laid
+	// out now; one started outside paint is laid out again by Slate's own pass.
+	ChildSlot.GetWidget()->SlatePrepass(GetPrepassLayoutScaleMultiplier());
 }
 
 void SEIArenaScreen::ClearSelectionUi() { Hover.clear(); RailKey.Reset(); RailKind.Reset(); if (RailHost) RailHost->SetVisibility(EVisibility::Collapsed); }
@@ -1185,10 +1191,7 @@ void SEIArenaScreen::ShowNotice()
 void SEIArenaScreen::RefreshFromTick()
 {
 	++TickRebuilds;
-	Refresh();
-	// SWidget::Paint ticks this widget and then paints it: the new tree has had no prepass, so its panels would be
-	// arranged at zero size for this frame (the whole HUD blinked, CL-582). Lay it out now.
-	ChildSlot.GetWidget()->SlatePrepass(GetPrepassLayoutScaleMultiplier());
+	Refresh();  // laid out at its end (CL-582)
 	if (ChildSlot.GetWidget()->GetDesiredSize().IsNearlyZero()) ++UnlaidRebuilds;
 }
 
@@ -1250,6 +1253,7 @@ void SEIArenaScreen::Fields(FJsonObject& J) const
 	J.SetStringField(TEXT("arena_rail_text"), RailKey.IsEmpty() ? FString() : RailText);
 	J.SetNumberField(TEXT("arena_tick_rebuilds"), TickRebuilds);
 	J.SetNumberField(TEXT("arena_unlaid_rebuilds"), UnlaidRebuilds);
+	J.SetNumberField(TEXT("arena_unlaid_figure_paints"), EIArenaUi::UnlaidFigurePaints());
 	J.SetNumberField(TEXT("arena_notices_shown"), NoticesShown);
 	J.SetBoolField(TEXT("arena_notice"), bNotice);
 	J.SetStringField(TEXT("arena_rail_kind"), RailShown() ? RailKind : FString());

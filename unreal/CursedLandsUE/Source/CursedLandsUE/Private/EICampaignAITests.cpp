@@ -1,6 +1,7 @@
 // These tests exercise real native AI ticks in an isolated transient world.
 // No reference assets, rendering, audio or party save profiles are needed.
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EIFormats_audio.h"
 #include "EIUnitAI.h"
 #include "EIUnit.h"
 #include "EISaveGame.h"
@@ -18,6 +19,7 @@
 #include "EIFormats_fog.h"
 #include "EIMissile.h"
 #include "EIHostilitySubsystem.h"
+#include "EIBeltCast.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
 #include "Engine/Engine.h"
@@ -285,6 +287,22 @@ bool FEICampaignSavedStrikeTest::RunTest(const FString& Parameters)
     CheckBackstab(false);
     CheckBackstab(true);
 
+    // AUD-8091e63: 530a60 normalises the whole 3D vector. 40 cm behind and 55 cm aside is inside the rear cone on
+    // the level (0.59), and outside it 60 cm up (0.44).
+    for (const double Rise : {0.0, 60.0})
+    {
+        const FFight Raised = NewFight(true);
+        if (!TestTrue(TEXT("raised strike actors"), Raised.IsValid())) return false;
+        const FVector Offset(-40.0, 55.0, Rise);
+        Raised.Attacker->SetActorLocation(Raised.Victim->GetActorLocation() + Offset);
+        Raised.Attacker->SetActorRotation(FRotator(0.0, FVector(-Offset.X, -Offset.Y, 0.0).Rotation().Yaw, 0.0));
+        if (!Commit(Raised)) return false;
+        Raised.AI->FightTick(Raised.AI->ImpactIn + 0.005f);
+        TestEqual(FString::Printf(TEXT("rise %.0f cm: the blow lands once"), Rise), Raised.Victim->FlyingNumbers.Num(), 1);
+        TestEqual(FString::Printf(TEXT("rise %.0f cm: a backstab only on the level (before: from above too)"), Rise),
+            BackstabFlag(Raised), Rise == 0.0);
+    }
+
     // An ordinary hit isolates deadline handling from backstab classification.
     const FFight Ordinary = NewFight(false);
     if (!TestTrue(TEXT("ordinary deadline control actors"), Ordinary.IsValid()) || !Commit(Ordinary)) return false;
@@ -315,6 +333,35 @@ bool FEICampaignSavedStrikeTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("mid-windup strength does not change the pending blow"), StartingHP - LateStrength.Victim->HP, Damage, .001f);
     TestEqual(TEXT("strength already active at commitment changes the blow"), StartingHP - EarlyStrength.Victim->HP,
         Damage * EarlyStrength.Attacker->BuffDamageMul(), .001f);
+
+    // PAR-f6bed84 (Q-172), game.exe DeliverAttack 0x54f450: a natural ranged attack (a sling, a spit: no bow or
+    // crossbow item) lands at the hit frame like a blow, and no stone or dart is drawn (only the clip).
+    {
+        const FFight Sling = NewFight(false);
+        if (!TestTrue(TEXT("natural ranged combatants"), Sling.IsValid())) return false;
+        Sling.Attacker->Stats.bRanged = true;
+        Sling.Attacker->Stats.HeldWeaponType = -1;
+        if (!Commit(Sling)) return false;
+        Sling.AI->FightTick(Sling.AI->ImpactIn);
+        TestEqual(TEXT("PAR-f6bed84: the sling's blow lands at the hit frame (before: at the missile's arrival)"),
+            StartingHP - Sling.Victim->HP, Damage, .001f);
+        TestEqual(TEXT("PAR-f6bed84: no damaging missile"), Sling.AI->Shots, 0);
+        int32 Drawn = 0;
+        for (TActorIterator<AEIMissile> It(World); It; ++It) ++Drawn;
+        TestEqual(TEXT("PAR-f6bed84: no stone or dart is drawn, as in game.exe (before 2026-12-09's check: a visual shot)"), Drawn, 0);
+        TArray<FEISavedPhysicalShot> Flights;
+        AEIMissile::SaveRunning(World, Flights, [&](const AEIUnit* U)
+        {
+            FEISavedMissileActorRef Ref;
+            if (U == Sling.Attacker || U == Sling.Victim) { Ref.Kind = EISavedMissileActorKind::Unit; Ref.Index = U == Sling.Attacker ? 0 : 1; }
+            return Ref;
+        });
+        TestEqual(TEXT("PAR-f6bed84: no flight is saved"), Flights.Num(), 0);
+        const float After = Sling.Victim->HP;
+        for (int32 I = 0; I < 60; ++I)
+            for (TActorIterator<AEIMissile> It(World); It; ++It) It->Tick(ei::play::LogicTick);
+        TestEqual(TEXT("PAR-f6bed84: its arrival deals nothing more"), Sling.Victim->HP, After);
+    }
 
     auto* Data = UEIGameDataSubsystem::Get(World);
     if (!Data || !Data->IsOpen() || !Data->Game().db)
@@ -997,6 +1044,9 @@ bool FEICampaignSavedPetStrikeTest::RunTest(const FString& Parameters)
         if (!TestTrue(TEXT("two live combatants"), Enemy && Pet && Pet->bPet) ||
             !Commit(Pet, Enemy) || !Commit(Enemy, Pet)) return false;
 
+        AIOf(Enemy)->RestoreNoticed(Pet);  // the enemy knows the pet (PAR-105bfef)
+        // PAR-fafc114: a call for help naming the pet is still on its way to the enemy when the game is saved.
+        if (!bLegacyMapPet) Hostility->RestoreSound(Enemy, FVector2D(3.0, 4.0), 12, Pet);
         auto* Save = NewObject<UEISaveGame>();
         Enemy->SaveState(Save->Units.AddDefaulted_GetRef());
         if (bLegacyMapPet) Pet->SaveState(Save->Units.AddDefaulted_GetRef());
@@ -1018,6 +1068,13 @@ bool FEICampaignSavedPetStrikeTest::RunTest(const FString& Parameters)
                 Save->Party[0].PetId.IsValid() && Save->Units[0].PhaseBlowPet == Save->Party[0].PetId &&
                 Save->Units[0].AttackPet == Save->Party[0].PetId && Save->Units[0].PhaseBlowSpawn == INDEX_NONE &&
                 Save->Units[0].PhaseBlowParty == INDEX_NONE);
+            // PAR-105bfef: the enemy's notice of the carried pet is saved by its key too (before: (-1, -1), lost).
+            TestTrue(TEXT("the enemy noticed the pet"), AIOf(Enemy)->HasNoticed(Pet));
+            TestTrue(TEXT("its noticed list keeps the pet's key"), Save->Units[0].NoticedPet.Contains(Save->Party[0].PetId));
+            TestTrue(TEXT("the heard call is saved with its threat's key (PAR-fafc114)"),
+                Save->Units[0].HeardTicks.Num() == 1 && Save->Units[0].HeardTicks[0] == 12 &&
+                Save->Units[0].HeardThreatPet.Num() == 1 && Save->Units[0].HeardThreatPet[0] == Save->Party[0].PetId);
+            Save->Zone = Mode->CurrentZone;  // a load in the zone it was saved in
         }
 
         // Detach the already committed hits for the uninterrupted control, as on a restore.
@@ -1049,6 +1106,15 @@ bool FEICampaignSavedPetStrikeTest::RunTest(const FString& Parameters)
         AEIPlayGameMode::FDeployedPetRecords Deployed;
         if (!bLegacyMapPet) Deployed.Emplace(Pet, &Reloaded->Party[0]);
         Mode->RestoreSavedActions(*Reloaded, {}, Deployed);
+        if (!bLegacyMapPet)
+        {
+            const TArray<ei::play::DelayedSound> Heard = Hostility->SoundsFor(Enemy);
+            TestTrue(TEXT("the call is on its way again after the load, still naming the pet (PAR-fafc114)"),
+                Heard.Num() == 1 && Heard[0].ticks == 12 && FMath::IsNearlyEqual(Heard[0].at.x, 3.0f) && Hostility->SoundThreat(Heard[0]) == Pet);
+        }
+        if (!bLegacyMapPet)
+            TestTrue(FString::Printf(TEXT("the enemy still knows the pet after the load, not the decoy (PAR-105bfef; saved %d keys)"), Reloaded->Units[0].NoticedPet.Num()),
+                AIOf(Enemy)->HasNoticed(Pet) && !AIOf(Enemy)->HasNoticed(Decoy));
         AIOf(Enemy)->Tick(EnemyContact);
         AIOf(Pet)->Tick(PetContact);
         TestEqual(TEXT("restored pet attack matches uninterrupted damage"), Enemy->HP, EnemyHP, 0.001f);
@@ -1424,13 +1490,8 @@ bool FEICampaignSavedPetSpellTest::RunTest(const FString& Parameters)
                     *Spell, AI->CastOrders, AI->CastsStarted, AI->CastWaits, AI->CastsLost, AI->CastRefusals, Before->PendingCount()));
                 return false;
             }
-            if (bBelt)
-            {
-                TestEqual(TEXT("aimed potion consumes only its belt item"), Caster->QuickUses, 1);
-                TestTrue(TEXT("aimed potion uses no mana and leaves the other item"),
-                    Caster->Mana == OriginalMana && Caster->QuickItems == TArray<FString>{TEXT("tiny potion 2")});
-            }
-            else TestTrue(TEXT("ordinary spell actually pays mana"), Caster->Mana < OriginalMana);
+            // PAR-5f4ba87: game.exe 0x54ee10 pays at the cast's fire; a started cast owes its item or stamina until then.
+            TestTrue(TEXT("the started cast has not paid yet"), Caster->QuickUses == 0 && Caster->Mana == OriginalMana);
         }
 
         auto* Save = NewObject<UEISaveGame>();
@@ -1448,6 +1509,14 @@ bool FEICampaignSavedPetSpellTest::RunTest(const FString& Parameters)
             Back->RunningSpells[0].bNeedsTarget)) return false;
 
         Finish(*Before);
+        if (!bMissile && bBelt)
+        {
+            TestEqual(TEXT("aimed potion consumes only its belt item at the release"), Caster->QuickUses, 1);
+            TestTrue(TEXT("aimed potion uses no mana and leaves the other item"),
+                Caster->Mana == OriginalMana && Caster->QuickItems == TArray<FString>{TEXT("tiny potion 2")});
+        }
+        else if (!bMissile) TestTrue(TEXT("ordinary spell pays its stamina at the release"), Caster->Mana < OriginalMana);
+        const float Paid = OriginalMana - Caster->Mana;
         const float ExpectedHP = Pet->HP;
         if (!TestTrue(TEXT("uninterrupted cast reaches the pet exactly once"),
             bMissile ? Before->MissileHits == BeforeHits + 1 && ExpectedHP < OriginalHP
@@ -1483,8 +1552,10 @@ bool FEICampaignSavedPetSpellTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("native restored delivery matches uninterrupted HP"), Pet->HP, ExpectedHP, 0.001f);
         TestEqual(TEXT("restored heal runs exactly once"), After->Heals, RestoredHeals + (bMissile ? 0 : 1));
         TestEqual(TEXT("restored missile lands exactly once"), After->MissileHits, RestoredHits + (bMissile ? 1 : 0));
-        TestEqual(TEXT("restoration never repays mana"), Caster->Mana, Back->Party[0].Mana);
-        TestTrue(TEXT("restoration never consumes a second belt item"), Caster->QuickItems == Back->Party[0].QuickItems);
+        // A cast saved mid-clip still owes its cost: the restored release pays it once (PAR-5f4ba87).
+        TestEqual(TEXT("the restored release pays the stamina once"), Caster->Mana, Back->Party[0].Mana - Paid, 0.001f);
+        TestTrue(TEXT("and uses the belt item once"), Caster->QuickItems == (bBelt
+            ? TArray<FString>{TEXT("tiny potion 2")} : Back->Party[0].QuickItems));
         TestEqual(TEXT("the unrelated same-name pet is untouched"), Decoy->HP, DecoyHP);
         Retire(Decoy);
         Retire(Pet);
@@ -2002,30 +2073,93 @@ bool FEICampaignQueuedCastEligibilityTest::RunTest(const FString& Parameters)
         TestTrue(bFeeblemind ? TEXT("Feeblemind ends the queued cast before payment")
             : TEXT("removing the learned spell ends the queued cast before payment"),
             !AI->IsCasting() && AI->CastsStarted == 0 && Unit->Mana == 1000.f && Spells->PendingCount() == 0);
+        // PAR-b7b2d32: the refusal says "spell too complex" (0x13), not "no stamina" (0x0F).
+        if (bFeeblemind) TestEqual(TEXT("Feeblemind's refusal is SpellTooComplex (before: CantCast 0x0F)"), AI->CastRefusalAck, int32(ei::acks::SPELL_TOO_COMPLEX));
         if (bFeeblemind) Unit->TickBuffs(); else Unit->Spells = {Healing};
         static_cast<AActor*>(AI)->Tick(ei::play::LogicTick);
         TestFalse(TEXT("the canceled order does not resume when permission returns"), AI->IsCasting());
         DrainDelivery();
     }
 
-    // A paid order lives in the delivery queue and no longer depends on the
-    // loadout. Feeblemind at the release still loses the paid cast.
+    // A started order lives in the delivery queue and no longer depends on the
+    // loadout. It pays at its release (PAR-5f4ba87, 0x54ee10); Feeblemind at the release still loses the paid cast.
     for (bool bFeeblemind : {true, false})
     {
         auto* Unit = NewCaster();
         auto* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr;
         if (!TestTrue(TEXT("real player order for the paid delivery control"), AI && QueueKnownHeal(*Unit))) return false;
         TickCast(*AI);
-        if (!TestTrue(TEXT("one paid spell has not reached release"), AI->CastsStarted == 1 &&
-            Spells->PendingCount() == 1 && Unit->Mana < 1000.f)) return false;
-        const float PaidMana = Unit->Mana;
+        if (!TestTrue(TEXT("one started spell, not yet paid, has not reached release"), AI->CastsStarted == 1 &&
+            Spells->PendingCount() == 1 && Unit->Mana == 1000.f && AI->LastCastCost > 0.0f)) return false;
+        const float PaidMana = 1000.f - AI->LastCastCost;
         const int32 DroppedBefore = Spells->Dropped;
         const int32 HealsBefore = Spells->Heals;
         if (bFeeblemind) Curse(*Unit); else Unit->Spells.Reset();
         DrainDelivery();
-        TestEqual(TEXT("delivery does not refund or pay twice"), Unit->Mana, PaidMana);
+        TestEqual(TEXT("the release pays once, cursed or not"), Unit->Mana, PaidMana);
         TestEqual(TEXT("the paid curse control loses the spell at release"), Spells->Dropped - DroppedBefore, bFeeblemind ? 1 : 0);
         TestEqual(TEXT("the paid loadout control delivers without the learned slot"), Spells->Heals - HealsBefore, bFeeblemind ? 0 : 1);
+    }
+
+    // PAR-5f4ba87: game.exe 0x54ee10 pays at the cast's fire, right before CastSpell. A cast whose target dies before
+    // the fire never reaches it: no stamina is paid and no belt item used. The port paid both when the clip started.
+    for (const bool bItem : {false, true})
+    {
+        auto* Unit = NewCaster();
+        auto* Other = NewCaster();
+        auto* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr;
+        if (!TestTrue(TEXT("a caster and the ally it heals"), AI && Other)) return false;
+        Other->SetActorLocation(Unit->GetActorLocation() + FVector(150.0, 0.0, 0.0));  // within reach: no walk
+        const FString Item = bItem ? Potion : FString();
+        if (bItem) Unit->QuickItems = {Potion};
+        const FString Spell = bItem ? FString(UTF8_TO_TCHAR(PotionSpell.c_str())) : Healing;
+        AI->OrderCast(Spell, Other, Other->GetActorLocation(), Item);
+        TickCast(*AI);
+        if (!TestTrue(TEXT("the cast started and waits for its fire"), AI->CastsStarted == 1 && Spells->PendingCount() == 1)) return false;
+        const int32 DroppedBefore = Spells->Dropped;
+        Other->Kill();
+        DrainDelivery();
+        TestEqual(TEXT("the cast is lost with its target"), Spells->Dropped - DroppedBefore, 1);
+        TestEqual(FString::Printf(TEXT("%s: no stamina paid (before: paid at the clip's start)"), *Spell), Unit->Mana, 1000.f);
+        TestTrue(TEXT("and no belt item used"), Unit->QuickUses == 0 && Unit->QuickItems.Num() == (bItem ? 1 : 0));
+    }
+
+    // CL-652, game.exe 0x552300 / 0x5499f0: a stun mid-cast pauses it (it still pays and fires once the stun ends);
+    // a move order mid-cast cuts it (EndOrder(1)): no spell, nothing paid, the clip ends and the walk starts.
+    for (const bool bMove : {false, true})
+    {
+        auto* Unit = NewCaster();
+        auto* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr;
+        if (!TestTrue(TEXT("CL-652: a caster with a started heal"), AI && QueueKnownHeal(*Unit))) return false;
+        TickCast(*AI);
+        if (!TestTrue(TEXT("CL-652: the cast waits for its fire, unpaid"), AI->CastsStarted == 1 &&
+            Spells->PendingCount() == 1 && Unit->Mana == 1000.f && Unit->InAction())) return false;
+        const float PaidMana = 1000.f - AI->LastCastCost;
+        const int32 HealsBefore = Spells->Heals, DroppedBefore = Spells->Dropped;
+        if (bMove)
+        {
+            AI->OrderMove(Unit->GetActorLocation() + FVector(400.0, 0.0, 0.0), false);
+            TestTrue(TEXT("CL-652: the move order cut the cast clip (before: the walk waited for it)"),
+                Unit->CastsAborted == 1 && !Unit->InAction());
+            DrainDelivery();
+            TestEqual(TEXT("CL-652: the cut cast is dropped (before: it fired)"), Spells->Dropped - DroppedBefore, 1);
+            TestEqual(TEXT("CL-652: and nothing is healed"), Spells->Heals - HealsBefore, 0);
+            TestEqual(TEXT("CL-652: and nothing is paid"), Unit->Mana, 1000.f);
+            continue;
+        }
+        ei::spells::Buff Stun;
+        Stun.ticks = 1;
+        Stun.stun = true;
+        Unit->AddBuff("stun", Stun);
+        if (!TestTrue(TEXT("CL-652: the caster is stunned"), Unit->IsStunned())) return false;
+        for (int32 I = 0; I < 160; ++I) Spells->Tick(ei::play::LogicTick);
+        TestEqual(TEXT("CL-652: a stunned caster's cast waits (before: it fired through the stun)"), Spells->PendingCount(), 1);
+        TestEqual(TEXT("CL-652: unpaid while stunned"), Unit->Mana, 1000.f);
+        Unit->TickBuffs();
+        TestFalse(TEXT("CL-652: the stun ended"), Unit->IsStunned());
+        DrainDelivery();
+        TestEqual(TEXT("CL-652: after the stun the cast fires"), Spells->Heals - HealsBefore, 1);
+        TestEqual(TEXT("CL-652: and pays once"), Unit->Mana, PaidMana);
     }
 
     // Unflagged story and belt orders use the same native OrderCast entry.
@@ -2046,11 +2180,11 @@ bool FEICampaignQueuedCastEligibilityTest::RunTest(const FString& Parameters)
         if (!TestTrue(TEXT("unflagged or belt order initially admitted"), AI->IsCasting() && AI->CastOrders == 1)) return false;
         if (bPotion || bWand) Curse(*Unit);
         TickCast(*AI);
-        TestEqual(TEXT("story and potion still pay; Feeblemind prevents a wand payment"), AI->CastsStarted, bWand ? 0 : 1);
+        TestEqual(TEXT("story and potion still start; Feeblemind prevents a wand cast"), AI->CastsStarted, bWand ? 0 : 1);
+        DrainDelivery();  // the payment comes at the release (PAR-5f4ba87)
         TestEqual(TEXT("the potion is consumed and the cursed wand is untouched"), Unit->QuickUses, bPotion ? 1 : 0);
         if (bWand) TestTrue(TEXT("the wand retains its exact original charge"), Unit->QuickItems == TArray<FString>{Wand});
         TestTrue(TEXT("only story magic pays stamina"), (Unit->Mana < 1000.f) == (!bPotion && !bWand));
-        DrainDelivery();
     }
     return !HasAnyErrors();
 }
@@ -2129,7 +2263,8 @@ bool FEICampaignBeltCastNoiseTest::RunTest(const FString& Parameters)
         Hero->HP = ei::play::bodyHp(Hero->Body);
         Hero->QuickItems = {UTF8_TO_TCHAR(Item.c_str())};
         const std::string Spell = ei::shops::beltSpell(Db, Item);
-        const bool bLoud = TypeOf(Spell) != 1;
+        // PAR-391c819: only a wand's cast ends in 54ee10 with the noise; a potion is used at once, silently (554f50).
+        const bool bLoud = TypeOf(Spell) != 1 && ei::shops::isWand(Db, Item);
         const int32 Made = Net->NoisesMade, Cast = Spells->CastNoises;
         if (!TestTrue(FString::Printf(TEXT("%hs is used at once"), Item.c_str()), Hero->UseQuick(Hero->QuickItems[0], Hero)))
             return false;
@@ -2139,6 +2274,105 @@ bool FEICampaignBeltCastNoiseTest::RunTest(const FString& Parameters)
         ++Cases;
     }
     TestEqual(TEXT("three belt uses"), Cases, 3);
+
+    // PAR-391c819: the aimed belt order with a potion (EIBeltCast::Order, both seats) drinks it at once: the fight goes
+    // on, no cast starts, no noise. Before, the potion became a cast order that dropped the attack, played the cast clip
+    // and healed one cast time later.
+    Row.Location.X += 2000.f;
+    auto* Drinker = AEIPlayGameMode::SpawnUnitIn(World, Row, true);
+    FEIUnitSpawn FoeRow = Row;
+    FoeRow.Name = TEXT("foe");
+    FoeRow.Side = 1;
+    FoeRow.Location.X += 150.f;
+    auto* Foe = AEIPlayGameMode::SpawnUnitIn(World, FoeRow, false);
+    auto* DrinkerAI = Drinker ? Cast<AEIUnitAI>(Drinker->GetController()) : nullptr;
+    if (!TestTrue(TEXT("a hero in a fight and its foe"), Drinker && Foe && DrinkerAI)) return false;
+    ei::play::bodyDamage(Drinker->Body, 5.0f);
+    Drinker->HP = ei::play::bodyHp(Drinker->Body);
+    const float Hurt = Drinker->HP;
+    Drinker->QuickItems = {UTF8_TO_TCHAR(Potion.c_str())};
+    AEIPlayerController::IssueAttackOrder(*Drinker, *DrinkerAI, *Foe, -1, false, false);
+    if (!TestEqual(TEXT("the hero attacks"), FString(DrinkerAI->OrderKind()), FString(TEXT("attack")))) return false;
+    const int32 Noises = Spells->CastNoises, Orders = DrinkerAI->CastOrders;
+    const EIBeltCast::FCast Drunk = EIBeltCast::Order(*Drinker, UTF8_TO_TCHAR(Potion.c_str()), Drinker, nullptr, false, false);
+    TestTrue(TEXT("the belt order takes the potion"), Drunk.bOk);
+    TestEqual(TEXT("it is used up at once"), Drinker->QuickUses, 1);
+    TestEqual(TEXT("the attack goes on (before: a cast order)"), FString(DrinkerAI->OrderKind()), FString(TEXT("attack")));
+    TestEqual(TEXT("no cast order"), DrinkerAI->CastOrders, Orders);
+    TestEqual(TEXT("and no noise"), Spells->CastNoises, Noises);
+    for (int32 I = 0; I < 40; ++I) Spells->Tick(ei::play::LogicTick);
+    TestTrue(FString::Printf(TEXT("it heals (%.1f -> %.1f)"), Hurt, Drinker->HP), Drinker->HP > Hurt);
+    return !HasAnyErrors();
+}
+
+// PAR-28bc18f: a suspicion restored from a save reads its level at its saved age. RestoreSuspicion set the rule's t0
+// from the saved age but not SuspSetAt, the clock SuspicionLevel() counts from, so the level after a load was read at
+// the clock's age since its origin: a hit of 1000 decaying 2 a tick read near 0 instead of where it was.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEISuspicionRestoredAgeTest, "CursedLands.Campaign.AI.SuspicionRestoredAge",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEISuspicionRestoredAgeTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* Game = nullptr;
+    UEIGameDataSubsystem* Data = nullptr;
+    if (GEngine) for (const auto& Context : GEngine->GetWorldContexts())
+        if (UWorld* Existing = Context.World(); Existing && Existing->GetGameInstance())
+        {
+            auto* Candidate = UEIGameDataSubsystem::Get(Existing);
+            if (Candidate && Candidate->IsOpen() && Candidate->CampaignId() == TEXT("cursed_lands") && Candidate->Game().db)
+            {
+                Game = Existing->GetGameInstance();
+                Data = Candidate;
+                break;
+            }
+        }
+    if (!TestTrue(TEXT("open base campaign database"), Game && Data)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated suspicion world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Game);
+    World->InitializeActorsForPlay(FURL());
+    World->BeginPlay();
+    ON_SCOPE_EXIT
+    {
+        World->EndPlay(EEndPlayReason::Quit);
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    FEIUnitSpawn Row;
+    Row.Prototype = TEXT("Human Hero");
+    Row.Name = TEXT("watch");
+    const FEIUnitStats Stats = Data->UnitStats(Row.Prototype, true);
+    Row.Template = Stats.Figure;
+    Row.Texture = TEXT("default0");
+    Row.Complexion = Stats.Complexion;
+    Row.Side = 1;
+    auto* First = AEIPlayGameMode::SpawnUnitIn(World, Row, false);
+    Row.Location.X += 4000.f;
+    auto* Second = AEIPlayGameMode::SpawnUnitIn(World, Row, false);
+    auto* A = First ? Cast<AEIUnitAI>(First->GetController()) : nullptr;
+    auto* B = Second ? Cast<AEIUnitAI>(Second->GetController()) : nullptr;
+    if (!TestTrue(TEXT("two watchers"), A && B)) return false;
+    const auto Ticks = [World](int32 N) { for (int32 I = 0; I < N; ++I) { ++GFrameCounter; World->Tick(LEVELTICK_All, ei::play::LogicTick); } };
+    Ticks(20);
+    A->Suspect(First->GetActorLocation() + FVector(3000.0, 0.0, 0.0), 1000.0f, -2.0f);
+    if (!TestTrue(TEXT("a fresh suspicion at 1000"), FMath::Abs(A->SuspicionLevel() - 1000.0f) < 2.5f)) return false;
+    Ticks(200);
+    const float AtSave = A->SuspicionLevel();
+    FEISavedSuspicion Saved;
+    A->SaveSuspicion(Saved);
+    if (!TestTrue(FString::Printf(TEXT("it decayed before the save (%.1f)"), AtSave), Saved.bHas && AtSave < 900.0f && AtSave > 0.0f))
+        return false;
+    Ticks(300);  // the load comes later on the clock
+    B->RestoreSuspicion(Saved);
+    const float Loaded = B->SuspicionLevel();
+    TestTrue(FString::Printf(TEXT("the loaded level is the saved one (%.1f saved, %.1f loaded)"), AtSave, Loaded),
+        FMath::Abs(Loaded - AtSave) <= 2.5f);
+    Ticks(10);
+    TestTrue(FString::Printf(TEXT("and decays on from there (%.1f)"), B->SuspicionLevel()),
+        FMath::Abs(B->SuspicionLevel() - (AtSave - 20.0f)) <= 2.5f);
     return !HasAnyErrors();
 }
 
@@ -2406,6 +2640,21 @@ bool FEICampaignPatrolCursorTest::RunTest(const FString& Parameters)
     AI->RestorePatrol(Saved);
     AI->StartCalm();
     TestEqual(TEXT("the loaded patrol walks to point 2 again"), AI->RouteIndex, 2);
+    // PAR-c2527d0: saved during point 1's glances, the loaded patroller goes on to point 2 (before: the save held
+    // point 0, so the load walked back to point 1 and replayed its glances).
+    AI->Configure(2,1000,FVector::ZeroVector,&Route);
+    AI->RouteIndex = 0;
+    U->SetActorLocation(Route[1].Location);  // within 50 cm: StartCalm arrives at once
+    AI->StartCalm();
+    TestEqual(TEXT("arrived at point 1"), AI->RouteIndex, 1);
+    FEISavedUnit AtPoint; AI->SavePatrol(AtPoint);
+    TestEqual(TEXT("the point reached is saved"), AtPoint.PatrolPoint, 1);
+    AI->Configure(2,1000,FVector::ZeroVector,&Route);
+    AI->RouteIndex = 0;
+    AI->RestorePatrol(AtPoint);
+    AI->StartCalm();
+    TestEqual(TEXT("the loaded patrol goes on to point 2"), AI->RouteIndex, 2);
+    U->SetActorLocation(FVector(0,0,200));
     // An older save has no cursor: the patrol starts as before.
     AI->RouteIndex = 0; AI->RestorePatrol(FEISavedUnit());
     TestEqual(TEXT("no cursor: unchanged"), AI->RouteIndex, 0);
@@ -2621,3 +2870,37 @@ bool FEICampaignRestHoldReloadTest::RunTest(const FString& Parameters)
     return true;
 }
 #endif
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIScriptFollowDeadLeaderTest, "CursedLands.Campaign.AI.ScriptFollowDeadLeader",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext | EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+
+// PAR-423494f: a scripted follower (UMFollow, logic model 6) whose leader dies stands where it is
+// (ei-rebuild unit_ai.cpp:469-473 UpdateFollow stops on a dead target); before, it walked to the body.
+bool FEIScriptFollowDeadLeaderTest::RunTest(const FString& Parameters)
+{
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    AEIUnit* U = World->SpawnActor<AEIUnit>();
+    AEIUnit* L = World->SpawnActor<AEIUnit>();
+    AEIUnitAI* AI = World->SpawnActor<AEIUnitAI>();
+    if (!TestTrue(TEXT("actors"), U && L && AI)) return false;
+    AI->Possess(U); U->Side = L->Side = 1;
+    U->SetActorLocation(FVector(0,0,200)); L->SetActorLocation(FVector(2000,0,200));
+    AI->ScriptCalm(6, FVector::ZeroVector, 0.0f, 0.0f, L);
+    AI->StartCalm();
+    TestEqual(TEXT("a living leader 20 m away is followed"), AI->FollowWalks, 1);
+    TestTrue(TEXT("its distance is known"), AI->FollowDistance() > 19.0f);
+    // This world has no navigation, so the move ended at once: put the follower back on its way.
+    AI->State = AEIUnitAI::EState::Walking;
+    L->Kill();
+    TestFalse(TEXT("the leader is dead"), L->IsAlive());
+    AI->Tick(0.05f);
+    TestTrue(TEXT("the walk stops when the leader dies (before: it went on to the body)"), AI->State != AEIUnitAI::EState::Walking);
+    AI->StartCalm();
+    TestTrue(TEXT("no new walk to the dead leader (before: one)"), AI->FollowWalks == 1 && AI->State == AEIUnitAI::EState::Idle);
+    TestTrue(TEXT("a dead leader has no follow distance"), AI->FollowDistance() < 0.0f);
+    return true;
+}

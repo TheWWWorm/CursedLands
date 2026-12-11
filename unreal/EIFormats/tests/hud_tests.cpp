@@ -582,7 +582,7 @@ EI_TEST_CASE(testMinimapMarksAreOneRule, "minimap marks on both seats") {
 	CHECK(!hud::minimapListed(false, true, true, 1, 0));
 	CHECK(hud::minimapListed(false, false, false, 99, 0));
 	CHECK(!hud::minimapListed(false, false, false, 80, 60));
-	CHECK(hud::minimapColor(true, true) == 0 && hud::minimapColor(false, true) == 2 && hud::minimapColor(false, false) == 1);
+	CHECK(hud::minimapColor(true, true) == 0 && hud::minimapColor(false, true) == 2 && hud::minimapColor(false, false) == 1);  // party, hostile
 }
 
 EI_TEST_CASE(testItemSpin, "camp hovered item turn") {
@@ -630,4 +630,14 @@ EI_TEST_CASE(testHudMessageNoticeOnlyWithoutLog, "GitHub #286: a message line st
     CHECK(ei::hud::messageNoticeToo(false, true, 0));
     CHECK(ei::hud::messageNoticeToo(true, false, 0));
     CHECK(ei::hud::messageNoticeToo(true, false, 1));
+}
+
+EI_TEST_CASE(testBeltQuestItems, "belt top row: the own hero's newest four quest items") {
+    using ei::hud::beltQuestItems;
+    const std::vector<std::string> bag{"key1", "key2", "key3", "key4", "key5"};
+    // Before (PAR-adec57d): the first four, for any selected party unit.
+    CHECK((beltQuestItems(bag, true) == std::vector<std::string>{"key5", "key4", "key3", "key2"}));
+    CHECK(beltQuestItems(bag, false).empty());  // a mercenary shows none
+    CHECK((beltQuestItems({"key1", "key2"}, true) == std::vector<std::string>{"key2", "key1"}));
+    CHECK(beltQuestItems({}, true).empty());
 }

@@ -3,6 +3,7 @@
 // views' interact, posture and quests keys. Each acts on the guest's own units and camera; orders go through the
 // host's session (ei::coop::Action::Follow).
 #include "EICoopSessionPlayerController.h"
+#include <algorithm>
 #include "EIAudioSubsystem.h"
 #include "EICamp.h"
 #include "EICameraPawn.h"
@@ -94,25 +95,36 @@ int32 AEICoopSessionPlayerController::SeatUnitScience(uint64 Unit) const
 	// FieldStripScienceLevel's guest primitive (CL-472): the host's record of that party unit (its character document
 	// carries the skills, CL-36), its science skill.
 	const auto* Record = GuestRecord().PartyRecord(int64(Unit), GuestOwnEntity());
-	return Record && Record->Skills.IsValidIndex(2) ? Record->Skills[2] : 0;
+	// PAR-ccc3c34: the host's trained check too (ei::play::trainedSkill); before, any list's third entry.
+	return Record ? ei::play::trainedSkill(Record->Skills.GetData(), size_t(Record->Skills.Num()), 2) : 0;
 }
 
-bool AEICoopSessionPlayerController::SeatSelectMember(int32 Index)
+bool AEICoopSessionPlayerController::SeatSelectMember(int32 Index, bool bAdd)
 {
 	const TArray<int64> Units = GuestOwnUnits();
-	if (!Units.IsValidIndex(Index) || !SelectHUDSaid(Units[Index])) return false;
+	// bAdd toggles the member (SelectHUDSaid's extend), as the host's SeatSelectMember.
+	if (!Units.IsValidIndex(Index) || !SelectHUDSaid(Units[Index], bAdd)) return false;
 	++GuestMemberSelects;
-	return true;
+	const auto& Now = HUDSelection().selected();
+	return std::find(Now.begin(), Now.end(), uint64(Units[Index])) != Now.end();
 }
 
-void AEICoopSessionPlayerController::SeatSelectAll()
+bool AEICoopSessionPlayerController::SeatSelectAll(uint64& First, AActor*& FirstBody)
 {
 	bool bFirst = true;
+	First = 0;
+	FirstBody = nullptr;
 	for (const int64 Id : GuestOwnUnits())
 	{
 		SelectHUD(Id, !bFirst);
+		if (bFirst)
+		{
+			First = uint64(Id);
+			FirstBody = HUDSubject(Id);
+		}
 		bFirst = false;
 	}
+	return !bFirst;
 }
 
 void AEICoopSessionPlayerController::SeatCameraFollowSelected()

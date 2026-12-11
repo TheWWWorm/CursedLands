@@ -57,7 +57,7 @@ FString UEIGameplaySettings::ReviveLabel()
 
 FString UEIGameplaySettings::ReviveHelp()
 {
-	return EIText::T(TEXT("Select a living hero or companion and click a fallen party member (your hero, another player's hero or a hired companion): they walk to the body and tend it for 5 seconds, and it gets up with 1 health. Another order stops it; there is no other limit, but it is slow in a fight. Party bodies stay where they fell. Co-op: fallen heroes wait for help instead of rising after 5 seconds; changing the area still brings them back. Off: as the original, the dead stay dead."));
+	return EIText::T(TEXT("Select a living hero or companion and click a fallen party member (your hero, another player's hero or a hired companion): they walk to the body and tend it for 5 seconds, and it gets up with 1 health. Another order stops it; there is no other limit, but it is slow in a fight. Party bodies stay where they fell. Co-op: fallen heroes wait for help instead of rising after 5 seconds, and the party cannot leave the area until they are helped up. Off: as the original, the dead stay dead."));
 }
 
 int32 UEIGameplaySettings::BuffIconsNow()

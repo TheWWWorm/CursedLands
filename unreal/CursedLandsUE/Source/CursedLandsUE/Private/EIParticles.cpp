@@ -1,4 +1,6 @@
 #include "EIParticles.h"
+#include "EILightRadius.h"
+#include "EIParticleUpload.h"
 #include "EIGrass.h"
 #include "EICoopMenuDriver.h"
 #include "EIFormats_arena_ui.h"
@@ -140,7 +142,7 @@ int32 AEIParticles::SpawnAt(int32 Type, const ei::Vec3& AtEI, float Size)
 	return SpawnRecipe(R, nullptr, nullptr);
 }
 
-bool AEIParticles::SpawnSpell(int32 Type, const ei::Vec3& AtEI, float Size, float K118, int32 LifeTicks)
+bool AEIParticles::SpawnSpell(int32 Type, const ei::Vec3& AtEI, float Size, float K118, int32 LifeTicks, int32 AgeTicks)
 {
 	FEIFxRecipe R;
 	R.Type = Type;
@@ -149,6 +151,17 @@ bool AEIParticles::SpawnSpell(int32 Type, const ei::Vec3& AtEI, float Size, floa
 	R.K118 = K118;
 	R.Life = LifeTicks;
 	R.bSpell = true;
+	if (AgeTicks > 0)
+	{
+		// Only k118 is the spell's: k11c stays the type's, scaled as Add scales it.
+		ei::fx::Emitter Own;
+		if (K118 != 0.0f && ei::fx::create(Own, Type, 1u))
+		{
+			if (Own.k128 != 0.0f && Size != Own.k128) ei::fx::scale(Own, Size / Own.k128);
+			R.K11C = Own.k11c;
+		}
+		return SpawnAged(R, AgeTicks) != 0;
+	}
 	// Only k118 is the spell's: k11c stays the type's, scaled as Add scales it.
 	ei::fx::Emitter Own;
 	if (K118 != 0.0f && ei::fx::create(Own, Type, 1u))
@@ -160,6 +173,11 @@ bool AEIParticles::SpawnSpell(int32 Type, const ei::Vec3& AtEI, float Size, floa
 		R.K11C = Own.k11c;
 	}
 	return SpawnRecipe(R, nullptr, nullptr) != 0;
+}
+
+bool AEIParticles::SpawnFireBlast(const ei::Vec3& AtEI, float Size)
+{
+	return SpawnSpell(0x2002, AtEI, Size, 1.0f, 60);
 }
 
 int32 AEIParticles::SpawnSpellAged(int32 Type, const ei::Vec3& AtEI, float Size, float K118, int32 LifeTicks, int32 AgeTicks)
@@ -454,7 +472,7 @@ int32 AEIParticles::SpawnZoneExit(const ei::Vec3& AtEI, float HalfX, float HalfY
 	return Made.Id;
 }
 
-void AEIParticles::Prewarm(FEffect& Made, int32 Steps)
+void AEIParticles::Prewarm(FEffect& Made, int32 Steps, bool bShow)
 {
 	// GitHub #320: the prewarm runs the emitter's ticks with the ground bound, as a frame's tick does (Godot's
 	// spawn prewarm reads its ground too). Unbound, a star stood at the ground of height 0, under a zone's terrain:
@@ -467,7 +485,44 @@ void AEIParticles::Prewarm(FEffect& Made, int32 Steps)
 	Made.Emitter.ground = nullptr;
 	Made.Emitter.water = nullptr;
 	// While paused no tick draws them: the prewarmed particles show at once (prime_order_mark does the same).
+	if (bShow) ShowIfPaused();
+}
+
+void AEIParticles::ShowIfPaused()
+{
 	if (GetWorld() && GetWorld()->IsPaused()) Draw(1.0f);
+}
+
+int32 AEIParticles::SpawnLasting(int32 Type, const ei::Vec3& AtEI, float Size)
+{
+	const int32 Id = SpawnAt(Type, AtEI, Size);
+	if (FEffect* Made = Id ? EffectById(Id) : nullptr) Prewarm(*Made, LastingPrewarmTicks, false);
+	return Id;
+}
+
+int32 AEIParticles::SpawnAged(const FEIFxRecipe& R, int32 AgeTicks)
+{
+	const int32 Age = FMath::Max(0, AgeTicks);
+	const int32 Id = SpawnRecipe(R, nullptr, nullptr);
+	FEffect* Made = Id ? EffectById(Id) : nullptr;
+	if (!Made || Age == 0) return Id;
+	// The ticks it ran before the save, as a frame's ticks run them (the zone's ground bound); an effect whose
+	// emission and particles are all over by then is not made.
+	BindGround();
+	Made->Emitter.ground = Ground;
+	Made->Emitter.water = Water;
+	bool bAlive = true;
+	for (int32 I = 0; I < Age && bAlive; ++I) bAlive = ei::fx::update(Made->Emitter, Made->Emitter.hasCarrier ? &Made->At : nullptr);
+	Made->Emitter.ground = nullptr;
+	Made->Emitter.water = nullptr;
+	if (!bAlive)
+	{
+		RemoveEffect(Id);
+		return 0;
+	}
+	Made->Born = Ticks - Age;
+	ShowIfPaused();
+	return Id;
 }
 
 int32 AEIParticles::DeployGuideParticles(int32 Id) const
@@ -476,7 +531,7 @@ int32 AEIParticles::DeployGuideParticles(int32 Id) const
 	return Found ? int32(Found->Emitter.parts.size()) : 0;
 }
 
-bool AEIParticles::SpawnWall(const ei::Vec3& AtEI, float Size, float K118, const ei::Vec3& HalfEI, int32 LifeTicks)
+bool AEIParticles::SpawnWall(const ei::Vec3& AtEI, float Size, float K118, const ei::Vec3& HalfEI, int32 LifeTicks, int32 AgeTicks)
 {
 	FEIFxRecipe R;
 	R.Type = 0x2010;
@@ -486,7 +541,7 @@ bool AEIParticles::SpawnWall(const ei::Vec3& AtEI, float Size, float K118, const
 	R.K118 = K118;
 	R.Life = LifeTicks;
 	R.bSpell = true;
-	return SpawnRecipe(R, nullptr, nullptr) != 0;
+	return (AgeTicks > 0 ? SpawnAged(R, AgeTicks) : SpawnRecipe(R, nullptr, nullptr)) != 0;
 }
 
 void AEIParticles::MarkSpell(int32 Id)
@@ -1440,6 +1495,10 @@ void AEIParticles::Draw(float T)
 				MaxOriginError = FMath::Max(MaxOriginError, FVector::Dist(Origin, ExpectedMouth));
 				++Measured;
 			}
+			if (EIParticleUpload::BehindEye(float(FVector::DotProduct(Q.Transform.GetLocation() - Eye, Forward)), Q.Transform.GetScale3D()))
+			{
+				continue;
+			}
 			Out.Add(Q);
 		}
 		if (Measured) UE_LOG(LogTemp, Display, TEXT("EIChargeFrame particles=%d origin_cm=%.3f"), Measured, MaxOriginError);
@@ -1460,16 +1519,8 @@ void AEIParticles::Draw(float T)
 		{
 			Transforms.Add(Q.Transform);
 		}
-		Mesh->ClearInstances();
-		if (Transforms.Num() > 0)
-		{
-			Mesh->AddInstances(Transforms, false, true, false);
-			for (int32 I = 0; I < Quads.Num(); ++I)
-			{
-				Mesh->SetCustomData(I, TArrayView<const float>(Quads[I].Data, Groups[G].bRooted ? 10 : 9), false);
-			}
-			Mesh->MarkRenderStateDirty();
-		}
+		const int32 Floats = Groups[G].bRooted ? 10 : 9;
+		EIParticleUpload::Write(*Mesh, Transforms, [&](int32 I) { Mesh->SetCustomData(I, TArrayView<const float>(Quads[I].Data, Floats), false); });
 		DrawnParticles += Quads.Num();
 	}
 	UpdateSpellLights(T, Eye);
@@ -1597,7 +1648,7 @@ void AEIParticles::UpdateSpellLights(float T, const FVector& Eye)
 		}
 		L->SetWorldLocation(EIUnreal::ToUnreal({Row.position.x, Row.position.y, Row.position.z}));
 		L->SetLightColor(FLinearColor(ei::lights::srgbToLinear(Row.color.r), ei::lights::srgbToLinear(Row.color.g), ei::lights::srgbToLinear(Row.color.b)));
-		L->SetAttenuationRadius(Row.radius * 100.0f);
+		EISetLightRadius(*L, Row.radius * 100.0f);  // a pooled light takes another spell's radius
 		L->SetIntensity(EIFullLight() * Row.radius * Row.energy);
 		L->SetVisibility(true);
 	}

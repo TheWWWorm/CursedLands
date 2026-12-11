@@ -44,6 +44,12 @@ public:
  bool bProfilesOpen=false;
  FString RulesError;
  void RefreshProfile(){LayoutScale=0;}
+ // The rules its "Mods and rules" applied (PAR-69a2583). A new game keeps them for that game (Start game's BeginRun
+ // takes the draft); the settings setup (Options, the Network screen) stores them at once, as mod_panel.gd
+ // apply_settings does, or keeps the old draft and shows why it could not.
+ void RulesApplied(const ei::ruleprofiles::Rules& Rules);
+ // EIRulesProfiles::StoreRules unless set (a test outside the main menu stands in for it).
+ TFunction<bool(const ei::ruleprofiles::Rules&, FString&)> StoreRules;
 	FString CampaignTitleKey = TEXT("Main game — Evil Islands");
 	int32 Level = 0;
  int32 FocusControl=3;

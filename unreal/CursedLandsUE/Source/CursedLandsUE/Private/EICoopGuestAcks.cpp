@@ -23,6 +23,14 @@ void AEICoopSessionPlayerController::ApplyGuestAck(const FEICoopGuestEvent& Even
 	if (!GuestSayAck(Event.Entities[0], Event.Number, Event.Numbers[0], bContext ? int64(Event.Numbers[1]) : -1)) ++GuestAcksRefused;
 }
 
+void AEICoopSessionPlayerController::ApplyGuestSmile(const FEICoopGuestEvent& Event)
+{
+	// SmileFaces.show on this seat (PAR-b83b28f): the host decided who smiles; the shared FieldSeatSmile shows it.
+	if (Event.Entity != PendingGameplay.Epoch || Event.Entities.Num() > 1) return;
+	if (Event.Entities.Num() == 1) FieldSeatSmile(HUDSubject(Event.Entities[0]));
+	else FieldSeatSmileParty(Event.Number);
+}
+
 void AEICoopSessionPlayerController::HUDSaySelected(int64 Entity)
 {
 	// Game: a unit this player selects says "Selected" (ack 0), client side.

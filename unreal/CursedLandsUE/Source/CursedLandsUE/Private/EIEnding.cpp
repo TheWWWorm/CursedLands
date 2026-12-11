@@ -15,6 +15,7 @@
 #include "Dom/JsonObject.h"
 #include "EIFormats_hud.h"
 #include "EIGameData.h"
+#include "EIMods.h"
 #include "EIRenderLighting.h"
 #include "EIText.h"
 #include "EIMovieSubsystem.h"
@@ -316,6 +317,8 @@ bool EIFillCredits(const UObject* Context, SEICredits& Into)
 	ei::GameData& Game = Data->Game();
 	// res/outro.res: credits.scr "#scroll 25 outro.rtf".
 	const auto Outro = ei::ResArchive::open(Game.findFile("res/outro.res"));
+	// GH-308: a mod's credits script and text laid over the archive, as sfx.res and speech.res are when opened.
+	if (Outro) EIMods::Overlay("outro.res", *Outro);
 	ei::credits::Scroll Scroll;
 	std::vector<ei::credits::Line> Lines;
 	if (Outro)

@@ -390,6 +390,8 @@ void FEICoopUpnp::Start(int32 Port)
 		Gateway = Wide(Routed.empty() ? ei::upnp::fallbackGateway(Locals) : Routed);
 	}
 	Local = Locals.empty() ? FString() : Wide(ei::upnp::localFor(Narrow(Gateway), Locals));
+	UpnpWhy.Reset();
+	PmpWhy.Reset();
 	Status = EIText::T(TEXT("UPnP: looking for the router…"));
 	FString Location;
 	if (FParse::Value(FCommandLine::Get(), TEXT("EIUpnpLocation="), Location))
@@ -403,7 +405,7 @@ void FEICoopUpnp::Start(int32 Port)
 			auto Self = Weak.Pin();
 			if (!Self || Self->Phase != EPhase::Describe) return;
 			const auto C = bOk && Response.IsValid() ? ei::upnp::control(Narrow(Response->GetContentAsString()), Narrow(Location)) : ei::upnp::Control{};
-			if (!C.valid()) {Self->StartNatPmp();return;}
+			if (!C.valid()) {Self->UpnpWhy = EIText::T(TEXT("no router with port forwarding"));Self->StartNatPmp();return;}
 			Self->Control = Wide(C.url);Self->Service = Wide(C.service);
 			Self->Phase = EPhase::Map;
 			Self->Soap(TEXT("AddPortMapping"), Wide(ei::upnp::mapArguments(Self->LocalPort, Narrow(Self->Local))));
@@ -413,7 +415,11 @@ void FEICoopUpnp::Start(int32 Port)
 	}
 	Phase = EPhase::Discover;
 	Socket = FUdpSocketBuilder(TEXT("EICoopSsdp")).AsNonBlocking().WithBroadcast().BoundToAddress(FIPv4Address::Any).BoundToPort(0).Build();
-	if (!Socket) StartNatPmp();
+	if (!Socket)
+	{
+		UpnpWhy = EIText::T(TEXT("no router answered (%s)")).Replace(TEXT("%s"), *EIText::T(TEXT("network error")));
+		StartNatPmp();
+	}
 }
 void FEICoopUpnp::Soap(const FString& Action, const FString& Arguments)
 {
@@ -426,14 +432,31 @@ void FEICoopUpnp::Soap(const FString& Action, const FString& Arguments)
 	Request->SetTimeout(4.0f);
 	TWeakPtr<FEICoopUpnp> Weak = AsShared();
 	Request->OnProcessRequestComplete().BindLambda([Weak](FHttpRequestPtr, FHttpResponsePtr Response, bool bOk) {if (auto Self = Weak.Pin()) Self->SoapDone(Response, bOk);});
-	if (!Request->ProcessRequest()) StartNatPmp();
+	if (!Request->ProcessRequest()) {if (Phase == EPhase::Map) Refused(nullptr, false);StartNatPmp();}
+}
+// upnp_port.gd: "the router refused (%s)" with _why's reason, from the SOAP fault's UPnP error code.
+void FEICoopUpnp::Refused(FHttpResponsePtr Response, bool bOk)
+{
+	FString Reason;
+	if (!bOk || !Response.IsValid()) Reason = EIText::T(TEXT("network error"));
+	else
+	{
+		const int Code = ei::upnp::soapErrorCode(Narrow(Response->GetContentAsString()));
+		const FString Key = ei::upnp::refusalKey(Code) ? FString(UTF8_TO_TCHAR(ei::upnp::refusalKey(Code))) : FString();
+		if (Key == TEXT("the port is mapped to another computer")) Reason = EIText::T(TEXT("the port is mapped to another computer"));
+		else if (Key == TEXT("not authorised")) Reason = EIText::T(TEXT("not authorised"));
+		else if (Key == TEXT("action failed")) Reason = EIText::T(TEXT("action failed"));
+		else if (Key == TEXT("conflict")) Reason = EIText::T(TEXT("conflict"));
+		else Reason = EIText::T(TEXT("error %d")).Replace(TEXT("%d"), *FString::FromInt(Code ? Code : Response->GetResponseCode()));
+	}
+	UpnpWhy = EIText::T(TEXT("the router refused (%s)")).Replace(TEXT("%s"), *Reason);
 }
 void FEICoopUpnp::SoapDone(FHttpResponsePtr Response, bool bOk)
 {
 	const bool bGood = bOk && Response.IsValid() && Response->GetResponseCode() == 200;
 	if (Phase == EPhase::Map)
 	{
-		if (!bGood) {StartNatPmp();return;}
+		if (!bGood) {Refused(Response, bOk);StartNatPmp();return;}
 		MappedPort = LocalPort;
 		Phase = EPhase::External;
 		Soap(TEXT("GetExternalIPAddress"), FString());
@@ -451,25 +474,56 @@ void FEICoopUpnp::StartNatPmp()
 {
 	CloseSocket();
 	Control.Reset();
-	if (Gateway.IsEmpty()) {Fail();return;}
+	if (Gateway.IsEmpty()) {PmpWhy = EIText::T(TEXT("no gateway"));Fail();return;}
 	Socket = FUdpSocketBuilder(TEXT("EICoopPmp")).AsNonBlocking().BoundToAddress(FIPv4Address::Any).BoundToPort(0).Build();
-	if (!Socket) {Fail();return;}
+	if (!Socket) {PmpWhy = EIText::T(TEXT("network error"));Fail();return;}
 	Phase = EPhase::NatPmp;
 	Attempts = 0;
 	Clock = 0;
+}
+// upnp_port.gd _start_renew / _renewed: the lease is sent again with the mapping, its status and the Internet
+// address left in force; a renewal that gets no answer is tried again at the next interval (PAR-645d796: before,
+// it ran as a fresh setup, so the address dropped out while it waited and a miss became "the router opened no
+// port", stopped renewing and left the lease on the router at teardown).
+void FEICoopUpnp::StartRenew()
+{
+	CloseSocket();
+	Socket = Gateway.IsEmpty() ? nullptr : FUdpSocketBuilder(TEXT("EICoopPmp")).AsNonBlocking().BoundToAddress(FIPv4Address::Any).BoundToPort(0).Build();
+	if (!Socket) {RenewFailed();return;}
+	bRenewing = true;
+	Phase = EPhase::NatPmp;
+	Attempts = 0;
+	Clock = 0;
+}
+void FEICoopUpnp::RenewFailed()
+{
+	UE_LOG(LogTemp, Warning, TEXT("UPnP: renewing UDP port %d failed"), MappedPort);
+	CloseSocket();
+	bRenewing = false;
+	Phase = EPhase::Mapped;
+	Renew = float(ei::upnp::Lifetime) / 2.0f;
 }
 void FEICoopUpnp::Fail()
 {
 	CloseSocket();
 	Phase = EPhase::Failed;
-	Status = EIText::T(TEXT("The router opened no port (UPnP: %s; NAT-PMP/PCP: %s). Forward UDP port %d by hand to play over the internet."))
-		.Replace(TEXT("%s"), *EIText::T(TEXT("no answer")), ESearchCase::CaseSensitive).Replace(TEXT("%d"), *FString::FromInt(LocalPort));
+	// upnp_port.gd: each protocol's own reason (PAR-ae97eb8: before, "no answer" for both whatever happened).
+	FString Text = EIText::T(TEXT("The router opened no port (UPnP: %s; NAT-PMP/PCP: %s). Forward UDP port %d by hand to play over the internet."));
+	const int32 First = Text.Find(TEXT("%s"), ESearchCase::CaseSensitive);
+	const FString Upnp = UpnpWhy.IsEmpty() ? EIText::T(TEXT("no answer")) : UpnpWhy, Pmp = PmpWhy.IsEmpty() ? EIText::T(TEXT("no answer")) : PmpWhy;
+	if (First != INDEX_NONE)
+	{
+		const int32 Second = Text.Find(TEXT("%s"), ESearchCase::CaseSensitive, ESearchDir::FromStart, First + 2);
+		if (Second != INDEX_NONE) Text = Text.Left(Second) + Pmp + Text.RightChop(Second + 2);
+		Text = Text.Left(First) + Upnp + Text.RightChop(First + 2);
+	}
+	Status = Text.Replace(TEXT("%d"), *FString::FromInt(LocalPort));
 	if (auto* Fe = Frontend.Get()) Fe->UpnpText = Status;
 }
 void FEICoopUpnp::Stop()
 {
-	if (Phase == EPhase::Mapped && !Control.IsEmpty()) Soap(TEXT("DeletePortMapping"), Wide(ei::upnp::removeArguments(MappedPort)));
-	else if (Phase == EPhase::Mapped && !Gateway.IsEmpty() && Net())
+	if (Mapped() && !Control.IsEmpty()) Soap(TEXT("DeletePortMapping"), Wide(ei::upnp::removeArguments(MappedPort)));
+	else if (Mapped() && !Gateway.IsEmpty() && Net())
 	{
 		// A mapping with lifetime 0 is removed at once, in the protocol that made it (a PCP lease by PCP, its nonce).
 		auto* Sockets = Net();
@@ -488,6 +542,7 @@ void FEICoopUpnp::Stop()
 		}
 	}
 	CloseSocket();
+	bRenewing = false;
 	Phase = EPhase::Idle;
 	Status.Reset();
 }
@@ -497,7 +552,7 @@ void FEICoopUpnp::Tick(float DeltaSeconds)
 	if (Phase == EPhase::Mapped && Control.IsEmpty())
 	{
 		Renew -= DeltaSeconds;
-		if (Renew <= 0) StartNatPmp();
+		if (Renew <= 0) StartRenew();
 	}
 	if (!Socket) return;
 	auto* Sockets = Net();
@@ -510,7 +565,12 @@ void FEICoopUpnp::Tick(float DeltaSeconds)
 		Clock -= DeltaSeconds;
 		if (Clock <= 0)
 		{
-			if (Attempts >= 3) {StartNatPmp();return;}
+			if (Attempts >= 3)
+			{
+				UpnpWhy = EIText::T(TEXT("no router answered (%s)")).Replace(TEXT("%s"), *EIText::T(TEXT("no devices")));
+				StartNatPmp();
+				return;
+			}
 			++Attempts;
 			Clock = 0.7f;
 			const std::string Search = ei::upnp::search();
@@ -537,12 +597,12 @@ void FEICoopUpnp::Tick(float DeltaSeconds)
 				auto Self = Weak.Pin();
 				if (!Self || Self->Phase != EPhase::Describe) return;
 				const auto C = bOk && Response.IsValid() ? ei::upnp::control(Narrow(Response->GetContentAsString()), Narrow(Url)) : ei::upnp::Control{};
-				if (!C.valid()) {Self->StartNatPmp();return;}
+				if (!C.valid()) {Self->UpnpWhy = EIText::T(TEXT("no router with port forwarding"));Self->StartNatPmp();return;}
 				Self->Control = Wide(C.url);Self->Service = Wide(C.service);
 				Self->Phase = EPhase::Map;
 				Self->Soap(TEXT("AddPortMapping"), Wide(ei::upnp::mapArguments(Self->LocalPort, Narrow(Self->Local))));
 			});
-			if (!Request->ProcessRequest()) StartNatPmp();
+			if (!Request->ProcessRequest()) {UpnpWhy = EIText::T(TEXT("no router with port forwarding"));StartNatPmp();}
 			return;
 		}
 	}
@@ -555,7 +615,13 @@ void FEICoopUpnp::Tick(float DeltaSeconds)
 		{
 			// Retransmits at 250 / 500 / 1000 ms (UpnpPort.PMP_WAITS), PCP and NAT-PMP
 			// together: whichever the router speaks answers first.
-			if (Attempts >= 3) {Fail();return;}
+			if (Attempts >= 3)
+			{
+				if (bRenewing) {RenewFailed();return;}
+				PmpWhy = EIText::T(TEXT("no answer from %s")).Replace(TEXT("%s"), *Host);
+				Fail();
+				return;
+			}
 			Clock = 0.25f * float(1 << Attempts);
 			++Attempts;
 			TSharedRef<FInternetAddr> To = Sockets->CreateInternetAddr();
@@ -592,6 +658,7 @@ void FEICoopUpnp::Tick(float DeltaSeconds)
 				MappedPort = Ext;
 				Renew = float(ei::upnp::Lifetime) / 2.0f;
 				CloseSocket();
+				bRenewing = false;
 				Phase = EPhase::Mapped;
 				Status = FString::Printf(TEXT("%s: %s. %s"), Ip.empty() ? TEXT("NAT-PMP") : TEXT("PCP"), *EIText::T(TEXT("Forwarded UDP port %d")).Replace(TEXT("%d"), *FString::FromInt(MappedPort)),
 					*EIText::T(TEXT("Router forwarding is set; an internet connection has not been verified.")));
@@ -607,6 +674,9 @@ FString FEICoopUpnp::RouterText(int32 Port) const
 	if (Busy()) return EIText::T(TEXT("Asking your router to open UDP port %d for friends on the internet…")).Replace(TEXT("%d"), *P);
 	if (Mapped())
 	{
+		// network_panel.gd _router_text: a router that gave no external address is not said to give a private one.
+		if (External.IsEmpty())
+			return EIText::T(TEXT("No public Internet address")) + TEXT(". ") + EIText::T(TEXT("Local addresses work on the same network or VPN. Friends elsewhere need the Internet address."));
 		if (!ei::upnp::publicAddress(Narrow(External)))
 			return EIText::T(TEXT("The router reports a private external address. Direct internet hosting needs a public address from your provider or a VPN such as ZeroTier."));
 		return EIText::T(TEXT("Local addresses work on the same network or VPN. Friends elsewhere need the Internet address."));

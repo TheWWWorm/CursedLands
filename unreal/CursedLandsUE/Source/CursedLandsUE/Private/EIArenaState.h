@@ -104,10 +104,14 @@ struct FEIArenaState
 	const ei::Database* OriginalDatabase=nullptr;
 	FString CampaignBefore;
 	int32 Mode=0,Watched=0,Selected=0,PickedItem=0,IgnorePlacementUid=0,SelectedPlayer=0;
-	int32 HiddenSettles=0;  // preparation moves put on their slots on a board this seat does not show (AUD-7786569)
+	int32 HiddenSettles=0;
+	ei::arena::ui::RoundCues Cues;  // the round and defeat cues this seat played (PAR-f2edecc)  // preparation moves put on their slots on a board this seat does not show (AUD-7786569)
 	void ClearPieceSelection();
 	bool bLanding=true,bPaused=false,bMenu=false,bOverview=false,bRetiring=false;
 	float Speed=1,ResultLeft=4,SaveWait=0,UiWait=0;
+	// arena_pve_match.gd settle_remaining: the shown battle's 1.6 s to settle after its fight, on simulation time; the
+	// result countdown and the won/lost dock wait for it (PAR-529d868).
+	double SettleLeft=0;
 	double LastReal=0;
 	FString AstralRoot,Commander=TEXT("hero"),Message,SeedText;
 	int32 Challenge=0,UnlockedChallenge=0;

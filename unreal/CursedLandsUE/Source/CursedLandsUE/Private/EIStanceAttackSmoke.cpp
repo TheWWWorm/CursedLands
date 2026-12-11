@@ -33,7 +33,11 @@ void AEIPlayerController::StanceAttackSmoke()
 	if (!bOn || Selected.IsEmpty() || !Selected[0].IsValid()) return;
 	AEIUnit* U = Selected[0].Get();
 	AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController());
-	if (!AI || U->bScriptBlocked) return;
+	if (!AI) return;
+	// CL-644: zone1's opening line keeps the hero script-blocked for the whole run with the Russian voice; once Zak is
+	// up and the smoke has not begun, the smoke clears it, as the escape and music smokes do.
+	if (GStance.Step == 0 && U->bScriptBlocked && !U->InAction()) U->bScriptBlocked = false;
+	if (U->bScriptBlocked) return;
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (GStance.Step == 0)
 	{

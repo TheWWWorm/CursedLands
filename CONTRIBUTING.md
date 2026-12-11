@@ -5,7 +5,7 @@ Thank you for helping. Cursed Lands is an Unreal Engine 5.8 C++ project in [`unr
 ## What you need
 
 - **Windows 10/11 x64** (the main development platform) with **Unreal Engine 5.8** from the Epic Games Launcher and **Visual Studio 2022** with the "Game development with C++" workload. Linux works with a source-built UE 5.8 and its clang toolchain.
-- **Python 3.11+** for the tools and tests.
+- **Python 3.11+** for the tools and tests, with Pillow and numpy (`python -m pip install pillow numpy`, as CI does); many image checks need them.
 - An Evil Islands installation, for example the GOG version (the folder with `res`, `maps` and `config`).
 
 ## Build and run
@@ -18,10 +18,11 @@ $project = (Resolve-Path unreal/CursedLandsUE/CursedLandsUE.uproject).Path
 $assets = (Resolve-Path unreal/CursedLandsUE/Scripts/create_assets.py).Path
 & "$ue\Build\BatchFiles\Build.bat" CursedLandsUEEditor Win64 Development "-Project=$project" -WaitMutex
 & "$ue\Binaries\Win64\UnrealEditor-Cmd.exe" $project -run=pythonscript "-script=$assets" -unattended -nosound
+& "$ue\Binaries\Win64\UnrealEditor-Cmd.exe" $project -run=EIImport -EIArenaMeshes -unattended -nosound
 & "$ue\Binaries\Win64\UnrealEditor.exe" $project -game -windowed -ResX=1600 -ResY=900 "-EIRoot=C:\Games\Evil Islands"
 ```
 
-The second command generates the project's materials and startup map (`Content/` is not tracked); run it again whenever `create_assets.py` changes. `-EIRoot` points at your game; without it the game asks for the folder at start. You can also open the `.uproject` in the editor and press Play.
+The second command generates the project's materials and startup map (`Content/` is not tracked); run it again whenever `create_assets.py` changes. The third makes the snow around the Autochess courtyard, once. `-EIRoot` points at your game; without it the game asks for the folder at start. You can also open the `.uproject` in the editor and press Play.
 
 Optional pieces:
 

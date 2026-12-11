@@ -43,6 +43,7 @@ class SEIGamepadWheel : public SLeafWidget
     }
     TArray<FItem> Items;
     TArray<TPair<FString, FString>> Prompts;  // PadPrompts' hints: the button(s) ("A", "LB+RB") and the label
+    TSet<int32> PromptsOff;                   // the hints drawn greyed (their third field false)
     FString GlyphFamily = TEXT("xbox");       // PadInput.family: whose glyph pictures the hints show
     mutable TMap<FString, FSlateBrush> GlyphBrushes;
     FString Title, Family;
@@ -52,6 +53,7 @@ class SEIGamepadWheel : public SLeafWidget
     mutable uint64 PaintedFrame = 0;
     mutable TArray<FBox2D> Bounds;
     std::string Opener;
+    ei::pad::WheelPages KeptPages;  // PadField._page: each wheel's last page on this field (PAR-a6e0e27)
     virtual FVector2D ComputeDesiredSize(float) const override
     {
         return FVector2D(800, 600);
