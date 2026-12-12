@@ -80,6 +80,8 @@ inline bool placeCoordinate(const std::string& input, float& value) {
 	}
 #if defined(_LIBCPP_VERSION)
 	// Android's libc++ has no floating-point from_chars: the classic locale reads the same digits.
+	// libc++ reads "0xff" as 255 where from_chars rejects it; a hex or a binary exponent is not a coordinate.
+	if (std::string(begin, end).find_first_of("xXpP") != std::string::npos) return false;
 	std::istringstream in(std::string(begin, end));
 	in.imbue(std::locale::classic());
 	in >> value;
