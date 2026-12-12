@@ -363,7 +363,8 @@ EI_TEST_CASE(testHudMessageLog, "hud message log slide, buttons and scroll bar")
 	const hud::Tri& a = parts.back();
 	CHECK(a.b.y < a.a.y && a.b.y < a.c.y);
 	shown.open = false;
-	const hud::Tri& d = hud::logParts(l, shown).back();
+	const std::vector<hud::Tri> shut = hud::logParts(l, shown);
+	const hud::Tri& d = shut.back();
 	CHECK(d.b.y > d.a.y && d.b.y > d.c.y);
 }
 
