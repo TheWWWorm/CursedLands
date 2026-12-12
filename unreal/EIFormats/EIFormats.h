@@ -387,11 +387,13 @@ class Database;
 
 // ---------------------------------------------------------------- TEXT -----
 // The edition's 8-bit texts (text.gd, remake_text.gd): Windows-1251 for the
-// Russian edition, Windows-1252 for the English and German ones.
+// Russian edition, Windows-1250 for the Polish one, Windows-1252 for the
+// English and German ones.
 namespace text {
 // Bytes in a code page as UTF-8, up to a NUL.
 std::string toUtf8(const Bytes& bytes, int codePage);
-// detect_code_page: the "string" entries are mostly bytes 0xC0+ (Cyrillic) or ASCII letters.
+// detect_code_page: the "string" entries are mostly bytes 0xC0+ (Cyrillic) or ASCII letters; a Polish edition
+// marks itself with the Windows-1250 letters that a Western page puts on punctuation (ł ą ż ś ć ń).
 int detectCodePage(const ResArchive& texts);
 // RemakeText.detect: "ru" for 1251, "de" with 50+ umlauts in the "string" entries, else "en".
 std::string detectLanguage(const ResArchive& texts, int codePage);
