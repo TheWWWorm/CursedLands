@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "unreal" / "EIFormats"
 CACHE = ROOT / ".dev" / "eiformats-native"
 MSVC_FLAGS = ["/nologo", "/std:c++20", "/EHsc", "/O1", "/W4", "/permissive-", "/utf-8"]
-GCC_FLAGS = ["-std=c++20", "-O1", "-Wall", "-Wextra"]
+GCC_FLAGS = ["-std=c++20", "-O1", "-Wall", "-Wextra", "-ffp-contract=off"]
 SCHEMA = 1
 
 

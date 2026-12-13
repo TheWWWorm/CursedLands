@@ -2188,6 +2188,10 @@ static void testTexts() {
 	// Windows-1251: "Гоблин" (0xC3 0xEE 0xE1 0xEB 0xE8 0xED), Ё (0xA8); Windows-1252: "Größe", € (0x80).
 	CHECK(text::toUtf8(Bytes{0xC3, 0xEE, 0xE1, 0xEB, 0xE8, 0xED, 0xA8}, 1251) == "\xD0\x93\xD0\xBE\xD0\xB1\xD0\xBB\xD0\xB8\xD0\xBD\xD0\x81");
 	CHECK(text::toUtf8(Bytes{'G', 'r', 0xF6, 0xDF, 'e', 0x80, 0, 'x'}, 1252) == "Gr\xC3\xB6\xC3\x9F" "e\xE2\x82\xAC");
+	// Windows-1250: "Zażółć gęślą jaźń" (0xBF ż, 0xF3 ó, 0xB3 ł, 0xE6 ć, 0xEA ę, 0x9C ś, 0xF1 ń) and "Łąka" (0xA3, 0xB9).
+	CHECK(text::toUtf8(Bytes{'Z', 'a', 0xBF, 0xF3, 0xB3, 0xE6, ' ', 'g', 0xEA, 0x9C, 'l', 0xB9, ' ', 'j', 'a', 0x9F, 0xF1}, 1250) ==
+		"Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 g\xC4\x99\xC5\x9Bl\xC4\x85 ja\xC5\xBA\xC5\x84");
+	CHECK(text::toUtf8(Bytes{0xA3, 0xB9, 'k', 'a', 0, 'x'}, 1250) == "\xC5\x81\xC4\x85ka");
 	Bytes ru(60, 0xE0), de(70, 'a');
 	de.insert(de.end(), 50, 0xFC);  // 50 umlauts, still more ASCII letters than high bytes
 	auto ruArc = ResArchive::fromBytes(makeRes({{"string 1", ru}, {"unit goblin_scout", Bytes{0xC3, 0xEE, '\r', '\n', 'x'}}}));
@@ -2198,6 +2202,20 @@ static void testTexts() {
 	CHECK(text::detectCodePage(*ruArc) == 1251 && text::detectLanguage(*ruArc, 1251) == "ru");
 	CHECK(text::detectCodePage(*deArc) == 1252 && text::detectLanguage(*deArc, 1252) == "de");
 	CHECK(text::detectCodePage(*enArc) == 1252 && text::detectLanguage(*enArc, 1252) == "en");  // fewer than 50 umlauts
+	// A Polish edition: the Western page would show ¹ ³ ¿ for ą ł ż, so its own mark decides it.
+	Bytes pl(20, 'a');
+	pl.insert(pl.end(), {0xB9, 0xB3, 0xBF, 0xEA, 0x9C, 0xB9, 0xB3, 0xBF, 0xE6});
+	auto plArc = ResArchive::fromBytes(makeRes({{"string 1", pl}, {"string 2", Bytes{'o', 0xB3, 0xE6}}}));
+	CHECK(plArc);
+	if (plArc) {
+		CHECK(text::detectCodePage(*plArc) == 1250 && text::detectLanguage(*plArc, 1250) == "en");
+	}
+	// One pound sign in an English text is not an edition.
+	Bytes pounds(80, 'a');
+	pounds.insert(pounds.end(), {0xA3, 0xA3});
+	auto poundArc = ResArchive::fromBytes(makeRes({{"string 1", pounds}}));
+	CHECK(poundArc);
+	if (poundArc) CHECK(text::detectCodePage(*poundArc) == 1252);
 	GameData g;
 	g.texts = std::move(ruArc);
 	g.codePage = 1251;
