@@ -1,3 +1,4 @@
+#if WITH_DEV_AUTOMATION_TESTS
 // AUD-21db16f, AUD-d1dde5e: a co-op film and the ending hold the shared world. The menu-hosted session's pause policy
 // refuses an ordinary pause request, so the film's and the ending's pauses took nothing and the world (combat, the
 // script clock) ran on under them. They take the session hold (AEIPlayGameMode::HoldPause) and the presentation
@@ -82,3 +83,4 @@ bool FEICoopPresentationHoldTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("the presentation's release unpauses"), World->IsPaused());
     return true;
 }
+#endif

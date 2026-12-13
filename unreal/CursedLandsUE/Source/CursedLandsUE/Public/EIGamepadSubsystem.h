@@ -112,8 +112,8 @@ class CURSEDLANDSUE_API UEIGamepadSubsystem : public UTickableWorldSubsystem
     // options' draft value as for the game's (AUD-a4f379d: the binding page passed no hardware and showed Xbox).
     std::string FamilyFor(int32 Glyphs) const;
     static std::string FamilyFor(const UObject* Context, int32 Glyphs);
+    bool bWasDriving = false;  // Driving() at the last NoteDriving (every build: NoteDriving reads it)
 #if WITH_DEV_AUTOMATION_TESTS
-    bool bWasDriving = false;  // Driving() at the last NoteDriving
     FString HardwareForTest;  // stands in for the connected pad's hardware identifier
 #endif
     bool IgnoreMouse() const

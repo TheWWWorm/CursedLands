@@ -198,4 +198,8 @@ TArray<FString> PickFiles(const FString& Kind, const FString& Patterns, bool bMu
 // The file dialog's filter: "Kind NUL Patterns NUL NUL" (OPENFILENAMEW lpstrFilter), Len() + 1 characters of "Kind|Patterns|".
 TArray<TCHAR> PickFilter(const FString& Kind, const FString& Patterns);
 FString PickFolder();
+// The -EIFilePick=<a>|<b> answer, when the command line has one (not in Shipping).
+TArray<FString> ModFilePickOverride(bool& bAnswered);
+// A filter's extensions for the macOS panel: "*.exe;*.eipack" -> exe, eipack (lower case, no wildcard-only parts).
+TArray<FString> PickExtensions(const FString& Patterns);
 }

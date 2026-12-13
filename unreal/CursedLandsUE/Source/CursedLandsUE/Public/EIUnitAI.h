@@ -847,10 +847,10 @@ private:
 	// _retry_group_move: the goal of a move that found no path, retried while
 	// a party unit near it still walks (ei::play::groupMoveRetry).
 	FVector RetryGoal = FVector::ZeroVector;
+	bool bOrderFailed = false;  // unit.gd order_failed (AUD-5db09b1): read by OrderFailed() in every build
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEICampaignDeferredMoveTest;
 	friend class FEITutorialFailedOrderTest;  // AUD-5db09b1
-	bool bOrderFailed = false;
 	friend class FEICampaignMechanismCastTest;
 	friend class FEICastSightTest;
 	friend class FEIRecastInvalidationTest;

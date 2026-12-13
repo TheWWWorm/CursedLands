@@ -853,7 +853,6 @@ bool FEICoopWorldRolesTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("simulation clock resumes on authority"),Script->WorldHour>HostHour);
     return true;
 }
-#endif
 
 // CL-212: a guest's selection is drawn by the host's rule. The selection's white, given the seat's selection,
 // lands on a replica's figure as on a unit's, and leaves it when the unit is no longer selected or dead.
@@ -908,3 +907,4 @@ bool FEICoopReplicaSelectionWhiteTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("the host unit itself is not white"), !Native->Figure || !Native->Figure->LitBy(UEIFigureComponent::LitSelected));
     return true;
 }
+#endif

@@ -105,4 +105,19 @@ bool FEIModPickFilterTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("a double NUL ends the list"), F[F.Num() - 2] == 0 && F.Last() == 0);
 	return !HasAnyErrors();
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIModPickExtensionsTest, "CursedLands.Mods.PickExtensionsForMacPanel",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+// CL-738: on macOS every Browse button and the Lost in Astral ISO import did nothing (the dialogs were Windows-only).
+// The NSOpenPanel (EIFilePickerMac.mm) takes each caller's filter as extensions.
+bool FEIModPickExtensionsTest::RunTest(const FString& Parameters)
+{
+	TestEqual(TEXT("the installer filter"), EIMods::PickExtensions(TEXT("*.exe;*.eipack")), TArray<FString>{TEXT("exe"), TEXT("eipack")});
+	TestEqual(TEXT("the disc filter"), EIMods::PickExtensions(TEXT("*.iso")), TArray<FString>{TEXT("iso")});
+	TestEqual(TEXT("the mods filter"), EIMods::PickExtensions(TEXT("*.eimod;*.zip")), TArray<FString>{TEXT("eimod"), TEXT("zip")});
+	TestEqual(TEXT("spaces, case and repeats"), EIMods::PickExtensions(TEXT(" *.ISO ; *.iso;.Zip")), TArray<FString>{TEXT("iso"), TEXT("zip")});
+	TestTrue(TEXT("a wildcard-only filter allows every file"), EIMods::PickExtensions(TEXT("*.*;*")).IsEmpty());
+	TestTrue(TEXT("no filter allows every file"), EIMods::PickExtensions(FString()).IsEmpty());
+	return !HasAnyErrors();
+}
 #endif

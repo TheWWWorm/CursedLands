@@ -607,10 +607,10 @@ private:
 	friend class FEICoopGuestSceneryTest;
 	friend class FEICoopDefeatReviveTest;  // CursedLands.Coop.Defeat.ReviveRestoresControl (CL-143)
 	friend class FEIGuestJoinerQuestCreditTest;  // CursedLands.Coop.Guest.ObjectiveCreditBringsTheHostsQuest (PAR-48a629c)
-	friend struct FEILmpWorldBuild;  // EILmpWorlds: a held LMP zone built headless (AUD-039769e)
 	TFunction<bool(const FString&)> TravelDispatchForTest;
 	FString TravelMapOverrideForTest;
 #endif
+	friend struct FEILmpWorldBuild;  // EILmpWorlds: a held LMP zone built headless (AUD-039769e); game code, every build
 	void CatacombMotionStartup();
 	void CatacombMotionBeginPlay();
 	bool CatacombMotionTick(float DeltaSeconds);

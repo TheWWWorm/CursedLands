@@ -1,3 +1,4 @@
+#if WITH_DEV_AUTOMATION_TESTS
 // Follower ownership for co-op guests (AUD-d208692, AUD-dc474e0, AUD-696bbe2): a companion or pet is the player's
 // who hired or tamed it; its entity is granted to that player while it is connected and lent to the host otherwise.
 #include "EICampaignSubsystem.h"
@@ -566,3 +567,4 @@ bool FEICoopGuestFollowersTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("the host's view keeps the shared value"), HostVars[0].second == 0.0f);
     return true;
 }
+#endif

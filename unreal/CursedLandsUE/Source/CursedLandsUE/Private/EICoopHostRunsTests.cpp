@@ -1,3 +1,4 @@
+#if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "EICoopFrontend.h"
 #include "EICoopSessionIdentity.h"
@@ -38,3 +39,4 @@ bool FEICoopHostRunsTest::RunTest(const FString& Parameters)
 	EIText::SetLanguage(Was);
 	return true;
 }
+#endif

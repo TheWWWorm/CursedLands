@@ -1,5 +1,5 @@
 // ModDownload's transport and the system's file dialogs, through the operating system's
-// own libraries (WinHTTP, comdlg32, shell32). The remake's HTTPRequest with max_redirects 0:
+// own libraries (WinHTTP, comdlg32, shell32; macOS dialogs in EIFilePickerMac.mm). The remake's HTTPRequest with max_redirects 0:
 // no redirect is followed here, EIFormats_modstore checks every hop before asking for it.
 #include "EIMods.h"
 
@@ -170,19 +170,6 @@ ModHttpNs::FetchResult ModHttpFetch(const std::string& Url, const std::filesyste
 	return Result;
 }
 
-TArray<FString> ModFilePickOverride(bool& bAnswered)
-{
-	TArray<FString> Out;
-#if !UE_BUILD_SHIPPING
-	FString Pick;
-	if (FParse::Value(FCommandLine::Get(), TEXT("EIFilePick="), Pick))
-	{
-		bAnswered = true;
-		Pick.ParseIntoArray(Out, TEXT("|"));
-	}
-#endif
-	return Out;
-}
 }
 
 ModHttpNs::Fetcher HttpFetcher() { return ModHttpFetch; }
@@ -230,9 +217,39 @@ FString PickFolder()
 #else
 ei::modstore::Fetcher HttpFetcher() { return {}; }
 bool HttpAvailable() { return false; }
+#if !PLATFORM_MAC  // macOS: an NSOpenPanel (EIFilePickerMac.mm)
 TArray<FString> PickFiles(const FString&, const FString&, bool) { return {}; }
 FString PickFolder() { return FString(); }
 #endif
+#endif
+
+TArray<FString> ModFilePickOverride(bool& bAnswered)
+{
+	TArray<FString> Out;
+#if !UE_BUILD_SHIPPING
+	FString Pick;
+	if (FParse::Value(FCommandLine::Get(), TEXT("EIFilePick="), Pick))
+	{
+		bAnswered = true;
+		Pick.ParseIntoArray(Out, TEXT("|"));
+	}
+#endif
+	return Out;
+}
+
+TArray<FString> PickExtensions(const FString& Patterns)
+{
+	TArray<FString> Parts, Out;
+	Patterns.ParseIntoArray(Parts, TEXT(";"));
+	for (FString Part : Parts)
+	{
+		Part.TrimStartAndEndInline();
+		Part.RemoveFromStart(TEXT("*"));
+		Part.RemoveFromStart(TEXT("."));
+		if (!Part.IsEmpty() && Part != TEXT("*")) Out.AddUnique(Part.ToLower());
+	}
+	return Out;
+}
 
 TArray<TCHAR> PickFilter(const FString& Kind, const FString& Patterns)
 {

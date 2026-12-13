@@ -3013,7 +3013,6 @@ bool FEISuspicionSamePointTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
-#endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIScriptFollowDeadLeaderTest, "CursedLands.Campaign.AI.ScriptFollowDeadLeader",
     (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext | EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
@@ -3048,3 +3047,4 @@ bool FEIScriptFollowDeadLeaderTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("a dead leader has no follow distance"), AI->FollowDistance() < 0.0f);
     return true;
 }
+#endif
