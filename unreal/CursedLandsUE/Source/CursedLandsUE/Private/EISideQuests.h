@@ -13,6 +13,9 @@
 // conversation ("sq.<q>.3": its money and experience, q.<q>.<q> = 2). The
 // state per quest is the campaign's (UEICampaignSubsystem::SideQuests: active,
 // done, rewarded), kept by saves.
+// Global, so SetRestoredLayout's `class UEISaveGame` names this type and not one of EISideQuests' own
+// (it was incomplete in a translation unit that saw this header before EISaveGame.h).
+class UEISaveGame;
 namespace EISideQuests
 {
 const std::vector<ei::sidequests::Quest>& All(const UObject* Context);
