@@ -10,6 +10,13 @@ namespace native_path_depth {
 }
 using namespace ei::path_presets;
 
+EI_TEST_CASE(testCustomLightingDisplay,"CL-695: unowned sampled modes appear as Custom, including ReSTIR GI") {
+ CHECK(displayMode(true, Off, 0) == Off);
+ CHECK(displayMode(false, Off, 0) == Off);
+ for(int effective : {1,2,3}) CHECK(displayMode(false, Off, effective) == -1);
+ CHECK(displayMode(true, Balanced, 3) == Balanced);
+}
+
 EI_TEST_CASE(testPTPresetSourceOracle,"PT presets match actual Godot stored IDs order bounce counts and retained tuning") {
  CHECK((Order==std::array<int,4>{0,3,1,2}));
  CHECK(choiceValue(choiceIndex(0))==0 && choiceValue(choiceIndex(3))==3);

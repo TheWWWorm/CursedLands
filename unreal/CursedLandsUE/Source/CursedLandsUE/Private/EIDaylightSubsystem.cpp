@@ -10,6 +10,7 @@
 #include "EIOptions.h"
 
 #include "Components/DirectionalLightComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "EIGameData.h"
@@ -334,6 +335,40 @@ void UEIDaylightSubsystem::RefreshGraphics()
   Volume->Settings.AmbientOcclusionIntensity=0.0f;
   Volume->Settings.LumenAmbientOcclusionIntensity=0.0f;
  }
+}
+
+// CL-708: a local light must sample the height channel along its own ray. Give each
+// shadow caster a separate instance so moving a torch never changes the sun or its peers.
+void UEIDaylightSubsystem::UpdateLandShadow(UPointLightComponent& Light, bool bSampled)
+{
+	UMaterialInstanceDynamic* M = Cast<UMaterialInstanceDynamic>(Light.LightFunctionMaterial);
+	const bool bWanted = bSampled && LandSunField && CloudSheetShadow && Light.CastShadows;
+	if (Light.LightFunctionMaterial && (!M || M->GetOuter() != &Light || !M->Parent || M->Parent->GetFName() != FName(TEXT("M_EICloudSheetShadow")))) return;
+	if (!bWanted)
+	{
+		if (M) Light.SetLightFunctionMaterial(nullptr);
+		return;
+	}
+	if (!M)
+	{
+		FLinearColor Default;
+		// Pre-CL-708 cooked content only understands sun rays.
+		if (!CloudSheetShadow->GetVectorParameterValue(FName(TEXT("LocalLamp")), Default)) return;
+		M = UMaterialInstanceDynamic::Create(CloudSheetShadow->Parent, &Light);
+		if (!M) return;
+	}
+	UTexture* Previous = nullptr;
+	M->GetTextureParameterValue(FName(TEXT("LandSun")), Previous);
+	if (Previous != LandSunField.Get()) M->SetTextureParameterValue(TEXT("LandSun"), LandSunField);
+	FLinearColor Size;
+	if (!M->GetVectorParameterValue(FName(TEXT("LandSunSize")), Size) || Size != LandSunFieldSize)
+		M->SetVectorParameterValue(TEXT("LandSunSize"), LandSunFieldSize);
+	const FVector P = Light.GetComponentLocation();
+	const FLinearColor Position(float(P.X), float(P.Y), float(P.Z), 1.f);
+	FLinearColor Last;
+	if (!M->GetVectorParameterValue(FName(TEXT("LocalLamp")), Last) || Last != Position)
+		M->SetVectorParameterValue(TEXT("LocalLamp"), Position);
+	if (!Light.LightFunctionMaterial) Light.SetLightFunctionMaterial(M);
 }
 
 void UEIDaylightSubsystem::RefreshCloudSheet(int32 Mode)

@@ -138,6 +138,14 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 			D.Report->SetBoolField(Rest + TEXT("_can_step"), Camp->CanStepHero());
 			Record(D, Rest + TEXT("_refusals"), Camp->Refusals);
 			Record(D, Rest + TEXT("_shop"), Camp->ShopId);
+			D.Report->SetStringField(Rest + TEXT("_press_sounds"), FString::Join(Camp->PressSounds, TEXT(",")));
+			Record(D, Rest + TEXT("_hero_steps"), Camp->HeroSteps);
+			if (Camp->Screen.IsValid())
+			{
+				D.Report->SetStringField(Rest + TEXT("_constr_ready"), UTF8_TO_TCHAR(Camp->Screen->Constr.ready.c_str()));
+				D.Report->SetStringField(Rest + TEXT("_constr_bp"), UTF8_TO_TCHAR(Camp->Screen->Constr.bp.c_str()));
+				D.Report->SetStringField(Rest + TEXT("_constr_mat"), UTF8_TO_TCHAR(Camp->Screen->Constr.mat.c_str()));
+			}
 			if (Camp->Screen.IsValid())
 			{
 				FString Shown;
@@ -616,6 +624,22 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 		// The script's GodMode (a test's shortcut): monsters leave the heroes standing
 		// through the long script; deaths here are this script's own `kill`.
 		Mode->GodMode = FCString::Atoi(*Rest);
+	}
+	else if (Cmd == TEXT("guestshop") && Mode)
+	{
+		// AUD-5677a6b (host): "guestshop NAME" records NAME_open_shop, the shop the host holds open for the first guest.
+		auto* Session = UEICoopSessionSubsystem::Get(World);
+		const TArray<AEIUnit*> Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
+		const int64 Owner = Guests.IsEmpty() ? -1 : Session->HeroOwner(Guests[0]);
+		if (Owner <= 0) Result = TEXT("no guest hero");
+		else Record(D, Rest + TEXT("_open_shop"), double(Session->GuestOpenShop(Owner)));
+	}
+	else if (Cmd == TEXT("topicrows"))
+	{
+		// AUD-990c23b (guest): "topicrows NAME" records NAME_rows, the rows the open topic list shows (topicwhich writes one fixed key).
+		auto* Talk = UEIBriefingSubsystem::Get(World);
+		if (Talk && Talk->Box()) Record(D, Rest + TEXT("_rows"), double(Talk->Box()->TopicRows.Num()));
+		else Result = TEXT("no list");
 	}
 	else if (Cmd == TEXT("give") && Mode)
 	{

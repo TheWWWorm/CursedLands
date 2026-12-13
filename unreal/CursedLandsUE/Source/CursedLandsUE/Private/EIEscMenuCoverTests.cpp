@@ -4,6 +4,7 @@
 // took the keyboard (and the pad, as the top panel) from Options: a pad A on a binding row went to the hidden menu
 // and no capture started. A cover asked for before the menu is up now holds through its Open, on every seat (the
 // host's and a guest's Esc menu are this one widget).
+#include "EIFormats_hud.h"
 #include "EISaveScreens.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Misc/AutomationTest.h"
@@ -40,6 +41,34 @@ bool FEIEscMenuCoverTest::RunTest(const FString& Parameters)
 	Menu->Open(nullptr);
 	TestFalse(TEXT("a plain open is uncovered"), Menu->IsCovered());
 	TestTrue(TEXT("and takes the pad"), Menu->PadActive());
+	Menu->Close();
+	return !HasAnyErrors();
+}
+
+// PAR-b0996f1: with Save and Load locked (an original multiplayer game) the arrow keys step past them.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIEscMenuKeysSkipLockedTest, "CursedLands.Menu.EscKeysSkipLockedBoards",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIEscMenuKeysSkipLockedTest::RunTest(const FString& Parameters)
+{
+	TSharedRef<SEIEscMenu> Menu = SNew(SEIEscMenu);
+	const int32 Count = int32(ei::esc::Boards.size());
+	Menu->Setup(nullptr, std::vector<std::array<float, 4>>(size_t(Count), std::array<float, 4>{10.0f, 10.0f, 50.0f, 50.0f}));
+	Menu->Locked = [](const FString& Action) { return Action == TEXT("save") || Action == TEXT("load"); };
+	Menu->Open(nullptr);
+	if (!TestTrue(TEXT("the menu is up"), Menu->IsUp())) return false;
+	int32 FirstOpen = -1;
+	for (int32 I = 0; I < Count && FirstOpen < 0; ++I) if (!Menu->IsLocked(I)) FirstOpen = I;
+	if (!TestTrue(TEXT("Save and Load are locked, a later board is not"), FirstOpen >= 2)) return false;
+	const FGeometry G = FGeometry::MakeRoot(FVector2f(800.0f, 600.0f), FSlateLayoutTransform());
+	const auto Press = [&](const FKey& Key) { return Menu->OnKeyDown(G, FKeyEvent(Key, FModifierKeysState(), 0, false, 0, 0)); };
+	TestTrue(TEXT("Down is handled"), Press(EKeys::Down).IsEventHandled());
+	TestEqual(TEXT("Down from nothing lands on the first open board (before: stayed on none)"), Menu->Hover, FirstOpen);
+	Press(EKeys::Down);
+	TestEqual(TEXT("and the next Down moves on (before: stuck)"), Menu->Hover, FirstOpen + 1);
+	Press(EKeys::Up);
+	TestEqual(TEXT("Up comes back"), Menu->Hover, FirstOpen);
+	Press(EKeys::Up);
+	TestTrue(TEXT("Up past the first open board never lands on a locked one"), !Menu->IsLocked(Menu->Hover) && Menu->Hover >= 0);
 	Menu->Close();
 	return !HasAnyErrors();
 }

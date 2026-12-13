@@ -50,4 +50,9 @@ inline bool coverDone(int framesDrawn, int stableFrames) {
 	return framesDrawn >= 8 || (framesDrawn >= 3 && stableFrames >= 2);
 }
 
+// CL-692. Core ticks continue even when a viewport stops after one or two draws.
+inline bool drawStalled(double lastProgress, double now) {
+    return now - lastProgress >= 10.0;
+}
+
 }  // namespace ei::loading

@@ -2,6 +2,7 @@
 #include "EICoopMenuDriver.h"
 #include "EICoopMenuDriverInternal.h"
 #include "EIUnitAI.h"
+#include "EIUnitView.h"
 #include "EICoopSessionSubsystem.h"
 #include "EIText.h"
 #include "EIGameplaySettings.h"
@@ -124,6 +125,9 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 				const AActor* Body = PC->HUDSubject(Id);
 				const auto* View = Body && Body != Own ? PC->HUDView(Id) : nullptr;
 				if (!View || View->party) continue;
+				EIUnitView::Presentation Presentation;
+				if (View->visible && EIUnitView::ReadPresentation(PC->HUDSubject(Id), Presentation) && Presentation.Silenced)
+					D.Report->SetNumberField(TEXT("lmpfog_silenced"), Id);
 				const double Dist = FVector::Dist2D(Body->GetActorLocation(), Own->GetActorLocation());
 				if (Dist < 1500.0 && (!Nearest || Dist < Best)) { Nearest = View; Best = Dist; }
 			}
@@ -151,6 +155,8 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 			const ei::Terrain* Land = Mode->Map->TerrainData();
 			if (!Far || !Land) { Result = TEXT("no npc"); return true; }
 			Watched = Far;
+			Far->Buffs["silence"].ticks = 3600;
+			D.Report->SetNumberField(TEXT("lmpfog_watched"), Session->EntityOf(Far));
 			if (auto* NpcAI = Cast<AEIUnitAI>(Far->GetController())) NpcAI->ScriptStop();
 			if (auto* AI = Cast<AEIUnitAI>(Body->GetController())) AI->ScriptStop();
 			if (auto* AI = Cast<AEIUnitAI>(Host->GetController())) AI->ScriptStop();

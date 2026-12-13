@@ -2,6 +2,7 @@
 // (GPA-ai-5), the miss sound of a blow whose target escaped (GPA-combat-10) and the arrow leaving the hand
 // (GPA-combat-12). Production code throughout; the tests only set up the units and the committed blow.
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EIFormats.h"
 #include "EIAudioSubsystem.h"
 #include "EIGameData.h"
 #include "EIHostilitySubsystem.h"
@@ -205,6 +206,12 @@ bool FEIGameplayArrowFromHandTest::RunTest(const FString& Parameters)
     const FVector Start = Missiles[0]->GetActorLocation();
     TestTrue(FString::Printf(TEXT("the missile left the hand (start %s, hand %s, chest %s)"),
         *Start.ToString(), *Hand.ToString(), *Chest.ToString()), FVector::Dist(Start, Hand) < 1.0);
+    // AUD-e7f0860: the arrow flies the original's step, 1.3333334 m a logic tick on the plane, not 28 m/s on the 3D distance.
+    const FVector Launched = Missiles[0]->GetActorLocation();
+    for (int32 Step = 0; Step < 5; ++Step) Missiles[0]->Tick(ei::play::LogicTick);
+    const double FlownM = FVector::Dist2D(Missiles[0]->GetActorLocation(), Launched) / 100.0;
+    TestTrue(FString::Printf(TEXT("five logic ticks fly 5 x 1.3333 m over the ground (%.3f m; before: 5 x 1.54 m)"), FlownM),
+        FMath::IsNearlyEqual(FlownM, 5.0 * double(ei::play::ArrowStep), 0.02));
     return true;
 }
 #endif

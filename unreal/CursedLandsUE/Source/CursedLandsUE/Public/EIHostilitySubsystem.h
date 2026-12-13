@@ -68,7 +68,9 @@ public:
 	double SimTimeNow() const { return SimClock; }
 	// The world seconds gathered toward the next 55 ms tick (UEIGameEngine's whole world steps).
 	float SimAccumNow() const { return SimAccum; }
-	void RestartSimClock() { SimClock = 0.0; SimAccum = 0.0f; }
+	void RestartSimClock() { SimClock = 0.0; SimAccum = 0.0f; FieldCarry = 0.0; }
+	static void SetFieldSpeed(const UObject* Context, int32 Speed);
+	float FieldFrameSeconds(float Seconds, float Rate);
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 	virtual void Deinitialize() override;
 	int32 HelpCalls = 0, NoisesMade = 0, NoiseHearers = 0, SoundsDue = 0;
@@ -113,6 +115,7 @@ private:
 	FDelegateHandle SimTickHandle;
 	double SimClock = 0.0;
 	float SimAccum = 0.0f;
+	double FieldCarry = 0.0;  // world seconds owed (or advanced) by a change of tick period
 	void Refresh();
 	void Changed(const TArray<TArray<int32>>& Before);
 	TArray<TArray<int32>> Masks() const;

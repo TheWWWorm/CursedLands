@@ -89,6 +89,7 @@ public:
 	friend struct FEICoopOnePadSeats;  // CL-429, CL-431: the selection
 	friend struct FEICoopOnePageSeats;  // CL-457, CL-458: the selection
 	friend class FEICoopOneEnemyBarDirectTest;  // CL-449: DirectMode
+	friend class FEILeverOperatorTest;  // GPA-controls-13: LeverOperator
 #endif
 	// The living or dead unit under the cursor (the unit panel, game.pick_hover).
 	AEIUnit* HoveredUnit() const { return UnitUnderCursor(); }

@@ -143,7 +143,8 @@ bool FEICampaignQuestItemZoneTest::RunTest(const FString& Parameters)
         Daylight->Zone.type = Type;
     };
     const TCHAR* Ordinary = TEXT("stone dagger.flint");
-    const auto Stored = [Mode](const TCHAR* Item) { const FEIQuestBag* Bag = Mode->PartyQuestItems.Find(FString()); return Bag ? Bag->Items.FindRef(Item) : 0; };
+    // The player's store (CL-735: HeldQuestItems; the parties' entries are their snapshots).
+    const auto Stored = [Mode](const TCHAR* Item) { return Mode->HeldQuestItems.Items.FindRef(Item); };
 
     // In gz6g the party holds the amulet, map00 and the gear key; a trip to gz3g begins.
     Enter("gz6g", "game");
@@ -184,9 +185,9 @@ bool FEICampaignQuestItemZoneTest::RunTest(const FString& Parameters)
     if (!TestTrue(TEXT("the archive serializes"), Save && UGameplayStatics::SaveGameToMemory(Save, Bytes))) return false;
     auto* Loaded = Cast<UEISaveGame>(UGameplayStatics::LoadGameFromMemory(Bytes));
     if (!TestTrue(TEXT("the archive decodes"), Loaded && EIRulesProfiles::Compatible(*Loaded))) return false;
-    TestTrue(TEXT("the archive marks moving stores"), Loaded->bQuestStoreMoves);
-    const FEIQuestBag* SavedStore = Loaded->PartyQuestItems.Find(FString());
-    TestTrue(TEXT("the archive's store holds the amulet only"), SavedStore && SavedStore->Items.Num() == 1 && SavedStore->Items.FindRef(TEXT("dragonamulet")) == 1);
+    TestTrue(TEXT("the archive marks the held store"), Loaded->bQuestStoreMoves && Loaded->bQuestHeld);
+    TestTrue(TEXT("the archive's held store holds the amulet only"),
+        Loaded->HeldQuestItems.Items.Num() == 1 && Loaded->HeldQuestItems.Items.FindRef(TEXT("dragonamulet")) == 1);
     TestTrue(TEXT("the archive's bag holds the live key, not the amulet"), Loaded->Bag.FindRef(TEXT("cavegear00")) == 1 && !Loaded->Bag.Contains(TEXT("dragonamulet")));
     State->Bag.Reset();
     Mode->bArrival = false;
@@ -212,8 +213,17 @@ bool FEICampaignQuestItemZoneTest::RunTest(const FString& Parameters)
     Mode->RestoreSnapshot(*Home, {});
     TestTrue(TEXT("the base gives back the amulet and the key"),
         State->Bag.FindRef(TEXT("dragonamulet")) == 1 && State->Bag.FindRef(TEXT("cavegear00")) == 1);
+    TestTrue(TEXT("nothing is left held"), Mode->HeldQuestItems.Items.IsEmpty());
     const FEIQuestBag* HomeStore = Mode->PartyQuestItems.Find(FString());
-    TestTrue(TEXT("nothing is left stored"), !HomeStore || HomeStore->Items.IsEmpty());
+    TestTrue(TEXT("the party's snapshot keeps what came back"),
+        HomeStore && HomeStore->Items.FindRef(TEXT("dragonamulet")) == 1 && HomeStore->Items.FindRef(TEXT("cavegear00")) == 1);
+    // CL-735 (LiA cz2j): AddLoot from the deployed party carries the items it gave back live to another party.
+    Mode->CreateParty(TEXT("Jigran2"));
+    Mode->MovePartyLoot(FString(), TEXT("Jigran2"), false);
+    const FEIQuestBag* Next = Mode->PartyQuestItems.Find(TEXT("Jigran2"));
+    TestTrue(TEXT("AddLoot carries the given-back items"),
+        Next && Next->Items.FindRef(TEXT("dragonamulet")) == 1 && Next->Items.FindRef(TEXT("cavegear00")) == 1);
+    TestTrue(TEXT("and leaves them live"), State->Bag.FindRef(TEXT("dragonamulet")) == 1);
     Mode->bArrival = false;
     return !HasAnyErrors();
 }

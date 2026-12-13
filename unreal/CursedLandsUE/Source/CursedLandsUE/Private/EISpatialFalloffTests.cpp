@@ -40,6 +40,14 @@ bool FEISpatialFalloffTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("30 m away and 40 m above: still half"), Gain(30.0, 40.0), 0.5f, 0.01f);
     TestEqual(TEXT("5 m away and 30 m below: whole"), Gain(5.0, -30.0), 1.0f, 0.01f);
     TestEqual(TEXT("past max: silent"), Gain(55.0, 0.0), 0.0f, 0.01f);
+    // AUD-2cef429: an authored inner radius larger than the outer one (a small fire, 40 m / 7 m): the outer radius rules.
+    const FSoundAttenuationSettings& Odd = Audio->AttenuationFor(40.0f, 7.0f)->Attenuation;
+    const auto OddGain = [&Odd, &Origin](double X) { return Odd.Evaluate(Origin, FVector(X * 100.0, 0.0, 0.0)); };
+    TestEqual(TEXT("inner above outer: whole inside the outer radius"), OddGain(6.0), 1.0f, 0.01f);
+    TestEqual(TEXT("inner above outer: silent just past the outer radius (before: whole to 40 m)"), OddGain(8.0), 0.0f, 0.01f);
+    TestEqual(TEXT("inner above outer: silent at 39 m (before: whole)"), OddGain(39.0), 0.0f, 0.01f);
+    const FSoundAttenuationSettings& Ten = Audio->AttenuationFor(10.0f, 7.0f)->Attenuation;
+    TestEqual(TEXT("10 m / 7 m: silent at 8 m"), Ten.Evaluate(Origin, FVector(800.0, 0.0, 0.0)), 0.0f, 0.01f);
     // The unit sounds' own attenuation follows the same rule.
     const FSoundAttenuationSettings& U = Audio->UnitAttenuation()->Attenuation;
     TestEqual(TEXT("unit sound: height does not change it"), U.Evaluate(Origin, FVector(2000.0, 0.0, 3000.0)), U.Evaluate(Origin, FVector(2000.0, 0.0, 0.0)), 0.001f);

@@ -442,26 +442,14 @@ void AEIMapActor::UpdateLandSun()
 				C->SetCastShadow(bLandCastsSun);
 			}
 		}
-		// Water stays out of the remake's tracer and carries its own light (WaterLight): the sun's specular
-		// lobe, which the land needs, drew a white disc on calm water at dusk.
-		for (const TPair<int32, TArray<TWeakObjectPtr<UStaticMeshComponent>>>& Parts : WaterParts)
-		{
-			for (const TWeakObjectPtr<UStaticMeshComponent>& Part : Parts.Value)
-			{
-				if (UStaticMeshComponent* C = Part.Get())
-				{
-					C->SetLightingChannels(!bSampledWater, bSampledWater, !bSampledWater);
-				}
-			}
-		}
 	}
 	if (!bOn || LandSunMode != 0)
 	{
+		UpdateWaterSun(bSampledWater, false, FLinearColor::Black);
 		if (bLandSunShown)
 		{
 			bLandSunShown = false;
 			if (D) D->SetLandSun(nullptr, FLinearColor::Black);
-			if (WaterMaterial) WaterMaterial->SetVectorParameterValue(TEXT("LandSunSize"), FLinearColor::Black);
 		}
 		return;
 	}
@@ -520,18 +508,40 @@ void AEIMapActor::UpdateLandSun()
 		Stats.Add(TEXT("land_sun_upload_ms"), Ms(T0));
 		Stats.Add(TEXT("land_sun_updates"), Stats.FindRef(TEXT("land_sun_updates")) + 1);
 	}
+	const FVector Origin = bArenaCoordinates ? GetActorLocation() : FVector::ZeroVector;
+	const FLinearColor Size(float(W), float(H), float(Origin.X), float(Origin.Y));
 	if (!bLandSunShown)
 	{
 		bLandSunShown = true;
-		const FVector Origin = bArenaCoordinates ? GetActorLocation() : FVector::ZeroVector;
-		const FLinearColor Size(float(W), float(H), float(Origin.X), float(Origin.Y));
 		D->SetLandSun(LandSunTexture, Size);
-		if (WaterMaterial && bSampledWater)
+	}
+	UpdateWaterSun(bSampledWater, true, Size);
+}
+
+// CL-709: switching between desktop raster and PT can keep the same land field.
+void AEIMapActor::UpdateWaterSun(bool bSampledWater, bool bShowField, const FLinearColor& Size)
+{
+	if (bWaterSampled != bSampledWater)
+	{
+		bWaterSampled = bSampledWater;
+		// Water stays out of the remake's tracer and carries its own light (WaterLight): the sun's specular
+		// lobe, which the land needs, drew a white disc on calm water at dusk.
+		for (const TPair<int32, TArray<TWeakObjectPtr<UStaticMeshComponent>>>& Parts : WaterParts)
 		{
-			WaterMaterial->SetTextureParameterValue(TEXT("LandSun"), LandSunTexture);
-			WaterMaterial->SetVectorParameterValue(TEXT("LandSunSize"), Size);
+			for (const TWeakObjectPtr<UStaticMeshComponent>& Part : Parts.Value)
+			{
+				if (UStaticMeshComponent* C = Part.Get())
+				{
+					C->SetLightingChannels(!bSampledWater, bSampledWater, !bSampledWater);
+				}
+			}
 		}
 	}
+	const bool bBind = bSampledWater && bShowField;
+	if (!WaterMaterial || bBind == bWaterSunShown) return;
+	bWaterSunShown = bBind;
+	if (bBind) WaterMaterial->SetTextureParameterValue(TEXT("LandSun"), LandSunTexture);
+	WaterMaterial->SetVectorParameterValue(TEXT("LandSunSize"), bBind ? Size : FLinearColor::Black);
 }
 
 void AEIMapActor::Tick(float DeltaSeconds)
@@ -1538,7 +1548,7 @@ UPointLightComponent* AEIMapActor::AddPointLight(const FVector& AtEI, const FLin
 		L->MaxDistanceFadeRange = ei::gfx::LightFadeLength * EIUnreal::Scale;
 	}
 	L->SetLightColor(Color);
-	L->SetCastShadows(bShadows);
+	AEIRayShadows::SetBaseShadows(*L, bShadows);
 	L->RegisterComponent();
 	AddInstanceComponent(L);
 	L->SetLightingChannels(true, EIRenderLighting::EffectiveMode() == 0, false);
@@ -2415,6 +2425,8 @@ void AEIMapActor::UpdateLights(float DeltaSeconds)
 		{
 			if (T.bEnhanced != bDynamicFirelight)
 			{
+				// CL-710: retire the shadow slot before replacing its saved torch defaults.
+				AEIRayShadows::Forget(this, L);
 				T.bEnhanced = bDynamicFirelight;
 				const float Range = bDynamicFirelight ? FMath::Max(2.0f, T.Range) : T.Range;
 				const ei::lights::Rgb Colour = ei::lights::FireColor;
@@ -2430,7 +2442,7 @@ void AEIMapActor::UpdateLights(float DeltaSeconds)
 				EISetLightRadius(*L, Range * EIUnreal::Scale);
 				// PATH_SOURCE_RADIUS: the flame's extent, at most 0.24 m (CL-123: it grew with the range).
 				L->SetSourceRadius(bDynamicFirelight ? ei::lights::fireSourceRadius(Range) * EIUnreal::Scale : 0.0f);
-				L->SetCastShadows(bDynamicFirelight);
+				AEIRayShadows::SetBaseShadows(*L, bDynamicFirelight);
 				L->SetMaxDrawDistance(bDynamicFirelight ? (ei::gfx::LightFadeBegin + ei::gfx::LightFadeLength) * EIUnreal::Scale : 0.0f);
 				L->SetMaxDistanceFadeRange(bDynamicFirelight ? ei::gfx::LightFadeLength * EIUnreal::Scale : 0.0f);
 			}
@@ -2785,13 +2797,21 @@ void AEIMapActor::AddTorchLight(const ei::MobObject& O)
 	if (!bShown) Fire->SetVisibility(false, true);
 }
 
-void AEIMapActor::PlaceQuestUnits()
+void AEIMapActor::PlaceQuestUnits(int32 AfterMobs)
 {
 	if (WaitingQuestUnits.empty() || !Data) return;
+	// The overlays' records in their order (the zone's object list holds them as merged).
+	std::vector<uint32_t> Now;
+	for (const auto& [After, Nid] : WaitingQuestUnits)
+		if (AfterMobs < 0 || After == AfterMobs) Now.push_back(Nid);
+	if (Now.empty()) return;
 	for (const ei::MobObject& O : Data->Mob.objects)
-		if (O.kind == "UNIT" && std::find(WaitingQuestUnits.begin(), WaitingQuestUnits.end(), O.nid) != WaitingQuestUnits.end())
-			UnitSpawns.Add(UnitSpawnFor(O));
-	WaitingQuestUnits.clear();
+		if (O.kind == "UNIT" && std::find(Now.begin(), Now.end(), O.nid) != Now.end())
+		{
+			FEIUnitSpawn& S = UnitSpawns.Add_GetRef(UnitSpawnFor(O));
+			S.bRetired = RetiredQuestUnits.count(O.nid) > 0;
+		}
+	std::erase_if(WaitingQuestUnits, [AfterMobs](const auto& W) { return AfterMobs < 0 || W.first == AfterMobs; });
 }
 
 int32 AEIMapActor::AddMob(const FString& File, ei::Mob& Out)
@@ -3124,50 +3144,136 @@ void AEIMapActor::MergeSideQuest(const FString& Terrain, const FString& MobName)
 	Data->QuestScript.clear();
 	Data->TrapDiplomacy.clear();
 	QuestLevers.Reset();
+	RetiredQuestLevers.Reset();
+	WaitingQuestUnits.clear();
+	RetiredQuestUnits.clear();
+	QuestOverlays.Reset();
+	QuestUnitsAfterMobs = 0;
+	std::map<uint32_t, uint32_t> MovedQuestIds;
 	FString Quest;
 	if (!FParse::Value(FCommandLine::Get(), TEXT("EISideQuest="), Quest) || Quest.IsEmpty())
 	{
 		// AUD-66cd140: by the zone's terrain, which the quest's #res names (its .mob may be named otherwise).
-		Quest = EISideQuests::OverlayForMap(this, Terrain);  // a restored zone's recorded overlay first (CL-322)
+		Quest = EISideQuests::ActiveForMap(this, Terrain, MobName);
 		if (const UEILmpSubsystem* Lmp = UEILmpSubsystem::Get(this); Lmp && Lmp->Active()) Quest = Lmp->QuestForMob(this, MobName);
 	}
-	if (Quest.IsEmpty())
+	// CL-322 / CL-730: every overlay a restored zone's rows hold keeps its records' places; only Quest plays.
+	const std::vector<ei::savedlayout::QuestOverlay> Overlays = EISideQuests::OverlaysForMap(this, Quest);
+	if (Overlays.empty())
 	{
 		return;
 	}
-	const std::string Id = TCHAR_TO_UTF8(*Quest.ToLower());
-	// Only map.txt is needed: open the archive's index, not the whole .mq (load audit, third sweep).
-	std::unique_ptr<ei::ResArchive> Arc = EISideQuests::OpenArchive(Data->Game, Id);
-	const ei::Bytes MapTxt = Arc ? Arc->read(Id + "/map.txt") : ei::Bytes();
-	const std::string Zone = ei::play::sideQuestMap(std::string(MapTxt.begin(), MapTxt.end()));
-	if (Zone != std::string(TCHAR_TO_UTF8(*Terrain.ToLower())) && !EILmp::Active(this))
+	// CL-729: a quest unit whose NID one of the zone's AddMob files also uses (gz7g's ambush brigand 1000084 and
+	// z7q1's GoGo) moves to a fresh NID, and the quest script's references follow (ei::sidequests::questIdRemap). The
+	// quest maps were made for the multiplayer maps, which add none of these files. Units only: the host decides a
+	// unit's id and a guest sees it as a replica, while objects keep the one rule on every seat (a NID the zone has).
+	std::set<uint32_t> Have, Added;
+	for (const ei::MobObject& O : Data->Mob.objects) Have.insert(O.nid);
+	for (const std::string& File : ei::sidequests::addMobFiles(Data->Mob.scriptText))
 	{
-		UE_LOG(LogEIMap, Warning, TEXT("side quest %s plays on '%s', not %s"), *Quest, UTF8_TO_TCHAR(Zone.c_str()), *Terrain);
+		const ei::Bytes Bytes = Data->Game.readFile("maps/" + File);
+		if (Bytes.empty()) continue;
+		for (const ei::MobObject& O : ei::Mob::load(Bytes).objects)
+		{
+			if (!Have.count(O.nid)) Added.insert(O.nid);
+		}
+	}
+	ei::Mob Q;
+	std::string Id;
+	int32 Units = 0, Objects = 0, RetiredOverlays = 0;
+	std::set<std::string> RetiredIds;
+	for (const ei::savedlayout::QuestOverlay& Overlay : Overlays)
+	{
+		// Only map.txt is needed: open the archive's index, not the whole .mq (load audit, third sweep).
+		std::unique_ptr<ei::ResArchive> Arc = EISideQuests::OpenArchive(Data->Game, Overlay.id);
+		const ei::Bytes MapTxt = Arc ? Arc->read(Overlay.id + "/map.txt") : ei::Bytes();
+		const std::string Zone = ei::play::sideQuestMap(std::string(MapTxt.begin(), MapTxt.end()));
+		if (!ei::sidequests::questPlaysOn(Zone, TCHAR_TO_UTF8(*Terrain), TCHAR_TO_UTF8(*MobName)) && !EILmp::Active(this))
+		{
+			UE_LOG(LogEIMap, Warning, TEXT("side quest %s plays on '%s', not %s"), UTF8_TO_TCHAR(Overlay.id.c_str()), UTF8_TO_TCHAR(Zone.c_str()), *Terrain);
+			continue;
+		}
+		ei::Mob M = ei::Mob::load(Data->Game.readFile("maps/" + Overlay.id + ".mob"));
+		std::map<uint32_t, uint32_t> Moved;
+		if (Overlay.moved)
+		{
+			std::vector<uint32_t> QuestUnits;
+			for (const ei::MobObject& O : M.objects)
+			{
+				if (O.kind == "UNIT") QuestUnits.push_back(O.nid);
+			}
+			Moved = ei::sidequests::questIdRemap(QuestUnits, Added);
+			for (const auto& [From, To] : Moved) Added.insert(To);  // the next overlay's fresh ids follow these
+			for (ei::MobObject& O : M.objects)
+			{
+				const auto It = O.kind == "UNIT" ? Moved.find(O.nid) : Moved.end();
+				if (It != Moved.end()) O.nid = It->second;
+			}
+		}
+		for (const ei::MobObject& O : M.objects)
+		{
+			// PAR-605b312: a model-less magic trap too, as AddMob (before: dropped here). A retired quest keeps only its
+			// unit records' places (Godot drops its units and objects once the quest no longer plays).
+			if (Have.count(O.nid) || (O.kind != "UNIT" && (Overlay.retired || !ei::mobObjectSetUp(O))))
+			{
+				continue;
+			}
+			Data->Mob.objects.push_back(O);
+			Have.insert(O.nid);
+			if (O.kind == "MAGIC_TRAP") Data->TrapDiplomacy[O.nid] = M.diplomacy;
+			if (O.kind != "UNIT")
+			{
+				++Objects;
+				continue;
+			}
+			if (Overlay.retired) RetiredQuestUnits.insert(O.nid);
+			else ++Units;
+			// CL-324: the restored rows put the saved AddMob files' units first; the quest's wait for PlaceQuestUnits.
+			if (!O.templ.empty() && Overlay.after > 0) WaitingQuestUnits.push_back({Overlay.after, O.nid});
+		}
+		FEISavedQuestOverlay& Saved = QuestOverlays.AddDefaulted_GetRef();
+		Saved.Id = UTF8_TO_TCHAR(Overlay.id.c_str());
+		Saved.AfterMobs = Overlay.after;
+		Saved.bMovedIds = Overlay.moved;
+		if (Overlay.retired)
+		{
+			++RetiredOverlays;
+			RetiredIds.insert(ei::lower(Overlay.id));
+			continue;
+		}
+		M.scriptText = ei::sidequests::remapObjectIds(M.scriptText, Moved);
+		MovedQuestIds = Moved;
+		Stats.Add(TEXT("side_quest_moved_ids"), double(Moved.size()));
+		QuestUnitsAfterMobs = Overlay.after;
+		Q = std::move(M);
+		Id = Overlay.id;
+	}
+	Stats.Add(TEXT("side_quest_retired"), double(RetiredOverlays));
+	// CL-732 (Q-184 A): a retired quest's marked levers go back to the campaign map's records (its own state, not
+	// cycling, usable). The record already is the campaign's (no merged quest changes it); the arrival applies the
+	// state and permission over the saved rows the quest's use left (AEIPlayGameMode::RestoreSnapshot).
+	if (!RetiredIds.empty())
+	{
+		const ei::Bytes LmpLevers = Data->Game.readFile("maps/" + std::string(TCHAR_TO_UTF8(*MobName.ToLower())) + "-lmp.mob");
+		for (const ei::MobObject& O : LmpLevers.empty() ? std::vector<ei::MobObject>() : ei::Mob::load(LmpLevers).objects)
+		{
+			if (O.kind != "LEVER" || !RetiredIds.count(ei::lower(O.questInfo)) || ei::lower(O.questInfo) == ei::lower(Id)) continue;
+			for (const ei::MobObject& Own : Data->Mob.objects)
+			{
+				if (Own.nid == O.nid && Own.kind == "LEVER") RetiredQuestLevers.Add({int64(O.nid), Own.leverState});
+			}
+		}
+		Stats.Add(TEXT("side_quest_retired_levers"), double(RetiredQuestLevers.Num()));
+	}
+	Stats.Add(TEXT("side_quest_retired_units"), double(RetiredQuestUnits.size()));
+	if (Id.empty())
+	{
+		UE_LOG(LogEIMap, Display, TEXT("no side quest plays on %s: %d retired overlays keep %d unit records"), *Terrain, RetiredOverlays,
+			int32(RetiredQuestUnits.size()));
 		Stats.Add(TEXT("side_quest_merged"), 0.0);
 		return;
 	}
-	const ei::Mob Q = ei::Mob::load(Data->Game.readFile("maps/" + Id + ".mob"));
-	std::set<uint32_t> Have;
-	for (const ei::MobObject& O : Data->Mob.objects)
-	{
-		Have.insert(O.nid);
-	}
-	int32 Units = 0, Objects = 0;
-	WaitingQuestUnits.clear();
-	for (const ei::MobObject& O : Q.objects)
-	{
-		// PAR-605b312: a model-less magic trap too, as AddMob (before: dropped here).
-		if (Have.count(O.nid) || (O.kind != "UNIT" && !ei::mobObjectSetUp(O)))
-		{
-			continue;
-		}
-		Data->Mob.objects.push_back(O);
-		Have.insert(O.nid);
-		if (O.kind == "MAGIC_TRAP") Data->TrapDiplomacy[O.nid] = Q.diplomacy;
-		(O.kind == "UNIT" ? Units : Objects) += 1;
-		// CL-324: the restored rows put the saved AddMob files' units first; the quest's wait for PlaceQuestUnits.
-		if (O.kind == "UNIT" && !O.templ.empty() && QuestUnitsAfterMobs > 0) WaitingQuestUnits.push_back(O.nid);
-	}
+	Quest = UTF8_TO_TCHAR(Id.c_str());
 	// side_quests.gd _lmp_bindings (AUD-4006131): the names the quest takes from its zone's multiplayer map are
 	// declared and bound on this zone too, and the objects only that map has are added. Every seat builds its
 	// map here, so the guest's scenery has them as the host's does.
@@ -3200,7 +3306,10 @@ void AEIMapActor::MergeSideQuest(const FString& Terrain, const FString& MobName)
 		}
 	}
 	Data->QuestMob = Id;
-	Data->QuestScript = Bound.text;
+	// The bindings bring declarations from the zone's multiplayer map too (z7q1's GoGo = GetObjectByID( "1000084" )).
+	Data->QuestScript = ei::sidequests::remapObjectIds(Bound.text, MovedQuestIds);
+	UE_LOG(LogEIMap, Display, TEXT("side quest %s merged on %s: %d units, %d objects, %d moved ids, %d units wait for the saved AddMob files, %d retired overlays"),
+		*Quest, *Terrain, Units, Objects, int32(Stats.FindRef(TEXT("side_quest_moved_ids"))), int32(WaitingQuestUnits.size()), RetiredOverlays);
 	Stats.Add(TEXT("side_quest_merged"), 1.0);
 	Stats.Add(TEXT("side_quest_lmp_objects"), double(LmpObjects));
 	Stats.Add(TEXT("side_quest_units"), double(Units));
@@ -4674,9 +4783,10 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	for (const ei::MobObject& O : Data->Mob.objects)
 	{
 		if (O.kind == "UNIT" && !O.templ.empty()
-			&& std::find(WaitingQuestUnits.begin(), WaitingQuestUnits.end(), O.nid) == WaitingQuestUnits.end())
+			&& std::none_of(WaitingQuestUnits.begin(), WaitingQuestUnits.end(), [&O](const auto& W) { return W.second == O.nid; }))
 		{
-			UnitSpawns.Add(UnitSpawnFor(O));
+			FEIUnitSpawn& S = UnitSpawns.Add_GetRef(UnitSpawnFor(O));
+			S.bRetired = RetiredQuestUnits.count(O.nid) > 0;
 		}
 	}
 	ZoneUnitSpawns = UnitSpawns.Num();

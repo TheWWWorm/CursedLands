@@ -157,3 +157,37 @@ EI_TEST_CASE(testScriptSave, "script save") {
 	legacy.restoreState(older);
 	CHECK(legacy.relocatedFrames == 0);
 }
+
+EI_TEST_CASE(testSavedQuestThreadsStayWithTheirQuest, "CL-730: a save made while another side quest played drops that quest's threads") {
+	// Two quests of one zone, made with the same editor, name their checks alike (VCheck#1#19).
+	const char* zone = "GlobalVars ( gq : float )\nWorldScript\n(\n\tgq = 0\n)\n";
+	const char* questA = "DeclareScript VCheck#1#19 ( )\nScript VCheck#1#19\n(\n\tif ( IsEqual( gq, 1 ) )\n\tthen ( Trace( \"A done\" ) KillScript( ) )\n)\nWorldScript\n(\n\tVCheck#1#19( )\n)\n";
+	const char* questB = "DeclareScript VCheck#1#19 ( )\nScript VCheck#1#19\n(\n\tif ( IsEqual( gq, 2 ) )\n\tthen ( Trace( \"B done\" ) KillScript( ) )\n)\nWorldScript\n(\n\tVCheck#1#19( )\n)\n";
+	script::Program withA = script::Program::parse(zone);
+	CHECK(script::mergeScript(withA, questA, "z3q1", "q:z3q1").empty());
+	SaveHost host;
+	script::VM a(std::move(withA), &host);
+	a.start();
+	for (int i = 0; i < 4; ++i) a.tick(0.055f);
+	const script::VM::SavedState saved = a.saveState();
+	CHECK(saved.questSource == "q:z3q1");
+	// The zone again with the next quest: A's waiting check must not come back as B's.
+	script::Program withB = script::Program::parse(zone);
+	CHECK(script::mergeScript(withB, questB, "z3q2", "q:z3q2").empty());
+	SaveHost later;
+	script::VM b(std::move(withB), &later);
+	CHECK(b.restoreState(saved) == 1);  // before: 0, A's thread resumed on B's script
+	for (int i = 0; i < 4; ++i) b.tick(0.055f);
+	b.globals["gq"] = script::Value::number(2);
+	for (int i = 0; i < 10; ++i) b.tick(0.055f);
+	CHECK(std::count(later.log.begin(), later.log.end(), "B done") == 1);  // before: 2
+	// The same quest restored keeps its thread.
+	script::Program again = script::Program::parse(zone);
+	CHECK(script::mergeScript(again, questA, "z3q1", "q:z3q1").empty());
+	SaveHost same;
+	script::VM c(std::move(again), &same);
+	CHECK(c.restoreState(saved) == 0);
+	c.globals["gq"] = script::Value::number(1);
+	for (int i = 0; i < 10; ++i) c.tick(0.055f);
+	CHECK(std::count(same.log.begin(), same.log.end(), "A done") == 1);
+}

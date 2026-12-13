@@ -2,6 +2,8 @@
 // CL-386, CL-389: the field's input install and the ground group move are one implementation for the host and every
 // guest seat, as Godot's (GameData.free_mouse_mode / apply_mouse_mode and GameHUD's TouchActions for every peer;
 // Session.apply_command's "move" for every player's command).
+#include "Components/InputComponent.h"
+#include "EICoopSessionIdentity.h"
 #include "EICampaignViewController.h"
 #include "EICoopTestSeat.h"
 #include "EICoopCommandFacade.h"
@@ -212,4 +214,70 @@ bool FEICoopOneGroupMoveTest::RunTest(const FString& Parameters)
     for (AEIUnit* U : {Units[0], Units[3]}) AIOf(U)->ScriptStop();
     return !HasAnyErrors();
 }
+// AUD-bab39f1 / AUD-4758e0b (game.gd _key_action; EIKeymap.set_bindings): the guest binds the layout's keys for quick load, a
+// weapon slot and a spell, and a refresh after Options moves them at once; the old fixed keys stop answering.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGuestKeyLayoutTest, "CursedLands.Coop.Guest.KeysFollowTheLayout",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIGuestKeyLayoutTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = OneFieldOrderGame();
+    if (!TestNotNull(TEXT("loaded native game instance"), GI)) return false;
+    UWorld* World = OneFieldOrderWorld(GI);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    const ei::options::KeyMap Before = EIOptions::Keys();
+    const bool bMenuWas = EICoopSessionIdentity::MenuSession();
+    EICoopSessionIdentity::SetMenuSession(true);  // the session controller binds its field keys in a menu session only
+    ON_SCOPE_EXIT
+    {
+        EIOptions::Commit(EIOptions::Values(), &Before);
+        EICoopSessionIdentity::SetMenuSession(bMenuWas);
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
+    if (!TestNotNull(TEXT("the guest's controller"), Guest)) return false;
+    Guest->SetupInputComponent();  // the engine creates the input component here, then the guest's bindings
+    if (!TestNotNull(TEXT("its input component"), Guest->InputComponent.Get())) return false;
+    const auto Bound = [Guest](const FKey& Key)
+    {
+        for (const FInputKeyBinding& B : Guest->InputComponent->KeyBindings)
+            if (B.Chord.Key == Key && B.KeyEvent == IE_Pressed) return true;
+        return false;
+    };
+    const bool bClassic = AEIPlayerController::ClassicKeyLayout();
+    const TCHAR* Names[3] = {TEXT("quickload"), TEXT("weapon1"), TEXT("spell1")};
+    const char* Moved[3] = {"Insert", "Delete", "End"};  // keys no default layout uses
+    TArray<FKey> Old[3];
+    for (int32 I = 0; I < 3; ++I)
+    {
+        Old[I] = AEIPlayerController::OptionKeysNow(Names[I]);
+        if (!TestFalse(*FString::Printf(TEXT("%s has a key in this layout"), Names[I]), Old[I].IsEmpty())) return false;
+        for (const FKey& K : Old[I]) TestTrue(*FString::Printf(TEXT("the guest binds the layout's %s key %s"), Names[I], *K.ToString()), Bound(K));
+    }
+    ei::options::KeyMap Map = Before;
+    for (int32 I = 0; I < 3; ++I) Map[ei::options::layoutAction(TCHAR_TO_UTF8(Names[I]), bClassic)] = {Moved[I]};
+    if (!TestTrue(TEXT("the three actions are remapped"), EIOptions::Commit(EIOptions::Values(), &Map))) return false;
+    for (int32 I = 0; I < 3; ++I)  // the port's own keys take the player's map (OptionKeysIn); an action with no compiled key would not
+        if (!TestEqual(*FString::Printf(TEXT("%s takes the player's key"), Names[I]), AEIPlayerController::OptionKeysNow(Names[I]),
+            TArray<FKey>{FKey(FName(UTF8_TO_TCHAR(Moved[I])))})) return false;
+
+    // The keys the other field actions still own: an old key one of them uses stays bound, whoever moved.
+    TSet<FKey> OthersOwn;
+    for (const FString& Name : AEICampaignViewController::FieldKeyNames())
+        if (Name != Names[0] && Name != Names[1] && Name != Names[2])
+            for (const FKey& K : AEIPlayerController::OptionKeysNow(Name)) OthersOwn.Add(K);
+    const int32 Applied = Guest->GuestKeyBindingsApplied;
+    Guest->ApplyGuestKeyBindings();  // what Options does for a connected guest (AUD-4758e0b)
+    TestEqual(TEXT("the refresh ran"), Guest->GuestKeyBindingsApplied, Applied + 1);
+    for (int32 I = 0; I < 3; ++I)
+    {
+        TestTrue(*FString::Printf(TEXT("the guest answers %s on its new key %s (before: the fixed key only)"), Names[I], UTF8_TO_TCHAR(Moved[I])),
+            Bound(FKey(FName(UTF8_TO_TCHAR(Moved[I])))));
+        for (const FKey& K : Old[I])
+            if (!OthersOwn.Contains(K))
+                TestFalse(*FString::Printf(TEXT("and no longer on the old %s key %s (before: F5 / F8, the WASD slots)"), Names[I], *K.ToString()), Bound(K));
+    }
+    return !HasAnyErrors();
+}
+
 #endif

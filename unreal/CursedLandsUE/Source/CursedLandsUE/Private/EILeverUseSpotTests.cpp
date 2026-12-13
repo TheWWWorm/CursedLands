@@ -170,6 +170,16 @@ bool FEILeverUseSpotTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("the lever is used from its spot"), AI->LeverUses, 1);
 	TestTrue(TEXT("by a hero standing on it"), FVector::Dist2D(EILogicAt(Unit), Spot) <= ei::play::UseSpotReach * 100.0f);
 
+	// CL-683: the hero standing on the spot is ordered again and uses it at once. The path search from the spot to
+	// itself found no route, so the order failed ("no path"): the gz5g witch chest could not be opened from its spot.
+	Lever->Restore(0, 0.0f, true);
+	const int32 FailsBefore = AI->UseSpotFails, UsesBeforeSpot = AI->LeverUses;
+	AI->OrderUseLever(Lever, false);
+	TestEqual(TEXT("an order from the spot fails nothing"), AI->UseSpotFails, FailsBefore);
+	TestTrue(TEXT("and keeps the spot"), AI->bUseSpot && AI->UseTarget.Get() == Lever);
+	for (int32 Steps = 0; AI->LeverUses == UsesBeforeSpot && Steps < 300; ++Steps) Advance(ei::play::LogicTick);
+	TestEqual(TEXT("the lever is used from where the hero stands"), AI->LeverUses, UsesBeforeSpot + 1);
+
 	// Every spot on ground the grid closes (here off the map): the lever keeps the reach rule (the port's grid closes a
 	// few stock spots game.exe leaves open), so it is used from beside it.
 	Lever->Row.spots = {0.0f, -500.0f, 0.0f, 0.0f};

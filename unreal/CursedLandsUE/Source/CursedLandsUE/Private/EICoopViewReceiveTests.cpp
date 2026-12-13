@@ -158,9 +158,21 @@ bool FEICoopViewReceiveTest::RunTest(const FString& Parameters)
     for(int32 Frame=0;Frame<60;++Frame)Guest->Tick(1/60.f);
     TestEqual(TEXT("a second walking sample keeps the walk's phase"),Guest->Figure->ClipTime(),Phase);
     TestTrue(TEXT("walk phase correction advances playback toward the host"),Guest->Figure->ClipRate()>Walk.Rate);
-    Walk.Visible=false;Walk.Feet.X+=80;PC->ClientMotion_Implementation(1,204,{Walk});
+    Walk.Rate=0;Walk.Pose=.25f;
+    for (int32 Serial : {204,205})
+    {
+        PC->ClientMotion_Implementation(1,Serial,{Walk});
+        for(int32 Frame=0;Frame<60;++Frame)Guest->Tick(1/60.f);
+        TestEqual(TEXT("same walk freezes at authoritative phase"),Guest->Figure->ClipTime(),.25f);
+        TestEqual(TEXT("frozen rate"),Guest->Figure->ClipRate(),0.f);
+    }
+    Walk.Rate=55.f/27.f;Walk.Pose=.27f;
+    PC->ClientMotion_Implementation(1,206,{Walk});
+    for(int32 Frame=0;Frame<60;++Frame)Guest->Tick(1/60.f);
+    TestTrue(TEXT("walk resumes at fast speed"),Guest->Figure->ClipRate()>=Walk.Rate);
+    Walk.Visible=false;Walk.Feet.X+=80;PC->ClientMotion_Implementation(1,207,{Walk});
     TestTrue(TEXT("hidden snapshots snap and suspend interpolation"),Guest->IsHidden() && Guest->GetActorLocation()==Walk.Feet && !Guest->IsActorTickEnabled());
-    Walk.Visible=true;Walk.Feet.X+=80;PC->ClientMotion_Implementation(1,205,{Walk});
+    Walk.Visible=true;Walk.Feet.X+=80;PC->ClientMotion_Implementation(1,208,{Walk});
     TestTrue(TEXT("reveal snaps directly to the host's position"),!Guest->IsHidden() && Guest->GetActorLocation()==Walk.Feet);
     PC->ReceiveViewMetadata(1,{Rows[1].View});
     TestEqual(TEXT("stale metadata cannot restore old max pools"),Guest->MetadataVersion(),uint64(10));

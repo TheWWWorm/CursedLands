@@ -113,11 +113,31 @@ FEICoopGuestEvent EncodeTornadoes(const AEITornadoes& Tornadoes,const FEICoopSes
     Tornadoes.SaveReplica(Event.Hours);
     return Event;
 }
-FEICoopGuestEvent EncodeUnitEffects(const FEICoopSessionGameplayState& Game,const FEICoopSessionBaseline& Baseline) {
+// Under LMP the same unit can be visible on one seat and hidden on another.
+void SamplePeerEffects(const FEICoopSessionGameplayState& Game,FEICoopSessionGameplayState::FPeer& Peer,int64 Owner) {
+    if(Peer.EffectSample==Game.EffectSample)return;
+    Peer.EffectSample=Game.EffectSample;
+    TArray<FEICoopSessionGameplayState::FEffectRow> Rows;
+    for(const auto& Row:Game.EffectRows) {
+        const auto* U=Game.Entities.FindRef(Row.Entity).Get();
+        if(!U || U->bScriptHidden || UEIUnitFogSubsystem::FoggedForPlayer(U,Owner))continue;
+        Rows.Add(Row);
+    }
+    bool Changed=Rows.Num()!=Peer.EffectRows.Num();
+    for(int32 I=0;!Changed && I<Rows.Num();++I) {
+        const auto& A=Rows[I];const auto& B=Peer.EffectRows[I];
+        Changed=A.Entity!=B.Entity||A.Effect!=B.Effect||A.Shown!=B.Shown||A.Ticks>B.Ticks||
+            A.Strength!=B.Strength||A.bNamed!=B.bNamed;
+    }
+    Peer.EffectRows=MoveTemp(Rows);
+    if(Changed)++Peer.EffectRevision;
+}
+FEICoopGuestEvent EncodeUnitEffects(const FEICoopSessionGameplayState::FPeer& Game,const FEICoopSessionBaseline& Baseline) {
     FEICoopGuestEvent Event;
     Event.Kind=EEICoopGuestEvent::UnitEffects;
     Event.Entity=Baseline.Epoch;
     Event.Entities={Baseline.Baseline,Game.EffectRevision};
+    for(int32 Length:ei::coopguest::effectPages(Game.EffectRows.Num()))Event.Slots.Add(Length);
     for(const auto& Row:Game.EffectRows) {
         Event.Entities.Add(Row.Entity);Event.Names.Add(Row.Effect);Event.Values.Add(Row.Shown);
         Event.Numbers.Add(ei::coopguest::effectWord(Row.Ticks,Row.bNamed));Event.Hours.Add(Row.Strength);
@@ -785,20 +805,14 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
         TArray<FEICoopSessionGameplayState::FEffectRow> Rows;
         for(uint64 Id:Game.EntityIds) {
             const AEIUnit* U=Game.Entities.FindRef(int64(Id)).Get();
-            if(!U || U->FoggedForPeers() || U->bScriptHidden)continue;
+            if(!U || U->bScriptHidden)continue;
             for(const auto& [Name,Buff]:U->Buffs) {
-                if(Rows.Num()>=int32(ei::coopguest::MaxEffectRows))break;
                 const FString Key=UTF8_TO_TCHAR(Name.c_str());const auto* Shown=U->BuffShown.Find(Key);
                 Rows.Add({int64(Id),Key.Left(64),Shown?Shown->Key.Left(64):FString(),Buff.ticks,Shown?Shown->Value:0.f,
                     ei::play::namedUnit(U->ScriptId,U->bPlayerUnit)});
             }
         }
-        bool EffectsChanged=Rows.Num()!=Game.EffectRows.Num();
-        for(int32 I=0;!EffectsChanged && I<Rows.Num();++I) {
-            const auto& A=Rows[I];const auto& B=Game.EffectRows[I];
-            EffectsChanged=A.Entity!=B.Entity||A.Effect!=B.Effect||A.Shown!=B.Shown||A.Ticks>B.Ticks;
-        }
-        Game.EffectRows=MoveTemp(Rows);if(EffectsChanged)++Game.EffectRevision;
+        Game.EffectRows=MoveTemp(Rows);++Game.EffectSample;
     }
     if(Game.Serial>=MAX_int64 || Game.NextBaseline>=MAX_int64){FailGameplay(TEXT("session generation exhausted"));return;}
     Game.Serial=FMath::Max(Game.Serial,Authority->SerialHigh)+1;Authority->SerialHigh=Game.Serial;
@@ -819,6 +833,12 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
         Game.LeverSignature=L;Game.ObjectSignature=O;Game.bScenerySigned=true;
     }
     Game.HitFeedback.RemoveAll([Now](const auto& Row){return Now-Row.Born>ei::coopguest::HitFeedbackMaxAge;});
+    // Check acknowledgements, not Ready: Ready is published only after the confirmation flush.
+    const bool MayActivate=ei::coopgame::arrivalReady(HoldingWorld() && Game.HeldZone.IsEmpty(),Authority->Peers,
+        [&](const auto& Peer) {
+            const auto* Delivery=Game.Peers.Find(Peer.Handle.value);
+            return Delivery && Delivery->Permit.ready(Authority->Epoch,uint64(Delivery->Header.Baseline),Authority->Revision);
+        });
     TOptional<FEICoopGuestScenery> SharedScenery;
     for(const auto& Peer:Authority->Peers) {
         auto PC=Peer->Controller.Get();auto Delivery=Game.Peers.Find(Peer->Handle.value);
@@ -859,7 +879,7 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
             const int32 Count=FMath::Min(8,Delivery->Rows.Num()-Delivery->NextRow);TArray<FEICoopSessionSpawn> Chunk;
             Chunk.Append(Delivery->Rows.GetData()+Delivery->NextRow,Count);PC->ClientSessionGameplayChunk(Delivery->Header.Epoch,Delivery->Header.Baseline,Chunk);GameplaySent(*Delivery);Delivery->NextRow+=Count;
         }
-        if(Delivery->Activation.pending() && Delivery->Permit.ready(Authority->Epoch,uint64(Delivery->Header.Baseline),Authority->Revision)) {
+        if(Delivery->Activation.pending() && MayActivate && Delivery->Permit.ready(Authority->Epoch,uint64(Delivery->Header.Baseline),Authority->Revision)) {
             if(Delivery->Activation.flush([&]{return Connection->IsNetReady() && Peer->Delivery->reserveNormalCall(GFrameCounter);},[&]{
                 PC->ClientSessionGameplayActive(Delivery->Header.Epoch,Delivery->Header.Baseline);GameplaySent(*Delivery);
             })) {
@@ -995,8 +1015,10 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
             Visual(1,PoolMarks->PoolLedgerRevision(),[&]{return EncodeCorpsePools(*PoolMarks,Delivery->Header);});
         if(Lane==5 && Tornadoes && Connection->IsNetReady())
             Visual(2,Tornadoes->Revision(),[&]{return EncodeTornadoes(*Tornadoes,Delivery->Header);});
-        if(Lane==6 && EICoopSessionIdentity::MenuSession() && Connection->IsNetReady())
-            Visual(3,Game.EffectRevision,[&]{return EncodeUnitEffects(Game,Delivery->Header);});
+        if(Lane==6 && EICoopSessionIdentity::MenuSession() && Connection->IsNetReady()) {
+            SamplePeerEffects(Game,*Delivery,Owner);
+            Visual(3,Delivery->EffectRevision,[&]{return EncodeUnitEffects(*Delivery,Delivery->Header);});
+        }
         if(Lane==7 && EICoopSessionIdentity::MenuSession() && Mode->Map && Connection->IsNetReady())
             Visual(4,Game.SceneryRevision,[&] {
                 if(!SharedScenery)SharedScenery=EICoopGuest::CaptureScenery(*Mode->Map,

@@ -5,6 +5,10 @@
 #include "EIDlssFG.h"
 #include "HAL/IConsoleManager.h"
 #include "EIFormats_options.h"
+#include "EIFormats_dlssg.h"
+#include "Engine/Engine.h"
+#include "Engine/GameViewportClient.h"
+#include "UnrealClient.h"
 #include "EIOptions.h"
 #include "EIOptionsScreen.h"
 #include "EIPlayGameMode.h"
@@ -24,6 +28,7 @@ struct FToggleState
 	float Steady = 0.0f;  // real seconds the field has shown the option's state
 	int32 Cycles = 0, Generated = 0;
 	int32 Before = -1;
+	ei::dlssg::PresentWindow Presents;
 	bool bGeneratedThisCycle = false;
 	FString Row, Log;
 };
@@ -46,6 +51,8 @@ struct FResizeState
 {
 	float Clock = 0.0f, Steady = 0.0f;
 	int32 Cycles = 0, Generated = 0;
+	ei::dlssg::PresentWindow Presents;
+	FIntPoint Target = FIntPoint::ZeroValue;
 	bool bSettling = false;
 	FString Log;
 };
@@ -64,7 +71,7 @@ void TickResizes(float Elapsed, float PlaySeconds)
 		FParse::Value(FCommandLine::Get(), TEXT("EIPlayFrameGenResizeSettle="), Settle);
 	}
 	FResizeState& S = ResizeState();
-	if (N <= 0 || S.Cycles >= N || EIShaderWarmup::Active() || Elapsed < PlaySeconds * 0.1f) return;
+	if (N <= 0 || S.Generated >= N || EIShaderWarmup::Active() || Elapsed < PlaySeconds * 0.1f) return;
 	const float Dt = FApp::GetDeltaTime();
 	S.Clock += Dt;
 	if (S.bSettling)
@@ -73,9 +80,21 @@ void TickResizes(float Elapsed, float PlaySeconds)
 	}
 	else
 	{
+		if (!GEngine || !GEngine->GameViewport || !GEngine->GameViewport->Viewport) return;
+		const FIntPoint Actual = GEngine->GameViewport->Viewport->GetSizeXY();
+		if (S.Cycles > S.Generated && Actual != S.Target) return;
 		S.Steady = EIDlssFG::Generating() ? S.Steady + Dt : 0.0f;
-		if (S.Steady < 1.0f) return;
-		++S.Generated;
+		const bool Measured = S.Presents.observe(GFrameNumber, FPlatformTime::Seconds(), EIDlssFG::PresentedFps() > 0);
+		if (S.Steady < 1.0f || !Measured) return;
+		if (S.Cycles > S.Generated)
+		{
+			++S.Generated;
+			S.Log += FString::Printf(TEXT(" %dx%d:%u"), Actual.X, Actual.Y, S.Presents.samples);
+			if (S.Generated >= N) return;
+		}
+		const auto Sizes = EIOptions::Resolutions();
+		if (Sizes.Num() < 3) return;
+		S.Target = Sizes[1] == Actual ? Sizes[2] : Sizes[1];
 		if (Settle > 0.0f)
 		{
 			EIDlssFG::SuspendForViewportChange();
@@ -85,8 +104,10 @@ void TickResizes(float Elapsed, float PlaySeconds)
 		}
 	}
 	// Two sizes from the player's list, alternately (index 0 is the native work area).
-	EIOptions::Set("resolution", 1 + S.Cycles % 2);
-	EIOptions::ApplyResolution();
+	const int32 Code = S.Target.X * 10000 + S.Target.Y;
+	if (EIOptions::Get("resolution") == Code) EIOptions::ApplyResolution();
+	else if (!EIOptions::Set("resolution", Code)) return;
+	S.Presents = {};
 	++S.Cycles;
 	S.bSettling = false;
 	S.Steady = 0.0f;
@@ -243,12 +264,16 @@ void Tick(AEIPlayGameMode& Mode, float Elapsed, float PlaySeconds)
 		if (S.Clock < 1.0f) return;
 		if (Mode.OptionsPanel.IsValid() && Mode.OptionsPanel->IsUp()) Mode.OptionsPanel->Close();
 		Mode.CloseEscMenu();
+		S.Presents = {};
 		S.bGeneratedThisCycle = false;
 		S.Step = EStep::Watch;
 		S.Clock = 0.0f;
 		return;
 	case EStep::Watch:
-		S.bGeneratedThisCycle |= EIDlssFG::Generating();
+		if (bOption)
+			S.bGeneratedThisCycle |= S.Presents.observe(GFrameNumber, FPlatformTime::Seconds(), EIDlssFG::PresentedFps() > 0);
+		else
+			S.bGeneratedThisCycle |= EIDlssFG::Generating();
 		if (S.Clock < 5.0f) return;
 		++S.Cycles;
 		if (bOption && S.bGeneratedThisCycle) ++S.Generated;
@@ -272,6 +297,7 @@ void Fields(FJsonObject& J)
 	const FResizeState& R = ResizeState();
 	J.SetNumberField(TEXT("fg_resize_cycles"), R.Cycles);
 	J.SetNumberField(TEXT("fg_resize_generated"), R.Generated);
+	J.SetStringField(TEXT("fg_resize_log"), R.Log.TrimStart());
 	const FUpscalerState& U = UpscalerState();
 	J.SetBoolField(TEXT("upscaler_flip_done"), U.Step == EStep::Done && U.AaAfter >= 0);
 	J.SetNumberField(TEXT("upscaler_flip_q_aa"), U.QaaBefore);

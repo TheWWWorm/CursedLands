@@ -15,6 +15,7 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -193,17 +194,137 @@ inline std::string rewardDue(const std::vector<Quest>& all, const std::map<std::
 
 // The briefing id's quest: "z12q1_3" -> "z12q1" (SideQuests.briefing_row's get_slice).
 inline std::string questOfBriefing(const std::string& brief) { return lowerOf(brief.substr(0, brief.find('_'))); }
-// SideQuests.active_in: the active quest (states: id -> "active", ...) that plays on a zone whose terrain is `terrain`
-// (its #res .mpr). AUD-66cd140: a quest's #res names its terrain, so a zone whose object map has another name
-// (#res terrain objects) is matched by its terrain, not its .mob. "" none.
-inline std::string activeOnTerrain(const std::vector<Quest>& quests, const std::map<std::string, std::string>& states,
-	const std::string& terrain) {
-	const std::string want = lowerOf(terrain);
+// Whether a quest map's zone name (its map.txt / #res, Quest::mpr) names the zone whose terrain (#res .mpr) is
+// `terrain` and object map is `mob`. Godot (side_quests.gd zone_of -> campaign_map.gd zone_by_map) matches the
+// campaign table's listed map name, which is the terrain of a zone listed "#res terrain objects" (AUD-66cd140) and the
+// object map of one whose .mob names another terrain: gz6g lists zone6, and zone6.mob's terrain is zone6_2 (CL-733).
+inline bool questPlaysOn(const std::string& questMap, const std::string& terrain, const std::string& mob) {
+	const std::string want = lowerOf(questMap);
+	return !want.empty() && (want == lowerOf(terrain) || want == lowerOf(mob));
+}
+
+// SideQuests.active_in: the active quest (states: id -> "active", ...) that plays on the zone whose terrain is
+// `terrain` and object map `mob` (questPlaysOn). "" none.
+inline std::string activeOnZone(const std::vector<Quest>& quests, const std::map<std::string, std::string>& states,
+	const std::string& terrain, const std::string& mob) {
 	for (const Quest& q : quests) {
 		const auto it = states.find(q.id);
-		if (it != states.end() && it->second == "active" && !want.empty() && lowerOf(q.mpr) == want) return q.id;
+		if (it != states.end() && it->second == "active" && questPlaysOn(q.mpr, terrain, mob)) return q.id;
 	}
 	return {};
+}
+
+// CL-729: the quest maps were made for the multiplayer maps, which have none of the campaign's AddMob files, so a
+// quest object can share a NID with a unit a zone script adds (gz7g's ambush Zone7Zasada.mob holds 1000084, z7q1's
+// GoGo). Merged into the campaign zone, the quest's object then lost to the zone's (missing, or dead after the
+// story's fight). The quest's clashing NIDs move to a fresh range instead, the same on every seat and every visit,
+// and its script's references follow.
+//
+// The .mob names a zone script adds: AddMob( "Name.mob" ), as written, in order, each once (ignoring case).
+inline std::vector<std::string> addMobFiles(const std::string& script) {
+	std::vector<std::string> out;
+	const std::string low = lowerOf(script);
+	for (size_t at = low.find("addmob"); at != std::string::npos; at = low.find("addmob", at + 6)) {
+		size_t open = low.find('"', at + 6);
+		const size_t paren = low.find('(', at + 6);
+		if (paren == std::string::npos || open == std::string::npos || open < paren) continue;
+		bool plain = true;  // only blanks between "AddMob", its "(" and the opening quote
+		for (size_t i = at + 6; i < open; ++i)
+			if (i != paren && !std::isspace(static_cast<unsigned char>(low[i]))) plain = false;
+		const size_t close = low.find('"', open + 1);
+		if (!plain || close == std::string::npos) continue;
+		const std::string name = script.substr(open + 1, close - open - 1);
+		const bool seen = std::any_of(out.begin(), out.end(), [&name](const std::string& o) { return lowerOf(o) == lowerOf(name); });
+		if (!name.empty() && !seen) out.push_back(name);
+	}
+	return out;
+}
+
+// The first NID of the range the clashing quest objects move to: above the runtime ids (world.gd new_uid counts up
+// from 1.5e9) and below 2^31.
+constexpr uint32_t QuestIdBase = 2000000000u;
+
+// Old NID -> new for each quest object NID in `taken` (the zone map's and its AddMob files'), in the quest file's
+// order, each to the next free id from QuestIdBase.
+inline std::map<uint32_t, uint32_t> questIdRemap(const std::vector<uint32_t>& questNids, const std::set<uint32_t>& taken) {
+	std::map<uint32_t, uint32_t> out;
+	std::set<uint32_t> used(taken.begin(), taken.end());
+	for (uint32_t n : questNids) used.insert(n);
+	uint32_t next = QuestIdBase;
+	for (uint32_t n : questNids) {
+		if (!taken.count(n) || out.count(n)) continue;
+		while (used.count(next)) ++next;
+		out[n] = next;
+		used.insert(next++);
+	}
+	return out;
+}
+
+// The quest script with its references to a moved NID renumbered: a string literal that is exactly the number
+// (GetObjectByID( "1000084" )) and GetObject / GetObjectByID applied to it, also inside a literal (the objective
+// targets: QObjKillUnit( "GetObject(1000324)" )).
+inline std::string remapObjectIds(const std::string& script, const std::map<uint32_t, uint32_t>& remap) {
+	if (remap.empty()) return script;
+	auto moved = [&remap](const std::string& digits) -> const uint32_t* {
+		uint32_t n = 0;
+		const auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), n);
+		if (digits.empty() || ec != std::errc() || end != digits.data() + digits.size()) return nullptr;
+		const auto it = remap.find(n);
+		return it != remap.end() ? &it->second : nullptr;
+	};
+	auto isDigit = [](char c) { return c >= '0' && c <= '9'; };
+	auto isWord = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '#'; };
+	std::string out;
+	out.reserve(script.size());
+	size_t i = 0;
+	bool inText = false;
+	size_t textStart = 0;
+	while (i < script.size()) {
+		const char c = script[i];
+		if (c == '"') {
+			if (!inText) {
+				// A literal that is exactly a moved number.
+				const size_t close = script.find('"', i + 1);
+				if (close != std::string::npos) {
+					if (const uint32_t* to = moved(script.substr(i + 1, close - i - 1))) {
+						out += '"' + std::to_string(*to) + '"';
+						i = close + 1;
+						continue;
+					}
+				}
+				textStart = i;
+			}
+			inText = !inText;
+			(void)textStart;
+			out += c;
+			++i;
+			continue;
+		}
+		// GetObject( N ) / GetObjectByID( N ), in code or inside a literal.
+		if ((c == 'G' || c == 'g') && (i == 0 || !isWord(script[i - 1]))) {
+			const std::string low = lowerOf(script.substr(i, 13));
+			size_t name = low.rfind("getobjectbyid", 0) == 0 ? 13 : low.rfind("getobject", 0) == 0 ? 9 : 0;
+			if (name && !(i + name < script.size() && isWord(script[i + name]))) {
+				size_t j = i + name;
+				while (j < script.size() && script[j] == ' ') ++j;
+				if (j < script.size() && script[j] == '(') {
+					size_t k = j + 1;
+					while (k < script.size() && script[k] == ' ') ++k;
+					size_t d = k;
+					while (d < script.size() && isDigit(script[d])) ++d;
+					if (const uint32_t* to = d > k ? moved(script.substr(k, d - k)) : nullptr) {
+						out.append(script, i, k - i);
+						out += std::to_string(*to);
+						i = d;
+						continue;
+					}
+				}
+			}
+		}
+		out += c;
+		++i;
+	}
+	return out;
 }
 
 }  // namespace ei::sidequests

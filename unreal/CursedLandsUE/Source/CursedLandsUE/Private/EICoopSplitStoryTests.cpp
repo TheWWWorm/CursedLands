@@ -9,6 +9,8 @@
 #include "EICoopSessionState.h"
 #include "EICoopSessionSubsystem.h"
 #include "EILmp.h"
+#include "EIGameEngine.h"
+#include "Misc/App.h"
 #include "EIFormats_arena_terrain.h"
 #include "EIGameData.h"
 #include "EILmpWorlds.h"
@@ -272,6 +274,27 @@ bool FEICoopSplitLoadForgetsAbandonedTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("a guest whose row has no hero keeps nothing of it either"), State->CarriedHeroes.Contains(3));
 	const FEISavedUnit* Stranger = State->CarriedHeroes.Find(4);
 	TestTrue(TEXT("a player the save does not know keeps what it has"), Stranger && Stranger->MaxHP == 13.0f);
+	// AUD-087e870: the other direction. A guest with its own purse goes into the host's save with what it holds, and
+	// the row of the player the load did not find goes along for its rejoin.
+	State->Guests.Reset();
+	State->CarriedHeroes.Reset();
+	auto& Own = State->Guests.Add(5);
+	Own.Name = TEXT("Writer");
+	Own.bOwnPurse = true;
+	Own.Money = 321;
+	Own.Bag.Add(TEXT("potion"), 2);
+	Own.Credits.Add(TEXT("q.gz1g.writer"), 1.0f);
+	auto* Written = NewObject<UEISaveGame>();
+	Session->SaveGuestCheckpoints(*Written);
+	const FEISavedCoopGuest* Own2 = Written->CoopGuests.FindByPredicate([](const FEISavedCoopGuest& R) { return R.Key == TEXT("writer"); });
+	if (TestNotNull(TEXT("the connected guest has a row in the host's save (before: none)"), Own2))
+	{
+		TestEqual(TEXT("its purse"), Own2->Money, 321);
+		TestEqual(TEXT("its bag"), Own2->Bag.FindRef(TEXT("potion")), 2);
+		TestEqual(TEXT("its credits"), Own2->Credits.FindRef(TEXT("q.gz1g.writer")), 1.0f);
+	}
+	TestNotNull(TEXT("the absent player's row stays for its rejoin"),
+		Written->CoopGuests.FindByPredicate([](const FEISavedCoopGuest& R) { return R.Key == TEXT("otherpurse"); }));
 	return !HasAnyErrors();
 }
 
@@ -401,6 +424,19 @@ bool FEICoopSplitGuestBaseTripTest::RunTest(const FString& Parameters)
 	// Stepped with the session's frame outside LMP, its story frozen.
 	const int64 Serial = Context->Serial;
 	const int32 Passes = Script ? Script->PassesRun() : 0;
+	if (Cast<UEIGameEngine>(GEngine))
+	{
+		const double Was = FApp::GetDeltaTime();
+		ON_SCOPE_EXIT { FApp::SetDeltaTime(Was); };
+		for (float Full : {.120f, .060f})
+		{
+			TGuardValue<float> Frame(UEIGameEngine::FrameSeconds, Full);
+			FApp::SetDeltaTime(Full > .1f ? .0649 : .033);
+			const double Before = Held->GetRealTimeSeconds();
+			Lmp->TickFrame(World);
+			TestTrue(TEXT("held world receives the whole session frame"), FMath::Abs(Held->GetRealTimeSeconds() - Before - Full) < .001);
+		}
+	}
 	for (int32 I = 0; I < 20; ++I) Lmp->Tick(World, ei::play::LogicTick);
 	TestTrue(*FString::Printf(TEXT("the base runs with the session (%lld -> %lld)"), Serial, Context->Serial), Context->Serial > Serial);
 	TestEqual(TEXT("no script pass while frozen"), Script ? Script->PassesRun() : -1, Passes);

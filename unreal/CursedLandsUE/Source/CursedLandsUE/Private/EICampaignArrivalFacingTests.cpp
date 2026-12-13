@@ -1,4 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EIFormats_shops.h"
+#include "Kismet/GameplayStatics.h"
 #include "EICampaignSubsystem.h"
 #include "EIFormats_arena_terrain.h"
 #include "EIGameData.h"
@@ -148,6 +150,48 @@ bool FEICampaignArrivalFacingTest::RunTest(const FString& Parameters)
 		FVector2D(Hero->GetActorLocation()).Equals(FVector2D(1225, -1225), 0.01));
 	TestTrue(TEXT("unmatched island return member retains its existing facing fallback"), Facing(Merc, -37.0));
 	TestFalse(TEXT("all restore paths admit the actual script identities"), Mode->bScriptIdentityRestoreFailed);
+	// AUD-48d85b7: the preflight estimate is the complete save, so a zone stored for a later visit counts in it.
+	{
+		const int64 Plain = Mode->SaveBytesNeeded();
+		if (TestTrue(TEXT("the estimate serializes a save"), Plain > 0))
+		{
+			UEISaveGame* Other = NewObject<UEISaveGame>();
+			Other->CampaignId = Campaign->CampaignId();
+			for (int32 I = 0; I < 3000; ++I) Other->ScriptVars.Add(FString::Printf(TEXT("estimate_pad_%04d"), I), float(I));
+			Campaign->StoreZone(TEXT("gz1d2"), Other);
+			const TArray<uint8>* Stored = Campaign->ZoneBytes(TEXT("gz1d2"));
+			if (TestTrue(TEXT("another zone is stored as it was left"), Stored && Stored->Num() > 50000))
+			{
+				const int64 With = Mode->SaveBytesNeeded();
+				TestTrue(FString::Printf(TEXT("the estimate grows by the stored zone (%lld -> %lld for %d bytes; before: unchanged)"),
+					Plain, With, Stored->Num()), With - Plain >= int64(Stored->Num()));
+			}
+		}
+	}
+	// AUD-39f73d0: an arrival fills the belt (the wand's spent charge comes back), a save load keeps the saved charge.
+	{
+		const ei::Database& Db = *Game->GetSubsystem<UEIGameDataSubsystem>()->Game().db;
+		const FString Wand = TEXT("wand 1.malachite|healing");
+		const std::string WandId = TCHAR_TO_UTF8(*Wand);
+		if (!TestTrue(TEXT("a stock wand with a charge to lose"), ei::shops::isWand(Db, WandId) && ei::shops::energy(Db, WandId) > 0.0f)) return false;
+		const FString Spent = UTF8_TO_TCHAR(ei::shops::withCharge(Db, WandId, 0.0f).c_str());
+		if (!TestTrue(TEXT("the spent form carries a spent mark"), Spent.Contains(TEXT("~")) &&
+			ei::shops::charge(Db, TCHAR_TO_UTF8(*Spent)) < ei::shops::energy(Db, WandId))) return false;
+		Save->Party[0].bItems = true;
+		Save->Party[0].QuickItems = {Spent, Wand};
+		Campaign->bArrivalResume = false;  // an ordinary arrival: the poses are the entrance's
+		Mode->bArrival = false;
+		Mode->RestoreSnapshot(*Save, {});
+		TestTrue(TEXT("a save load keeps the wand as it was saved"), Hero->QuickItems.Num() == 2 && Hero->QuickItems[0] == Spent);
+		Mode->bArrival = true;
+		Mode->RestoreSnapshot(*Save, {});
+		if (TestEqual(TEXT("the belt is restored"), Hero->QuickItems.Num(), 2))
+		{
+			TestFalse(TEXT("the arrival fills the spent wand (before: it kept its spent mark)"), Hero->QuickItems[0].Contains(TEXT("~")));
+			TestEqual(TEXT("to its full energy"), ei::shops::charge(Db, TCHAR_TO_UTF8(*Hero->QuickItems[0])), ei::shops::energy(Db, WandId));
+			TestEqual(TEXT("an unspent wand stays as it is"), Hero->QuickItems[1], Wand);
+		}
+	}
 	return !HasAnyErrors();
 }
 #endif

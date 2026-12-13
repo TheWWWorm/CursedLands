@@ -505,6 +505,16 @@ EI_TEST_CASE(testCoopGuestEffectLedger, "coop guest unit effects take only this 
     CHECK(!g::validEffectLedger(3, 7, 5, 3, 7, 4, 2, 2, 2, 2, 3));
     const size_t over = g::MaxEffectRows + 1;
     CHECK(!g::validEffectLedger(3, 7, 5, 3, 7, 4, over, over, over, over, over));
+    auto pages = g::effectPages(260);
+    CHECK(pages.size()==2 && pages[0]==256 && pages[1]==4);
+    CHECK(g::validEffectLedger(3,7,5,3,7,4,260,260,260,260,260,pages.data(),2));
+    CHECK(!g::validEffectLedger(3,7,5,3,7,5,260,260,260,260,260,pages.data(),2));
+    CHECK(!g::validEffectLedger(3,7,5,3,7,4,260,260,260,259,260,pages.data(),2));
+    CHECK(!g::validEffectLedger(3,7,5,3,7,4,260,260,260,260,260,pages.data(),1));
+    pages[1]=0;
+    CHECK(!g::validEffectLedger(3,7,5,3,7,4,260,260,260,260,260,pages.data(),2));
+    pages[1]=1;
+    CHECK(g::validEffectLedger(3,7,5,3,7,4,257,257,257,257,257,pages.data(),2));
 }
 
 EI_TEST_CASE(testCoopGuestEffectLedgerNamed, "a joiner's effect replay keeps the host's named flag and ticks") {

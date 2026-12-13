@@ -70,6 +70,7 @@ struct Program {
 	// GH-305: admitCoopHeroChecks has run on this program; mergeScript runs it on every .mob merged into it too.
 	bool coopHeroChecks = false;
 	bool revengeTrigger = false;  // story_revenge.gd: the verified gz2h bridge and mansion watchers
+	bool tombStart = false;  // story_compat.gd _recover_tomb_exit: the verified LiA gz11d1 Start and VCheck#0#5 (GH #16)
 	struct OfficialPatch {
 		bool recognized = false;
 		unsigned revision = 0;
@@ -79,6 +80,8 @@ struct Program {
 	// this one: (source, body), e.g. ("q:z12q1", ...) for a side quest. A
 	// deque: running threads keep pointers to the bodies while AddMob adds more.
 	std::deque<std::pair<std::string, std::vector<Stmt>>> extraWorlds;
+	// CL-730: the merged scripts' sources by name (a side quest's "q:<id>", an AddMob file's "m:<file>").
+	std::map<std::string, std::string> scriptSources;
 	// Only a zone's main .mob gets its campaign repairs; added worlds and
 	// standalone snippets parse exactly as authored.
 	static Program parse(const std::string& text, std::string_view zone = {}, bool officialAstral = false);
@@ -128,6 +131,8 @@ int64_t distinctId(int64_t last, const std::vector<int64_t>& taken);
 
 // story_compat.gd _wormface_riddle's levers, by their .mob ids.
 inline constexpr int64_t WormfaceLevers[3] = {16426, 1047355, 1088298};
+// story_compat.gd _recover_tomb_exit: the LiA tomb's water lever.
+inline constexpr int64_t TombWaterLever = 4523;
 struct LeverView {
 	bool present = false, enabled = false;
 	int state = 0;
@@ -275,6 +280,11 @@ public:
 
 	// WorldScript, once when the zone starts.
 	void start();
+	// game.exe's zone entry (EnterZone 0x57a060 -> ScriptResetZone 0x4beb00 / LoadZoneScripts 0x596350; ei-rebuild
+	// ScriptLuaScheduler::ResetZone): every instance and run dropped, every declared global back to its empty value,
+	// then every text's WorldScript started again, as start() does. The areas stay (the reset does not touch them).
+	// A revisit runs it after the absence catch-up; an explicit load does not pass through it.
+	void resetZone();
 	// vm.gd _add_mob's script: another .mob's script merged into this running
 	// zone's (mergeScript with shared globals: a global already declared keeps
 	// its value, a new one starts empty) and its WorldScript started as
@@ -391,6 +401,11 @@ public:
 	// trigger area an earlier checkpoint lost comes back when its objective is
 	// still open and its watcher waits idle. Returns the areas restored.
 	int recoverRevenge();
+	// story_compat.gd _recover_tomb_exit (GH #16): island travel reveals the Rift again (z.gz11g = 1), which also
+	// closes the LiA tomb's return exit after the needle (q.gz11d1.q16ag = 2) opened it. The tomb's Start reopens
+	// it when its water lever (4523) is already down, but a revisit resumes the saved VM, where Start has run.
+	// With the recognized script, that lever at 1 and no Start or WorldScript left, Start runs again. True if so.
+	bool recoverTombExit(int waterLever);
 	// scene_visibility.gd refresh: a saved VM lacks the startup's finished
 	// show / hide decisions; once WorldScript is done, each declarative rule
 	// family (only flag reads, every choice ending at once with KillScript,

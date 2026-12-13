@@ -62,6 +62,7 @@ public:
 	void PrepareDeparture(AEIPlayGameMode& Mode, UEISaveGame& Snapshot) const;
 	FString QuestForMob(const UObject* Context, const FString& Mob) const;
 	FString BriefingTitle(const UObject* Context, const FString& Id) const;
+	void TickFrame(UWorld* World);
 	void Tick(UWorld* World, float DeltaSeconds);
 	// LmpTravel.ensure_world / _drop_world (AUD-039769e): the zones held headless beside the session's world, by
 	// zone id, stepped with it; its players' parties play there. GitHub #314 stage 2: also the campaign's base a
@@ -167,9 +168,12 @@ private:
 	friend class FEICoopTravelRefusalTest;
 	friend class FEILmpSharedClockTest;
 	friend class FEILmpLeaveExitTest;  // CursedLands.Coop.Exits.LeaveExitOneRule
+	friend class FEIScriptQuestRestockTest;  // CursedLands.Campaign.Script.QuestCompleteNeedsARecord (AUD-6b99c85)
 	friend class FEICoopHeldVarsTest;  // CursedLands.Coop.Lmp.HeldSharesVariables (CL-402)
 	friend class FEICoopHeldGameplayTest;  // CursedLands.Coop.Lmp.HeldGameplayContext (an LMP departure)
 	friend class FEILmpPlayerFogTest;  // CursedLands.Campaign.Fog.LmpNoticedWithinRelevance (PAR-943bd1d)
+	friend class FEILmpGuestDebtTest;  // CursedLands.Coop.Lmp.GuestExperienceDebtIsBounded (PAR-dcc24e4)
+	friend class FEILmpHandInPayeesTest;  // CursedLands.Coop.Lmp.HandInPaysConnectedPlayersOnly (AUD-13463fe)
 #endif
 	TOptional<FAway> Away;
 	UPROPERTY(Transient) TObjectPtr<UEISaveGame> PrivateBaseSnapshot;

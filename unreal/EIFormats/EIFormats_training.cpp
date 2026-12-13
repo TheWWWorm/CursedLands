@@ -217,9 +217,10 @@ std::array<int, 3> copiedGrants(const Database& db, const std::string& fromProto
 }
 
 void storeQuestBags(QuestBags& bags, std::map<std::string, int>& live) {
-	std::map<std::string, int>& store = bags.stored[bags.owner];
-	for (const auto& [item, n] : live) store[item] += n;
+	for (const auto& [item, n] : live) bags.held[item] += n;
 	live.clear();
+	bags.stored[bags.owner] = bags.held;
+	bags.held.clear();
 }
 
 bool questItemsStoredOnLeaving(const std::string& zoneType) {
@@ -260,15 +261,15 @@ bool questItemReturns(const Database& db, const QuestItemZone& zone, const std::
 void restoreQuestBags(QuestBags& bags, std::map<std::string, int>& live, const std::string& current,
 	const std::function<bool(const std::string&)>& returns) {
 	bags.owner = current;
+	bags.held.clear();
 	const auto it = bags.stored.find(current);
 	if (it == bags.stored.end()) return;
-	for (auto item = it->second.begin(); item != it->second.end();) {
-		if (returns(item->first)) {
-			live[item->first] += item->second;
-			item = it->second.erase(item);
-		} else {
-			++item;
-		}
+	for (const auto& [item, n] : it->second) {
+		const auto there = live.find(item);
+		const int left = n - (there != live.end() ? there->second : 0);
+		if (left <= 0) continue;
+		if (returns(item)) live[item] += left;
+		else bags.held[item] = left;
 	}
 }
 

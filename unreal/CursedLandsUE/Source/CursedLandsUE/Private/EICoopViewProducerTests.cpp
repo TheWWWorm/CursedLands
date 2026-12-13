@@ -4,6 +4,8 @@
 #include "EICoopState.h"
 #include "EICoopViewWire.h"
 #include "EIUnit.h"
+#include "EIUnitAI.h"
+#include "EIUnitView.h"
 #include "EIFigureComponent.h"
 #include "GameFramework/WorldSettings.h"
 #include "Engine/Engine.h"
@@ -139,7 +141,28 @@ bool FEICoopViewProducerTest::RunTest(const FString& Parameters)
     Mode->BaselineReady(PC,2,1001);
     TestTrue(TEXT("actual epoch2 readiness retains stale control instead of unsafe immediate RPC"),Peer.PendingStaleProbe);
     TestEqual(TEXT("stale control is not consumed before a send-ready tick"),Peer.StaleProbe.pending(),size_t(0));
-    auto Body=World->SpawnActor<AEIUnit>();Body->bPlayerUnit=false;Body->Stats.MaxHP=50;Body->HP=50;Body->Kill();
+    auto Body=World->SpawnActor<AEIUnit>();Body->bPlayerUnit=false;Body->Stats.MaxHP=50;Body->HP=50;
+    // CL-700: a guest must receive the same input readiness and contact counter as the host.
+    auto CheckCombat=[&](const TCHAR* Label,bool Ready,uint32 Contacts)
+    {
+        const auto Host=EIUnitView::ReadCombat(*Body);
+        const auto Guest=EICoopViewWire::Decode(EICoopViewWire::CaptureMotion(*Body,99,1),1,1);
+        TestTrue(Label,Host.ready==Ready && Host.contacts==Contacts &&
+            Guest.attackReady==Host.ready && Guest.directContacts==Host.contacts);
+    };
+    if(auto* Controller=Body->GetController())Controller->UnPossess();
+    CheckCombat(TEXT("no controller"),false,0);
+    auto* CombatAI=World->SpawnActor<AEIUnitAI>();
+    if(!TestNotNull(TEXT("combat controller"),CombatAI))return false;
+    CombatAI->Possess(Body);
+    CheckCombat(TEXT("ready"),true,0);
+    CombatAI->DirectContacts=7;
+    CheckCombat(TEXT("contact change"),true,7);
+    Body->HoldActionAtLeast(1.f);
+    CheckCombat(TEXT("busy"),false,7);
+    Body->Kill();
+    Body->HoldActionAtMost(0.f);
+    CheckCombat(TEXT("dead"),false,Body->GetController()?7u:0u);
     const auto Corpse=EICoopViewWire::Capture(*Body,99,-1);
     TestEqual(TEXT("lootable body fact crosses native adapter"),EICoopViewWire::Decode(Corpse,1).targetTraits,uint8(1));
     Body->bPlayerUnit=true;Body->bPet=false;Body->bScriptControlled=false;

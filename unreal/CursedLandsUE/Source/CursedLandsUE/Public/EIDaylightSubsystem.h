@@ -60,6 +60,7 @@ public:
     bool HasSceneOverride() const { return SceneOverride.IsSet(); }
 	bool IsRunning() const { return bStarted; }
     ADirectionalLight* GetSun() const { return Sun.Get(); }
+	void UpdateLandShadow(class UPointLightComponent& Light, bool bSampled);
 	void SetLandSun(UTexture2D* Field, const FLinearColor& Size) { LandSunField = Field; LandSunFieldSize = Size; bLandSunBound = false; }
     void RefreshGraphics();
 	void RefreshCloudSheet(int32 Mode);

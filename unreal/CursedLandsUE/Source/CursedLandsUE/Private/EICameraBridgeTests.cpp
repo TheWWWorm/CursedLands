@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EIUnit.h"
 #include "EICameraPawn.h"
 #include "EICampaignSubsystem.h"
 #include "Components/CapsuleComponent.h"
@@ -677,4 +678,100 @@ bool FEICameraLoadedPoseSetsRunViewTest::RunTest(const FString& Parameters)
 	return !HasAnyErrors();
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICameraFollowOffTest, "CursedLands.Campaign.Camera.ModernFollowOffDetaches",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext |
+	 EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEICameraFollowOffTest::RunTest(const FString& Parameters)
+{
+	if (!TestNotNull(TEXT("engine context registry"), GEngine)) return false;
+	const int32 OldStyle = EIOptions::Get("camera_style"), OldFollow = EIOptions::Get("cam_follow");
+	const double RealDelta = FApp::GetDeltaTime();
+	ON_SCOPE_EXIT
+	{
+		FApp::SetDeltaTime(RealDelta);
+		EIOptions::Set("camera_style", OldStyle);
+		EIOptions::Set("cam_follow", OldFollow);
+	};
+	EIOptions::Set("camera_style", 1);  // Modern
+	EIOptions::Set("cam_follow", 1);
+	FApp::SetDeltaTime(0.05);
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated camera world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT
+	{
+		World->EndPlay(EEndPlayReason::Quit);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	auto* Map = World->SpawnActor<AEIMapActor>();
+	ei::Bytes Header(38, 0);
+	const auto Put = [&Header](int At, uint32 Value)
+	{
+		for (int Index = 0; Index < 4; ++Index) Header[At + Index] = uint8(Value >> (8 * Index));
+	};
+	Put(0, ei::Terrain::MP_MAGIC);
+	Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(24, 0); Put(28, 64);
+	auto Terrain = ei::arena::courtyardHeader(std::move(Header), false);
+	if (!TestTrue(TEXT("map and terrain"), Map && bool(Terrain))) return false;
+	Map->InitializeQueryFixture(std::move(Terrain), ei::Mob(), {});
+	auto* Camera = World->SpawnActor<AEICameraPawn>();
+	auto* Hero = World->SpawnActor<AEIUnit>(FVector(3000, -3000, 100), FRotator::ZeroRotator);
+	if (!TestTrue(TEXT("a camera and a hero"), Camera && Hero)) return false;
+	Camera->SetMap(Map);
+	Camera->SetActorLocation(FVector(3200, -3200, 0));
+	for (int32 I = 0; I < 3; ++I) Camera->Tick(0.05f);  // the style is taken up
+	const auto Ticks = [&](int32 N) { for (int32 I = 0; I < N; ++I) Camera->Tick(0.05f); };
+	Camera->Follow(Hero);
+	TestTrue(TEXT("with the option on the hero is attached"), Camera->IsFollowing());
+	Hero->SetActorLocation(FVector(4000, -4000, 100));
+	Ticks(40);
+	TestTrue(TEXT("and the camera goes with him"), FVector::Dist2D(Camera->GetActorLocation(), Hero->GetActorLocation()) < 100.0);
+	EIOptions::Set("cam_follow", 0);
+	const FVector Held = Camera->GetActorLocation();
+	Hero->SetActorLocation(FVector(1500, -1500, 100));
+	Ticks(40);
+	TestTrue(TEXT("turning follow off stops the attached camera (before: it went on to the hero)"),
+		FVector::Dist2D(Camera->GetActorLocation(), Held) < 1.0);
+	// One-shot centring with follow off: the view goes to the hero once and stays unattached.
+	Camera->Follow(Hero);
+	TestFalse(TEXT("with the option off a new target is not attached"), Camera->IsFollowing());
+	Ticks(60);
+	TestTrue(TEXT("but the view centres on him"), FVector::Dist2D(Camera->GetActorLocation(), Hero->GetActorLocation()) < 100.0);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIMapWaveClockTest, "CursedLands.Campaign.Ambient.ClockRunsWithWindOff",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIMapWaveClockTest::RunTest(const FString& Parameters)
+{
+	if (!TestNotNull(TEXT("engine context registry"), GEngine)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT { World->EndPlay(EEndPlayReason::Quit); World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+	auto* Map = World->SpawnActor<AEIMapActor>();
+	ei::Bytes Header(38, 0);
+	const auto Put = [&Header](int At, uint32 Value)
+	{
+		for (int Index = 0; Index < 4; ++Index) Header[At + Index] = uint8(Value >> (8 * Index));
+	};
+	Put(0, ei::Terrain::MP_MAGIC);
+	Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(24, 0); Put(28, 64);
+	auto Terrain = ei::arena::courtyardHeader(std::move(Header), false);
+	if (!TestTrue(TEXT("map and terrain"), Map && bool(Terrain))) return false;
+	Map->InitializeQueryFixture(std::move(Terrain), ei::Mob(), {});
+	Map->bVertexWaves = false;  // the zone loaded with the wind option off
+	const int32 Start = Map->Waves.ticks;
+	for (int32 I = 0; I < 40; ++I) Map->Tick(0.056f);  // a little over one logic tick each
+	TestTrue(FString::Printf(TEXT("the wave clock ran with the wind off (%d ticks; before: none)"), Map->Waves.ticks - Start),
+		Map->Waves.ticks - Start >= 40);
+	return !HasAnyErrors();
+}
 #endif

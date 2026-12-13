@@ -4,6 +4,10 @@
 // newer readable save of the two (EISaves::Latest). F9 keeps the quick slot.
 #include "EIFormats_netmenu.h"
 #include "EISaveGame.h"
+#include "EIPlayGameMode.h"
+#include "EILoadingScreen.h"
+#include "Engine/Engine.h"
+#include "Engine/World.h"
 #include "EISaveScreens.h"
 #include "HAL/FileManager.h"
 #include "Misc/AutomationTest.h"
@@ -65,6 +69,25 @@ bool FEIGuestLoadLatestTest::RunTest(const FString& Parameters)
     Stamp(UEISaveGame::QuickSlot, Now - FTimespan::FromMinutes(10));
     Stamp(UEISaveGame::AutoSlot, Now);
     TestEqual(TEXT("an unreadable newer autosave leaves the quick save"), EISaves::Latest(), FString(UEISaveGame::QuickSlot));
+    // CL-707: the quick save is valid and newest. A pending trip must refuse both F9 and guest Load.
+    AEIPlayGameMode* Mode = nullptr;
+    for (const FWorldContext& Context : GEngine->GetWorldContexts())
+    {
+        if (UWorld* World = Context.World(); World && World->IsGameWorld())
+            if ((Mode = World->GetAuthGameMode<AEIPlayGameMode>())) break;
+    }
+    if (!TestNotNull(TEXT("source game mode"), Mode)) return false;
+    auto* Loading = UEILoadingScreen::Get(Mode);
+    if (!TestNotNull(TEXT("source loading screen"), Loading)) return false;
+    TestTrue(TEXT("campaign load allowed"), Mode->AllowsCampaignLoad());
+    const int32 Count = Mode->LoadRequestCount();
+    const bool Covered = Loading->IsUp();
+    TGuardValue<FString> Pending(Mode->GetWorld()->NextURL, FString(TEXT("already-pending")));
+    TestFalse(TEXT("F9 reports travel refusal"), Mode->QuickLoad());
+    TestFalse(TEXT("guest latest reports travel refusal"), Mode->LoadLatest());
+    TestEqual(TEXT("no accepted loads"), Mode->LoadRequestCount(), Count);
+    TestEqual(TEXT("cover unchanged"), Loading->IsUp(), Covered);
+    TestEqual(TEXT("pending travel preserved"), Mode->GetWorld()->NextURL, FString(TEXT("already-pending")));
     return !HasAnyErrors();
 }
 #endif

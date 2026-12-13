@@ -595,45 +595,65 @@ EI_TEST_CASE(testMercTravel, "mercenary travel farewell") {
 	CHECK(training::partyRecordArrives(true, false, false, true) && training::partyRecordArrives(true, true, true, true));
 }
 
-EI_TEST_CASE(testPartyQuestBags, "named parties' quest items move between the live list and the party stores") {
-	// The original's Party::items (StorePlayerItems 0x590160 adds, RestorePlayerItems 0x590460 takes out): an item
-	// is live or stored, never both. HeroAlone made and deployed, the key given to it, back to the main party.
+EI_TEST_CASE(testPartyQuestBags, "named parties keep quest-item snapshots; AddLoot carries a party's given-back items (CL-735)") {
+	// Named parties hold the snapshot written when their items were collected (LiA 1.02, docs/validation/
+	// lia-party-inventory-2026-10-24.md); the player's store (held) is what the zone did not give back.
 	const auto all = [](const std::string&) { return true; };
 	training::QuestBags b;
 	std::map<std::string, int> live;
 	training::storeQuestBags(b, live);                 // RedeployParty: the main party's (empty) live list stored
 	training::restoreQuestBags(b, live, "HeroAlone", all);
-	CHECK(b.owner == "HeroAlone" && live.empty() && b.stored.count(""));
+	CHECK(b.owner == "HeroAlone" && live.empty() && b.stored.count("") && b.held.empty());
 	live["ambushkey00"] = 1;                           // GiveQuestItem: the live list
-	// SetCurrentParty "" leaves the live list (HaveItem still 1); AddLoot reads the stores, HeroAlone's empty.
+	// SetCurrentParty "" leaves the live list (HaveItem still 1); AddLoot reads the snapshots, HeroAlone's empty:
+	// a live item never collected does not move (the native experiment: the fresh party lacked it).
 	training::moveQuestLoot(b, "HeroAlone", "", false);
 	CHECK(live.count("ambushkey00") && b.stored[""].empty());
-	training::storeQuestBags(b, live);                 // RedeployParty: HeroAlone's key stored, the main one's loaded
+	training::storeQuestBags(b, live);                 // RedeployParty: HeroAlone's key collected, the main one's loaded
 	training::restoreQuestBags(b, live, "", all);
 	CHECK(live.empty() && b.stored["HeroAlone"].count("ambushkey00") && b.owner.empty());
-	training::moveQuestLoot(b, "HeroAlone", "", false);  // AddLoot: into the main party's store, not the live list
+	training::moveQuestLoot(b, "HeroAlone", "", false);  // AddLoot: into the main party's snapshot, not the live list
 	CHECK(live.empty() && b.stored[""].count("ambushkey00"));
-	// Q-138: storing adds to the main party's store (Godot's snapshot was overwritten by the empty live list here);
-	// HeroAlone's own key goes live.
+	// Deploying HeroAlone gives its key back live; its snapshot keeps it.
 	training::storeQuestBags(b, live);
 	training::restoreQuestBags(b, live, "HeroAlone", all);
-	CHECK(live.count("ambushkey00") && b.stored[""].count("ambushkey00") && b.stored["HeroAlone"].empty());
-	training::moveQuestLoot(b, "HeroAlone", "", true);   // CopyLoot: HeroAlone's store (empty) replaces the main one's
-	CHECK(b.stored[""].empty());
-	training::storeQuestBags(b, live);
-	training::restoreQuestBags(b, live, "", all);
-	CHECK(live.empty() && b.stored["HeroAlone"].count("ambushkey00"));
-	// CopyLoot within one party clears and refills it; to an unknown party it makes one.
+	CHECK(live.count("ambushkey00") && b.stored["HeroAlone"].count("ambushkey00") && b.held.empty());
 	training::moveQuestLoot(b, "HeroAlone", "Pretty", false);
 	CHECK(b.stored.count("Pretty") && b.stored["Pretty"].count("ambushkey00"));
-	training::moveQuestLoot(b, "HeroAlone", "HeroAlone", true);
-	CHECK(b.stored["HeroAlone"].empty());
-	// Storing sums counts, as Party::AddItem stacks.
-	b.stored["x"]["coin"] = 1;
+	training::moveQuestLoot(b, "HeroAlone", "HeroAlone", true);  // CopyLoot within one party clears it
+	CHECK(b.stored["HeroAlone"].empty() && live.count("ambushkey00"));
+	// Collecting writes the owner's snapshot from the store and the live list (counts summed, Party::AddItem).
 	b.owner = "x";
-	live["coin"] = 2;
+	b.held = {{"coin", 1}};
+	live = {{"coin", 2}};
 	training::storeQuestBags(b, live);
-	CHECK(live.empty() && b.stored["x"]["coin"] == 3);
+	CHECK(live.empty() && b.held.empty() && b.stored["x"]["coin"] == 3);
+
+	// LiA's duel (gz32j -> cz2j -> bz31j): Kel's fragments were collected into Jigran1 leaving gz32j; cz2j (a brief
+	// zone) gives them back live. Its VCheck#0#1 makes Jigran2, AddLoot(Jigran1, Jigran2), SetCurrentParty(Jigran2),
+	// RedeployParty: Jigran2 has the fragments, and they are live in bz31j for VCheck#0#6 (HaveItem 101..103).
+	training::QuestBags duel;
+	std::map<std::string, int> kel = {{"kel1", 1}, {"kel2", 1}, {"kel3", 1}};
+	duel.owner = "Jigran1";
+	training::storeQuestBags(duel, kel);               // leaving gz32j
+	training::restoreQuestBags(duel, kel, "Jigran1", all);  // deploying in cz2j
+	CHECK(kel.size() == 3 && duel.stored["Jigran1"].size() == 3);
+	duel.stored["Jigran2"];                            // CreateParty
+	training::moveQuestLoot(duel, "Jigran1", "Jigran2", false);
+	CHECK(duel.stored["Jigran2"].size() == 3);
+	training::storeQuestBags(duel, kel);               // RedeployParty after SetCurrentParty(Jigran2)
+	training::restoreQuestBags(duel, kel, "Jigran2", all);
+	CHECK(kel.size() == 3 && duel.owner == "Jigran2");
+	training::storeQuestBags(duel, kel);               // LeaveToZone bz31j
+	training::restoreQuestBags(duel, kel, "Jigran2", all);
+	CHECK(kel == (std::map<std::string, int>{{"kel1", 1}, {"kel2", 1}, {"kel3", 1}}));
+	// A network trip gives everything back at the departure; the arrival gives nothing twice.
+	training::QuestBags trip;
+	std::map<std::string, int> carried = {{"map00", 1}};
+	training::storeQuestBags(trip, carried);
+	training::restoreQuestBags(trip, carried, "", all);
+	training::restoreQuestBags(trip, carried, "", all);
+	CHECK(carried == (std::map<std::string, int>{{"map00", 1}}) && trip.held.empty());
 }
 
 EI_TEST_CASE(testQuestItemsBetweenZones, "a battle zone gets back only its own quest items") {
@@ -666,11 +686,12 @@ EI_TEST_CASE(testQuestItemsBetweenZones, "a battle zone gets back only its own q
 	};
 	training::storeQuestBags(b, live);
 	training::restoreQuestBags(b, live, "", in(battle));
-	CHECK(live == (std::map<std::string, int>{{"map00", 1}}) && b.stored[""] == (std::map<std::string, int>{{"dragonamulet", 1}}));
+	CHECK(live == (std::map<std::string, int>{{"map00", 1}}) && b.held == (std::map<std::string, int>{{"dragonamulet", 1}}));
 	live.erase("map00");                                                 // EraseQuestItem in gz3g
 	training::storeQuestBags(b, live);
+	CHECK(b.stored[""] == (std::map<std::string, int>{{"dragonamulet", 1}}));  // the erased map is gone for good
 	training::restoreQuestBags(b, live, "", in({"bz2g", "brief", false, {}}));
-	CHECK(live == (std::map<std::string, int>{{"dragonamulet", 1}}) && b.stored[""].empty());
+	CHECK(live == (std::map<std::string, int>{{"dragonamulet", 1}}) && b.held.empty());
 }
 
 EI_TEST_CASE(testMercBriefingsPerPlayer, "mercenary topics count each player's own companions") {

@@ -483,7 +483,7 @@ static std::vector<int> MethodChoices()
 }
 static std::vector<int> FramesChoices(const ei::options::Values& V)
 {
-	return ei::options::merged::framesOffered(EIDlssFG::SelectionBlock() == nullptr || ei::options::merged::value(V, "rtx_frame_generation") > 0,
+	return ei::options::merged::framesOffered(EIDlssFG::SelectionBlock(ei::options::merged::value(V, "rtx_upscaling")) == nullptr || ei::options::merged::value(V, "rtx_frame_generation") > 0,
 		ei::fsr::framesChoices(EIFsr::Facts()));
 }
 static int32 FramesNow(const ei::options::Values& V)
@@ -589,6 +589,13 @@ FString SEIOptions::Text(const FString& Key, const FString& Fallback) const
 	UEIGameDataSubsystem* Data = World.IsValid() ? UEIGameDataSubsystem::Get(World.Get()) : nullptr;
 	const FString T = Data && Data->IsOpen() ? Data->TextLine(Key) : FString();
 	return T.IsEmpty() ? (Data && Data->IsOpen() ? Key.Replace(TEXT("string "), TEXT("")) : Fallback) : T;
+}
+
+FString SEIOptions::ActionLabel(const FString& Name) const
+{
+	FString PortLabel, PortTip;
+	if (EIPortOptions::Texts(Name, PortLabel, PortTip)) return PortLabel;
+	return Name == TEXT("wiki_context") ? EIWikiBrowseText::T(TEXT("Wiki under pointer")) : Text(TEXT("string action_") + Name, Name);
 }
 
 FString SEIOptions::TipText(const FString& Key) const
@@ -828,12 +835,20 @@ void SEIOptions::ShowGroup(int32 G)
 			}
 			else if (R.Name == TEXT("rtx_upscaling") || R.Name == TEXT("pt_ray_reconstruction"))
 			{
-				if (const TCHAR* Reason = EIDlss::SelectionBlock(R.Name == TEXT("pt_ray_reconstruction")))
+				if (const TCHAR* Reason = EIDlss::SelectionBlock(R.Name == TEXT("pt_ray_reconstruction"), Values.at("fsr_upscaling"), Values.at("rtx_upscaling")))
 				{
 					R.bApplied = false;
 					R.Tip = R.Label + TEXT("\n") + EIText::T(Reason);
-					const int32 Saved = EIOptions::Get(O.name);
-					if (R.Choices.IsValidIndex(Saved) && Saved != 0) R.Tip += TEXT("\n") + EIText::T(TEXT("Saved choice: %s")).Replace(TEXT("%s"), *R.Choices[Saved]);
+					const int32 Saved = Values.at(O.name);
+					if (R.Name == TEXT("pt_ray_reconstruction") && Saved > 0 && R.Choices.IsValidIndex(Saved) && !EIDlss::CommandLineOwnsSettings())
+					{
+						R.bApplied = true;
+						R.ClearOnlyValue = Saved;
+						const FString Previous = R.Choices[Saved];
+						R.Choices.SetNum(1);
+						R.Choices.Add(Previous);
+					}
+					else if (R.Choices.IsValidIndex(Saved) && Saved != 0) R.Tip += TEXT("\n") + EIText::T(TEXT("Saved choice: %s")).Replace(TEXT("%s"), *R.Choices[Saved]);
 				}
 			}
 			else if (R.Name.StartsWith(TEXT("fsr_")))
@@ -922,7 +937,7 @@ void SEIOptions::ShowGroup(int32 G)
 		R.Name = Utf(A.name);
 		FString PortLabel, PortTip;
 		const bool bPortAction = EIPortOptions::Texts(R.Name, PortLabel, PortTip);
-		R.Label = bPortAction ? PortLabel : R.Name == TEXT("wiki_context") ? EIWikiBrowseText::T(TEXT("Wiki under pointer")) : Text(TEXT("string action_") + R.Name, R.Name);
+		R.Label = ActionLabel(R.Name);
 		R.Tip = R.Name == TEXT("wiki_context") ? EIWikiBrowseText::T(TEXT("Open the wiki for the item, spell, creature or quest under the pointer. With no subject under the pointer, open the wiki home page.")) : TipText(TEXT("tip action_") + R.Name);
 		if (bPortAction) R.Tip = R.Label + TEXT("\n") + PortTip;
 		R.Keys = KeysText(R.Name);
@@ -1104,7 +1119,7 @@ void SEIOptions::ShowGroup(int32 G)
 		// A launch option or the renderer holds the anti-aliasing: the row is grey with the reason.
 		if (Method < ei::options::merged::Dlss)
 		{
-			if (const TCHAR* Reason = EIGraphicsSettings::SelectionBlock(TEXT("q_aa"), World.Get()))
+			if (const TCHAR* Reason = EIGraphicsSettings::SelectionBlock(TEXT("q_aa"), World.Get(), true))
 			{
 				R.bApplied = false;
 				R.Tip += TEXT("\n") + EIText::T(Reason);
@@ -1118,7 +1133,7 @@ void SEIOptions::ShowGroup(int32 G)
 			FRow F;
 			F.Name = TEXT("frame_generation");
 			F.Label = EIText::T(TEXT("Frame generation"));
-			F.Tip = Format2(EIText::T(TEXT("%s\n%s\n(Remake option.)")), F.Label, EIText::T(TEXT("Shows extra frames between the rendered ones during campaign gameplay. NVIDIA DLSS needs DLSS or DLAA selected above; AMD FSR works with any method. Pauses in menus, while loading and when the window loses focus. The FPS counter shows rendered frames.")));
+			F.Tip = Format2(EIText::T(TEXT("%s\n%s\n(Remake option.)")), F.Label, EIText::T(TEXT("Shows extra frames between the rendered ones during campaign gameplay. NVIDIA DLSS needs DLSS or DLAA selected above; AMD FSR works with any method. Stays on in campaign menus. Pauses during loading, movies, dialogue and focus loss. The FPS counter shows rendered frames.")));
 			const std::vector<int> Frames = FramesChoices(Values);
 			for (const int Id : Frames)
 			{
@@ -1126,7 +1141,7 @@ void SEIOptions::ShowGroup(int32 G)
 			}
 			if (!ei::options::merged::has(Frames, ei::options::merged::DlssFrames))
 			{
-				if (const TCHAR* Reason = EIDlssFG::SelectionBlock()) F.Tip += TEXT("\n") + EIText::T(Reason);
+				if (const TCHAR* Reason = EIDlssFG::SelectionBlock(Values.at("rtx_upscaling"))) F.Tip += TEXT("\n") + EIText::T(Reason);
 			}
 			if (Frames.size() < 2 || (!ei::options::merged::has(Frames, ei::options::merged::Fsr31Frames) && !ei::options::merged::has(Frames, ei::options::merged::Fsr4Frames)))
 			{
@@ -1176,6 +1191,8 @@ FString SEIOptions::SwitchText(const FRow& Row) const
      if(V>0 && EIPTPresets::CapabilityBlock(World.Get()))return EIText::T(TEXT("Unavailable"));
     }
     if(Row.Name==TEXT("lighting_mode") && EIPTPresets::LegacyBlock(bPathPresetTouched))return EIText::T(TEXT("Preset managed"));
+    if(Row.Name==TEXT("rt_shadows") && !Row.bApplied && !EIGraphicsSettings::LaunchOwns(Row.Name) && EIGraphicsSettings::RayTracedOcclusion(World.Get()))
+        return EIText::T(TEXT("Preset managed"));
     if(EIGraphicsSettings::IsOption(Row.Name) && !Row.bApplied)return EIText::T(EIGraphicsSettings::LaunchOwns(Row.Name)?TEXT("Launch option"):TEXT("Unavailable"));
     if(Row.Name==TEXT("graphics_preset") && ChoiceIndex(Row)<0)return EIText::T(V==ei::gfx_presets::Detected?TEXT("Detected"):TEXT("Custom"));
 	if ((Row.Name == TEXT("rtx_upscaling") || Row.Name == TEXT("pt_ray_reconstruction")) && !Row.bApplied)
@@ -1224,11 +1241,17 @@ void SEIOptions::SetValue(const FString& Name, int32 V)
 		if (N == "lighting" && EIPTPresets::SelectionBlock(World.Get())) return;
 		// A merged row writes the keys it stands for, in an order where each write is allowed when it comes;
 		// each goes through its own checks.
+		const auto Before = Values;
 		for (const ei::options::merged::Write& W : N == "aa_upscaling" ? ei::options::merged::setMethod(Values, V)
 				: N == "lighting" ? ei::options::merged::setLighting(V) : ei::options::merged::setFrames(V))
 		{
 			if (ei::options::merged::value(Values, W.key) == W.value) continue;
 			SetValue(UTF8_TO_TCHAR(W.key), W.value);
+			if (N != "lighting" && ei::options::merged::value(Values, W.key) != W.value)
+			{
+				Values = Before;
+				break;
+			}
 			// The ladder owns the keys it writes. While a path-traced mode is still live the graphics guard refuses
 			// rt_gi and rt_shadows ("Path-tracing modes keep their own lighting"), but this same choice turns that
 			// mode off, so the player's value stands as the pending one and applies with the check mark.
@@ -1242,7 +1265,7 @@ void SEIOptions::SetValue(const FString& Name, int32 V)
  if(EIRulesProfiles::PerGame(N)&&!EIRulesProfiles::ChangeAllowed(N.c_str(),World.Get()))return;
  if(N=="pt_mode" && EIPTPresets::SelectionBlock(World.Get()))return;
  if(N=="lighting_mode" && EIPTPresets::LegacyBlock(bPathPresetTouched))return;
-    if(EIGraphicsSettings::IsOption(Name) && EIGraphicsSettings::SelectionBlock(Name,World.Get()))return;
+    if(EIGraphicsSettings::IsOption(Name) && EIGraphicsSettings::SelectionBlock(Name,World.Get(), N == "q_aa" && MethodNow(Values) < ei::options::merged::Dlss))return;
     // OptionsPanel._set_value: a preset writes its rows and ends automatic tests; a
     // change by hand of one of them makes the preset Custom.
     if(N=="graphics_preset"){
@@ -1252,9 +1275,12 @@ void SEIOptions::SetValue(const FString& Name, int32 V)
      Values["graphics_preset"]=ei::gfx_presets::Custom;Values["auto_graphics"]=0;
     }
  if(N=="pt_mode"){V=ei::path_presets::mode(V);if(V>0 && EIPTPresets::CapabilityBlock(World.Get()))return;bPathPresetTouched=true;}
-	if ((N == "rtx_upscaling" || N == "pt_ray_reconstruction") && EIDlss::SelectionBlock(N == "pt_ray_reconstruction")) return;
+	const bool ClearProvider = (!V && (N == "rtx_upscaling" || N == "fsr_upscaling"))
+		|| (N == "pt_ray_reconstruction" && !ei::options::reconstructionNeedsSupport(V));
+	if (ClearProvider && EIDlss::CommandLineOwnsSettings()) return;
+	if (!ClearProvider && (N == "rtx_upscaling" || N == "pt_ray_reconstruction") && EIDlss::SelectionBlock(N == "pt_ray_reconstruction", Values.at("fsr_upscaling"), Values.at("rtx_upscaling"))) return;
 	if (N == "rtx_frame_generation" && V != 0 && EIDlssFG::SelectionBlock(Values.at("rtx_upscaling"))) return;
-	if (N.rfind("fsr_", 0) == 0 && EIFsr::SelectionBlock(N.c_str(), Values.at("rtx_upscaling"), Values.at("fsr_upscaling"))) return;
+	if (!ClearProvider && N.rfind("fsr_", 0) == 0 && EIFsr::SelectionBlock(N.c_str(), Values.at("rtx_upscaling"), Values.at("fsr_upscaling"))) return;
 	// A legacy choice made after Off replaces preset ownership on acceptance.
 	if (N == "lighting_mode" && EIPTPresets::SavedOff())
 	{
@@ -1278,13 +1304,14 @@ void SEIOptions::SetValue(const FString& Name, int32 V)
 			if (KeyRow.Value.Kind == ei::options::RowKind::Keys) KeyRow.Value.Keys = KeysText(KeyRow.Value.Name);
 		}
 	}
-	if (N == "rtx_upscaling" || N.rfind("fsr_", 0) == 0) { const int32 PreviousRow=Sel; ShowGroup(Group); Sel=PreviousRow; }
+	if (N == "rtx_upscaling" || N == "pt_ray_reconstruction" || N.rfind("fsr_", 0) == 0) { const int32 PreviousRow=Sel; ShowGroup(Group); Sel=PreviousRow; }
  if(N=="pt_mode"){const int32 PreviousRow=Sel;ShowGroup(Group);Sel=PreviousRow;}
     if(EIGraphicsSettings::IsOption(Name)){const int32 PreviousRow=Sel;ShowGroup(Group);Sel=PreviousRow;}
 }
 
 int32 SEIOptions::ChoiceIndex(const FRow& Row) const
 {
+	if (Row.ClearOnlyValue) return Values.at("pt_ray_reconstruction") == Row.ClearOnlyValue ? 1 : 0;
 	const auto It = Values.find(TCHAR_TO_UTF8(*Row.Name));
 	const int32 V = It != Values.end() ? It->second : 0;
 	if (Row.Name == TEXT("fsr_upscaling") || Row.Name == TEXT("fsr_frame_generation"))
@@ -1320,6 +1347,7 @@ int32 SEIOptions::ChoiceIndex(const FRow& Row) const
 
 int32 SEIOptions::ChoiceValue(const FRow& Row, int32 Index) const
 {
+	if (Row.ClearOnlyValue) return Index == 0 ? 0 : Row.ClearOnlyValue;
 	if (Row.Name == TEXT("fsr_upscaling") || Row.Name == TEXT("fsr_frame_generation"))
 	{
 		const std::vector<int> Ids = Row.Name == TEXT("fsr_upscaling") ? ei::fsr::upscalingChoices(EIFsr::Facts()) : ei::fsr::framesChoices(EIFsr::Facts());
@@ -1668,7 +1696,7 @@ void SEIOptions::PressKey(const FKey& K)
 	if (!Other.empty() && Other != Layout && Box.IsValid())
 	{
 		// «key_already_mapped» / «key_already_mapped_msg» (the key, that action's label).
-		const FString OtherLabel = OtherAction == "wiki_context" ? EIWikiBrowseText::T(TEXT("Wiki under pointer")) : Text(TEXT("string action_") + FString(UTF8_TO_TCHAR(OtherAction.c_str())), UTF8_TO_TCHAR(OtherAction.c_str()));
+		const FString OtherLabel = ActionLabel(UTF8_TO_TCHAR(OtherAction.c_str()));
 		++Boxes;
 		TWeakPtr<SEIOptions> Self = StaticCastSharedRef<SEIOptions>(AsShared());
 		Box->Ask(Text(TEXT("string key_already_mapped"), TEXT("Key already mapped")),
@@ -2256,7 +2284,7 @@ int32 SEIOptions::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRec
 		const FLinearColor Col = bWaiting && P.Key == Sel && Row.Kind == ei::options::RowKind::Keys ? FLinearColor(1.0f, 0.0f, 0.0f) : bText ? OptText : OptGrey;
         const bool ObserveGraphics=EIGraphicsSettings::IsOption(Row.Name) && !bHideText;
         FGraphicsRowDraw GraphicsDraw;
-        const bool ObservePath=!bHideText && (Row.Name==TEXT("lighting") || Row.Name==TEXT("pt_screen") || Row.Name==TEXT("lighting_mode"));
+        const bool ObservePath=!bHideText && (Row.Name==TEXT("rt_shadows") || Row.Name==TEXT("lighting") || Row.Name==TEXT("pt_screen") || Row.Name==TEXT("lighting_mode"));
         FPathRowDraw PathDraw;
         if(ObservePath){PathDraw.Choices=Row.Choices;PathDraw.Name=Row.Name;PathDraw.Help=Row.Tip;PathDraw.bApplied=Row.bApplied;PathDraw.bLink=Row.Kind==ei::options::RowKind::Link;const auto Found=Values.find(Row.Name==TEXT("lighting")?std::string("pt_mode"):std::string(TCHAR_TO_UTF8(*Row.Name)));PathDraw.PendingValue=Found==Values.end()?0:Found->second;PathDraw.ChoiceIndex=ChoiceIndex(Row);PathDraw.LabelSlot=FBox2D(FVector2D(F.x(260),F.y(Y+2)),FVector2D(F.x(PathDraw.bLink?690:520),F.y(Y+24)));PathDraw.ValueSlot=FBox2D(FVector2D(F.x(530),F.y(Y+2)),FVector2D(F.x(690),F.y(Y+24)));}
 

@@ -675,4 +675,26 @@ bool FEIOrderNoticeRayTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("the ray refused the reach once"), Marks->RayBlockedNotices, 1);
     return !HasAnyErrors();
 }
+
+// ACC-a16fabe: CanActFrom's line of sight: an attack beyond sqrt(10) m needs the grid's sight ray from eye to eye (>= 0.1).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIRangedSightOverTerrainTest, "CursedLands.Campaign.Combat.AttackNeedsSightOverTerrain",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIRangedSightOverTerrainTest::RunTest(const FString& Parameters)
+{
+	FRaisedSpellWorld Fixture;
+	if (!TestTrue(TEXT("campaign data and a grid built from authored decks"), Fixture.Init(false))) return false;
+	auto* Archer = Fixture.Unit(TEXT("archer"), At(26.25, 38.25, 200));
+	auto* Open = Fixture.Unit(TEXT("open"), At(26.25, 33.25, 200));      // 5 m, nothing between (FEIOrderNoticeRayTest's control)
+	auto* Hidden = Fixture.Unit(TEXT("hidden"), At(34.25, 38.25, 200));  // 8 m, behind the deck at x = 30
+	AEIUnitAI* AI = Fixture.World->SpawnActor<AEIUnitAI>();
+	if (!TestTrue(TEXT("archer, targets and a brain"), Archer && Open && Hidden && AI)) return false;
+	AI->Possess(Archer);
+	Archer->bPlayerUnit = true;          // the 1.05 x sight-range rule is NPC-only (FEIAttackSightRangeTest); only the ray is asked here
+	for (AEIUnit* U : {Archer, Open, Hidden}) Fixture.Grid->AddUnit(U);
+	const auto EyeOf = [](const AEIUnit* U) { return FVector(U->LogicLocation().X, U->LogicLocation().Y, U->EyeZ(true)); };
+	if (!TestTrue(TEXT("the deck blocks the archer's sight of it"), Fixture.Grid->SightRay(EyeOf(Archer), EyeOf(Hidden)) < 0.1f)) return false;
+	TestTrue(TEXT("a target in the open can be shot"), AI->AttackSightClear(Open));
+	TestFalse(TEXT("a target behind the raised floor cannot (before: shot anyway)"), AI->AttackSightClear(Hidden));
+	return !HasAnyErrors();
+}
 #endif

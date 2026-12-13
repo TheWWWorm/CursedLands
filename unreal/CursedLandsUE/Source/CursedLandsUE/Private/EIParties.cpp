@@ -83,10 +83,11 @@ TMap<FString, int32> PartyBagOut(const std::map<std::string, int>& Bag)
 }
 
 // The quest-item snapshots and their loaded bag's owner, as ei::training holds them.
-ei::training::QuestBags QuestBagsIn(const FString& Owner, const TMap<FString, FEIQuestBag>& Stored)
+ei::training::QuestBags QuestBagsIn(const FString& Owner, const TMap<FString, FEIQuestBag>& Stored, const FEIQuestBag& Held)
 {
 	ei::training::QuestBags B;
 	B.owner = TCHAR_TO_UTF8(*Owner);
+	B.held = PartyBagIn(Held.Items);
 	for (const TPair<FString, FEIQuestBag>& P : Stored)
 	{
 		B.stored[TCHAR_TO_UTF8(*P.Key)] = PartyBagIn(P.Value.Items);
@@ -94,8 +95,9 @@ ei::training::QuestBags QuestBagsIn(const FString& Owner, const TMap<FString, FE
 	return B;
 }
 
-void QuestBagsOut(const ei::training::QuestBags& B, FString& Owner, TMap<FString, FEIQuestBag>& Stored)
+void QuestBagsOut(const ei::training::QuestBags& B, FString& Owner, TMap<FString, FEIQuestBag>& Stored, FEIQuestBag& Held)
 {
+	Held.Items = PartyBagOut(B.held);
 	Stored.Reset();
 	for (const auto& [Party, Items] : B.stored)
 	{
@@ -104,12 +106,13 @@ void QuestBagsOut(const ei::training::QuestBags& B, FString& Owner, TMap<FString
 	Owner = UTF8_TO_TCHAR(B.owner.c_str());
 }
 
-// The bag's quest items (the live list) are stored in the owner party's store when bStore holds, then the current
-// party's stored items that Returns accepts come back. Direct moves: nothing is "picked up" (no line, note or sound).
-void CollectQuestBag(const AEIPlayGameMode& Mode, FString& Owner, TMap<FString, FEIQuestBag>& Stored, TMap<FString, int32>& Bag,
-	bool bStore, const std::function<bool(const std::string&)>& Returns)
+// The bag's quest items (the live list) and the held store are collected into the owner party's snapshot when
+// bStore holds, then the current party's snapshot items that Returns accepts come back and the rest are held.
+// Direct moves: nothing is "picked up" (no line, note or sound).
+void CollectQuestBag(const AEIPlayGameMode& Mode, FString& Owner, TMap<FString, FEIQuestBag>& Stored, FEIQuestBag& Held,
+	TMap<FString, int32>& Bag, bool bStore, const std::function<bool(const std::string&)>& Returns)
 {
-	ei::training::QuestBags Bags = QuestBagsIn(Owner, Stored);
+	ei::training::QuestBags Bags = QuestBagsIn(Owner, Stored, Held);
 	std::map<std::string, int> Live;
 	for (auto It = Bag.CreateIterator(); It; ++It)
 	{
@@ -128,7 +131,7 @@ void CollectQuestBag(const AEIPlayGameMode& Mode, FString& Owner, TMap<FString, 
 	{
 		Bag.FindOrAdd(UTF8_TO_TCHAR(Item.c_str())) += N;
 	}
-	QuestBagsOut(Bags, Owner, Stored);
+	QuestBagsOut(Bags, Owner, Stored, Held);
 }
 
 // ei::training::questItemReturns for a stored item id in `Zone`.
@@ -174,7 +177,8 @@ void AEIPlayGameMode::StorePartyQuestItems()
 		return;
 	}
 	const ei::training::QuestItemZone Zone = QuestItemZoneHere();
-	CollectQuestBag(*this, QuestParty, PartyQuestItems, GS->Bag, ei::training::questItemsStoredOnLeaving(Zone.type), ZoneTakes(*this, Zone));
+	CollectQuestBag(*this, QuestParty, PartyQuestItems, HeldQuestItems, GS->Bag, ei::training::questItemsStoredOnLeaving(Zone.type),
+		ZoneTakes(*this, Zone));
 	++QuestCollections;
 }
 
@@ -182,7 +186,7 @@ void AEIPlayGameMode::SnapshotPartyQuestItems(UEISaveGame& Save) const
 {
 	const ei::training::QuestItemZone Here = QuestItemZoneHere();
 	const bool bAll = Here.multiplayer;
-	CollectQuestBag(*this, Save.QuestParty, Save.PartyQuestItems, Save.Bag, ei::training::questItemsStoredOnLeaving(Here.type),
+	CollectQuestBag(*this, Save.QuestParty, Save.PartyQuestItems, Save.HeldQuestItems, Save.Bag, ei::training::questItemsStoredOnLeaving(Here.type),
 		[bAll](const std::string&) { return bAll; });
 }
 
@@ -193,7 +197,7 @@ void AEIPlayGameMode::ArriveQuestItems()
 	{
 		return;
 	}
-	CollectQuestBag(*this, QuestParty, PartyQuestItems, GS->Bag, false, ZoneTakes(*this, QuestItemZoneHere()));
+	CollectQuestBag(*this, QuestParty, PartyQuestItems, HeldQuestItems, GS->Bag, false, ZoneTakes(*this, QuestItemZoneHere()));
 	++QuestCollections;
 }
 
@@ -584,9 +588,9 @@ bool AEIPlayGameMode::MovePartyLoot(const FString& From, const FString& To, bool
 	// party's too); CopyLoot clears the destination's first, also when both
 	// names are one party.
 	{
-		ei::training::QuestBags Bags = QuestBagsIn(QuestParty, PartyQuestItems);
+		ei::training::QuestBags Bags = QuestBagsIn(QuestParty, PartyQuestItems, HeldQuestItems);
 		ei::training::moveQuestLoot(Bags, TCHAR_TO_UTF8(*Source), TCHAR_TO_UTF8(*Target), bCopy);
-		QuestBagsOut(Bags, QuestParty, PartyQuestItems);
+		QuestBagsOut(Bags, QuestParty, PartyQuestItems, HeldQuestItems);
 	}
 	// _bag: the current party's is the purse; another's is made when missing.
 	auto Bag = [this, GS](const FString& Name, TMap<FString, int32>*& OutBag, int32*& OutMoney)
@@ -1047,6 +1051,9 @@ void AEIPlayGameMode::PartyFields(FJsonObject& J) const
 	J.SetStringField(TEXT("party_quest_live"), FString::Join(LiveQuest, TEXT(",")));
 	J.SetStringField(TEXT("party_quest_owner"), QuestParty.IsEmpty() ? FString(TEXT("main")) : QuestParty);
 	J.SetStringField(TEXT("party_quest_bags"), FString::Join(Bags, TEXT(" ")));
+	TArray<FString> HeldIds;
+	HeldQuestItems.Items.GetKeys(HeldIds);
+	J.SetStringField(TEXT("party_quest_held"), FString::Join(HeldIds, TEXT(",")));
 	J.SetNumberField(TEXT("party_quest_collections"), QuestCollections);
 	MercTravelFields(J);
 	if (const UEISpellSubsystem* Spells = UEISpellSubsystem::Get(this))

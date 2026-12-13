@@ -103,6 +103,8 @@ private:
 	friend class FEIMovieSkipAudioTest;  // CursedLands.Development.Movies.SkipReleasesAudio
 	friend class FEIMovieUploadPoolTest;  // CursedLands.Development.Movies.UploadReusesBuffers
 	friend class FEIMovieStreamedSoundTest;  // CursedLands.Development.Movies.SoundTrackStreamsAhead
+	friend class FEIMovieLoopFoldTest;  // CursedLands.Development.Movies.LoopFoldsALongStall
+	friend class FEIMovieTruncatedFrameTest;  // CursedLands.Development.Movies.CutFramesAreNotShown
 	// The film's sound track decoder, fed packet by packet ahead of the picture (ei::bink::audioFramesDue).
 	TUniquePtr<ei::bink::Audio> AudioTrack;
 	// Decodes and queues the sound track's packets due with frame Shown on screen.

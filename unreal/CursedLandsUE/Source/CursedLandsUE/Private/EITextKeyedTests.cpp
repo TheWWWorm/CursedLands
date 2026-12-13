@@ -2,6 +2,7 @@
 // PAR-1f92ad9: the co-op notices (a player joining or leaving, the base trips, the held exits and saves, the swap and
 // the frozen-base talk) went to the guests as the host's finished text, so a guest playing in German or Russian read
 // them in the host's language. They travel as their key and argument, and every seat shows them through EIText::Shown.
+#include "EIGameplaySettings.h"
 #include "EIText.h"
 #include "EITextKeyed.h"
 #include "Misc/AutomationTest.h"
@@ -43,4 +44,28 @@ bool FEITextKeyedTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("empty stays empty"), EIText::Shown(FString()).IsEmpty());
     return !HasAnyErrors();
 }
+// ACC-7208633: the Off help no longer calls the remake's behaviour "as the original"; in each language it says the
+// original ends the game at once (owner decision Q-9, 2026-11-23).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIDeathNoticeHelpTest, "CursedLands.Options.DeathNoticeHelpNamesTheOriginal",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+bool FEIDeathNoticeHelpTest::RunTest(const FString& Parameters)
+{
+    const FString WasLanguage = EIText::Language();
+    ON_SCOPE_EXIT { EIText::SetLanguage(WasLanguage); };
+    struct FCase { const TCHAR* Lang; const TCHAR* Says; const TCHAR* Off; const TCHAR* Old; };
+    const FCase Cases[] = {
+        {TEXT("en"), TEXT("In the original, the hero's death ends the game at once."), TEXT("Off: nothing appears until the party tries to leave the area."), TEXT("as the original")},
+        {TEXT("ru"), TEXT("В оригинале гибель героя сразу завершает игру."), TEXT("Выкл.: ничего не появляется, пока отряд не попытается покинуть зону."), TEXT("как в оригинале")},
+        {TEXT("de"), TEXT("Im Original beendet der Tod des Helden das Spiel sofort."), TEXT("Aus: Es erscheint nichts, bis die Gruppe das Gebiet verlassen will."), TEXT("wie im Original")}};
+    for (const FCase& C : Cases)
+    {
+        EIText::SetLanguage(C.Lang);
+        const FString Help = UEIGameplaySettings::DeathNoticeHelp();
+        TestTrue(FString::Printf(TEXT("%s: the help says what the original does (before: it called Off 'as the original')"), C.Lang), Help.Contains(C.Says));
+        TestFalse(FString::Printf(TEXT("%s: Off is not 'as the original'"), C.Lang), Help.Contains(C.Old, ESearchCase::IgnoreCase));
+        TestTrue(FString::Printf(TEXT("%s: Off still says what the remake does"), C.Lang), Help.Contains(C.Off));
+    }
+    return !HasAnyErrors();
+}
+
 #endif

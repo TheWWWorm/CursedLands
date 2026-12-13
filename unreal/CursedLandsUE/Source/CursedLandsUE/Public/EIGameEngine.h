@@ -29,6 +29,8 @@ public:
 	static float FrameSeconds;
 	// FrameSeconds, or the application's delta outside this engine (the editor).
 	static float ShownFrameSeconds();
+	// Real time at the end of the current simulation slice, for replicated motion.
+	static double MotionTime(const UWorld* World);
 	// CL-557: what an early world step costs, and whether the early steps are held back for it (ei::play::StepCostGuard).
 	static ei::play::StepCostGuard StepCost;
 };

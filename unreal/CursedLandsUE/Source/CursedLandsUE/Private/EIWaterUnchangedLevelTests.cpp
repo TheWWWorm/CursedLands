@@ -6,6 +6,9 @@
 // Real zone8 terrain (the Canyon of Death's scripted channel).
 #include "EIGameData.h"
 #include "EIMapActor.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/Texture2D.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -55,6 +58,31 @@ bool FEIWaterUnchangedLevelTest::RunTest(const FString& Parameters)
 	for (const uint8 M : T->waterMat)
 		if (M != 255) { Material = M; break; }
 	if (!TestTrue(TEXT("a liquid material"), Material >= 0)) return false;
+
+	// CL-709. Keep the same field on the land across raster -> PT -> raster.
+	if (!TestTrue(TEXT("water sector and material"), Map->WaterMaterial && Map->WaterParts.Num() > 0)) return false;
+	Map->LandSunTexture = UTexture2D::CreateTransient(4,4);
+	const FLinearColor Size(4,4,0,0);
+	for (bool Sampled : {true,false,true,false})
+	{
+		Map->UpdateWaterSun(Sampled, true, Size);
+		int32 Checked = 0;
+		for (const auto& Group : Map->WaterParts)
+			for (const auto& Part : Group.Value)
+				if (const auto* C = Part.Get())
+				{
+					++Checked;
+					TestTrue(TEXT("water lighting follows mode"), C->LightingChannels.bChannel1 == Sampled &&
+						C->LightingChannels.bChannel0 != Sampled && C->LightingChannels.bChannel2 != Sampled);
+				}
+		TestTrue(TEXT("checked actual shore components"), Checked > 0);
+		FLinearColor Bound;
+		TestTrue(TEXT("water field size"), Map->WaterMaterial->GetVectorParameterValue(FName(TEXT("LandSunSize")), Bound)
+			&& Bound.R == (Sampled ? 4.f : 0.f));
+		UTexture* Texture = nullptr;
+		if (Sampled) TestTrue(TEXT("water uses the active field"), Map->WaterMaterial->GetTextureParameterValue(FName(TEXT("LandSun")), Texture)
+			&& Texture == Map->LandSunTexture.Get());
+	}
 
 	struct FWork { int32 Moved, Flows, Beds, Navs; bool operator==(const FWork&) const = default; };
 	const auto Work = [Map] { return FWork{Map->WaterPartsMoved, Map->FlowBuilds, Map->CausticBedUploads, Map->WaterNavRebuilds}; };

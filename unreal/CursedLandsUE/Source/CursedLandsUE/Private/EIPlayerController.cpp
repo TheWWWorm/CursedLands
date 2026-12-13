@@ -1,4 +1,5 @@
 #include "EIPlayerController.h"
+#include "EIHostilitySubsystem.h"
 #include "EIFieldInput.h"
 #include "EICoopFrontend.h"
 #include "EIMessageBox.h"
@@ -706,7 +707,7 @@ void AEIPlayerController::ApplyClockSector(int32 Sector)
 	{
 		Campaign->FieldSpeed = GameSpeed;
 	}
-	UGameplayStatics::SetGlobalTimeDilation(this, GameSpeed == 1 ? 55.0f / 27.0f : 1.0f);
+	UEIHostilitySubsystem::SetFieldSpeed(this, GameSpeed);
 }
 
 void AEIPlayerController::SetSelectionGait(int32 Gait)

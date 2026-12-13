@@ -525,6 +525,12 @@ private:
 	friend class UEIScriptSubsystem;
 	TSharedPtr<FEIHeroOrderObserver> HeroOrderTrace;
 	friend class FEIArenaAIPolicyTest;
+	friend class FEIRangedSightOverTerrainTest;
+	friend class FEIFlierIgnoresSpellAreaTest;
+	friend class FEISuspicionHeightTest;  // CursedLands.Campaign.AI.SuspicionIsMeasuredFromTheUnitsHeight (ACC-2c6eb93)
+	friend class FEIFearElevationTest;  // CursedLands.Campaign.AI.FearTakesTheHeightOfAttackerAndWatcher (AUD-34ba622)
+	friend class FEIFearDangerHoldTest;  // CursedLands.Campaign.AI.DangerWaitsForAStrongInvestigation (AUD-e39456e)
+	friend class FEINoticeOrderTest;
 	friend class FEIAttackSightRangeTest;  // PAR-93ec8fc
 	friend class FEILeverUseSpotTest;  // PAR-c087c61
 	friend class FEIFollowLeaderOverheadTest;  // PAR-ea82e4a
@@ -848,6 +854,7 @@ private:
 	friend class FEICampaignMechanismCastTest;
 	friend class FEICastSightTest;
 	friend class FEIRecastInvalidationTest;
+	friend class FEIRetaliationRulesTest;  // GPA-ai-7, GPA-ai-2
 #endif
 	enum class EDeferredMove : uint8 { None, Start, Refuse };
 	EDeferredMove DeferredMove = EDeferredMove::None;

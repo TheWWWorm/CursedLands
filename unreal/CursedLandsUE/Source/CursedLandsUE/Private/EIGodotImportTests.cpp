@@ -1,6 +1,8 @@
 // The Godot save import's copy into the UObjects (EIGodotImport.cpp); the decoder and the
 // mapping have native tests (EIFormats/tests/godotimport_tests.cpp).
 #include "EIGodotImport.h"
+#include "EITornadoes.h"
+#include <algorithm>
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
 #include "HAL/FileManager.h"
@@ -423,6 +425,217 @@ bool FEIGodotImportProfileSavesFoundTest::RunTest(const FString& Parameters)
     FFileHelper::SaveStringToFile(TEXT("save"), *FPaths::Combine(User, TEXT("saves"), TEXT("quick.sav")));
     TestTrue(TEXT("a plain save still shows it"), EIGodotImport::GodotSavesFound({User}));
     return !HasAnyErrors();
+}
+
+namespace EIGodotRowsTest
+{
+using ei::godotvariant::Type;
+using ei::godotvariant::Value;
+Value GText(const std::string& S) { Value V; V.type = Type::String; V.s = S; return V; }
+Value GNum(double D) { Value V; V.type = Type::Float; V.f = D; return V; }
+Value GInt(int64_t N) { Value V; V.type = Type::Int; V.i = N; return V; }
+Value GBool(bool B) { Value V; V.type = Type::Bool; V.i = B; return V; }
+Value GVec2(double X, double Y) { Value V; V.type = Type::Vector2; V.nums = {X, Y}; return V; }
+Value GVec3(double X, double Y, double Z) { Value V; V.type = Type::Vector3; V.nums = {X, Y, Z}; return V; }
+Value GList(std::vector<Value> Items = {}) { Value V; V.type = Type::Array; V.items = std::move(Items); return V; }
+Value GDict(std::vector<std::pair<std::string, Value>> Rows = {})
+{
+	Value V;
+	V.type = Type::Dictionary;
+	for (auto& [K, X] : Rows) V.entries.emplace_back(GText(K), std::move(X));
+	return V;
+}
+Value GHero()
+{
+	return GDict({{"prototype", GText("Human Hero")}, {"name", GText("Zak")}, {"level", GInt(1)}, {"exp", GNum(186)}, {"exp_total", GNum(457)},
+		{"exp_debt", GNum(3)}, {"skills", GDict({{"melee", GInt(10)}, {"sense", GInt(12)}})}, {"str", GNum(23)}, {"dex", GNum(30)}, {"int", GNum(25)},
+		{"hp", GNum(42.5)}, {"mana", GNum(50)}, {"complexion", GVec3(0.2, 0.35, 0.9)}, {"armors", GList()}, {"weapons", GList()}, {"quick", GList()},
+		{"spells", GList()}, {"perks", GList()}, {"pos", GVec2(149.5, 184.75)}, {"gait", GInt(3)}, {"facing", GNum(1.0)}, {"follow_live", GList()}});
+}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGodotImportLiveRowsTest, "CursedLands.GodotImport.LiveRowsCrossOver",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIGodotImportLiveRowsTest::RunTest(const FString& Parameters)
+{
+	using namespace ei::godotimport;
+	using namespace EIGodotRowsTest;
+	UGameInstance* Game = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (UWorld* Open = Context.World(); Open && Open->GetGameInstance()) { Game = Open->GetGameInstance(); break; }
+	auto* Data = Game ? Game->GetSubsystem<UEIGameDataSubsystem>() : nullptr;
+	if (!TestTrue(TEXT("base campaign data is open"), Data && Data->IsOpen() && Data->CampaignId() == TEXT("cursed_lands"))) return false;
+	const std::unique_ptr<ei::godotimport::Context> Ctx = gameDataContext(Data->Game(), "cursed_lands");
+	const ZoneInfo Zone = Ctx->zone("gz1g", 0.0f);
+	std::vector<MobUnit> Records;
+	if (!TestTrue(TEXT("the real zone 1 and its unit records"), Zone.found && Ctx->mobUnits(Zone.mob + ".mob", Records) && Records.size() >= 2)) return false;
+	const MobUnit& Victim = Records[0];  // robbed, still standing
+	const int32 VictimIndex = 0;
+	const Value Parts = GList({GList({GNum(1), GInt(3)}), GList({GNum(1), GInt(3)}), GList({GNum(1), GInt(3)}), GList({GNum(1), GInt(3)}), GList({GNum(1), GInt(3)}), GList({GNum(1), GInt(3)})});
+
+	Value Units = GDict();
+	Units.entries.emplace_back(GInt(Victim.nid), GList({GNum(10.5), GNum(20.5), GNum(30), GInt(6), GBool(false),
+		GDict({{"parts", Parts}, {"magic", GList()}, {"mana", GNum(19)}, {"gait", GInt(2)}}), GNum(-1.5), GNum(0.25)}));
+	Value Carried = GDict();
+	Carried.entries.emplace_back(GInt(Victim.nid), GDict({{"quest_items", GList()}, {"pockets", GList({GText("coin")})}, {"looted", GBool(true)}}));  // AUD-974a661
+	const Value Caster = GList({GText("uid"), GInt(Victim.nid)});
+	const Value Instances = GList({  // AUD-088fad8: two WorldScript rows without "src", and one with it
+		GDict({{"s", GText("WorldScript")}, {"l", GDict()}, {"k", GBool(false)}, {"b", GInt(-1)}, {"i", GInt(2)}}),
+		GDict({{"s", GText("WorldScript")}, {"l", GDict()}, {"k", GBool(false)}, {"b", GInt(-1)}, {"i", GInt(3)}}),
+		GDict({{"s", GText("WorldScript")}, {"src", GText("q:quest")}, {"l", GDict()}, {"k", GBool(false)}, {"b", GInt(-1)}, {"i", GInt(1)}})});
+	Value Row = GDict({{"dead", GList()}, {"removed", GList()}, {"units", Units}, {"levers", GDict()}, {"loot", GDict()}, {"carried", Carried},
+		{"blood_pools", GDict()}, {"added", GList()}, {"detached", GList()}, {"left", GNum(9.25)}, {"traps", GDict()}, {"water", GDict()},
+		{"tornado", GList({GList({GNum(1), GNum(2), GNum(0.5), GNum(-0.5), GInt(30), GInt(4)}), GList({GNum(3), GNum(4), GNum(0), GNum(1), GInt(20)})})},
+		{"vm", GDict({{"globals", GDict()}, {"instances", Instances}})},
+		{"lasting", GList({  // AUD-6982b0c: a teleport before its move, fireworks and clairvoyance partway
+			GDict({{"k", GText("teleport")}, {"caster", Caster}, {"at", GList({GNum(5), GNum(6)})}, {"counter", GInt(31)}, {"duration", GInt(1)}, {"light_id", GText("")}}),
+			GDict({{"k", GText("fireworks")}, {"at", GList({GNum(7), GNum(8)})}, {"radius", GNum(10)}, {"duration", GInt(40)}, {"counter", GInt(19)}}),
+			GDict({{"k", GText("clairvoyance")}, {"caster", Caster}, {"at", GList({GNum(9), GNum(10)})}, {"radius", GNum(28)}, {"counter", GInt(14)}})})}});
+	Value Heroes = GDict();
+	Heroes.entries.emplace_back(GInt(0), GList({GHero()}));
+	Value Shops = GDict();  // AUD-846625d: the real save's shape, table -> learned names
+	Shops.entries.emplace_back(GInt(2), GDict({{"restock", GBool(true)}, {"goods", GDict({{"apple", GInt(1)}})},
+		{"sold", GDict({{"weapons", GList({GText("axe"), GText("bow")})}, {"spell_modifiers", GList({GText("rune1")})}})}}));
+	const Value Save = GDict({{"version", GInt(2)}, {"campaign_id", GText("cursed_lands")}, {"heroes", Heroes},
+		{"zones", GDict({{"gz1g", Row}})}, {"money", GInt(89)}, {"items", GList()}, {"quest_items", GDict()}, {"party_quest_items", GDict()},
+		{"quest_party", GText("")}, {"parties", GDict()}, {"current_party", GText("")}, {"party_bags", GDict()}, {"mercs", GDict()},
+		{"dismissed_mercs", GDict()}, {"pets", GList()}, {"side_quests", GDict()}, {"shops", Shops}, {"current_zone", GText("gz1g")},
+		{"world_time", GNum(9.5)}, {"day", GInt(2)}, {"campaign_time", GNum(33.5)}, {"coop", GDict()},
+		{"play_clock", GDict({{"paused", GBool(false)}, {"speed", GInt(1)}})}, {"god_modes", GDict()}, {"island_returns", GDict()}});
+
+	const Result Mapped = mapCampaign(Save, *Ctx);
+	if (!TestTrue(*FString::Printf(TEXT("the save maps (%hs)"), Mapped.detail.c_str()), Mapped.ok())) return false;
+	UEISaveGame* Imported = NewObject<UEISaveGame>();
+	EIGodotImport::FillSave(*Imported, Mapped.archive, TEXT("C:/reference"));
+	if (!TestTrue(TEXT("the zone's units came over"), Imported->Units.Num() >= int32(Records.size()))) return false;
+
+	// AUD-974a661
+	const FEISavedUnit& Robbed = Imported->Units[VictimIndex];
+	TestTrue(TEXT("the robbed unit is still in the world"), Robbed.bPresent);
+	TestTrue(TEXT("its pockets are rolled"), Robbed.bPocketsRolled);
+	TestTrue(TEXT("and it is still robbed (before: looted false, so WasLooted read 0)"), Robbed.bLooted);
+
+	// AUD-49c2477: the rows, then the production actor restores them
+	TestEqual(TEXT("both tornado rows came over, the five-field one at age 0 (before: none)"), Imported->Tornadoes,
+		TArray<float>({1, 2, 0.5f, -0.5f, 30, 4, 3, 4, 0, 1, 20, 0}));
+	{
+		const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+		UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+		if (!TestNotNull(TEXT("isolated world"), World)) return false;
+		ON_SCOPE_EXIT { World->DestroyWorld(false); };
+		auto* Tornadoes = World->SpawnActor<AEITornadoes>();
+		if (!TestNotNull(TEXT("the tornado actor"), Tornadoes)) return false;
+		Tornadoes->Setup(false, true);
+		TestEqual(TEXT("the actor restores both"), Tornadoes->Restore(Imported->Tornadoes), 2);
+		TArray<float> Back;
+		Tornadoes->Save(Back);
+		TestEqual(TEXT("and saves them again unchanged (position, step, life, age)"), Back, Imported->Tornadoes);
+	}
+
+	// AUD-846625d: the camp reads "table name"
+	const FEIShopRecord* Trader = Imported->Shops.Find(2);
+	if (TestNotNull(TEXT("the trader's record"), Trader))
+	{
+		TestEqual(TEXT("each learned name is 'table name' (before: only the table keys)"), Trader->Sold,
+			TArray<FString>({TEXT("weapons axe"), TEXT("weapons bow"), TEXT("spell_modifiers rune1")}));
+		for (const FString& Entry : Trader->Sold)
+		{
+			FString Table, Name;
+			TestTrue(*FString::Printf(TEXT("'%s' splits at the space as EICamp's ShopFrom splits it"), *Entry), Entry.Split(TEXT(" "), &Table, &Name) && !Name.IsEmpty());
+		}
+	}
+
+	// AUD-6982b0c
+	const auto Find = [&](const TCHAR* Code) { return Imported->RunningSpells.FindByPredicate([Code](const FEISavedSpell& S) { return S.Spell == Code; }); };
+	const FEISavedSpell* Teleport = Find(TEXT("teleport"));
+	const FEISavedSpell* Fireworks = Find(TEXT("fireworks"));
+	const FEISavedSpell* Clairvoyance = Find(TEXT("clairvoyence"));  // the port's spelling
+	if (TestTrue(TEXT("teleport, fireworks and clairvoyance all came over as timed spells (before: dropped)"), Teleport && Fireworks && Clairvoyance))
+	{
+		TestTrue(TEXT("the teleport still stands before its move"), Teleport->Kind == 5 && Teleport->Counter == 31 && Teleport->Ticks == 1 && Teleport->Caster >= 0);
+		TestTrue(TEXT("fireworks keep their remaining run"), Fireworks->Kind == 5 && Fireworks->Counter == 20 && Fireworks->Ticks == 40 && FMath::IsNearlyEqual(Fireworks->Radius, 10.0f));
+		TestTrue(TEXT("clairvoyance keeps its caster and radius"), Clairvoyance->Kind == 5 && Clairvoyance->Counter == 15 && Clairvoyance->Caster == Teleport->Caster
+			&& FMath::IsNearlyEqual(Clairvoyance->Radius, 28.0f));
+	}
+
+	// AUD-088fad8
+	if (TestEqual(TEXT("three script rows"), Imported->ScriptThreads.Num(), 3))
+	{
+		TestFalse(TEXT("a row with no src is not a known source (before: known, bound to the base body)"), Imported->ScriptThreads[0].bSourceKnown);
+		TestFalse(TEXT("nor the second"), Imported->ScriptThreads[1].bSourceKnown);
+		TestTrue(TEXT("a named source is known"), Imported->ScriptThreads[2].bSourceKnown && Imported->ScriptThreads[2].Source == TEXT("q:quest"));
+	}
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGodotImportGlancesAndBodiesTest, "CursedLands.GodotImport.GlancesBodiesAndPools",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIGodotImportGlancesAndBodiesTest::RunTest(const FString& Parameters)
+{
+	using namespace ei::godotimport;
+	using namespace EIGodotRowsTest;
+	UGameInstance* Game = nullptr;
+	if (GEngine) for (const FWorldContext& C : GEngine->GetWorldContexts()) if (UWorld* W = C.World(); W && W->GetGameInstance()) { Game = W->GetGameInstance(); break; }
+	auto* Data = Game ? Game->GetSubsystem<UEIGameDataSubsystem>() : nullptr;
+	if (!TestTrue(TEXT("base campaign data is open"), Data && Data->IsOpen() && Data->CampaignId() == TEXT("cursed_lands"))) return false;
+	const std::unique_ptr<ei::godotimport::Context> Ctx = gameDataContext(Data->Game(), "cursed_lands");
+	const ZoneInfo Zone = Ctx->zone("gz1g", 0.0f);
+	std::vector<MobUnit> Records;
+	if (!TestTrue(TEXT("the real zone 1 and its unit records"), Zone.found && Ctx->mobUnits(Zone.mob + ".mob", Records) && Records.size() >= 1)) return false;
+	const int64_t Guard = Records[0].nid;
+	const Value Parts = GList({GList({GNum(1), GInt(3)}), GList({GNum(1), GInt(3)}), GList({GNum(1), GInt(3)}), GList({GNum(1), GInt(3)}), GList({GNum(1), GInt(3)}), GList({GNum(1), GInt(3)})});
+	Value Units = GDict();
+	Units.entries.emplace_back(GInt(Guard), GList({GNum(10.5), GNum(20.5), GNum(30), GInt(6), GBool(false), GDict({{"parts", Parts}, {"magic", GList()}, {"mana", GNum(19)}, {"gait", GInt(2)}}), GNum(-1.5), GNum(0.25)}));
+	Units.entries.emplace_back(GInt(800), GList({GNum(3), GNum(4), GNum(0), GInt(3), GBool(false), GDict(), GNum(0), GNum(0)}));   // the dead hireling's row (hp 0)
+	Value Ai = GDict();
+	Ai.entries.emplace_back(GInt(Guard), GDict({{"calm", GDict({{"busy", GBool(true)}, {"until", GNum(3.5)},
+		{"look", GList({GList({GNum(0.5), GInt(16), GBool(true), GNum(0.25)})})}})}}));                                                  // PAR-51f014a
+	Value Loot = GDict(), Pools = GDict(), Carried = GDict();
+	Loot.entries.emplace_back(GInt(800), GList({GText("sword.iron")}));
+	Pools.entries.emplace_back(GInt(800), GDict({{"left", GNum(2)}}));
+	Carried.entries.emplace_back(GInt(800), GDict({{"quest_items", GList({GText("key")})}}));
+	const Value Controller = GDict({{"unit", GList({GInt(Guard), GList()})}, {"noticed", GList()}, {"corpses", GList()}, {"pending", GList()},
+		{"suspicion", GDict({{"pos", GVec2(5, 6)}, {"look", GList({GList({GNum(1), GInt(16)})})}, {"t0", GNum(0.55)}, {"last", GNum(0.11)}, {"l0", GNum(1000)}, {"d", GNum(-2)}, {"m", GNum(900)}, {"active", GBool(true)}})},
+		{"investigation_order", GDict({{"type", GText("wait")}, {"t", GNum(0.825)}, {"face", GNum(1.0)}, {"calm", GBool(true)}, {"susp", GBool(true)}})}});   // PAR-8059286
+	Value Row = GDict({{"dead", GList({GInt(800)})}, {"removed", GList()}, {"units", Units}, {"levers", GDict()}, {"loot", Loot}, {"carried", Carried},
+		{"blood_pools", Pools}, {"added", GList()}, {"left", GNum(9.25)}, {"ai", Ai}, {"looted", GList({GInt(801)})}, {"traps", GDict()}, {"water", GDict()},
+		{"vm", GDict({{"globals", GDict()}, {"instances", GList()}})},
+		{"detached", GList({GDict({{"prototype", GText("Human Hero")}, {"name", GText("merc4")}, {"nid", GInt(800)}, {"position", GVec3(3, 4, 0)}}),
+			GDict({{"prototype", GText("Human Hero")}, {"nid", GInt(801)}, {"position", GVec3(5, 6, 0)}})})},                        // PAR-0dd0c93: a dead hireling and a looted pet's body
+		{"bodies", GList({GDict({{"rec", GDict({{"prototype", GText("Human Hero")}, {"name", GText("Zak")}, {"nid", GInt(77)}, {"position", GVec3(5, 6, 0)}})},
+			{"facing", GNum(1.0)}, {"loot", GList()}, {"owner", GInt(0)}, {"conn", GInt(0)}, {"blood_pool", GDict({{"left", GNum(2.5)}, {"sent", GBool(false)}})}})})},   // PAR-1c0f2f3
+		{"pool_membership", GDict({{"members", GList()}, {"pools", GList()}, {"controllers", GList({Controller})}})}});
+	Value Heroes = GDict();
+	Heroes.entries.emplace_back(GInt(0), GList({GHero()}));
+	const Value Save = GDict({{"version", GInt(2)}, {"campaign_id", GText("cursed_lands")}, {"heroes", Heroes}, {"zones", GDict({{"gz1g", Row}})},
+		{"money", GInt(89)}, {"items", GList()}, {"quest_items", GDict()}, {"party_quest_items", GDict()}, {"quest_party", GText("")}, {"parties", GDict()},
+		{"current_party", GText("")}, {"party_bags", GDict()}, {"mercs", GDict()}, {"dismissed_mercs", GDict()}, {"pets", GList()}, {"side_quests", GDict()},
+		{"shops", GDict()}, {"current_zone", GText("gz1g")}, {"world_time", GNum(9.5)}, {"day", GInt(2)}, {"campaign_time", GNum(33.5)}, {"coop", GDict()},
+		{"play_clock", GDict({{"paused", GBool(false)}, {"speed", GInt(1)}})}, {"god_modes", GDict()}, {"island_returns", GDict()}});
+	const Result Mapped = mapCampaign(Save, *Ctx);
+	if (!TestTrue(*FString::Printf(TEXT("the save maps (%hs)"), Mapped.detail.c_str()), Mapped.ok())) return false;
+	UEISaveGame* Out = NewObject<UEISaveGame>();
+	EIGodotImport::FillSave(*Out, Mapped.archive, TEXT("C:/reference"));
+
+	if (!TestTrue(TEXT("the zone's units came over"), Out->Units.Num() >= 1)) return false;
+	const FEISavedUnit& G = Out->Units[0];
+	if (TestEqual(TEXT("one planned glance"), G.CalmLook.Num(), 1))
+	{
+		TestTrue(TEXT("yaw is -28.65 degrees in Unreal's axes (before: 0.5)"), FMath::IsNearlyEqual(G.CalmLook[0].Yaw, -28.64789f, 1e-2f));
+		TestTrue(TEXT("hold is 16 ticks of 0.055 s = 0.88 s (before: 16 s)"), FMath::IsNearlyEqual(G.CalmLook[0].Hold, 0.88f, 1e-3f));
+		TestTrue(TEXT("turn rate is 0.25 rad per tick in degrees per second (before: 0.25)"), FMath::IsNearlyEqual(G.CalmLook[0].TurnRate, 260.4354f, 0.5f));
+		TestTrue(TEXT("and it is a rest look"), G.CalmLook[0].bRest);
+	}
+	TestEqual(TEXT("the suspicion glance is the wait order (kind 3)"), int32(G.Suspicion.OrderKind), 3);
+	TestTrue(TEXT("facing the saved radian turned to Unreal degrees (before: 0)"), FMath::IsNearlyEqual(G.Suspicion.GlanceYaw, -57.29578f, 1e-2f));
+	TestTrue(TEXT("holding the saved seconds (before: 0)"), FMath::IsNearlyEqual(G.Suspicion.GlanceLeft, 0.825f, 1e-3f));
+	if (TestEqual(TEXT("one detached body: the looted pet's is dropped (before: 2)"), Out->DetachedUnits.Num(), 1))
+		TestTrue(TEXT("the hireling is dead (before: alive with 0 health)"), Out->DetachedUnits[0].bDead);
+	if (TestEqual(TEXT("the network hero's body"), Out->LmpBodies.Num(), 1))
+		TestTrue(TEXT("keeps its blood pool still to come (before: -1)"), FMath::IsNearlyEqual(Out->LmpBodies[0].PoolLeft, 2.5f, 1e-3f));
+	return !HasAnyErrors();
 }
 
 #endif

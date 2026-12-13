@@ -104,6 +104,24 @@ bool FEICampRepairKeepsFigureTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("and Repair All settles (before: refused)"), Camp->RepairAll(&Offered));
 	TestTrue(TEXT("for money"), GS->Money < Purse);
 	TestTrue(TEXT("and mends it"), Hero->ArmorWear.Num() == 2 && Hero->ArmorWear[0] == 0.0f);
+	// AUD-db6056b: a guest's Repair All names the worn list its quote priced; the host settles only that list and
+	// refuses when its own differs (before: it repaired and charged whatever the hero wore at that moment).
+	Hero->Armors = Pieces;
+	Hero->ArmorWear = {Max[0] * 0.5f, Max[1] * 0.5f};
+	Hero->RefreshEquipment();
+	const TArray<FString> Quote = Camp->WornItems();  // the previous RepairAll left the camp's character cache stale, so this reads the hero anew
+	if (!TestEqual(TEXT("the quote prices both pieces"), Quote.Num(), 2)) return false;
+	Hero->ArmorWear = {Max[0] * 0.5f, Max[1] * 0.25f};  // the helm is mended in part between the quote and the deal
+	const int32 RefusedBefore = Camp->RepairsRefused, RepairsBefore = Camp->Repairs;
+	const int64 QuotePurse = GS->Money;
+	TestFalse(TEXT("a changed worn list is refused (before: the live list was repaired and charged)"), Camp->RepairAll(&Quote));
+	TestEqual(TEXT("one refusal is counted"), Camp->RepairsRefused, RefusedBefore + 1);
+	TestEqual(TEXT("nothing was charged"), int64(GS->Money), QuotePurse);
+	TestTrue(TEXT("no wear was changed"), Hero->ArmorWear.Num() == 2 && Hero->ArmorWear[0] == Max[0] * 0.5f && Hero->ArmorWear[1] == Max[1] * 0.25f);
+	const TArray<FString> Live = Camp->WornItems();
+	TestTrue(TEXT("the list as it now stands is settled"), Camp->RepairAll(&Live));
+	TestEqual(TEXT("and counted"), Camp->Repairs, RepairsBefore + 1);
+	TestTrue(TEXT("for money"), GS->Money < QuotePurse);
 	return !HasAnyErrors();
 }
 #endif

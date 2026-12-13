@@ -260,6 +260,12 @@ bool PackBytes(const UScriptStruct* Type, const void* Value, TArray<uint8>& Out)
 	FMemoryWriter Writer(Raw, true);
 	FObjectAndNameAsStringProxyArchive Ar(Writer, false);
 	const_cast<UScriptStruct*>(Type)->SerializeItem(Ar, const_cast<void*>(Value), nullptr);
+	if (Raw.Num() > PackLimit)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Guest document %s exceeds receive limit (%d bytes)"), *Type->GetName(), Raw.Num());
+		Out.Reset();
+		return false;
+	}
 	int32 Size = FCompression::CompressMemoryBound(NAME_Zlib, Raw.Num());
 	Out.SetNumUninitialized(Size + sizeof(int32));
 	if (!FCompression::CompressMemory(NAME_Zlib, Out.GetData() + sizeof(int32), Size, Raw.GetData(), Raw.Num())) {Out.Reset();return false;}
@@ -1464,7 +1470,7 @@ void AEICoopSessionPlayerController::ClientGuestEvent_Implementation(const FEICo
 		ApplyGuestVisionFog(Event);
 		break;
 	case EEICoopGuestEvent::UnitEffects:
-		ApplyGuestEffects(Event);
+		if (HasGameplayBaseline()) ApplyGuestEffects(Event);
 		break;
 	case EEICoopGuestEvent::RunningSpells:
 		ApplyGuestRunningSpells(Event);

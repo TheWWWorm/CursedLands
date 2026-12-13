@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EIBriefings.h"
+#include "EICoopSessionState.h"
+#include "EICoopSessionSubsystem.h"
 #include "EIFormats_arena_terrain.h"
 #include "EIGameData.h"
 #include "EIMapActor.h"
@@ -138,6 +140,52 @@ bool FEICampaignQuestItemStackTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("an absent player's money lands nowhere"), State->Money, MoneyBefore);
         if (!Run(TEXT("GiveMoney(0,5)"))) return false;
         TestEqual(TEXT("player 0 still gets its grant"), State->Money, MoneyBefore + 5);
+    }
+    {
+        // AUD-213f1a7 (Briefings._rewards): in campaign co-op a briefing's quest items are the campaign's one list, not
+        // the private bag a guest's purse stands in. The guest 1 speaks: its purse stands in the game state.
+        auto* Session = Game->GetSubsystem<UEICoopSessionSubsystem>();
+        if (!TestTrue(TEXT("no live session"), Session && !Session->Authority)) return false;
+        Session->Authority = MakeShared<FEICoopSessionAuthority>();
+        ON_SCOPE_EXIT { Session->Authority.Reset(); };
+        auto& A = *Session->Authority;
+        A.World = World;
+        A.ActivePurse = -1;
+        A.Guests.FindOrAdd(1).bOwnPurse = true;
+        State->Bag.Reset();
+        State->Bag.Add(Sack, 2);  // the campaign's two copies
+        Session->SwapPurse(1);
+        TestTrue(TEXT("the guest's purse stands in, without the sack"), !State->Bag.Contains(Sack) && A.CampaignBag.FindRef(Sack) == 2);
+        Briefing->GiveRewards(TEXT("s12"), 1);
+        TestEqual(TEXT("the hand-in takes the campaign's copy (before: it looked in the guest's empty bag)"), A.CampaignBag.FindRef(Sack), 1);
+        Session->SwapPurse(-1);
+        TestEqual(TEXT("the host's bag is back with one sack"), State->Bag.FindRef(Sack), 1);
+
+        // The grant half, from a base briefing found at run time (the board counts eight quest-item grants in the
+        // base database): the item lands in the campaign's list, not in the guest's bag.
+        FString GrantId, GrantItem;
+        for (const ei::DbRow& Row : Db->table("briefings"))
+        {
+            const ei::talk::Reward R = ei::talk::reward(&Row);
+            for (const std::string& Spec : R.giveItems)
+                if (ei::play::itemKind(*Db, ei::play::parseStack(Spec).id) == "quest")
+                {
+                    GrantId = UTF8_TO_TCHAR(ei::Database::text(Row, "name").c_str());
+                    GrantItem = UTF8_TO_TCHAR(ei::play::parseStack(Spec).id.c_str());
+                    break;
+                }
+            if (!GrantId.IsEmpty()) break;
+        }
+        if (TestFalse(TEXT("a base briefing that grants a quest item"), GrantId.IsEmpty()))
+        {
+            State->Bag.Reset();
+            A.CampaignBag.Reset();
+            Session->SwapPurse(1);
+            Briefing->GiveRewards(GrantId, 1);
+            TestTrue(TEXT("the granted quest item is in the campaign's list (before: the guest's bag)"), A.CampaignBag.Contains(GrantItem));
+            TestFalse(TEXT("and not in the guest's purse"), State->Bag.Contains(GrantItem));
+            Session->SwapPurse(-1);
+        }
     }
     return !HasAnyErrors();
 }

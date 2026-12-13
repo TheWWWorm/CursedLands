@@ -1114,6 +1114,7 @@ FString UEIGameDataSubsystem::TextLine(const FString& Key)
 		}
 		if (const FString* Found = Cache->Lines.Find(Key)) return *Found;
 	}
+	++TextLineReads;
 	FString T = UTF8_TO_TCHAR(G.text(TCHAR_TO_UTF8(*Key)).c_str());
 	int32 Nl;
 	if (T.FindChar(TEXT('\n'), Nl))

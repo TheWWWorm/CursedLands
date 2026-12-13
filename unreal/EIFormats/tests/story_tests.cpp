@@ -655,3 +655,234 @@ EI_TEST_CASE(testStoryShelterFailureGoesOn, "a failed 'avoid the soldiers' still
 	CHECK(shipped.scripts.at("VCheck#1#11a").blocks[0].conds.size() == 1);
 	CHECK(shipped.scripts.at("VCheck#1#11").blocks[0].conds.size() == 2);
 }
+
+namespace {
+// LiA 1.02 zone11dun1.mob: the tomb's startup, its needle completion and WorldScript's start of them.
+const char* TombScript = R"(GlobalVars (
+  NULL : object,
+  i : object,
+  Heroes : group
+)
+
+DeclareScript Start (  this : object )
+DeclareScript VCheck#0#5 (  this : object )
+
+Script Start
+(
+  if
+  (
+    IsEqual( GSGetVar( 0, "start_zone11dun1" ) , 0 )
+  )
+  then
+  (
+    KillScript(  )
+    GSSetVarMax( 0, "start_zone11dun1", 1 )
+    AddRectToArea( 1, 84, 44, 98, 50 )
+    CreateParticleSource( 10, 85.5, 36.2, 6.2, 0.7, "campfire" )
+    Sleep( 30 )
+    PlayMusic( 0, "dungeon" )
+    CreateFX( GetX( GetUnitOfPlayer( 0 , 0 ) ) , GetY( GetUnitOfPlayer( 0 , 0 ) ) , GetZ( GetUnitOfPlayer( 0 , 0 ) ) , 15, 50, "Acks\Scenario\11.wav" )
+  )
+  if
+  (
+    IsEqual( GetLeverState( GetObject( 4523 ) ) , 1 )
+  )
+  then
+  (
+    KillScript(  )
+    CreateParticleSource( 10, 85.5, 36.2, 6.2, 0.7, "campfire" )
+    Sleep( 20 )
+    SetWaterLevel( 0, 0.7, 1 )
+    GSSetVar( 0 , "z.gz11g" , 0 )
+  )
+)
+
+Script VCheck#0#5
+(
+  if
+  (
+    IsEqual( GetLeverState( GetObject( 2002355 ) ) , 1 )
+  )
+  then
+  (
+    KillScript(  )
+    GSSetVarMax( 0, "q.gz11d1.q16ag.5", 2 )
+    GSSetVarMax( 0, "q.gz11d1.q16ag", 2 )
+    QuestComplete( 0, "q16g" )
+    GiveQuestItem( 0, "Awl" )
+    GSSetVar( 0 , "z.gz11g" , 0 )
+  )
+)
+
+WorldScript
+(
+  Sleep( 2 )
+  Start( NULL )
+)
+)";
+
+struct TombHost : StoryHost {
+	float water = 0.0f;
+	Value call(const std::string& name, const std::vector<Value>& args, bool& known) override {
+		known = true;
+		if (name == "GetObject") return Value::object(args.empty() ? 0 : int64_t(args[0].num));
+		if (name == "GetLeverState") return Value::number(!args.empty() && args[0].obj == 4523 ? water : 0.0f);
+		return Value();
+	}
+};
+}  // namespace
+
+EI_TEST_CASE(testStoryTombExit, "a revisit of the LiA tomb after the needle runs its startup again, which reopens the Rift exit (GH #16)") {
+	CHECK(Program::parse(TombScript, "gz11d1", true).tombStart);
+	CHECK(!Program::parse(TombScript, "gz11d1", false).tombStart);
+	CHECK(!Program::parse(TombScript, "gz11d2", true).tombStart);
+	std::string changed = TombScript;
+	changed.replace(changed.find("4523"), 4, "4524");
+	CHECK(!Program::parse(changed, "gz11d1", true).tombStart);
+
+	TombHost host;
+	VM vm(Program::parse(TombScript, "gz11d1", true), &host);
+	vm.start();
+	for (int i = 0; i < 400; ++i) vm.tick(0.055f);
+	// The first visit ran Start's first branch; the water lever was still up.
+	CHECK(vm.vars["start_zone11dun1"] == 1.0f);
+	// The needle done, the Rift revealed again by island travel: the exit is closed.
+	vm.vars["q.gz11d1.q16ag"] = 2.0f;
+	vm.vars["z.gz11g"] = 1.0f;
+	host.water = 1.0f;
+	CHECK(!vm.recoverTombExit(0));  // the water lever up: nothing to reopen
+	vm.vars["q.gz11d1.q16ag"] = 1.0f;
+	CHECK(!vm.recoverTombExit(1));  // the needle unfinished: a first visit collects it
+	vm.vars["q.gz11d1.q16ag"] = 2.0f;
+	CHECK(vm.recoverTombExit(1));
+	CHECK(!vm.recoverTombExit(1));  // the startup already waits: not doubled
+	for (int i = 0; i < 400; ++i) vm.tick(0.055f);
+	CHECK(vm.vars["z.gz11g"] == 0.0f);
+	// Open again, nothing more to do.
+	CHECK(!vm.recoverTombExit(1));
+	// A changed tomb is left alone.
+	TombHost other;
+	VM modded(Program::parse(changed, "gz11d1", true), &other);
+	modded.vars["start_zone11dun1"] = 1.0f;
+	modded.vars["q.gz11d1.q16ag"] = 2.0f;
+	modded.vars["z.gz11g"] = 1.0f;
+	CHECK(!modded.recoverTombExit(1));
+	// The shipped LiA 1.02 zone11dun1.mob is the recognized tomb.
+	const char* env = std::getenv("EI_UE_ASTRAL");
+	ei::GameData game;
+	if (!game.open(env ? env : "C:/projects/local/runtime/reference/lia-1.02-native")) {
+		std::printf("  SKIP LiA data absent\n");
+		return;
+	}
+	const ei::Bytes bytes = game.readFile("maps/zone11dun1.mob");
+	if (bytes.empty()) {
+		std::printf("  SKIP maps/zone11dun1.mob absent\n");
+		return;
+	}
+	CHECK(Program::parse(ei::Mob::load(bytes).scriptText, "gz11d1", true).tombStart);
+}
+
+namespace {
+// GH-330's shape (basecam.mob VCheck#0#87): a one-shot check the village's WorldScript starts, deciding the elder's
+// topic from q10g once q9g is done; plus a one-shot area and a WorldScript global.
+const char* RevisitScript = R"(GlobalVars (
+  NULL : object,
+  Talker : object
+)
+
+DeclareScript VCheck#0#86 (  this : object )
+DeclareScript VCheck#0#87 (  this : object )
+DeclareScript Made (  this : object )
+
+Script VCheck#0#86
+(
+  if
+  (
+    IsEqual( GSGetVar( 0, "q.gz7g.q9g" ) , 2 )
+  )
+  then
+  (
+    KillScript(  )
+    VCheck#0#87( this )
+  )
+)
+
+Script VCheck#0#87
+(
+  if
+  (
+    IsEqual( GSGetVar( 0, "q.gz7g.q10g" ) , 2 )
+  )
+  then
+  (
+    KillScript(  )
+    GSSetVarMax( 0, "b.elder.s8_2", 1 )
+  )
+  if
+  (
+  )
+  then
+  (
+    KillScript(  )
+    GSSetVarMax( 0, "b.elder.s8_1", 1 )
+  )
+)
+
+Script Made
+(
+  if
+  (
+    IsEqual( GSGetVar( 0, "made" ) , 0 )
+  )
+  then
+  (
+    KillScript(  )
+    GSSetVarMax( 0, "made", 1 )
+    AddRectToArea( 1, 0, 0, 10, 10 )
+  )
+)
+
+WorldScript
+(
+  Talker = GetObject( 7 )
+  Made( NULL )
+  VCheck#0#86( NULL )
+)
+)";
+
+struct RevisitHost : StoryHost {
+	Value call(const std::string& name, const std::vector<Value>& args, bool& known) override {
+		known = true;
+		if (name == "GetObject") return Value::object(args.empty() ? 0 : int64_t(args[0].num));
+		return Value();
+	}
+};
+}  // namespace
+
+EI_TEST_CASE(testZoneResetOnRevisit, "a zone entry drops the script's instances, empties its globals and starts WorldScript again; the areas stay (GH-330, CL-736)") {
+	RevisitHost host;
+	VM vm(Program::parse(RevisitScript), &host);
+	vm.start();
+	for (int i = 0; i < 40; ++i) vm.tick(0.055f);
+	CHECK(vm.globals["Talker"].obj == 7);
+	CHECK(vm.inArea(1, 5.0f, 5.0f));
+	// q9g done before q10g: the one-shot check picks the topic without the gold quest.
+	vm.vars["q.gz7g.q9g"] = 2.0f;
+	for (int i = 0; i < 40; ++i) vm.tick(0.055f);
+	CHECK(vm.vars["b.elder.s8_1"] == 1.0f);
+	CHECK(vm.vars["b.elder.s8_2"] == 0.0f);
+	// q10g done later: a resumed zone has nothing left to decide again (the remake's dead end).
+	vm.vars["q.gz7g.q10g"] = 2.0f;
+	for (int i = 0; i < 40; ++i) vm.tick(0.055f);
+	CHECK(vm.vars["b.elder.s8_2"] == 0.0f);
+	// The revisit's reset: globals empty until WorldScript sets them again, the area kept although its one-shot
+	// setter does not run again, and the check decides afresh: the elder offers the gold quest.
+	vm.resetZone();
+	CHECK(vm.globals["Talker"].obj == 0);
+	CHECK(vm.inArea(1, 5.0f, 5.0f));
+	for (int i = 0; i < 40; ++i) vm.tick(0.055f);
+	CHECK(vm.globals["Talker"].obj == 7);
+	CHECK(vm.vars["b.elder.s8_2"] == 1.0f);
+	CHECK(vm.vars["made"] == 1.0f);
+	CHECK(vm.inArea(1, 5.0f, 5.0f));
+}

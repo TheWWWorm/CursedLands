@@ -272,6 +272,7 @@ private:
 	friend class FEIDialogueClockTest;
 	friend class FEIDialogDoneOneRuleTest;
 	friend class FEICoopTopicListOneSeatTest;  // CursedLands.Coop.Talk.TopicListOneSeat (CL-398)
+	friend class FEIFogTalkSessionTest;  // CursedLands.Coop.Fog.TalkRevealsOnlySinglePlayer (ONE-9ce451a)
 #endif
 	TArray<TWeakObjectPtr<AActor>> Animated;
 	void EnsurePanel();

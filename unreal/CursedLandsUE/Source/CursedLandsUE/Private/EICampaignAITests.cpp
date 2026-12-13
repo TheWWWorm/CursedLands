@@ -114,6 +114,22 @@ bool FEICampaignTargetLossTest::RunTest(const FString& Parameters)
     T->bPlayerUnit = false; T->Side = 1;
     U->bPlayerUnit = false;
     TestTrue(TEXT("NPC pursuit remains permitted"), AI->PartyKnows(T));
+    // ACC-288ae84: the fight is won; AggressionMode::Leave forgets the noticed point, so the NPC goes calm instead of
+    // walking to the old hit.
+    {
+        ei::Vec2 Point;
+        const int32 Forgets = AI->FightEndForgets;
+        AI->Suspect(U->GetActorLocation() + FVector(2500.0, 0.0, 0.0), 1000.0f, -2.0f);
+        TestTrue(TEXT("the NPC holds a noticed point from the hit"), AI->SuspicionPoint(Point));
+        T->Kill();
+        if (!TestFalse(TEXT("the foe lies dead"), T->IsAlive())) return false;
+        AI->State = AEIUnitAI::EState::Fighting; AI->Target = T; AI->ImpactIn = -1;
+        U->bRunning = true;
+        AI->FightTick(.055f);
+        TestTrue(TEXT("the NPC is calm"), AI->IsIdle());
+        TestFalse(TEXT("the noticed point is forgotten (before: kept, the NPC investigates it)"), AI->SuspicionPoint(Point));
+        TestEqual(TEXT("one fight end forgot it"), AI->FightEndForgets, Forgets + 1);
+    }
     return true;
 }
 
@@ -303,6 +319,31 @@ bool FEICampaignSavedStrikeTest::RunTest(const FString& Parameters)
             BackstabFlag(Raised), Rise == 0.0);
     }
 
+    // AUD-37f3d8f: a backstab on a victim in worn plate and helm never credits the armour with negative damage.
+    {
+        const FString Plate = TEXT("uniquegipathadagan plate.steel|healing{it}");
+        const FString Helm = TEXT("uniquegipathadagan helm.iron|prot_fire{it}");
+        float Lowest = 0.0f, Total = 0.0f;
+        for (int32 Round = 0; Round < 8; ++Round)
+        {
+            const FFight Worn = NewFight(true);  // from behind: x3 backstab
+            if (!TestTrue(TEXT("worn-armour combatants"), Worn.IsValid())) return false;
+            Worn.Attacker->Stats.DamageMin = Worn.Attacker->Stats.DamageMax = 100.0f;  // the committed blow keeps it
+            if (!Commit(Worn)) return false;
+            Worn.Victim->Stats.Armour.Init(0.0f, 7);
+            Worn.Victim->Armors = {Plate, Helm};
+            Worn.Victim->ArmorWear = {0.0f, 0.0f};
+            Worn.Victim->Stats.MaxHP = Worn.Victim->HP = 5000.0f;
+            Worn.AI->FightTick(Worn.AI->ImpactIn + 0.005f);
+            TestEqual(TEXT("the blow lands once"), Worn.Victim->FlyingNumbers.Num(), 1);
+            TestTrue(TEXT("and is a backstab"), BackstabFlag(Worn));
+            Lowest = FMath::Min(Lowest, Worn.AI->WornAbsorbed);
+            Total += Worn.AI->WornAbsorbed;
+        }
+        TestTrue(FString::Printf(TEXT("worn protection is never negative (lowest %f; before: about -150 per blow)"), Lowest), Lowest >= 0.0f);
+        TestTrue(TEXT("and the armour did meet the blows"), Total > 0.0f);
+    }
+
     // An ordinary hit isolates deadline handling from backstab classification.
     const FFight Ordinary = NewFight(false);
     if (!TestTrue(TEXT("ordinary deadline control actors"), Ordinary.IsValid()) || !Commit(Ordinary)) return false;
@@ -447,6 +488,46 @@ bool FEICampaignSavedStrikeTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("ordered arrow carries committed damage"), Shot.RawDamage, Damage, .001f);
         TestTrue(TEXT("ordered arrow carries committed type and hit result"),
             Shot.DamageTypes.Num() == 7 && Shot.DamageTypes[2] == 1.0f && Shot.DamageTypes[5] == 0.0f && Shot.bHit);
+    }
+
+    // AUD-fdbd701: the part is rolled when the arrow leaves; a part severed in flight takes nothing on arrival.
+    for (const bool bSever : {false, true})
+    {
+        const FFight Archer = NewFight(false);
+        if (!TestTrue(TEXT("archer combatants"), Archer.IsValid())) return false;
+        Equip(Archer, Bow, Sword);
+        if (!TestTrue(TEXT("the archer holds a bow"), Archer.Attacker->Stats.bRanged) || !Commit(Archer)) return false;
+        Archer.Victim->Stats.MaxHP = Archer.Victim->HP = 5000.0f;
+        Archer.Victim->Body = ei::play::makeBody({ei::play::PartSpec{0, 0, 0.4f, 0.5f}, {1, 0, 1.0f, 1.0f}, {2, 0, 0.3f, 0.1f},
+            {3, 0, 0.3f, 0.1f}, {4, 0, 0.3f, 0.1f}, {5, 0, 0.3f, 0.1f}}, 5000.0f);
+        Archer.AI->FightTick(Archer.AI->ImpactIn + 0.005f);  // the arrow leaves
+        TArray<FEISavedPhysicalShot> Flying;
+        AEIMissile::SaveRunning(World, Flying, [&](const AEIUnit* U)
+        {
+            FEISavedMissileActorRef Ref;
+            if (U == Archer.Attacker || U == Archer.Victim)
+            {
+                Ref.Kind = EISavedMissileActorKind::Unit;
+                Ref.Index = U == Archer.Attacker ? 20 : 21;
+            }
+            return Ref;
+        });
+        const FEISavedPhysicalShot* Mine = Flying.FindByPredicate([](const FEISavedPhysicalShot& S) { return S.Target.Index == 21; });
+        if (!TestTrue(TEXT("the arrow's record carries a part rolled at launch (before: -1)"), Mine && Mine->Aim >= 0 && Mine->Aim < 6)) return false;
+        const int32 Planned = Mine->Aim;
+        if (bSever) Archer.Victim->Body.parts[size_t(Planned)].state = 1;  // another blow severs it in flight
+        for (int32 Step = 0; Step < 80; ++Step)
+            for (TActorIterator<AEIMissile> It(World); It; ++It) It->Tick(ei::play::LogicTick);
+        if (bSever)
+        {
+            TestEqual(TEXT("a severed planned part takes nothing (before: an intact neighbour was drawn)"), Archer.Victim->HP, 5000.0f);
+            TestEqual(TEXT("the arrival counts as a blow at a gone part"), Archer.AI->AimGoneBlows, 1);
+        }
+        else
+        {
+            TestTrue(TEXT("an intact planned part takes the arrow"), Archer.Victim->HP < 5000.0f);
+            TestEqual(TEXT("on the planned part"), Archer.AI->LastHitPart, Planned);
+        }
     }
 
     const FFight LiveSwitch = NewFight(false);
@@ -2869,6 +2950,69 @@ bool FEICampaignRestHoldReloadTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("an ordinary glance's hold is not a rest"), AI->IsResting());
     return true;
 }
+// AUD-810ea6b: 5d1e90 keeps the smaller of the fading minimum and the new level when the new suspicion is at the same
+// point; a new point restarts it. No tick runs between the notices, so no walk has moved the minimum.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEISuspicionSamePointTest, "CursedLands.Campaign.AI.SuspicionSamePointKeepsItsMinimum",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEISuspicionSamePointTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* Game = nullptr;
+    UEIGameDataSubsystem* Data = nullptr;
+    if (GEngine) for (const auto& Context : GEngine->GetWorldContexts())
+        if (UWorld* Existing = Context.World(); Existing && Existing->GetGameInstance())
+        {
+            auto* Candidate = UEIGameDataSubsystem::Get(Existing);
+            if (Candidate && Candidate->IsOpen() && Candidate->CampaignId() == TEXT("cursed_lands") && Candidate->Game().db)
+            {
+                Game = Existing->GetGameInstance();
+                Data = Candidate;
+                break;
+            }
+        }
+    if (!TestTrue(TEXT("open base campaign database"), Game && Data)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated suspicion world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Game);
+    World->InitializeActorsForPlay(FURL());
+    World->BeginPlay();
+    ON_SCOPE_EXIT
+    {
+        World->EndPlay(EEndPlayReason::Quit);
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    FEIUnitSpawn Row;
+    Row.Prototype = TEXT("Human Hero");
+    Row.Name = TEXT("watch");
+    const FEIUnitStats Stats = Data->UnitStats(Row.Prototype, true);
+    Row.Template = Stats.Figure;
+    Row.Texture = TEXT("default0");
+    Row.Complexion = Stats.Complexion;
+    Row.Side = 1;
+    auto* Watcher = AEIPlayGameMode::SpawnUnitIn(World, Row, false);
+    auto* A = Watcher ? Cast<AEIUnitAI>(Watcher->GetController()) : nullptr;
+    if (!TestNotNull(TEXT("a watcher with its AI"), A)) return false;
+    const auto Saved = [A]() { FEISavedSuspicion S; A->SaveSuspicion(S); return S; };
+    const FVector At = Watcher->GetActorLocation() + FVector(3000.0, 0.0, 0.0);
+
+    A->Suspect(At, 200.0f, -2.0f);
+    FEISavedSuspicion S = Saved();
+    if (!TestTrue(TEXT("a suspicion at 200 with its minimum 200"), S.bHas && FMath::IsNearlyEqual(S.M, 200.0f, 0.01f))) return false;
+    A->Suspect(At, 1000.0f, -2.0f);  // a stronger notice at the same point
+    S = Saved();
+    TestTrue(TEXT("the stronger notice took over (level 1000)"), S.bHas && FMath::IsNearlyEqual(S.L0, 1000.0f, 0.01f));
+    TestEqual(TEXT("the fading minimum is the smaller of the two (before: 1000)"), S.M, 200.0f);
+    A->Suspect(At + FVector(1000.0, 0.0, 0.0), 1500.0f, -2.0f);  // another point restarts the minimum
+    S = Saved();
+    TestTrue(TEXT("the notice at another point took over (level 1500)"), S.bHas && FMath::IsNearlyEqual(S.L0, 1500.0f, 0.01f));
+    TestEqual(TEXT("a new point's minimum is its level"), S.M, 1500.0f);
+    return !HasAnyErrors();
+}
+
 #endif
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIScriptFollowDeadLeaderTest, "CursedLands.Campaign.AI.ScriptFollowDeadLeader",

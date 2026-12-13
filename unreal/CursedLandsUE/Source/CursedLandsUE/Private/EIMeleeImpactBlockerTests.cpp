@@ -108,8 +108,6 @@ bool FEIMeleeImpactBlockerTest::RunTest(const FString& Parameters)
             AI->bLogicFrame = true;
             AI->FightTick(ei::play::LogicTick);
         }
-        if (Case == ECase::StationaryLong)
-            TestTrue(FString::Printf(TEXT("the line stays shut for more than two seconds (%.2f)"), AI->LineBlockedFor), AI->LineBlockedFor > 2.0f);
         TestEqual(Label, AI->bBlowCommitted, bExpected);
         if (AI->bBlowCommitted)
         {
@@ -122,7 +120,7 @@ bool FEIMeleeImpactBlockerTest::RunTest(const FString& Parameters)
     Check(ECase::MovingOff, TEXT("aligned melee commits while the blocker moves away"), true);
     Check(ECase::MovingOn, TEXT("aligned melee waits for the blocker entering at impact"), false);
     Check(ECase::Stationary, TEXT("stationary blocker still prevents the strike"), false);
-    // ACC-4c45a95: a line shut for two seconds was struck through.
+    // Three seconds of it. (The planned strike has no timer; ACC-4c45a95's two-second rule was on the unplanned one.)
     Check(ECase::StationaryLong, TEXT("and goes on preventing it"), false);
     Check(ECase::IncomingBearing, TEXT("incoming target uses the line to its predicted bearing"), false);
     Check(ECase::LongMelee, TEXT("three-metre natural or weapon range skips predicted blockers"), true);

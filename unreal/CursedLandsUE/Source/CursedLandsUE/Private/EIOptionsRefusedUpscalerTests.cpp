@@ -12,7 +12,7 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 
-namespace EIOptions { extern int32 UpscalerRefusals; extern bool GWriteFailsForTest; extern bool GUpscalerAcceptsForTest; extern int32 UpscalerRestores; }
+namespace EIOptions { extern int32 UpscalerRefusals; extern bool GWriteFailsForTest; extern TFunction<bool(bool, int32, int32)> ApplyForTest; extern int32 UpscalerRestores; }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIOptionsRefusedUpscalerTest, "CursedLands.Options.RefusedUpscalerIsReported",
 	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::CommandletContext) |
@@ -55,27 +55,66 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIOptionsFailedWriteUpscalerTest, "CursedLands
 bool FEIOptionsFailedWriteUpscalerTest::RunTest(const FString& Parameters)
 {
 	const ei::options::Values Before = EIOptions::Values();
-	if (Before.at("rtx_upscaling") != 0 || Before.at("fsr_upscaling") != 0)
-	{
-		AddInfo(TEXT("an upscaler is already chosen in this profile: nothing new to apply"));
-		return true;
-	}
 	FString FileBefore;
 	const bool bHadFile = FFileHelper::LoadFileToString(FileBefore, *EIOptions::Path());
-	// FSR turned on, taken by the renderer (the runner has none; on a GPU the real Apply runs), then the write fails.
-	ei::options::Values Draft = Before;
-	Draft["fsr_upscaling"] = 1;
-	EIOptions::GWriteFailsForTest = true;
-	EIOptions::GUpscalerAcceptsForTest = true;
-	ON_SCOPE_EXIT {EIOptions::GWriteFailsForTest = false; EIOptions::GUpscalerAcceptsForTest = false;};
-	const int32 Refusals = EIOptions::UpscalerRefusals;
-	const int32 Restores = EIOptions::UpscalerRestores;
-	TestFalse(TEXT("the failed write fails the Apply"), EIOptions::Commit(Draft));
-	TestEqual(TEXT("it is no refusal"), EIOptions::UpscalerRefusals, Refusals);
-	TestEqual(TEXT("PAR-139de0d: the previous upscaler is put back (before: the new one kept running)"),
-		EIOptions::UpscalerRestores, Restores + 1);
-	TestEqual(TEXT("the row keeps no upscaler"), EIOptions::Values().at("fsr_upscaling"), Before.at("fsr_upscaling"));
-	TestFalse(TEXT("no FSR is left running"), EIFsr::UpscalingActive());
+	TGuardValue<bool> WriteFails(EIOptions::GWriteFailsForTest, true);
+	ON_SCOPE_EXIT { EIOptions::ApplyForTest = nullptr; EIOptions::Preview(Before); };
+	for (const int32 Original : {0, 1})
+	{
+		auto Initial = Before;
+		Initial["rtx_upscaling"] = 0;
+		Initial["fsr_upscaling"] = Original;
+		Initial["fsr_quality"] = 1;
+		EIOptions::Preview(Initial);
+		auto Draft = Initial;
+		Draft["fsr_upscaling"] = 1;
+		Draft["fsr_quality"] = 2;
+		int32 Version = Original, Quality = 1, Calls = 0;
+		EIOptions::ApplyForTest = [&](bool Dlss, int32 Mode, int32 Detail)
+		{
+			TestFalse(TEXT("only the chosen provider changes"), Dlss);
+			if (++Calls == 1) TestTrue(TEXT("new renderer state before write"), Mode == 1 && Detail == 2);
+			Version = Mode;
+			Quality = Detail;
+			return true;
+		};
+		const int32 Refusals = EIOptions::UpscalerRefusals;
+		TestFalse(TEXT("the failed write fails the Apply"), EIOptions::Commit(Draft));
+		TestEqual(TEXT("it is no refusal"), EIOptions::UpscalerRefusals, Refusals);
+		TestEqual(TEXT("activation and restoration"), Calls, 2);
+		TestEqual(TEXT("provider restored"), Version, Original);
+		TestEqual(TEXT("quality restored"), Quality, 1);
+		TestTrue(TEXT("store restored"), EIOptions::Values() == Initial);
+		EIOptions::ApplyForTest = nullptr;
+	}
+	for (bool FromDlss : {true,false})
+	{
+		auto Initial = Before;
+		Initial["rtx_upscaling"] = FromDlss ? 3 : 0;
+		Initial["pt_ray_reconstruction"] = 1;
+		Initial["fsr_upscaling"] = FromDlss ? 0 : 1;
+		Initial["fsr_quality"] = 2;
+		EIOptions::Preview(Initial);
+		auto Draft = Initial;
+		Draft["rtx_upscaling"] = FromDlss ? 0 : 2;
+		Draft["fsr_upscaling"] = FromDlss ? 1 : 0;
+		int32 Owner = FromDlss ? 1 : 2, Calls = 0;
+		EIOptions::ApplyForTest = [&](bool Dlss, int32 Mode, int32 Detail)
+		{
+			const int32 Provider = Dlss ? 1 : 2;
+			TestEqual(TEXT("stop only the running provider before enabling another"), Owner, Mode ? 0 : Provider);
+			Owner = Mode ? Provider : 0;
+			++Calls;
+			if (Calls == 2) TestEqual(TEXT("replacement activated"), Owner, FromDlss ? 2 : 1);
+			if (Calls == 4) TestTrue(TEXT("previous mode and detail restored"), Mode == (FromDlss ? 3 : 1) && Detail == (FromDlss ? 1 : 2));
+			return true;
+		};
+		TestFalse(TEXT("switch followed by failed save"), EIOptions::Commit(Draft));
+		TestEqual(TEXT("release, activate, release, restore"), Calls, 4);
+		TestEqual(TEXT("original provider running"), Owner, FromDlss ? 1 : 2);
+		TestTrue(TEXT("original draft"), EIOptions::Values() == Initial);
+		EIOptions::ApplyForTest = nullptr;
+	}
 	FString FileAfter;
 	const bool bHasFile = FFileHelper::LoadFileToString(FileAfter, *EIOptions::Path());
 	TestTrue(TEXT("the profile on disk is untouched"), bHasFile == bHadFile && FileAfter == FileBefore);

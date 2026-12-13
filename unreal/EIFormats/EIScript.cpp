@@ -577,6 +577,53 @@ Script VCheck#1#1a
 	program.escapeParty = true;
 }
 
+// story_compat.gd _recover_tomb_exit (GH #16): only the original LiA tomb's startup and needle completion,
+// with WorldScript's Start(NULL), may be run again on a revisit.
+void recognizeTombStart(Program& program) {
+	if (!program.errors.empty()) return;
+	static const char* Original = R"(
+DeclareScript Start (this : object)
+DeclareScript VCheck#0#5 (this : object)
+Script Start (
+ if (IsEqual(GSGetVar(0, "start_zone11dun1"), 0)) then (
+  KillScript()
+  GSSetVarMax(0, "start_zone11dun1", 1)
+  AddRectToArea(1, 84, 44, 98, 50)
+  CreateParticleSource(10, 85.5, 36.2, 6.2, 0.7, "campfire")
+  Sleep(30)
+  PlayMusic(0, "dungeon")
+  CreateFX(GetX(GetUnitOfPlayer(0, 0)), GetY(GetUnitOfPlayer(0, 0)), GetZ(GetUnitOfPlayer(0, 0)), 15, 50, "Acks\Scenario\11.wav")
+ )
+ if (IsEqual(GetLeverState(GetObject(4523)), 1)) then (
+  KillScript()
+  CreateParticleSource(10, 85.5, 36.2, 6.2, 0.7, "campfire")
+  Sleep(20)
+  SetWaterLevel(0, 0.7, 1)
+  GSSetVar(0, "z.gz11g", 0)
+ )
+)
+Script VCheck#0#5 (
+ if (IsEqual(GetLeverState(GetObject(2002355)), 1)) then (
+  KillScript()
+  GSSetVarMax(0, "q.gz11d1.q16ag.5", 2)
+  GSSetVarMax(0, "q.gz11d1.q16ag", 2)
+  QuestComplete(0, "q16g")
+  GiveQuestItem(0, "Awl")
+  GSSetVar(0, "z.gz11g", 0)
+ )
+)
+)";
+	const Program expected = Program::parse(Original);
+	if (!expected.errors.empty()) return;
+	for (const auto& [name, def] : expected.scripts) {
+		const auto found = program.scripts.find(name);
+		if (found == program.scripts.end() || !sameDef(found->second, def)) return;
+	}
+	program.tombStart = std::any_of(program.world.begin(), program.world.end(), [](const Stmt& s) {
+		return s.kind == Stmt::Call && s.name == "Start" && s.args.size() == 1 && s.args[0].kind == Node::Var && s.args[0].text == "NULL";
+	});
+}
+
 void repairRevenge(Program& program) {
 	static const char* const Original = R"(
 DeclareScript VCheck#1#3 ( this : object )
@@ -969,6 +1016,7 @@ Program Program::parse(const std::string& text, std::string_view zone, bool offi
 	if (officialAstral && zone == "bz1h") repairEscapeParty(out);
 	if (officialAstral && zone == "gz4h") recognizeWormfaceRiddle(out);
 	if (officialAstral && zone == "gz2h") repairRevenge(out);
+	if (officialAstral && zone == "gz11d1") recognizeTombStart(out);
 	return out;
 }
 
@@ -1088,8 +1136,10 @@ std::vector<std::string> mergeScript(Program& base, std::string text, const std:
 			text = renameWord(text, g.first, g.first + "_" + q, true);
 	Program extra = Program::parse(text);
 	if (base.coopHeroChecks) admitCoopHeroChecks(extra);  // GH-305: a side quest's or AddMob's checks too
-	for (auto& s : extra.scripts)
+	for (auto& s : extra.scripts) {
+		base.scriptSources.emplace(s.first, source);
 		base.scripts.emplace(s.first, std::move(s.second));
+	}
 	for (const auto& g : extra.globals)
 		base.globals[g.first] = g.second;
 	for (auto& d : extra.declares)
@@ -1231,6 +1281,13 @@ void VM::start() {
 	}
 }
 
+void VM::resetZone() {
+	instances.clear();
+	for (auto& g : prog.globals)
+		globals[g.first] = g.second == "group" ? Value::groupOf({}) : Value();
+	start();
+}
+
 namespace {
 void printNode(uint64_t& h, const Node& n) {
 	auto mix = [&h](const void* p, size_t size) {
@@ -1309,7 +1366,22 @@ int VM::restoreState(const SavedState& original) {
 	int dropped = 0;
 	std::vector<std::shared_ptr<Instance>> made;  // by saved index (null: dropped)
 	int legacyWorlds=0;
+	// CL-730: a save made while another side quest played here (finished since, the zone's next quest taken) holds
+	// that quest's threads. Quest maps share generated names (VCheck#1#19), so such a thread would resume in this
+	// quest's script of the same name: it is dropped, as one whose script is gone.
+	std::string questNow;
+	for (const auto& w : prog.extraWorlds)
+		if (w.first.rfind("q:", 0) == 0) questNow = w.first;
+	const bool otherQuest = s.questSource.size() > 2 && s.questSource != questNow;
 	for (const SavedInstance& d : s.instances) {
+		if (otherQuest && d.name != "WorldScript") {
+			const auto src = prog.scriptSources.find(d.name);
+			if (src != prog.scriptSources.end() && src->second.rfind("q:", 0) == 0) {
+				++dropped;
+				made.push_back(nullptr);
+				continue;
+			}
+		}
 		std::vector<SavedFrame> legacyFrames;
 		const bool legacy=prog.officialPatch.recognized && d.legacyIndex.has_value() && d.frames.empty() && !d.killed;
 		if(legacy){SavedFrame frame;frame.i=*d.legacyIndex;legacyFrames.push_back(frame);}
@@ -2530,6 +2602,22 @@ int VM::recoverRevenge() {
 		++restored;
 	}
 	return restored;
+}
+
+bool VM::recoverTombExit(int waterLever) {
+	if (!prog.tombStart || waterLever != 1) return false;
+	const auto var = [this](const char* key) {
+		const auto found = campaign().find(key);
+		return found == campaign().end() ? 0.0f : found->second;
+	};
+	if (var("z.gz11g") != 1.0f || var("q.gz11d1.q16ag") != 2.0f || var("start_zone11dun1") != 1.0f) return false;
+	// A startup still running or suspended is not doubled.
+	for (const auto& inst : instances) {
+		const bool main = inst->name == "WorldScript" && (inst->frames.empty() || inst->frames[0].body == &prog.world);
+		if ((inst->name == "Start" || main) && (!inst->killed || !inst->frames.empty())) return false;
+	}
+	spawn("Start", {Value()});
+	return true;
 }
 
 namespace {

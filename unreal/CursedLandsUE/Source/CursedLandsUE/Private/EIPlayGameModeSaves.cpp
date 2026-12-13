@@ -191,6 +191,7 @@ UEISaveGame* AEIPlayGameMode::MakeSnapshot(bool bCancelSwaps, bool bSaveShots, T
 	Save->Zone = CurrentZone;
 	Save->AddedMobs = Map->AddedMobs;
 	Save->QuestUnitsAfterMobs = Map->SideQuest().IsEmpty() ? 0 : Map->QuestUnitsAfterMobs;  // CL-324
+	Save->QuestOverlays = Map->QuestOverlays;  // CL-730
 	Save->Diplomacy.Reserve(1024);
 	for (int32 A = 0; A < 32; ++A)
 	{
@@ -343,6 +344,8 @@ UEISaveGame* AEIPlayGameMode::MakeSnapshot(bool bCancelSwaps, bool bSaveShots, T
 	Save->QuestParty = QuestParty;
 	Save->PartyQuestItems = PartyQuestItems;
 	Save->bQuestStoreMoves = true;
+	Save->bQuestHeld = true;
+	Save->HeldQuestItems = HeldQuestItems;
 	Save->GodMode = GodMode;
 	Save->Difficulty = EICampaignDifficultyLevel();
 	Save->Parties = StoredParties;
@@ -907,11 +910,12 @@ bool AEIPlayGameMode::QuickLoad()
 		if (AEIPlayGameState* GS = GetWorld()->GetGameState<AEIPlayGameState>()) GS->AddMessage(Error);
 		return false;
 	}
-	++LoadRequests;
-	if (UEILoadingScreen* Loading = UEILoadingScreen::Get(this)) Loading->PrepareSave(UEISaveGame::QuickSlot);
-	// The level comes back fresh (zone, units, missiles, limbs) and StartPlay restores.
-	OpenCampaignLevel(FString::Printf(TEXT("game=play?EILoad=%s"), UEISaveGame::QuickSlot));
-	return true;
+	// A refused trip has no MapLoaded callback to lower a cover. Prepare only after dispatch accepts it.
+	return OpenCampaignLevel(FString::Printf(TEXT("game=play?EILoad=%s"), UEISaveGame::QuickSlot), [this]
+	{
+		++LoadRequests;
+		if (UEILoadingScreen* Loading = UEILoadingScreen::Get(this)) Loading->PrepareSave(UEISaveGame::QuickSlot);
+	});
 }
 
 static TMap<FGuid, AEIUnit*> IndexRestoredPets(const TArray<TObjectPtr<AEIUnit>>& Units)
@@ -942,7 +946,7 @@ int32 EIRestoreStoredLayout(AEIMapActor& Map, const UEISaveGame* Save)
 	int32 Restored = 0;
 	for (const FString& File : Save ? Save->AddedMobs : TArray<FString>())
 	{
-		if (Restored == Map.QuestUnitsAfterMobs) Map.PlaceQuestUnits();  // CL-324
+		Map.PlaceQuestUnits(Restored);  // CL-324, CL-730: the overlays recorded after this many files
 		ei::Mob Added;
 		Restored += Map.AddMob(File, Added) != INDEX_NONE ? 1 : 0;
 	}
@@ -1015,6 +1019,22 @@ void AEIPlayGameMode::RestoreSnapshot(const UEISaveGame& Save, const FDeployedPe
 			Lever->Apply(S);
 			RestoredLeverScience.Add(FString::Printf(TEXT("%lld:%s"), S.Nid, *FString::JoinBy(S.Science, TEXT("/"), [](int32 V) { return FString::FromInt(V); })));
 			++RestoredLevers;
+		}
+	}
+	// CL-732 (Q-184 A): a side quest that no longer plays here left its marked levers off and disabled (a hero use
+	// disables a lever, as game.exe's 0x52bb50); the campaign's own record is usable at its state. An arrival puts
+	// them back; the levers replicate their rows to every guest. Only rows the quest's use left are changed.
+	if (bArrival)
+	{
+		for (const TPair<int64, int32>& Start : Map->RetiredQuestLeverStarts())
+		{
+			AEILever* Lever = Map->FindLever(Start.Key);
+			if (!Lever) continue;
+			FEISavedLever Row;
+			Lever->Capture(Row);
+			if (Row.bEnabled || Row.State != Start.Value) continue;
+			Lever->Restore(Row.State, Row.T, true);
+			++RetiredQuestLeversReset;
 		}
 	}
 	if (UEITrapSubsystem* Traps = UEITrapSubsystem::Get(this))
@@ -1493,6 +1513,19 @@ void AEIPlayGameMode::FinishPartyEntry()
 	if (bArrival)
 	{
 		RunAbsence();
+		// game.exe restarts a revisited zone's script after the catch-up instead of resuming it (EnterZone 0x57a060;
+		// GH-330, CL-736): one-shot entry checks decide again from the campaign's progress elsewhere (owner, Q-183:
+		// the decompile reading stands). An explicit load keeps resuming; -EIZoneResume keeps the old resume for
+		// comparison runs. gz1g goes on from its saved script: only the remake's start_zones travel revisits it,
+		// and its WorldScript would close the gz1g -> gz2g -> gz3g edges again (session.gd _start_zone_revisit).
+		if (bRevisit && !CurrentZone.Equals(TEXT("gz1g"), ESearchCase::IgnoreCase) && !FParse::Param(FCommandLine::Get(), TEXT("EIZoneResume")))
+		{
+			if (UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(this))
+			{
+				Script->RestartZoneScripts();
+				UE_LOG(LogEIPlay, Display, TEXT("EI revisit %s: zone scripts restarted"), *CurrentZone);
+			}
+		}
 	}
 	// The Grid is ready and absence has restored its unit stamps. Place the
 	// entrance party before the VM, co-op world publication and first autosave.

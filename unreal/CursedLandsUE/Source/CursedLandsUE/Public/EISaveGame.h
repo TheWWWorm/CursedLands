@@ -10,6 +10,16 @@
 // A side quest's recorded objectives (vm.gd qobjs, saved with the zone):
 // each objective's builtin, its arguments and whether it was met, the
 // registration closed, the quest finished and the objective under way.
+// CL-730: a side quest overlay whose unit records a saved zone's rows hold (ei::savedlayout::QuestOverlay).
+USTRUCT()
+struct FEISavedQuestOverlay
+{
+	GENERATED_BODY()
+	UPROPERTY() FString Id;
+	UPROPERTY() int32 AfterMobs = 0;   // saved AddMob files whose unit records come first
+	UPROPERTY() bool bMovedIds = true; // CL-729's fresh ids apply to its units
+};
+
 USTRUCT()
 struct FEISavedGlance
 {
@@ -911,6 +921,10 @@ public:
 	// Q-138: PartyQuestItems holds only the quest items not in the bag. Older saves (and Godot imports) also kept
 	// the bag owner's items there as a snapshot; their load drops that duplicate.
 	UPROPERTY() bool bQuestStoreMoves = false;
+	// CL-735: PartyQuestItems are snapshots again and HeldQuestItems is the player's store (QuestParty's items the
+	// zone did not give back). A bQuestStoreMoves save without it kept that store as QuestParty's entry.
+	UPROPERTY() bool bQuestHeld = false;
+	UPROPERTY() FEIQuestBag HeldQuestItems;
 	UPROPERTY() bool bRedeploy = false;
 	// The party rows' FieldFollowRow is written (a village save); older village saves carry only the live order.
 	UPROPERTY() bool bFieldFollowKept = false;
@@ -945,8 +959,10 @@ public:
 	// zones as Godot's session state does; an older save has none and opens on the first quest, as before.
 	UPROPERTY() FString LastQuest;
 	// The level script's globals, areas and running instances (zone "vm"):
-	// a load or a revisit goes on from them instead of restarting the zone's
-	// WorldScript. bScriptState false: an older save, or a zone never run.
+	// a load goes on from them; a revisit runs them through the absence
+	// catch-up, then restarts the zone's WorldScript as game.exe does
+	// (UEIScriptSubsystem::RestartZoneScripts, GH-330). bScriptState false:
+	// an older save, or a zone never run.
 	UPROPERTY() bool bScriptState = false;
 	// Optional in older version1 saves; absence leaves legacy presentation behavior.
 	// Tornadoes.save_state: x, y, vx, vy, life, age for each running tornado.
@@ -979,6 +995,9 @@ public:
 	// CL-324: how many of AddedMobs have their unit records before the merged side quest's (0: the quest's units
 	// follow the zone's own, as at an arrival; ei::savedlayout::questUnitsAfterMobs).
 	UPROPERTY() int32 QuestUnitsAfterMobs = 0;
+	// CL-730: every side quest overlay the rows hold, in spawn order (the active one included). Empty in an older
+	// save: ScriptQuestSource and QuestUnitsAfterMobs name its one overlay.
+	UPROPERTY() TArray<FEISavedQuestOverlay> QuestOverlays;
 	// The zone's detached party NPCs (CampaignState zone "detached"): their
 	// records, spawned where they stood on a load or a revisit.
 	UPROPERTY() TArray<FEISavedUnit> DetachedUnits;

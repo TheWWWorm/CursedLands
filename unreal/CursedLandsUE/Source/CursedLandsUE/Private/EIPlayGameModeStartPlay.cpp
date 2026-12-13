@@ -319,6 +319,8 @@ void AEIPlayGameMode::StartPlay()
 		Arrive->QuestParty = Trip->QuestParty;
 		Arrive->PartyQuestItems = Trip->PartyQuestItems;
 		Arrive->bQuestStoreMoves = Trip->bQuestStoreMoves;
+		Arrive->bQuestHeld = Trip->bQuestHeld;
+		Arrive->HeldQuestItems = Trip->HeldQuestItems;
 		Arrive->bRedeploy = false;  // an arrival deploys the party's records anyway
 		for (FEISavedUnit& P : Arrive->Party)
 		{
@@ -393,13 +395,8 @@ void AEIPlayGameMode::StartPlay()
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	// CL-322: the saved rows were numbered with the overlay the zone merged then; merge it again.
-	EISideQuests::SetRestoredQuestSource(this, LoadedSave ? LoadedSave->ScriptQuestSource : FString());
+	EISideQuests::SetRestoredLayout(this, LoadedSave);
 	Map = EIWorldPresentation::SpawnCampaignMap(*GetWorld(), EINavQuery::BuildsRecast(this));
-	// CL-324: where the side quest's unit records go among the saved AddMob files' (after all of them for a quest
-	// taken since the zone was saved).
-	if (Map && LoadedSave)
-		Map->QuestUnitsAfterMobs = ei::savedlayout::questUnitsAfterMobs(TCHAR_TO_UTF8(*LoadedSave->ScriptQuestSource),
-			LoadedSave->QuestUnitsAfterMobs, LoadedSave->AddedMobs.Num());
 	if (Map && !ConfigureSceneryContinuity(Root,MapName,MobName)) { Super::StartPlay(); return; }
 	if (!Map) Error = TEXT("campaign map spawn failed");
 	if (!Map || !Map->LoadMap(Root, MapName, MobName, false, false, Error))
@@ -550,11 +547,28 @@ void AEIPlayGameMode::StartPlay()
 	// The quest bags (an older save: the bag's quest items are the current party's).
 	QuestParty = LoadedSave && LoadedSave->bQuestBags ? LoadedSave->QuestParty : CurrentParty;
 	PartyQuestItems = LoadedSave && LoadedSave->bQuestBags ? LoadedSave->PartyQuestItems : TMap<FString, FEIQuestBag>();
-	// Q-138: the stores hold only the items not in the bag. An older save (or a Godot import) kept the bag owner's
-	// items there too, as a snapshot its next collection overwrote: the bag is what the party has, the copy goes.
-	if (!LoadedSave || !LoadedSave->bQuestStoreMoves)
+	// CL-735: the named parties' entries are snapshots and HeldQuestItems the player's store. A save from Q-138's
+	// moves (bQuestStoreMoves without bQuestHeld) kept that store as QuestParty's entry: it is the held store, and
+	// the snapshot is it with the bag's quest items. An older save (or a Godot import) has the snapshots and
+	// nothing held: the bag is what the party has.
+	HeldQuestItems = FEIQuestBag();
+	if (LoadedSave && LoadedSave->bQuestHeld)
 	{
-		PartyQuestItems.Remove(QuestParty);
+		HeldQuestItems = LoadedSave->HeldQuestItems;
+	}
+	else if (LoadedSave && LoadedSave->bQuestStoreMoves)
+	{
+		FEIQuestBag Snapshot;
+		if (const FEIQuestBag* Store = PartyQuestItems.Find(QuestParty))
+		{
+			HeldQuestItems = *Store;
+			Snapshot = *Store;
+		}
+		for (const TPair<FString, int32>& P : LoadedSave->Bag)
+		{
+			if (IsQuestItem(P.Key)) Snapshot.Items.FindOrAdd(P.Key) += P.Value;
+		}
+		PartyQuestItems.Add(QuestParty, Snapshot);
 	}
 	// An arrival, or a save made after SetCurrentParty, deploys the party from
 	// its records (waiting ones too); another load restores the units saved.

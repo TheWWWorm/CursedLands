@@ -1604,6 +1604,16 @@ bool Holds(UEICoopFrontend* Fe, const TArray<FString>& P)
 		auto* Arena = DriverArena(Fe);
 		return Arena && Arena->State() && P.Num() >= 2 && FMath::IsNearlyEqual(double(Arena->State()->Speed), FCString::Atod(*P[1]));
 	}
+	if (P[0] == TEXT("chess_damage"))
+	{
+		// The watched board's damage list has an entry.
+		auto* Arena = DriverArena(Fe);
+		const auto* Dealt = Arena && Arena->State() ? Arena->State()->DamageByPlayer.Find(Arena->State()->Watched) : nullptr;
+		if (Dealt)
+			for (const auto& Row : *Dealt)
+				if (Row.Value > 0) return true;
+		return false;
+	}
 	if (P[0] == TEXT("chess_wave"))
 	{
 		auto* Arena = DriverArena(Fe);
@@ -2224,6 +2234,19 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 		Result = TEXT("no offer");
 		return true;
 	}
+	if (Cmd == TEXT("chess_buy_try"))
+	{
+		// As chess_buy_any, but having nothing to buy is recorded, no failure.
+		auto* Arena = DriverArena(Fe);
+		if (!Arena || !Arena->Run()) {Result = TEXT("no run");return true;}
+		const auto& Shop = Arena->Run()->shop;
+		int32 Pick = INDEX_NONE;
+		for (int32 I = 0; I < int32(Shop.size()) && Pick == INDEX_NONE; ++I)
+			if (Shop[size_t(I)].family >= 0 && Arena->Run()->purchaseError(I).empty()) Pick = I;
+		Report.SetBoolField(Rest + TEXT("_offered"), Pick != INDEX_NONE);
+		if (Pick != INDEX_NONE) Arena->Action(TEXT("buy"), Pick);
+		return true;
+	}
 	if (Cmd == TEXT("chess_hitch_begin")) {GHitches.Begin(Fe);return true;}
 	if (Cmd == TEXT("chess_hitch_mark")) {GHitches.Marks.Add({FPlatformTime::Seconds()-GHitches.Begun,Rest});return true;}
 	if (Cmd == TEXT("chess_hitch_report"))
@@ -2493,6 +2516,75 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 		}
 		return true;
 	}
+	if (Cmd == TEXT("chess_force"))
+	{
+		// Authority only. "chess_force WAVE KIND": round WAVE is fought and settled through resolve (seat 0) and recordBoard
+		// (the rest), as chess_eliminate_guest does, with the results KIND names:
+		//   mirror  seat 0 draws, the guest wins; the first two computer seats are paired, the second draws, the first wins
+		//   host    seat 0 loses its last life, everyone else wins
+		//   win     every seat wins (nothing is lost)
+		auto* Arena = DriverArena(Fe);
+		TArray<FString> Args;
+		Rest.ParseIntoArrayWS(Args);
+		if (!Arena || !Arena->OnlineSession() || Arena->OnlineGuest() || !Arena->Run() || Args.Num() != 2) { Result = TEXT("chess_force WAVE mirror|host|win on the authority"); return true; }
+		auto* League = static_cast<ei::arena::Tournament*>(Arena->Run());
+		int32 Guest = 0;
+		for (int32 Player : League->humans) if (Player > 0 && Player < ei::arena::PlayerCount) { Guest = Player; break; }
+		if (!Guest || League->stage == "fight") { Result = TEXT("no guest company, or a fight is running"); return true; }
+		const FString Kind = Args[1];
+		League->wave = FCString::Atoi(*Args[0]);
+		if (Kind == TEXT("host")) League->lives = 1;
+		League->choosePairings();
+		std::vector<int> Bots;
+		for (int Seat : League->alivePlayers()) if (Seat != 0 && Seat != Guest) Bots.push_back(Seat);
+		if (Kind == TEXT("mirror"))
+		{
+			League->pairings.clear();
+			League->pairings.push_back({0, Guest, false});
+			if (Bots.size() >= 2) League->pairings.push_back({Bots[0], Bots[1], false});
+			Report.SetNumberField(TEXT("force_guest"), Guest);
+			Report.SetNumberField(TEXT("force_bot_won"), Bots.size() >= 2 ? Bots[0] : -1);
+			Report.SetNumberField(TEXT("force_bot_drew"), Bots.size() >= 2 ? Bots[1] : -1);
+		}
+		League->stage = "fight";
+		for (int Seat : League->alivePlayers())
+		{
+			int Winner = 0;
+			if (Kind == TEXT("mirror")) Winner = Seat == 0 || (Bots.size() >= 2 && Seat == Bots[1]) ? -1 : 0;
+			else if (Kind == TEXT("host")) Winner = Seat == 0 ? 1 : 0;
+			if (Seat == 0) League->resolve(Winner, 10, {10, 10}, {2, 2});
+			else League->recordBoard(Seat, Winner, {2, 2});
+		}
+		Arena->State()->OnlineDirty = true;
+		return true;
+	}
+	if (Cmd == TEXT("chess_standings"))
+	{
+		// "chess_standings NAME": the room as this seat reads it: the stage, the header's clock line and its two words, the
+		// watched board, and per company the last recap's winner and health lost, health, and the standings' result.
+		auto* Arena = DriverArena(Fe);
+		if (!Arena || !Arena->Run() || !Arena->State() || !Arena->State()->Screen) { Result = TEXT("no arena"); return true; }
+		const auto* League = static_cast<const ei::arena::Tournament*>(Arena->Run());
+		Report.SetStringField(Rest + TEXT("_stage"), UTF8_TO_TCHAR(League->stage.c_str()));
+		Report.SetStringField(Rest + TEXT("_clock"), Arena->State()->Screen->ShownClock());
+		Report.SetStringField(Rest + TEXT("_first_word"), EIArenaText::T(TEXT("First place")));
+		Report.SetStringField(Rest + TEXT("_out_word"), EIArenaText::T(TEXT("Eliminated")));
+		Report.SetNumberField(Rest + TEXT("_watched"), Arena->State()->Watched);
+		Report.SetNumberField(Rest + TEXT("_alive"), int32(League->alivePlayers().size()));
+		TArray<TSharedPtr<FJsonValue>> Rows;
+		for (int32 Player = 0; Player < ei::arena::PlayerCount; ++Player)
+		{
+			const auto& Last = League->company(Player).lastResult;
+			auto Row = MakeShared<FJsonObject>();
+			Row->SetNumberField(TEXT("health"), League->health(Player));
+			Row->SetNumberField(TEXT("winner"), Last.get("winner").number(-9));
+			Row->SetNumberField(TEXT("lost"), Last.get("health_lost").number(-1));
+			Row->SetNumberField(TEXT("standing"), League->standingResult(Player, League->preparingBattle));
+			Rows.Add(MakeShared<FJsonValueObject>(Row));
+		}
+		Report.SetArrayField(Rest + TEXT("_companies"), Rows);
+		return true;
+	}
 	if (Cmd == TEXT("chess_facts"))
 	{
 		// What this seat's board shows and allows (the test_chess_facts pair): the phase line, the clock's speed, Undo, and
@@ -2521,6 +2613,12 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 		for (int32 X = 12; X <= 52; X += 2)
 			for (int32 Y = 12; Y <= 52; Y += 2) Free += Arena->PlacementTakes(ei::arena::Point{double(X), double(Y)}) ? 1 : 0;
 		Report.SetNumberField(Rest + TEXT("_free_points"), Free);
+		// The damage list of the watched board, and the company it is shown for.
+		double Dealt = 0.0;
+		if (const auto* Rows = St->DamageByPlayer.Find(St->Watched))
+			for (const auto& Row : *Rows) Dealt += Row.Value;
+		Report.SetNumberField(Rest + TEXT("_damage_total"), Dealt);
+		Report.SetNumberField(Rest + TEXT("_damage_roster"), int32(St->Screen->DamageArmy().size()));
 		return true;
 	}
 	if (Cmd == TEXT("chess_report"))

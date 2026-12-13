@@ -12,6 +12,7 @@
 #include "EIFigureComponent.h"
 #include "EIUnitView.h"
 #include "EIControlGuide.h"
+#include "EICoopSessionPlayGameMode.h"
 
 namespace EICoopMenuDriver
 {
@@ -1785,6 +1786,9 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 			{
 				D.Report->SetNumberField(Rest + TEXT("_swings"), AI ? AI->DirectSwings : 0);
 				D.Report->SetBoolField(Rest + TEXT("_script_blocked"), Leader && Leader->bScriptBlocked);
+				// CL-35: how often the core ticker served the session while the host's world was paused.
+				if (const auto* Play = World->GetAuthGameMode<AEICoopSessionPlayGameMode>())
+					D.Report->SetNumberField(Rest + TEXT("_paused_service"), Play->PausedGameplayTicks());
 				D.Report->SetBoolField(Rest + TEXT("_strike_allowed"), Host->FieldDirectStrikeAllowed());
 				int32 GuestStrikes = 0, GuestSwings = 0;
 				for (const auto* Guest : Session->GuestHeroes())

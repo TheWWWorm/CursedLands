@@ -481,6 +481,7 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("disconnect removes the old roster peer"), A.Peers.Num(), 0);
         TestFalse(TEXT("PAR-62a3932: the departed guest no longer counts as trading (before: at camp until it traded again)"),
             A.Guests.FindChecked(1).bTrading);
+        TestFalse(TEXT("AUD-bf4c5be: the departed guest is credited no more story (before: still active)"), A.Guests.FindChecked(1).Joiner.active);
         TestTrue(TEXT("departure retires the old gameplay connection and keeps its fallen hero as the only record"),
             !Game.Peers.Contains(10) && !Game.PendingReceipts.Contains(10) && !Game.CoreAdmitted.Contains(10)
             && !A.CarriedHeroes.Contains(1) && Game.Entities.FindRef(Game.OwnerEntity.FindRef(1)).Get() == Hero);

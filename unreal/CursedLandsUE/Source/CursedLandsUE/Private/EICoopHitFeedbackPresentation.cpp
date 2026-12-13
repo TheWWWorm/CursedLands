@@ -1,6 +1,7 @@
 #include "EICoopSessionPlayerController.h"
 
 #include "EICoopReplica.h"
+#include "EICoopState.h"
 #include "EIWorldPresentation.h"
 #include "EIFigureComponent.h"
 #include "EIGroundMarks.h"
@@ -272,10 +273,11 @@ void AEICoopSessionPlayerController::ApplyGuestRunningSpells(const FEICoopGuestE
 
 void AEICoopSessionPlayerController::ApplyGuestEffects(const FEICoopGuestEvent& Event)
 {
-	if (!HasGameplayBaseline() || Event.Entities.Num() < 2) return;
+	if (Event.Entities.Num() < 2) return;
 	const int32 Count = Event.Entities.Num() - 2;
 	if (!ei::coopguest::validEffectLedger(Event.Entity, Event.Entities[0], Event.Entities[1], PendingGameplay.Epoch, PendingGameplay.Baseline,
-		GuestEffectRevision, size_t(Count), size_t(Event.Names.Num()), size_t(Event.Values.Num()), size_t(Event.Numbers.Num()), size_t(Event.Hours.Num()))) return;
+		GuestEffectRevision, size_t(Count), size_t(Event.Names.Num()), size_t(Event.Values.Num()), size_t(Event.Numbers.Num()), size_t(Event.Hours.Num()),
+		Event.Slots.GetData(), size_t(Event.Slots.Num()))) return;
 	TMap<int64, TArray<AEICoopReplica::FEffect>> ByUnit;
 	for (int32 I = 0; I < Count; ++I)
 	{
@@ -299,7 +301,9 @@ void AEICoopSessionPlayerController::ApplyGuestEffects(const FEICoopGuestEvent& 
 			if (!bLive && Rows && Spells)
 				for (const auto& E : *Rows)
 					if (!E.Shown.IsEmpty()) Spells->PresentMagicFx(R, E.Shown, float(E.Ticks) * ei::play::LogicTick, E.Strength, true, true, E.bNamed);
+			ByUnit.Remove(Pair.Key);
 		}
+	CoopClient->PendingEffects = MoveTemp(ByUnit);
 }
 
 void AEICoopSessionPlayerController::ApplyGuestOrderPath(const FEICoopGuestEvent& Event)

@@ -3020,3 +3020,9 @@ FString UEICoopSessionSubsystem::CopyText(const UObject* Context, const FEICoopG
 	if (At != INDEX_NONE) Line = Line.Left(At) + Event.A + Line.Mid(At + 2);
 	return Line.Replace(TEXT("%s"), *What);
 }
+
+int32 UEICoopSessionSubsystem::GuestOpenShop(int64 Owner) const
+{
+	const FEICoopSessionGuest* G = Authority ? Authority->Guests.Find(Owner) : nullptr;
+	return G ? G->OpenShop : 0;
+}

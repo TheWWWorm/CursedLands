@@ -264,6 +264,12 @@ public:
 	// restore's instances back and those whose script or body was not found.
 	void SaveThreads(class UEISaveGame& Save) const;
 	bool RestoreThreads(const class UEISaveGame& Save, bool bDeferOrders = false);
+	// game.exe's zone entry after the absence catch-up (EnterZone 0x57a060 -> ScriptResetZone 0x4beb00, a village's
+	// LoadZoneScripts 0x596350): the VM's resetZone (instances and runs dropped, globals emptied, every WorldScript
+	// started again; the areas stay) and the script's world effects gone (0x4bd540 FX sources, 0x4b1820 lightning).
+	// Units, their orders, scenery and campaign variables are the zone's world state and stay. GH-330, CL-736.
+	void RestartZoneScripts();
+	int32 ZoneRestarts = 0;
 	// Campaign start calls this after restoring actor identities and life state.
 	bool RestoreScriptOrders(const class UEISaveGame& Save);
 	// The last RestoreThreads could not replay the save's scenery changes, so the saved VM was not installed:
@@ -370,6 +376,7 @@ private:
 	friend class FEITorchRemovedTest;  // CursedLands.Campaign.Audio.RemovedTorchSilent (AUD-ee8940c)
 	friend class FEIParticleMoveSaveTest;  // CursedLands.Campaign.Fx.SavedMoveProgress (AUD-6b7d526)
 	friend class FEIParticleNumericCarrierTest;  // CursedLands.Campaign.Fx.NumericCarrier (AUD-8de60b6)
+	friend class FEIPoisonFogStaysTest;  // CursedLands.Campaign.Fx.ScriptedPoisonFogStays (AUD-957596d)
 	std::set<std::string> CompletedQuestIds;
 	friend struct FEIScriptHost;
 #if WITH_DEV_AUTOMATION_TESTS

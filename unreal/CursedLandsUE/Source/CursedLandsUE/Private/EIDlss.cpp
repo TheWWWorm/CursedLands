@@ -81,6 +81,17 @@ bool RayReconstructionEnabled()
     return false;
 #endif
 }
+bool EnableLaunchReconstruction()
+{
+#if EI_WITH_DLSS
+    // CL-719: use the same SDK guard and denoiser ownership as the options path.
+    if (!Enabled() || !RayReconstructionSupported()) return false;
+    UDLSSLibrary::EnableDLSSRR(true);
+    return RayReconstructionEnabled();
+#else
+    return false;
+#endif
+}
 bool CommandLineOwnsSettings()
 {
     FString Value;
@@ -90,7 +101,7 @@ bool CommandLineOwnsSettings()
     return FParse::Value(Cmd,TEXT("EIRender="),Value) &&
         (Value.Equals(TEXT("raster"),ESearchCase::IgnoreCase) || Value.Equals(TEXT("pathtracing"),ESearchCase::IgnoreCase));
 }
-const TCHAR* SelectionBlock(bool RayReconstruction)
+const TCHAR* SelectionBlock(bool RayReconstruction, int32 FsrVersion, int32 DlssQuality)
 {
     if(CommandLineOwnsSettings()) return TEXT("A launch option controls DLSS for this session.");
 #if !EI_WITH_DLSS
@@ -98,10 +109,10 @@ const TCHAR* SelectionBlock(bool RayReconstruction)
 #else
     if(!Supported()) return TEXT("DLSS is unavailable on this GPU or driver, or its runtime could not be loaded.");
     // One external upscaler at a time: a running FSR is turned off first (the plugin's readme).
-    if(EIFsr::UpscalingActive()) return TEXT("Set FSR upscaling to Off before selecting NVIDIA DLSS.");
+    if(FsrVersion < 0 ? EIFsr::UpscalingActive() : FsrVersion != 0) return TEXT("Set FSR upscaling to Off before selecting NVIDIA DLSS.");
     if(RayReconstruction && !RayReconstructionSupported())
         return TEXT("DLSS Ray Reconstruction is unavailable on this GPU or driver, or its runtime could not be loaded.");
-    if(RayReconstruction && EIOptions::Get("rtx_upscaling")==0) return TEXT("Select DLSS or DLAA first.");
+    if(RayReconstruction && (DlssQuality < 0 ? EIOptions::Get("rtx_upscaling") : DlssQuality)==0) return TEXT("Select DLSS or DLAA first.");
     for(const TCHAR* Name:{TEXT("r.NGX.DLSS.Enable"),TEXT("r.NGX.DLSS.DenoiserMode"),TEXT("r.ScreenPercentage"),TEXT("r.TemporalAA.Upscaler"),TEXT("r.TemporalAA.Upsampling")})
         if(RendererOwns(Name)) return TEXT("A renderer override controls DLSS for this session.");
     return nullptr;

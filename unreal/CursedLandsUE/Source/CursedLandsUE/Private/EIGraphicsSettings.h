@@ -17,7 +17,7 @@ std::map<std::string,int> PresetValues(int32 Preset);
 // The rows that are console variables, at the priority they already hold (a launch keeps its own).
 void ApplyRenderer(UWorld* World);
 bool Texts(const FString& Name,FString& Label,FString& Help);
-const TCHAR* SelectionBlock(const FString& Name,UWorld* World);
+const TCHAR* SelectionBlock(const FString& Name,UWorld* World,bool DraftFilter=false);
 bool LaunchOwns(const FString& Name);
 int32 CloudMode(UWorld* World,bool Outdoors);
 bool ProgressivePathTracingActive(UWorld* World);

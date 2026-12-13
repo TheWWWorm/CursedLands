@@ -3,6 +3,9 @@
 // Network screen was still up: the menu's board and keys came back under it and the screen lost its focus. Closing
 // Options now keeps the menu busy while the Network screen is up (it frees the menu when it closes itself).
 #include "EICoopFrontend.h"
+#include "EICoopSessionIdentity.h"
+#include "EICoopSessionSubsystem.h"
+#include "EIText.h"
 #include "EIMenuGameMode.h"
 #include "EINetworkPanel.h"
 #include "Engine/Engine.h"
@@ -44,6 +47,38 @@ bool FEICoopOptionsReturnTest::RunTest(const FString& Parameters)
 	Panel->bUp = false;
 	Menu->OptionsClosed();
 	TestFalse(TEXT("Options alone frees the menu"), Menu->IsBusy());
+
+	// ONE-36c6e24: a world start rolled back to the lobby, or failed, no longer leaves the Network screen at "Loading".
+	const FString WasStatus = Fe->Status;
+	const bool bWasReturn = Fe->bReturnToScreen, bWasJoining = Fe->bJoining;
+	ON_SCOPE_EXIT { Fe->Status = WasStatus; Fe->bReturnToScreen = bWasReturn; Fe->bJoining = bWasJoining; };
+	for (const EEICoopSessionWorldPhase End : {EEICoopSessionWorldPhase::Lobby, EEICoopSessionWorldPhase::Failed})
+	{
+		Fe->Status.Reset();
+		Fe->WorldStatus(uint8(EEICoopSessionWorldPhase::Loading));
+		TestFalse(TEXT("a world start shows Loading"), Fe->Status.IsEmpty());
+		Fe->WorldStatus(uint8(End));
+		TestTrue(TEXT("its end clears it (before: Loading stayed)"), Fe->Status.IsEmpty());
+	}
+	Fe->Status = TEXT("another message");
+	Fe->WorldStatus(uint8(EEICoopSessionWorldPhase::Lobby));
+	TestEqual(TEXT("another message stays"), Fe->Status, FString(TEXT("another message")));
+
+	// ONE-39b1713: a refused player reads why, whichever way the refusal arrives.
+	Fe->bJoining = true;
+	const FString Generic = EIText::T(TEXT("Could not connect to that address."));
+	for (const EEICoopSessionReply Why : {EEICoopSessionReply::Banned, EEICoopSessionReply::Password, EEICoopSessionReply::Capacity,
+		EEICoopSessionReply::InvalidName, EEICoopSessionReply::Compatibility})
+	{
+		const FString Error = EICoopSessionIdentity::RefusalError(uint8(Why)), Text = EICoopSessionIdentity::RefusalText(uint8(Why));
+		TestNotEqual(TEXT("the refusal has its own text"), Text, Generic);
+		Fe->Status.Reset();
+		Fe->NetworkFailure(nullptr, nullptr, ENetworkFailure::PendingConnectionFailure, Error);
+		TestEqual(*FString::Printf(TEXT("refusal %d at the connection (before: the generic text)"), int32(Why)), Fe->Status, Text);
+		Fe->Status.Reset();
+		Fe->TravelFailure(nullptr, ETravelFailure::ClientTravelFailure, Error);
+		TestEqual(*FString::Printf(TEXT("refusal %d at the travel"), int32(Why)), Fe->Status, Text);
+	}
 	return !HasAnyErrors();
 }
 #endif

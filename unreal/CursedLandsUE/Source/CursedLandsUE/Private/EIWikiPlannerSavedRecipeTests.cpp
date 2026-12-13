@@ -1,4 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "HAL/PlatformApplicationMisc.h"
+#include "Framework/Application/SlateApplication.h"
 #include "EIWikiPlanner.h"
 #include "EIWikiCampaign.h"
 #include "EIWikiLibraryJson.h"
@@ -116,4 +118,67 @@ bool FEIWikiPlannerSavedRecipeTest::RunTest(const FString& Parameters)
 #endif
     return true;
 }
+// AUD-6bd9588: a plan past the link budget has no link: Copy link copies nothing, counts no export and says so.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIWikiPlannerCopyLinkTest, "CursedLands.Wiki.Planner.OversizedBuildHasNoLink",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::CommandletContext) |
+    EAutomationTestFlags::EngineFilter)
+bool FEIWikiPlannerCopyLinkTest::RunTest(const FString& Parameters)
+{
+    namespace P = ei::wiki::plan;
+    UWorld* World = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (UWorld* W = Context.World(); W && W->GetGameInstance()) { World = W; break; }
+    if (!TestNotNull(TEXT("game world"), World)) return false;
+    if (!TestTrue(TEXT("Slate"), FSlateApplication::IsInitialized())) return false;
+    UEIGameDataSubsystem* Data = World->GetGameInstance()->GetSubsystem<UEIGameDataSubsystem>();
+    if (!TestTrue(TEXT("game data open"), Data && Data->IsOpen())) return false;
+    const auto Reference = EIWikiReference::Create(EIWikiCampaign::Source(*Data));
+    if (!TestTrue(TEXT("wiki reference"), Reference.View != nullptr)) return false;
+    const ei::GameData& Game = *Reference.View;
+    const std::string Campaign = EIWikiReference::Campaign(EIWikiCampaign::Source(*Data));
+    const ei::wiki::Catalog Pages = ei::wiki::build(Game, EIWikiCampaign::Selected(*Data) == Data->CampaignId()
+        ? EISideQuests::All(World) : EISideQuests::ReadAll(EIWikiCampaign::Source(*Data)));
+    FString ClipboardWas;
+    FPlatformApplicationMisc::ClipboardPaste(ClipboardWas);
+    ON_SCOPE_EXIT { FPlatformApplicationMisc::ClipboardCopy(*ClipboardWas); };
+
+    const auto LongEntry = [](int32 I)
+    {
+        P::Entry Row;
+        Row.key = "item/" + std::string(400, char('a' + I % 26));
+        Row.variant = std::string(400, char('A' + I % 26));
+        Row.count = 1;
+        return Row;
+    };
+    P::Plan Plan = P::blank(Campaign);
+    Plan.entries.push_back(LongEntry(0));
+    TSharedRef<SEIWikiPlanner> Planner = SNew(SEIWikiPlanner);
+    ON_SCOPE_EXIT { Planner->ReleaseControls(); };
+    if (!TestTrue(TEXT("the planner opens"), Planner->Setup(World, Pages, Plan))) return false;
+
+    // Control: one long entry is inside the budget; its link carries the build.
+    FPlatformApplicationMisc::ClipboardCopy(TEXT("AUD-6bd9588 sentinel"));
+    Planner->CopyLink();
+    FString Pasted;
+    FPlatformApplicationMisc::ClipboardPaste(Pasted);
+    const int32 Hash = Pasted.Find(TEXT("#build="));
+    TestEqual(TEXT("control: one export"), Planner->Exports, 1);
+    TestTrue(TEXT("control: the copied link carries a build"), Hash != INDEX_NONE && Pasted.Len() > Hash + 7);
+    const FString Copied = Planner->Status;
+    TestFalse(TEXT("control: it says something"), Copied.IsEmpty());
+
+    // Thirty-two of them pass the entry limit but not the payload budget.
+    for (int32 I = 1; I < int32(P::Limit); ++I) Plan.entries.push_back(LongEntry(I));
+    if (!TestTrue(TEXT("the plan is past the link budget"), P::encode(Plan).empty())) return false;
+    FPlatformApplicationMisc::ClipboardCopy(TEXT("AUD-6bd9588 sentinel"));
+    Planner->CopyLink();
+    FString After;
+    FPlatformApplicationMisc::ClipboardPaste(After);
+    TestEqual(TEXT("no second export (before: counted)"), Planner->Exports, 1);
+    TestEqual(TEXT("nothing was copied (before: '...#build=' with nothing after it)"), After, FString(TEXT("AUD-6bd9588 sentinel")));
+    TestFalse(TEXT("the status is not the success line"), Planner->Status.IsEmpty() || Planner->Status == Copied);
+    return !HasAnyErrors();
+}
+
 #endif

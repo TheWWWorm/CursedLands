@@ -7,6 +7,7 @@
 #include "EIGrass.h"
 #include "EIAmbientLife.h"
 #include "EIUnit.h"
+#include "EIUnitView.h"
 #include "EIFigureComponent.h"
 #include "EIGameData.h"
 #include "EIFormats_gfx.h"
@@ -191,7 +192,7 @@ bool LaunchOwns(const FString& Name) {
    return Name==TEXT("q_aa") && (FParse::Value(Cmd,TEXT("EIDLSS="),Value) || FParse::Value(Cmd,TEXT("EIRender="),Value));
   }();
 }
-const TCHAR* SelectionBlock(const FString& Name,UWorld* World) {
+const TCHAR* SelectionBlock(const FString& Name,UWorld* World,bool DraftFilter) {
  if(!IsOption(Name))return nullptr;
  if(LaunchOwns(Name))return TEXT("A launch option controls this setting for this session.");
  if(GUsingNullRHI)return TEXT("This setting requires an active GPU renderer.");
@@ -199,9 +200,9 @@ const TCHAR* SelectionBlock(const FString& Name,UWorld* World) {
  // gfx_clouds stays selectable without cloud volumes: Moving layer and Off need none, and the volume choices draw the
  // moving layer there (CloudMode, clouds.gd mode; AUD-9e21752).
  if(Name==TEXT("gfx_ssao") && !RayTracedOcclusion(World) && !detail::AORenderer(World))return TEXT("Ambient occlusion is unavailable or disabled in the current renderer.");
- if(Name==TEXT("q_aa") && EIDlss::Enabled())return TEXT("NVIDIA DLSS controls anti-aliasing while it is active.");
- if(Name==TEXT("q_aa") && EIFsr::UpscalingActive())return TEXT("AMD FSR controls anti-aliasing while it is active.");
- if((Name==TEXT("rt_gi") || Name==TEXT("q_rt_lighting")) && RayTracedOcclusion(World))return TEXT("Path-tracing modes keep their own lighting.");
+ if(!DraftFilter && Name==TEXT("q_aa") && EIDlss::Enabled())return TEXT("NVIDIA DLSS controls anti-aliasing while it is active.");
+ if(!DraftFilter && Name==TEXT("q_aa") && EIFsr::UpscalingActive())return TEXT("AMD FSR controls anti-aliasing while it is active.");
+ if((Name==TEXT("rt_gi") || Name==TEXT("q_rt_lighting") || Name==TEXT("rt_shadows")) && RayTracedOcclusion(World))return TEXT("Path-tracing modes keep their own lighting.");
  // Water reflections stay: Natural and Mirror need no ray tracing, and Ray traced draws Mirror without it.
  if(Name==TEXT("rt_shadows") && !GRHIGlobals.RayTracing.SupportsShaders)return TEXT("Additional lighting modes require hardware ray tracing.");
  if(Name==TEXT("gfx_contact_shadows") && (detail::ForcedFlagOff(TEXT("ShowFlag.Decals")) || (World && World->GetGameViewport() && !World->GetGameViewport()->EngineShowFlags.Decals)))return TEXT("Ground shadows are disabled in the current renderer.");
@@ -252,7 +253,9 @@ void RefreshWorld(UWorld* World) {
  const int32 FigureLightingMode=EIRenderLighting::EffectiveMode();
  const bool bPathTraced = FigureLightingMode >= 2 || EIPathTracingRequested();
  for(TActorIterator<AEIMapActor> It(World);It;++It)It->RefreshPathTracedFoliage(bPathTraced);
- for(TActorIterator<AEIUnit> It(World);It;++It)if(It->Figure)It->Figure->RefreshLighting(FigureLightingMode);
+ EIUnitView::ForEachPresentation(*World,[FigureLightingMode](const EIUnitView::Presentation& View){
+  if(View.Figure)View.Figure->RefreshLighting(FigureLightingMode);
+ });
 }
 void ApplySaved(UWorld* World) {detail::EIQualityValues=detail::ReadValues();detail::EIQualityLoaded=true;RefreshWorld(World);}
 void Fields(UWorld* World,FJsonObject& Out) {

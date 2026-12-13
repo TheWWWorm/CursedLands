@@ -44,21 +44,29 @@ EI_TEST_CASE(testSideQuests, "side quest offers and rewards") {
 	CHECK(sidequests::questOfBriefing("Z12Q1_3") == "z12q1");
 }
 
-EI_TEST_CASE(testSideQuestOnTerrain, "AUD-66cd140: an active side quest is found by its zone's terrain") {
+EI_TEST_CASE(testSideQuestOnTerrain, "AUD-66cd140 / CL-733: an active side quest is found by its zone's terrain or object map") {
 	sidequests::Quest split;
 	split.id = "cq1";
 	split.mpr = "zonecustom";  // #res zonecustom zonecustomobj
 	sidequests::Quest other;
 	other.id = "q2";
 	other.mpr = "zone2";
-	const std::vector<sidequests::Quest> quests = {other, split};
+	sidequests::Quest six;
+	six.id = "z6q1";
+	six.mpr = "zone6";  // gz6g: zone6.mob, whose terrain is zone6_2
+	const std::vector<sidequests::Quest> quests = {other, split, six};
 	std::map<std::string, std::string> states = {{"cq1", "active"}, {"q2", "offered"}};
-	CHECK(sidequests::activeOnTerrain(quests, states, "ZoneCustom") == "cq1");
-	CHECK(sidequests::activeOnTerrain(quests, states, "zonecustomobj").empty());  // its .mob is not its terrain
-	CHECK(sidequests::activeOnTerrain(quests, states, "zone2").empty());  // offered, not active
+	CHECK(sidequests::activeOnZone(quests, states, "ZoneCustom", "zonecustomobj") == "cq1");
+	CHECK(sidequests::activeOnZone(quests, states, "zone9", "zonecustomobj").empty());  // another zone sharing the objects
+	CHECK(sidequests::activeOnZone(quests, states, "zone2", "zone2").empty());  // offered, not active
 	states["q2"] = "active";
-	CHECK(sidequests::activeOnTerrain(quests, states, "zone2") == "q2");  // a same-name zone still plays
-	CHECK(sidequests::activeOnTerrain(quests, states, "").empty());
+	CHECK(sidequests::activeOnZone(quests, states, "zone2", "zone2") == "q2");  // a same-name zone still plays
+	CHECK(sidequests::activeOnZone(quests, states, "", "").empty());
+	// CL-733: the quest names the object map (before: only the terrain zone6_2 counted, and z6q1-z6q3 never merged).
+	states["z6q1"] = "active";
+	CHECK(sidequests::activeOnZone(quests, states, "zone6_2", "zone6") == "z6q1");
+	CHECK(sidequests::questPlaysOn("zone6", "zone6_2", "zone6") && !sidequests::questPlaysOn("zone6", "zone6_2", "zone6x"));
+	CHECK(!sidequests::questPlaysOn("", "", ""));
 }
 
 EI_TEST_CASE(testSideQuestBriefingRewards, "AUD-6f14bd8: a quest map's briefings carry their quest.reg rewards") {
@@ -78,4 +86,21 @@ EI_TEST_CASE(testSideQuestBriefingRewards, "AUD-6f14bd8: a quest map's briefings
 	CHECK(!sidequests::questBriefingReward(q, "z7q1_2").found);
 	CHECK(!sidequests::questBriefingReward(q, "z8q1_3").found && !sidequests::questBriefingReward(q, "z7q1").found);
 	CHECK(!sidequests::questBriefingReward(q, "z7q1_4").found);
+}
+
+EI_TEST_CASE(testSideQuestIdClash, "CL-729: a quest object sharing a NID with the zone's AddMob units moves") {
+	// zone7.mob adds four files; the same one twice is read once; a call with no quote is skipped.
+	const std::string zone = "AddMob( \"Zone7Zasada.mob\" )\nAddMob(\"Zone7Letter.mob\")\nAddMob( \"zone7zasada.mob\" )\nAddMobX( q )";
+	CHECK(sidequests::addMobFiles(zone) == (std::vector<std::string>{"Zone7Zasada.mob", "Zone7Letter.mob"}));
+	// z7q1: GoGo 1000084 and an orc 1000033 clash with the ambush; 1000062 (the board) does not.
+	const std::set<uint32_t> taken = {1000084, 1000033, 4875, sidequests::QuestIdBase};
+	const auto remap = sidequests::questIdRemap({1000062, 1000084, 1000033}, taken);
+	CHECK(remap.size() == 2 && remap.at(1000084) == sidequests::QuestIdBase + 1 && remap.at(1000033) == sidequests::QuestIdBase + 2);
+	CHECK(sidequests::questIdRemap({1000062, 1000084, 1000033}, taken) == remap);  // every seat and every visit alike
+	const std::string script = "GoGo = GetObjectByID( \"1000084\" )\nBoard = GetObjectByID( \"1000062\" )\nQObjKillUnit( \"1000033\" ) \"z7q1\" \"10000840\"";
+	CHECK(sidequests::remapObjectIds(script, remap) == "GoGo = GetObjectByID( \"2000000001\" )\nBoard = GetObjectByID( \"1000062\" )\nQObjKillUnit( \"2000000002\" ) \"z7q1\" \"10000840\"");
+	CHECK(sidequests::remapObjectIds(script, {}) == script);
+	// z3q2's objectives name the unit inside a literal; code calls it too. Other numbers and names stay.
+	const std::string objectives = "QObjSeeUnit( \"GetObject(1000084)\" )\nQObjKillUnit(\"GetObjectByID( 1000033 )\")\nX = GetObject( 1000084 )\nMyGetObject(1000084) Sleep(1000084)";
+	CHECK(sidequests::remapObjectIds(objectives, remap) == "QObjSeeUnit( \"GetObject(2000000001)\" )\nQObjKillUnit(\"GetObjectByID( 2000000002 )\")\nX = GetObject( 2000000001 )\nMyGetObject(1000084) Sleep(1000084)");
 }

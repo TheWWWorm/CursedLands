@@ -4,6 +4,7 @@
 // tick after the early steps needs a frame counter of its own: on the first try every tick function skipped it as
 // already run, the units lost the frame's last step and fights at 9 fps ran 2-3 times slower than at 60.
 #include "EIFormats.h"
+#include "EIFormats_coop_timeline.h"
 #include "EIFormats_stepcost.h"
 #include "EIDiagnostics.h"
 #include "EIGameEngine.h"
@@ -23,11 +24,13 @@ namespace
 {
 struct FEICountTick : public FTickFunction
 {
+	TFunction<void()> Capture;
 	int32 Runs = 0;
 	float Cost = 0.0f;  // real seconds each run takes: a world whose steps are really that dear
 	virtual void ExecuteTick(float, ELevelTick, ENamedThreads::Type, const FGraphEventRef&) override
 	{
 		++Runs;
+		if (Capture) Capture();
 		if (Cost > 0.0f) FPlatformProcess::Sleep(Cost);
 	}
 	virtual FString DiagnosticMessage() override { return TEXT("EIWorldStepsTest count"); }
@@ -89,6 +92,25 @@ bool FEIWorldStepsTest::RunTest(const FString& Parameters)
 	const double Ticks = (Clock->SimTimeNow() - Mid) / 0.055;
 	TestTrue(FString::Printf(TEXT("9 fps: the clock keeps time (%.1f ticks in 2 s)"), Ticks), FMath::Abs(Ticks - 2.0 / 0.055) <= 1.01);
 	TestTrue(TEXT("60 fps kept time too"), FMath::Abs((Mid - Start) - 1.0) <= 0.056);
+	// CL-705: per-step serials, one fixed app time. Drain the real guest timeline.
+	for (const float Rate : {1.f, 55.f/27.f})
+	{
+		World->GetWorldSettings()->SetTimeDilation(Rate);
+		UEIGameEngine::StepCost = {};
+		ei::coop::PoseTimeline Line;
+		ei::coop::TimedPose Pose;
+		Count.Capture = [&] {
+			Pose.host = UEIGameEngine::MotionTime(World);
+			Pose.x += 10;
+			++Pose.id;
+			TestTrue(TEXT("every split pose accepted"), Line.push(FApp::GetCurrentTime(), Pose));
+		};
+		TestTrue(TEXT("slow frame splits"), Frame(Rate == 1.f ? .110f : .108f) > 0);
+		Count.Capture = nullptr;
+		TestEqual(TEXT("final pose at frame end"), Pose.host, FApp::GetCurrentTime());
+		TestFalse(TEXT("duplicate still rejected"), Line.push(FApp::GetCurrentTime(), Pose));
+		TestEqual(TEXT("settles on the last position"), Line.sample(FApp::GetCurrentTime()+1.).x, Pose.x);
+	}
 	return !HasAnyErrors();
 }
 
@@ -236,7 +258,7 @@ bool FEISimClockSpeedTest::RunTest(const FString& Parameters)
 		World->DestroyWorld(false);
 		GEngine->DestroyWorldContext(World);
 	};
-	const UEIHostilitySubsystem* Clock = UEIHostilitySubsystem::Get(World);
+	UEIHostilitySubsystem* Clock = UEIHostilitySubsystem::Get(World);
 	AWorldSettings* Settings = World->GetWorldSettings();
 	if (!TestNotNull(TEXT("the simulation clock"), Clock) || !TestNotNull(TEXT("world settings"), Settings)) return false;
 	const auto Run = [&](float Dilation)
@@ -255,6 +277,34 @@ bool FEISimClockSpeedTest::RunTest(const FString& Parameters)
 	const TPair<double, double> Fast = Run(55.0f / 27.0f);
 	TestTrue(FString::Printf(TEXT("2x: the clock keeps the world's %.3f s (%.3f; before: about 1)"), Fast.Value, Fast.Key),
 		Fast.Value > 1.9 && FMath::Abs(Fast.Key - Fast.Value) <= 0.056);
+	const double SavedDelta = FApp::GetDeltaTime();
+	const auto SavedCost = UEIGameEngine::StepCost;
+	ON_SCOPE_EXIT { FApp::SetDeltaTime(SavedDelta); UEIGameEngine::StepCost = SavedCost; };
+	UEIGameEngine::StepCost = {};
+	auto Frame = [&](int32 Speed, float Ms)
+	{
+		UEIHostilitySubsystem::SetFieldSpeed(World, Speed);
+		++GFrameCounter;
+		int32 Early = 0;
+		const float Last = UEIGameEngine::RunEarlySteps(*World, Ms * .001f, Early);
+		World->Tick(LEVELTICK_All, Last);
+		return FMath::RoundToInt32(Clock->SimTimeNow() / .055);
+	};
+	Clock->RestartSimClock();
+	Frame(0,39);
+	TestEqual(TEXT("39 + 15 real ms at the new 27 ms period"), Frame(1,15), 2);
+	Clock->RestartSimClock();
+	Frame(1,20);
+	TestEqual(TEXT("20 + 20 real ms is short at 55 ms"), Frame(0,20), 0);
+	TestEqual(TEXT("remaining credit is paid on the next frame"), Frame(0,15), 1);
+	Clock->RestartSimClock();
+	Frame(0,54);
+	TestEqual(TEXT("the old partial phase can fund two whole ticks"), Frame(1,1), 2);
+	Clock->RestartSimClock();
+	Frame(1,24);
+	Frame(0,2);
+	TestEqual(TEXT("toggle with outstanding credit"), Frame(1,1), 1);
+
 	return !HasAnyErrors();
 }
 // CL-553: Streamline frees a view's DLSS-G once the engine's frame counter has passed the frame that last set its

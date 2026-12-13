@@ -248,6 +248,14 @@ bool FEICoopHudPlayerTest::RunTest(const FString& Parameters)
     EIOptions::Set("cam_wasd",0);
     PC->HUDStop();TestEqual(TEXT("normal stop key enqueues one owned intent"),State.Pending.Num(),2);
     TestTrue(TEXT("normal stop is server-stamped and owned"),State.Pending.Last().Value.command.actor==10 && State.Pending.Last().Value.command.action==ei::coop::Action::Stop && State.Pending.Last().Value.sequence==Sequence+1);
+    {
+        // AUD-d6357a2: S steers back in a direct view; it is no tactical Stop there.
+        const int32 Queued = State.Pending.Num();
+        PC->GuestDirect.Entity = 10;
+        PC->HUDStop();
+        TestEqual(TEXT("S in a direct view enqueues no stop (before: one Stop per selected unit)"), State.Pending.Num(), Queued);
+        PC->GuestDirect.Entity = 0;
+    }
     // CL-503: S runs the co-op seats' one stop (SeatStopSelection), which skips a dead selected unit.
     {
         const int32 Pending=State.Pending.Num();
@@ -329,4 +337,118 @@ bool FEICoopHudPlayerTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("normal readonly UI creates no extra gameplay bodies"),Bodies,2);
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIPadWheelTapTest,"CursedLands.Coop.Player.PadWheelTapKeepsTheRing",
+    (EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext)|EAutomationTestFlags::EngineFilter)
+bool FEIPadWheelTapTest::RunTest(const FString& Parameters)
+{
+    // AUD-8467cc2: the opener's release confirms only after a stick flick or a D-pad step since the ring opened (pad_field.gd
+    // _flicked). AUD-b428dee: a second RT closes the open system wheel.
+    const auto Init=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+    if(!TestNotNull(TEXT("isolated world"),World))return false;
+    ON_SCOPE_EXIT{World->DestroyWorld(false);};
+    auto* Pad=World->GetSubsystem<UEIGamepadSubsystem>();
+    if(!TestNotNull(TEXT("pad"),Pad))return false;
+    ON_SCOPE_EXIT{Pad->Wheel.Reset();};
+    const auto Send=[&](const char* Action,ei::pad::Phase Phase)
+    {
+        ei::pad::Event E;
+        E.action=Action;E.phase=Phase;E.route=ei::pad::Route::Field;E.token=Pad->RouteToken;
+        Pad->Dispatch(E);
+    };
+    int32 Ran=0;
+    Pad->Wheel=SNew(SEIGamepadWheel);
+    Pad->Wheel->bOpen=true;Pad->Wheel->Opener="context";Pad->Wheel->bFlicked=false;
+    SEIGamepadWheel::FItem Move;Move.Label=TEXT("Move here");Move.Run=[&]{++Ran;};
+    Pad->Wheel->Items.Add(Move);Pad->Wheel->Selected=0;  // the ring preselects its first entry
+    Send("context",ei::pad::Phase::Up);  // a tap: no stick, no D-pad
+    TestEqual(TEXT("a tap on the opener runs nothing (before: the preselected entry)"),Ran,0);
+    TestTrue(TEXT("and the ring stays open"),Pad->Wheel.IsValid()&&Pad->Wheel->bOpen);
+    Send("down",ei::pad::Phase::Down);  // a D-pad step chooses
+    TestTrue(TEXT("the step counts as a choice"),Pad->Wheel->bFlicked);
+    Send("context",ei::pad::Phase::Up);
+    TestEqual(TEXT("the release after a choice confirms it"),Ran,1);
+    TestFalse(TEXT("and the ring closes"),Pad->Wheel->bOpen);
+
+    // The system wheel: RT again closes it.
+    Pad->Wheel=SNew(SEIGamepadWheel);
+    Pad->Wheel->bOpen=true;Pad->Wheel->Opener="system";
+    Send("system",ei::pad::Phase::Down);
+    TestFalse(TEXT("a second RT closes the system wheel (before: it stayed open)"),Pad->Wheel->bOpen);
+    return !HasAnyErrors();
+}
+
+// PAR-2b7917d, PAR-cb7b965 (pad_field.gd _wheel_action): what a button does while a wheel is open. L3 again closes the gait
+// ring, Menu closes any wheel (and opens the seat's menu), LB / RB on a ring other than the action and system wheels give
+// way to the spells or items wheel, A confirms and B closes on the press (a long press works).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIPadWheelButtonsTest, "CursedLands.Coop.Player.PadWheelButtons",
+    (EAutomationTestFlags::EditorContext|EAutomationTestFlags::ClientContext)|EAutomationTestFlags::EngineFilter)
+bool FEIPadWheelButtonsTest::RunTest(const FString& Parameters)
+{
+    const auto Init=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+    if(!TestNotNull(TEXT("isolated world"),World))return false;
+    ON_SCOPE_EXIT{World->DestroyWorld(false);};
+    auto* Pad=World->GetSubsystem<UEIGamepadSubsystem>();
+    if(!TestNotNull(TEXT("pad"),Pad))return false;
+    ON_SCOPE_EXIT{Pad->Wheel.Reset();};
+    const auto Send=[&](const char* Action,ei::pad::Phase Phase)
+    {
+        ei::pad::Event E;
+        E.action=Action;E.phase=Phase;E.route=ei::pad::Route::Field;E.token=Pad->RouteToken;  // the token moves each time a wheel closes
+        Pad->Dispatch(E);
+    };
+    int32 Ran=0;
+    const auto Open=[&](const char* Opener)
+    {
+        Pad->Wheel=SNew(SEIGamepadWheel);
+        Pad->Wheel->bOpen=true;Pad->Wheel->Opener=Opener;Pad->Wheel->bFlicked=false;
+        SEIGamepadWheel::FItem Item;Item.Label=TEXT("entry");Item.Run=[&]{++Ran;};
+        Pad->Wheel->Items.Add(Item);Pad->Wheel->Selected=0;
+        return Pad->Wheel.IsValid()&&Pad->Wheel->bOpen;
+    };
+    const auto IsOpen=[&]{return Pad->Wheel.IsValid()&&Pad->Wheel->bOpen;};
+
+    // PAR-2b7917d: L3 again closes the gait ring; on another ring it is nothing.
+    if(!TestTrue(TEXT("the gait ring is open"),Open("gait")))return false;
+    Send("gait",ei::pad::Phase::Down);
+    TestTrue(TEXT("control: the L3 press alone does nothing"),IsOpen());
+    Send("gait",ei::pad::Phase::Tap);
+    TestFalse(TEXT("L3 again closes the gait ring (before: it stayed open)"),IsOpen());
+    TestEqual(TEXT("and runs no entry"),Ran,0);
+    if(!TestTrue(TEXT("the target ring is open"),Open("context")))return false;
+    Send("gait",ei::pad::Phase::Tap);
+    TestTrue(TEXT("L3 on the target ring closes nothing"),IsOpen());
+    // Menu closes any wheel and runs no entry (the seat's menu action needs a controller, which this bare world has not).
+    Send("menu",ei::pad::Phase::Down);
+    TestFalse(TEXT("Menu closes the open wheel (before: swallowed)"),IsOpen());
+    TestEqual(TEXT("and runs no entry"),Ran,0);
+    // LB / RB: the target ring gives way, the action wheels turn their pages.
+    if(!TestTrue(TEXT("the target ring is open again"),Open("context")))return false;
+    Send("actions",ei::pad::Phase::Down);
+    TestFalse(TEXT("LB on the target ring closes it for the spells wheel (before: it stayed the same ring)"),IsOpen());
+    if(!TestTrue(TEXT("the gait ring is open again"),Open("gait")))return false;
+    Send("items",ei::pad::Phase::Down);
+    TestFalse(TEXT("RB on the gait ring closes it for the items wheel (before: it stayed the same ring)"),IsOpen());
+    if(!TestTrue(TEXT("the actions wheel is open"),Open("actions")))return false;
+    Send("items",ei::pad::Phase::Down);
+    TestTrue(TEXT("RB on the actions wheel turns its page and keeps the wheel (no close)"),IsOpen());
+
+    // PAR-cb7b965: A confirms and B closes on the press; the release does nothing more.
+    if(!TestTrue(TEXT("a ring with a chosen entry is open"),Open("context")))return false;
+    Send("interact",ei::pad::Phase::Tap);
+    TestEqual(TEXT("a short release alone confirms nothing now"),Ran,0);
+    TestTrue(TEXT("and leaves the ring"),IsOpen());
+    Send("interact",ei::pad::Phase::Down);
+    TestEqual(TEXT("A on the press confirms the entry (before: only a short release did)"),Ran,1);
+    TestFalse(TEXT("and closes the ring"),IsOpen());
+    if(!TestTrue(TEXT("the ring is open for B"),Open("context")))return false;
+    Send("cancel",ei::pad::Phase::Tap);
+    TestTrue(TEXT("B's release alone closes nothing"),IsOpen());
+    Send("cancel",ei::pad::Phase::Down);
+    TestFalse(TEXT("B on the press closes the ring (before: only a short release did)"),IsOpen());
+    TestEqual(TEXT("B ran no entry"),Ran,1);
+    return !HasAnyErrors();
+}
+
 #endif

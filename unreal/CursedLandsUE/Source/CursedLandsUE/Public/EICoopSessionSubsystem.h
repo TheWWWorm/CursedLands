@@ -260,6 +260,7 @@ public:
     // and state line, refreshed every second and sent to every guest.
     void SwapCommand(int64 Owner,int32 Sub,int64 Arg,const TArray<FString>& Items,int64 Money);
     void SetTrading(int64 Owner,bool bOn);
+    int32 GuestOpenShop(int64 Owner) const;  // the shop the host holds open for that guest (0: none), for the pair driver
     void CancelSwaps();
     void CancelSwapsForDeparture(int64 Owner);
     void PrepareHostLeave(UWorld* World);
@@ -315,6 +316,14 @@ private:
 #endif
     friend class AEICoopSessionPlayGameMode;
     friend class FEICoopPurseScope;
+    friend struct FEIGuestPurseWorld;  // the economy tests' fixture (EIGuestPurseEconomyTests.cpp)
+    friend class FEIFixItemsEveryoneTest;  // CursedLands.Coop.Guest.FixItemsEveryone (AUD-5851451)
+    friend class FEIGuestBagRechargeTest;  // CursedLands.Coop.Guest.PrivateBagRecharges (AUD-6b2e8c1)
+    friend class FEIGuestBrokenGearTest;  // CursedLands.Coop.Guest.BrokenGearToItsOwnersBag (AUD-3f2792d)
+    friend class FEIGuestConstrPartyTest;  // CursedLands.Coop.Guest.ConstructorLimitsOfTheActingPlayer (AUD-fa97d67)
+    friend class FEICampaignQuestItemStackTest;  // AUD-213f1a7: SwapPurse
+    friend class FEIGuestJoinerQuestCreditTest;  // CursedLands.Coop.Guest.ObjectiveCreditBringsTheHostsQuest (PAR-48a629c)
+    friend class FEIGuestDetachedQuestItemTest;  // CursedLands.Coop.Guest.DetachedJoinerGetsNoQuestItem (PAR-e9ba709)
     void TickGuests(AEIPlayGameMode& Mode);
     void GuestController(struct FEICoopSessionGuest& Guest,AEICoopSessionPlayerController* Controller);
     void PublishGuest(struct FEICoopSessionPeerRef& Peer,bool bForce);

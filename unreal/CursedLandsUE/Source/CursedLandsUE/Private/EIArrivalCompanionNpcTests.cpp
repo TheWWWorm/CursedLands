@@ -142,6 +142,19 @@ bool FEIArrivalCompanionNpcTest::RunTest(const FString& Parameters)
 	for (FEISavedUnit& P : Save->Party) if (P.Merc == 1) { P.bTravelWaiting = true; P.TravelWaitingZone = Mode->CurrentZone; }
 	TestFalse(TEXT("a companion waiting here does not replace its NPC"), EIMercLeftWithParty(*VillageMerc, *Save, Mode->CurrentZone));
 	for (FEISavedUnit& P : Save->Party) if (P.Merc == 1) { P.bTravelWaiting = false; P.TravelWaitingZone.Empty(); }
+	// AUD-bcb4ed9: a companion who fell stays behind. His record is no arrival, so his village NPC is not retired for
+	// him and a redeploy from the record refuses it (before: both took the 0 HP record in).
+	for (FEISavedUnit& P : Save->Party) if (P.Merc == 1) P.bDead = true;
+	TestFalse(TEXT("a fallen companion does not replace his village NPC"), EIMercLeftWithParty(*VillageMerc, *Save, Mode->CurrentZone));
+	for (const FEISavedUnit& P : Save->Party)
+		if (P.Merc == 1)
+			for (const bool bCoop : {false, true})
+			{
+				FEISavedUnit Record = P;
+				TestFalse(bCoop ? TEXT("co-op: a fallen companion's record is not redeployed") : TEXT("a fallen companion's record is not redeployed"),
+					AEIPlayGameMode::ReturningPartyRecord(Record, bCoop));
+			}
+	for (FEISavedUnit& P : Save->Party) if (P.Merc == 1) P.bDead = false;
 	const int32 LeftBefore = Mode->MercsLeftZone;
 	Mode->bArrival = true;
 	Mode->RestoreSnapshot(*Save, {});

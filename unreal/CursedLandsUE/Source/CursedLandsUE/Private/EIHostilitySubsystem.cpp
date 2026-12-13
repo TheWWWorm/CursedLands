@@ -1,4 +1,5 @@
 #include "EIHostilitySubsystem.h"
+#include "Kismet/GameplayStatics.h"
 #include "GameFramework/WorldSettings.h"
 #include "Components/CapsuleComponent.h"
 #include "EIMapActor.h"
@@ -577,6 +578,34 @@ void UEIHostilitySubsystem::Deinitialize()
 {
 	FWorldDelegates::OnWorldTickStart.Remove(SimTickHandle);
 	Super::Deinitialize();
+}
+
+// game.exe changes the period (55/27 ms) without changing the elapsed milliseconds.
+// Feed the correction through the whole world: AI, scripts and units keep their own accumulators.
+void UEIHostilitySubsystem::SetFieldSpeed(const UObject* Context, int32 Speed)
+{
+	const float Old = UGameplayStatics::GetGlobalTimeDilation(Context);
+	UGameplayStatics::SetGlobalTimeDilation(Context, Speed == 1 ? 55.0f / 27.0f : 1.0f);
+	const float Rate = UGameplayStatics::GetGlobalTimeDilation(Context);
+	if (Old > 0.f && Rate > 0.f && Old != Rate)
+	{
+		if (auto* Clock = Get(Context))
+			Clock->FieldCarry = (Clock->SimAccum + Clock->FieldCarry) * Rate / Old - Clock->SimAccum;
+	}
+}
+
+float UEIHostilitySubsystem::FieldFrameSeconds(float Seconds, float Rate)
+{
+	if (FieldCarry == 0.0) return Seconds;
+	// Slowing down can put the old partial tick ahead by more than this frame.
+	// Wait out that credit across short frames, without ever ticking backwards.
+	const double WorldSeconds = Seconds * double(Rate) + FieldCarry;
+	FieldCarry = FMath::Min(WorldSeconds, 0.0);
+	if (WorldSeconds <= 0.0) return 0.f;
+	// Switching exactly on a tick boundary must survive float conversion and the split.
+	const double Phase = SimAccum + WorldSeconds;
+	const double Boundary = FMath::RoundToDouble(Phase / ei::play::LogicTick) * ei::play::LogicTick;
+	return float((WorldSeconds + (Boundary > 0.0 && FMath::Abs(Phase - Boundary) < 1.e-7 ? 1.e-7 : 0.0)) / Rate);
 }
 
 // world.gd _tick_body: time += dt before anything of the tick runs.

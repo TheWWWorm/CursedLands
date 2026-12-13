@@ -234,6 +234,9 @@ private:
 	friend class FEIGridHandleRowsTest;  // CursedLands.Campaign.Movement.RowsByHandle (AUD-7388ed7)
 	friend class FEIPadLineWalkTest;  // CursedLands.Campaign.Movement.PadStickLine (AUD-1627236)
 	friend class FEIGridDirectWaterSpeedTest;  // CursedLands.Campaign.Navigation.GridDirectWaterOnce (AUD-3963a30)
+	friend class FEIGrowingLeverRelocationTest;  // CursedLands.Campaign.Navigation.GrowingLeverRelocatesWhatItEncloses (AUD-3656874)
+	friend class FEIDirectWallSlideTest;  // CursedLands.Campaign.Movement.DirectStepSlidesAlongAWall (GAP-6751287)
+	friend class FEIObjectSettledTest;  // CursedLands.Campaign.Navigation.SetCPStandsTheCoveredUnit (AUD-d0aea87)
 #endif
 	struct FRow
 	{

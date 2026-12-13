@@ -407,14 +407,16 @@ public:
 	FString PartyRosterText() const;
 	FString CurrentParty;
 	TArray<FEISavedParty> StoredParties;
-	// The quest items (the original's player list and Party::items; Q-138, ACC-53f4846): the bag's quest items
-	// are the live list, which belongs to QuestParty (SetCurrentParty leaves it); PartyQuestItems holds each
-	// party's others. Leaving a zone (not an edge zone) stores the live list in its party's store; deploying gives
-	// back what the zone takes (ei::training::questItemReturns: a battle zone its own and its keys, a base all).
-	// HaveItem, EraseQuestItem, the HUD's quest strip and the lever keys read the live list only. CopyLoot /
-	// AddLoot move stores only.
+	// The quest items (the original's player list and Party::items; Q-138, ACC-53f4846, CL-735): the bag's quest
+	// items are the live list, which belongs to QuestParty (SetCurrentParty leaves it); HeldQuestItems is the
+	// player's store, QuestParty's items the zone did not give back. Leaving a zone (not an edge zone) collects
+	// both into QuestParty's snapshot in PartyQuestItems; deploying gives back what the zone takes from the current
+	// party's snapshot (ei::training::questItemReturns: a battle zone its own and its keys, a base all) and holds
+	// the rest. HaveItem, EraseQuestItem, the HUD's quest strip and the lever keys read the live list only.
+	// CopyLoot / AddLoot read and write the snapshots only.
 	FString QuestParty;
 	TMap<FString, FEIQuestBag> PartyQuestItems;
+	FEIQuestBag HeldQuestItems;
 	// RedeployParty (CollectParty + Redeploy): store, then give back what this zone takes.
 	void StorePartyQuestItems();
 	// A trip's departure: store into the trip's snapshot; only a network game gives back at once, the arrival
@@ -562,6 +564,8 @@ protected:
 private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEICampaignTravelPreflightTest;
+	friend class FEIFlierIgnoresSpellAreaTest;
+	friend struct FEIGridAccWorld;
 	friend class FEITacticalVillageExitTest;
 	friend class FEICampaignSceneryRevisitTest;
 	friend class FEICoopSplitGuestBaseTripTest;  // CursedLands.Coop.Split.GuestBaseTrip (GitHub #314)
@@ -602,6 +606,7 @@ private:
 	friend class FEICampaignEntryPlacementTest;
 	friend class FEICoopGuestSceneryTest;
 	friend class FEICoopDefeatReviveTest;  // CursedLands.Coop.Defeat.ReviveRestoresControl (CL-143)
+	friend class FEIGuestJoinerQuestCreditTest;  // CursedLands.Coop.Guest.ObjectiveCreditBringsTheHostsQuest (PAR-48a629c)
 	friend struct FEILmpWorldBuild;  // EILmpWorlds: a held LMP zone built headless (AUD-039769e)
 	TFunction<bool(const FString&)> TravelDispatchForTest;
 	FString TravelMapOverrideForTest;
@@ -651,6 +656,7 @@ private:
 	int32 PetIdentitiesRestored = 0;  // in-place pet redeploys that took their script id back (AUD-ed02822)
 	int32 RestoredHostile = 0;  // units restored with a hostility mask
 	int32 RestoredLevers = 0, RestoredTraps = 0, RestoredTornadoes = 0;
+	int32 RetiredQuestLeversReset = 0;  // CL-732
 	int32 SavedPools = -1, RestoredPools = -1;
 	TArray<FString> RestoredPoolText;
 	// Smoke: each loaded lever's Use lock ("<nid>:<flags>/<id>/<value>").

@@ -7,6 +7,7 @@
 #include "EIDaylightSubsystem.h"
 #include "EIOptions.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
 #include "Engine/Texture2D.h"
@@ -45,6 +46,33 @@ bool FEICloudSheetShadowTest::RunTest(const FString& Parameters)
 	UMaterialInstanceDynamic* Function = Day->CloudSheetShadow.Get();
 	if (!TestNotNull(TEXT("the light function for the land's sun"), Function)) return false;
 	TestTrue(TEXT("on the sun"), Light->LightFunctionMaterial == Function);
+
+	FLinearColor Lamp;
+	if (Function->GetVectorParameterValue(FName(TEXT("LocalLamp")), Lamp))
+	{
+		TestEqual(TEXT("directional ray is unchanged"), Lamp.A, 0.f);
+		auto* Point = NewObject<UPointLightComponent>(SunActor);
+		Point->RegisterComponent();
+		Point->SetCastShadows(true);
+		Point->SetWorldLocation(FVector(100, 200, 300));
+		Day->UpdateLandShadow(*Point, true);
+		auto* Local = Cast<UMaterialInstanceDynamic>(Point->LightFunctionMaterial);
+		if (!TestNotNull(TEXT("shadowed local light uses the field"), Local)) return false;
+		UTexture* Height = nullptr;
+		Local->GetTextureParameterValue(FName(TEXT("LandSun")), Height);
+		TestTrue(TEXT("same terrain height texture"), Height == Day->LandSunField.Get());
+		Point->SetWorldLocation(FVector(210, 220, 320));
+		Day->UpdateLandShadow(*Point, true);
+		Local->GetVectorParameterValue(FName(TEXT("LocalLamp")), Lamp);
+		TestTrue(TEXT("local ray follows the light"), Lamp == FLinearColor(210.f, 220.f, 320.f, 1.f));
+		Day->UpdateLandShadow(*Point, false);
+		TestNull(TEXT("raster release"), Point->LightFunctionMaterial.Get());
+		Point->SetCastShadows(false);
+		Day->UpdateLandShadow(*Point, true);
+		TestNull(TEXT("no shadow on the unshadowed share"), Point->LightFunctionMaterial.Get());
+		AddInfo(TEXT("CL-708 local terrain light function exercised"));
+	}
+	else AddWarning(TEXT("CL-708 requires regenerated M_EICloudSheetShadow"));
 
 	// Moving layer: the same material now samples the layer. Before: no noise on it.
 	Day->RefreshCloudSheet(1);

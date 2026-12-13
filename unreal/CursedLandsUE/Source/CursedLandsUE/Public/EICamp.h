@@ -243,4 +243,5 @@ private:
 	TWeakObjectPtr<AEIUnit> Chosen;  // InventoryPanel._hero_uid
 	friend class FEICampRepairKeepsFigureTest;  // CursedLands.Campaign.Camp.RepairAllKeepsTheFigure
 	friend class FEICampWeaponSelectTest;  // PAR-130178b
+	friend class FEIGuestConstrPartyTest;  // CursedLands.Coop.Guest.ConstructorLimitsOfTheActingPlayer (AUD-fa97d67)
 };

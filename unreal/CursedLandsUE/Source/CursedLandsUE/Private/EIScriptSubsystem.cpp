@@ -2628,6 +2628,16 @@ void UEIScriptSubsystem::EndStoryFollow(AEIUnit* Unit, FOrder& Order)
 
 void UEIScriptSubsystem::TickStoryRepairs()
 {
+	// story_compat.gd _recover_tomb_exit (GH #16): the LiA tomb's startup runs again once its water lever is
+	// down and the Rift exit closed after the needle. Here rather than at the thread restore: the saved levers
+	// are in place by the first tick. Its own guards keep it from running twice.
+	if (Machine->program().tombStart && Map.IsValid())
+	{
+		if (const AEILever* Water = Map->FindLever(ei::script::TombWaterLever); Water && Machine->recoverTombExit(Water->State()))
+		{
+			UE_LOG(LogTemp, Display, TEXT("EI story: the tomb's startup runs again, reopening the Rift exit (GH #16)"));
+		}
+	}
 	if (!Machine->program().wormfaceRiddle || !Map.IsValid())
 	{
 		return;

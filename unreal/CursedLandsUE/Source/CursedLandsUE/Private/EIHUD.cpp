@@ -1,4 +1,5 @@
 #include "EIHUD.h"
+#include "EIGameEngine.h"
 #include "EIMods.h"
 #include "EIFieldLogWrap.h"
 #include "EIUnitView.h"
@@ -1491,7 +1492,7 @@ void AEIHUD::DrawPartyFaceCell(const AEICampaignViewController& Seat, AEIPortrai
 	const ei::unitview::Record& View, const ei::hud::Layout& L, const ei::hud::Rect& Cell,
 	bool bOwn, bool bSelected, bool bFollowed, std::vector<ei::hud::Tri>& Parts)
 {
-	const float Dt = Seat.SeatFieldPaused() ? 0.0f : float(FApp::GetDeltaTime());
+	const float Dt = Seat.SeatFieldPaused() ? 0.0f : UEIGameEngine::ShownFrameSeconds();
 	DrawRect(FLinearColor(0.0f, 0.0f, 0.0f, 0.35f), L.x(Cell.x), L.y(Cell.y), Cell.w * L.k(), Cell.h * L.k());
 	const ei::hud::Rect Face = ei::hud::faceRect(Cell);
 	// The figure and its centre scale with a fitted cell.
@@ -2270,7 +2271,7 @@ void AEIHUD::DrawFieldFrame(const FFieldFrameSeat& Frame)
 	DrawUnderMenus(PC, bFieldScreen, Scale);
 	// The tutorial card: tutorial_panel.gd _usable, the one rule of every seat (ONE-d00bcce, CL-369): own living
 	// units, not a village, no aim wheel, nothing over the field and none of the seat's covering screens.
-	TickTutorial(float(FApp::GetDeltaTime()), PC->FieldTutorialUsable());
+	TickTutorial(UEIGameEngine::ShownFrameSeconds(), PC->FieldTutorialUsable());
 	DrawTutorial(Scale, Frame.TutorialFaceCue);
 	DrawNotify();
 	// Every tip waits for the delay; the lever's sits below the pointer.

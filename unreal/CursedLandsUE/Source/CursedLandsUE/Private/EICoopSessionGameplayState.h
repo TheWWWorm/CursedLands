@@ -9,7 +9,12 @@
 #include "EICoopProjectileVisuals.h"
 class AEIPlayGameMode;class AEIUnit;class AEICoopSessionPlayerController;
 struct FEICoopSessionGameplayState {
+    // unit.gd _buff_snapshot: the units' running effects, as the guests are sent them (UnitEffects).
+    struct FEffectRow {int64 Entity=0;FString Effect,Shown;int32 Ticks=0;float Strength=0;bool bNamed=false;};
     struct FPeer {
+        TArray<FEffectRow> EffectRows;
+        int64 EffectRevision=0;
+        uint64 EffectSample=MAX_uint64;
         FEICoopSessionBaseline Header;
         TArray<FEICoopSessionSpawn> Rows;
         TMap<int64,int64> SentMetadata;
@@ -53,9 +58,7 @@ struct FEICoopSessionGameplayState {
     TArray<FQueuedHitFeedback> HitFeedback;
     int64 HitFeedbackSerial=0;
     TSet<uint64> CoreAdmitted;
-    // unit.gd _buff_snapshot: the units' running effects, as the guests are sent them (UnitEffects).
-    struct FEffectRow {int64 Entity=0;FString Effect,Shown;int32 Ticks=0;float Strength=0;bool bNamed=false;};
-    TArray<FEffectRow> EffectRows;int64 EffectRevision=0;
+    TArray<FEffectRow> EffectRows;uint64 EffectSample=0;
     // The replaceable scenery stream: revisions that follow what the map shows, whoever changed it.
     int64 LeverRevision=0,ObjectRevision=0,SceneryRevision=0;uint32 LeverSignature=0,ObjectSignature=0;bool bScenerySigned=false;
     TMap<int64,int64> OwnerEntity;

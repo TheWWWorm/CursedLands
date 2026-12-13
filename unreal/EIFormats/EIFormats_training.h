@@ -122,16 +122,20 @@ std::array<int, 3> copiedGrants(const Database& db, const std::string& fromProto
 // first. `same`: both name one party (one bag): CopyLoot clears its items and
 // keeps its money, AddLoot doubles both, as the remake's list code does.
 void moveLoot(std::map<std::string, int>& from, int& fromMoney, std::map<std::string, int>& to, int& toMoney, bool copy, bool same);
-// The parties' quest items (the original's Party::items beside the player's live list): the live quest items
-// belong to `owner`, which SetCurrentParty leaves; `stored` holds each party's other quest items. An item is in
-// one place, live or stored, never both (Q-138, ACC-53f4846).
+// The parties' quest items. The live list (HaveItem's) belongs to `owner`, the party last deployed, which
+// SetCurrentParty leaves. `held` is the player's store (game.exe player + 0x70): the owner's items the zone did not
+// give back (Q-138, ACC-53f4846). `stored` holds each named party's snapshot, written when its items are collected;
+// giving items back leaves it whole, and CopyLoot / AddLoot read and write these snapshots (CL-735: LiA 1.02 keeps
+// Kel's fragments in Jigran1's snapshot after cz2j gave them back live, and AddLoot carries them to Jigran2;
+// docs/validation/lia-party-inventory-2026-10-24.md).
 struct QuestBags {
 	std::map<std::string, std::map<std::string, int>> stored;
 	std::string owner;
+	std::map<std::string, int> held;
 };
 // Leaving a zone (CWorldServer::CollectParty 0x590a40 -> StorePlayerItems 0x590160, also before RedeployParty):
-// every live item is added to the owner party's store (Party::AddItem, counts summed) and the live list empties.
-// An edge zone stores nothing (zone mode 4); storeQuestBags itself always stores.
+// every live item is added to the player's store (Party::AddItem, counts summed), the live list empties, and the
+// owner's snapshot becomes that store. An edge zone stores nothing (zone mode 4); storeQuestBags always stores.
 void storeQuestBags(QuestBags& bags, std::map<std::string, int>& live);
 bool questItemsStoredOnLeaving(const std::string& zoneType);
 // The zone a party deploys in, for RestorePlayerItems 0x590460 / TakeZoneQuestItems 0x5901e0.
@@ -150,8 +154,9 @@ std::vector<int> zoneKeyIds(const std::vector<std::vector<int32_t>>& leverScienc
 bool questItemReturns(const QuestItemZone& zone, const std::vector<std::string>& itemZones, int scriptId);
 // The same for an item id, its zone list and script_id read from items.idb's quest_items.
 bool questItemReturns(const Database& db, const QuestItemZone& zone, const std::string& item);
-// Deploying (RestorePlayerItems): the current party's stored items that `returns` accepts move to the live list;
-// the rest stay stored. The live items now belong to `current`.
+// Deploying (RestorePlayerItems): the player's store becomes the current party's snapshot, less what is live
+// already (a network trip gave it back at the departure); the items in it that `returns` accepts move to the live
+// list, the rest stay held. The snapshot is kept. The live items now belong to `current`.
 void restoreQuestBags(QuestBags& bags, std::map<std::string, int>& live, const std::string& current,
 	const std::function<bool(const std::string&)>& returns);
 // move_loot's quest items: the target's store (made when missing;

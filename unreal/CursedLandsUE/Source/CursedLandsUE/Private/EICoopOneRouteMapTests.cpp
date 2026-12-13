@@ -1,4 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EIGameData.h"
+#include "EIBriefings.h"
 #include "EICamp.h"
 #include "EICoopGuest.h"
 #include "EICoopSessionIdentity.h"
@@ -280,4 +282,49 @@ bool FEICoopOneTravelExtrasTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("one pick"), Picks, 1);
     return true;
 }
+// GPA-spells-1 (Session.camp_available = shop_available or map_open): the camp is available while the route map is open,
+// wherever the party stood when it opened, not only in a village.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIWorldMapCampTest, "CursedLands.Campaign.Camp.WorldMapCampAvailable",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIWorldMapCampTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* Game = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* Data = UEIGameDataSubsystem::Get(Context.World()); Data && Data->IsOpen())
+            {
+                Game = Context.World()->GetGameInstance();
+                break;
+            }
+    if (!TestNotNull(TEXT("a game instance with the original data"), Game)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Game);
+    ON_SCOPE_EXIT { World->EndPlay(EEndPlayReason::Quit); World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
+    const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/CursedLandsUE.EIPlayGameMode"), TRAVEL_Absolute);
+    if (!TestTrue(TEXT("campaign mode installed"), World->SetGameMode(URL))) return false;
+    World->InitializeActorsForPlay(URL);
+    AEIPlayGameMode* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+    UEICampSubsystem* Camp = UEICampSubsystem::Get(World);
+    AEITravelMap* Map = World->SpawnActor<AEITravelMap>();
+    if (!TestTrue(TEXT("campaign mode, camp and a route map"), Mode && Camp && Map)) return false;
+    ON_SCOPE_EXIT { Map->bOpen = false; Mode->TravelMap = nullptr; };
+    // Preconditions: a field, not a village, no stand-in and no guest, so only the map can make the camp available.
+    if (!TestFalse(TEXT("the isolated zone is not a village"), UEIBriefingSubsystem::IsVillage(Camp))) return false;
+    Mode->TravelMap = nullptr;
+    if (!TestFalse(TEXT("no map bound: no camp (no stand-in, no guest, no village)"), Camp->CampAvailable())) return false;
+
+    Mode->TravelMap = Map;
+    Map->bOpen = false;
+    TestFalse(TEXT("the map is bound but shut: no camp"), Camp->CampAvailable());
+    Map->bOpen = true;
+    TestTrue(TEXT("the route map open: the camp is available in the field (before: a village only)"), Camp->CampAvailable());
+    Map->bOpen = false;
+    TestFalse(TEXT("shut again: the camp is gone"), Camp->CampAvailable());
+    return !HasAnyErrors();
+}
+
 #endif

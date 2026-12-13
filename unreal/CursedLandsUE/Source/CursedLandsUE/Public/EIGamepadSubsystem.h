@@ -20,6 +20,7 @@ class CURSEDLANDSUE_API UEIGamepadSubsystem : public UTickableWorldSubsystem
     GENERATED_BODY()
   public:
     friend class FEIPadWheelModifierTest;
+    friend class FEIPadWheelTapTest;  // CursedLands.Coop.Player.PadWheelTapKeepsTheRing (AUD-8467cc2, AUD-b428dee)
     friend class FEICoopOneFieldCursorTest;  // AUD-3fefdea: the pad's edge rule on both seats
     friend class FEICoopOnePadExamineTest;  // AUD-d83bb06: leaving the pad ends the examination
     friend class FEITutorialWheelGateTest;  // AUD-f35284f
@@ -28,6 +29,8 @@ class CURSEDLANDSUE_API UEIGamepadSubsystem : public UTickableWorldSubsystem
     friend class FEICoopOnePadInteractTest;  // CL-501: the spell point
     friend class FEICoopOneFieldOpenTest;
     friend class FEICoopPadDisconnectNoticeTest;  // PAR-9c5613f: the notice on every seat
+    friend class FEIPadWheelPageMemoryTest;  // CursedLands.Coop.Player.PadWheelRemembersItsPage (PAR-a6e0e27)
+    friend class FEIPadWheelButtonsTest;  // CursedLands.Coop.Player.PadWheelButtons (PAR-2b7917d, PAR-cb7b965)
     // PadField._confirm: the modifier as it was when the wheel was confirmed, while the picked entry runs (closing
     // clears the held input); otherwise the held modifier now. Both seats' spell and belt use ask this (AUD-a0a5146).
     bool ActionModifier() const { return bWheelRunning ? bWheelModifier : State.down("mod"); }

@@ -108,4 +108,52 @@ bool FEIGameOverSilenceTest::RunTest(const FString& Parameters)
         Audio->AmbientAcc == 0.0 && Audio->RandomAcc == 0.0);
     return !HasAnyErrors();
 }
+// AUD-324fc65: 0x6b9ad0 keeps a source within 1 mm of its outer radius silent (the original's cap); at the exact radius
+// the port fired with the unscaled intervals.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIRandomSourceMarginTest, "CursedLands.Campaign.Audio.RandomSourceSilentAtItsOuterRadius",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIRandomSourceMarginTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* W = Context.World(); W && W->GetGameInstance()) { GI = W->GetGameInstance(); break; }
+    if (!TestNotNull(TEXT("game instance"), GI)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    UEIAudioSubsystem* Audio = UEIAudioSubsystem::Get(World);
+    if (!TestNotNull(TEXT("the audio subsystem"), Audio)) return false;
+    Audio->ListenerAt = FVector::ZeroVector;
+    const double Now = World->GetRealTimeSeconds();
+    // One source 100-300 ms apart, silent beyond 20 m and at full rate inside 10 m, last heard 400 ms ago: due at once
+    // inside its inner radius, never at or past its outer one. Returns how many times it played in one tick.
+    const auto Plays = [&](float DistanceM) -> int32
+    {
+        Audio->RandomSources.Reset();
+        UEIAudioSubsystem::FRandomSource& R = Audio->RandomSources.AddDefaulted_GetRef();
+        R.Waves.Add(TEXT("ambient\\fire.wav"));
+        R.At = FVector(double(DistanceM) * 100.0, 0.0, 0.0);
+        R.Inner = 10.0f;
+        R.Outer = 20.0f;
+        R.MinMs = 100.0f;
+        R.MaxMs = 300.0f;
+        R.Last = Now - 0.4;
+        const int32 Before = Audio->MobRandomPlays;
+        Audio->TickRandomSources();
+        return Audio->MobRandomPlays - Before;
+    };
+    TestEqual(TEXT("control: a source 5 m away with 400 ms elapsed plays"), Plays(5.0f), 1);
+    TestEqual(TEXT("19.99 m: slowed past 255 times, silent"), Plays(19.99f), 0);
+    TestEqual(TEXT("exactly 20 m is silent (before: it played with the unscaled intervals)"), Plays(20.0f), 0);
+    TestEqual(TEXT("20.01 m is silent"), Plays(20.01f), 0);
+    Audio->RandomSources.Reset();
+    return !HasAnyErrors();
+}
+
 #endif

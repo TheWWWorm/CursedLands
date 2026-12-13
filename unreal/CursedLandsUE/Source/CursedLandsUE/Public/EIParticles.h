@@ -215,6 +215,7 @@ private:
     friend class FEIFogSpellFxTest;
     friend class FEIOneFxRecipeTest;
     friend class FEIGuestCarrierGeometryTest;  // CursedLands.Coop.Replica.CarriedFxFitTheBody (CL-554)
+    friend class FEIEffectAtlasKeptTest;  // CursedLands.Campaign.Particles.EffectAtlasOutlivesTheLevel (LDP-6b0cdf7)
     friend class FEIFireBurnTest;  // CursedLands.Campaign.Particles.FireBurnsGrass (PAR-fd9274d: the blast's scorch)
 #endif
 	struct FEffect

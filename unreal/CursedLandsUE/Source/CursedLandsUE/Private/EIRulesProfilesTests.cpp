@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Engine/Texture2D.h"
 #include "EIRulesProfiles.h"
 #include "EIGameSetup.h"
 #include "EIGameData.h"
@@ -118,4 +119,33 @@ bool FEIRulesProfileAcceptance::RunTest(const FString& Parameters) {
  TestTrue(TEXT("player settings file byte-identical"),HasOptions==HadOptions&&AfterBytes==PriorBytes);
  return true;
 }
+// LDP-51690aa: each interface sheet is made once while the archives and mounted mods are unchanged.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIInterfaceSheetsKeptTest,"CursedLands.Menu.InterfaceSheetsAreKept",
+ EAutomationTestFlags::ClientContext|EAutomationTestFlags::EngineFilter)
+bool FEIInterfaceSheetsKeptTest::RunTest(const FString& Parameters) {
+ UGameInstance* GI=nullptr;
+ if(GEngine)for(const auto& Context:GEngine->GetWorldContexts())
+  if(UWorld* W=Context.World();W&&W->GetGameInstance()&&UEIGameDataSubsystem::Get(W)&&UEIGameDataSubsystem::Get(W)->IsOpen()){GI=W->GetGameInstance();break;}
+ if(!TestNotNull(TEXT("a game instance with open data"),GI))return false;
+ const auto Init=UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+ UWorld* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
+ if(!TestNotNull(TEXT("isolated world"),World))return false;
+ GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+ World->SetGameInstance(GI);
+ ON_SCOPE_EXIT{World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
+ const int32 Sharper=EIOptions::Get("sharper_art");
+ EIOptions::Set("sharper_art",0);  // upscaled art is made per call by design
+ ON_SCOPE_EXIT{EIOptions::Set("sharper_art",Sharper);};
+ UTexture2D* First=EIInterfaceTexture(World,"saveload");
+ if(!TestNotNull(TEXT("the saveload sheet"),First))return false;
+ UTexture2D* Again=EIInterfaceTexture(World,"saveload");
+ TestTrue(TEXT("a second ask returns the same sheet (before: a new texture)"),First==Again);
+ TestTrue(TEXT("it is kept rooted"),First->IsRooted());
+ UTexture2D* Other=EIInterfaceTexture(World,"campinfo");
+ if(!TestNotNull(TEXT("the campinfo sheet"),Other))return false;
+ TestTrue(TEXT("another sheet is its own texture"),Other!=First);
+ TestTrue(TEXT("and kept too"),EIInterfaceTexture(World,"campinfo")==Other);
+ return !HasAnyErrors();
+}
+
 #endif

@@ -14,6 +14,8 @@
 #include "EIFormats_water.h"
 #include "RHI.h"
 #include "EIFormats_camerafade.h"
+#include "EISaveGame.h"
+#include <set>
 #include "Async/Future.h"
 #include "EIMapActor.generated.h"
 
@@ -83,6 +85,7 @@ struct FEIUnitSpawn
 	UPROPERTY(BlueprintReadOnly) FString Name;
 	UPROPERTY(BlueprintReadOnly) int64 Nid = 0;                             // the .mob NID (script object id)
 	UPROPERTY(BlueprintReadOnly) FVector Complexion = FVector::ZeroVector;  // EI order
+	bool bRetired = false;  // CL-730: a retired side quest's record, keeping its saved row's place; no actor spawns
 	bool bUsePrototypeFace = false;  // Campaign protagonists keep their authored face as their body changes.
 	int32 Skin = -1;  // ei::gear::Unit::skin: -1 the prototype's, ei::gear::PlainSkin a story NPC's plain face (GitHub #311)
 	FString LookRace;  // ei::gear::Unit::race: an Autochess rank's look race (CL-548); empty: the prototype's base race
@@ -315,6 +318,10 @@ public:
 	// side_quests.gd prepare_levers (AUD-94c3446): the multiplayer map's levers marked for the merged side quest
 	// (OBJ_QUEST_INFO) that this zone has, with the state the quest starts them in (nid, state).
 	const TArray<TPair<int64, int32>>& QuestLeverStarts() const { return QuestLevers; }
+	// CL-732 (Q-184 A): the levers a side quest that no longer plays here had marked, with the campaign map's own
+	// state (nid, state). The quest's use left them off and disabled; the campaign's story uses them again
+	// (z19q3's TCP-A / TCP-B for q72h's portal).
+	const TArray<TPair<int64, int32>>& RetiredQuestLeverStarts() const { return RetiredQuestLevers; }
 	const TMap<int64, TObjectPtr<class AEILever>>& AllLevers() const { return Levers; }
 	// The .mob's objects and decoded level script (for UEIScriptSubsystem).
 	const ei::Mob* MobData() const;
@@ -370,8 +377,12 @@ public:
 	// CL-324: how many restored AddMob files have their units before the side quest's (set before LoadMap from the
 	// restored save; saved with the zone). Above 0 the quest's unit records wait for PlaceQuestUnits.
 	int32 QuestUnitsAfterMobs = 0;
+	// CL-730: the side quest overlays the spawns hold, in order (saved with the zone; the active one's AfterMobs is
+	// QuestUnitsAfterMobs).
+	TArray<FEISavedQuestOverlay> QuestOverlays;
 	// The side quest's waiting unit records join the spawns here (once; nothing when none wait).
-	void PlaceQuestUnits();
+	// AfterMobs: the overlays placed after that many restored AddMob files (-1: every one still waiting).
+	void PlaceQuestUnits(int32 AfterMobs = -1);
 	int64 LastRuntimeId = 1500000000;  // world.gd _next_uid
 
 	// ei::play::WaterCell of the ground under an Unreal location for a standing
@@ -420,8 +431,11 @@ public:
 private:
 	// Terrain: the zone's #res .mpr (the quest's #res names it); MobName: its object map (LMP's quest key).
 	void MergeSideQuest(const FString& Terrain, const FString& MobName);
-	std::vector<uint32_t> WaitingQuestUnits;  // the merged quest's unit NIDs placed after the saved AddMob files
+	// The overlays' unit NIDs placed after that many saved AddMob files (CL-324, CL-730).
+	std::vector<std::pair<int32, uint32_t>> WaitingQuestUnits;
+	std::set<uint32_t> RetiredQuestUnits;  // CL-730: units of a merged overlay whose quest no longer plays
 	TArray<TPair<int64, int32>> QuestLevers;
+	TArray<TPair<int64, int32>> RetiredQuestLevers;
 	// A .mob UNIT record as a spawn (its logics, patrol, gear, place).
 	FEIUnitSpawn UnitSpawnFor(const ei::MobObject& O) const;
 	// The TORCH record's flickering fire light and halo.
@@ -479,6 +493,7 @@ private:
 	TMap<int32, float> WaterOffsets;
 	void UnitPoses(float Time, TArray<TArray<FTransform>>& Out);
 	TArray<FUnitInstance> UnitInstances;
+	friend class FEIRayShadowsRetiredLavaTest;
 	void UpdateLights(float DeltaSeconds);
 	void ApplyPathTracedFoliage(const class UEIDaylightSubsystem* Day, bool bRefreshGain);
 	bool bPathTracedFoliage = false;
@@ -555,6 +570,10 @@ private:
 	TObjectPtr<UTexture2D> FlowTexture;
 	// ei::gfx::landSunVisibility under sampled lighting: per grid vertex (visibility, land height).
 	void UpdateLandSun();
+	void UpdateWaterSun(bool bSampledWater, bool bShowField, const FLinearColor& Size);
+	bool bWaterSampled = false;
+	bool bWaterSunShown = false;
+	friend class FEIWaterUnchangedLevelTest;
 	UPROPERTY(Transient)
 	TObjectPtr<UTexture2D> LandSunTexture;
 	TArray<TWeakObjectPtr<UStaticMeshComponent>> LandParts;
@@ -706,6 +725,7 @@ private:
 	friend class FEIWaterContactsInViewTest;  // AUD-54bf0fd
 	friend class FEIWaterContactsShownTest;  // CL-542, AUD-b8271d9
 	friend class FEIWaterContactsDrawnTest;  // AUD-6bb614f
+	friend class FEIWaterFloodAndLongFrameTest;  // CursedLands.Rendering.Water.FloodAndLongFrame (AUD-1e4212b, AUD-2f86e83)
 	friend class FEISoftTilesRetireTest;  // AUD-d3073e4
 	friend class FEISoftPatchStaleTest;  // AUD-77f86ba
 #endif

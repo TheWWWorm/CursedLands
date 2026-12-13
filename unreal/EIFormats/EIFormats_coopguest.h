@@ -24,9 +24,23 @@ constexpr double SelfCastOrderWait = 1.0;
 // The host's running unit effects for a guest (unit.gd _buff_snapshot; UnitEffects): this world's epoch and
 // baseline, a revision that moves on, one name per row (at most 64 bytes), its shown code, ticks and strength.
 constexpr size_t MaxEffectRows = 256;
+// CL-722: pages share one chunked visual document, one revision and one atomic commit.
+// Single-page messages retain their original format. PackLimit also bounds serialized bytes.
+constexpr size_t MaxEffectDocumentRows = 65536;
+inline std::vector<int32_t> effectPages(size_t rows) {
+    std::vector<int32_t> pages;
+    if (rows > MaxEffectRows && rows <= MaxEffectDocumentRows)
+        for (size_t i = 0; i < rows; i += MaxEffectRows)
+            pages.push_back(int32_t(std::min(rows - i, MaxEffectRows)));
+    return pages;
+}
 inline bool validEffectLedger(int64_t epoch, int64_t baseline, int64_t revision, int64_t wantEpoch, int64_t wantBaseline,
-    int64_t lastRevision, size_t entities, size_t names, size_t shown, size_t ticks, size_t strengths) {
-    return epoch == wantEpoch && baseline == wantBaseline && revision > lastRevision && entities <= MaxEffectRows
+    int64_t lastRevision, size_t entities, size_t names, size_t shown, size_t ticks, size_t strengths,
+    const int32_t* pages = nullptr, size_t count = 0) {
+    if (entities > MaxEffectDocumentRows) return false;
+    const auto expected = effectPages(entities);
+    if (count != expected.size() || (count && (!pages || !std::equal(expected.begin(), expected.end(), pages)))) return false;
+    return epoch == wantEpoch && baseline == wantBaseline && revision > lastRevision
         && names == entities && shown == entities && ticks == entities && strengths == entities;
 }
 // A ledger row's ticks word: the ticks left and whether the unit is named (magicfx "named", which a joiner's

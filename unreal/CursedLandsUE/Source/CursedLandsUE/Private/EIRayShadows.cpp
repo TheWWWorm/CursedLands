@@ -79,10 +79,17 @@ void SetSampledLighting(LightComponent& Light, bool bOn)
 {
 	if constexpr (requires { Light.bSupportSampledLighting = true; })
 	{
+		if (SampledLighting(Light) == bOn) return;
 		Light.bSupportSampledLighting = bOn;
 		Light.MarkRenderStateDirty();
 	}
 }
+}
+
+void AEIRayShadows::SetBaseShadows(UPointLightComponent& Light, bool bCast)
+{
+	Light.SetCastShadows(bCast);
+	SetSampledLighting(Light, bCast);
 }
 
 // CL-164/165: the script's source stands above its flames for as long as it casts a shadow, so the bowl around it
@@ -123,10 +130,12 @@ void AEIRayShadows::Release(UPointLightComponent* L, FSaved& Saved)
 		{
 			L->SetWorldLocation(L->GetComponentLocation() - FVector(0, 0, Saved.Lift));
 		}
-		SetSampledLighting(*L, Saved.bSampled);
 	}
+	SetSampledLighting(*L, Saved.bSampled);
 	L->SetCastRaytracedShadows(ECastRayTracedShadow::UseProjectSetting);
 	L->SetCastShadows(Saved.bShadows);
+	if (auto* Day = UEIDaylightSubsystem::Get(this))
+		Day->UpdateLandShadow(*L, EIRenderLighting::EffectiveMode() > 0);
 	L->SetSourceRadius(Saved.SourceRadius);
 	if (L->Intensity == Saved.Written)
 	{
@@ -204,7 +213,7 @@ void AEIRayShadows::ShowTwin(UPointLightComponent* L, FSaved& Saved, float Energ
 		// its flames, out of the sampled pass (KeepScriptLightUnshadowed); the twin was sampled and lifted with it, so
 		// at each swap the fire's light jumped between the regular and the sampled pass in one frame (a blink under
 		// path tracing while the camera moved). It now stays unlifted and in the light's own pass while it fades.
-		SetSampledLighting(*T, Saved.bScript ? Saved.bSampled : SampledLighting(*L));
+		SetSampledLighting(*T, Saved.bSampled && Saved.bShadows);
 		T->RegisterComponent();
 		if (Saved.bScript && L->GetComponentLocation().Equals(Saved.LiftedAt, 0.01))
 		{
@@ -263,18 +272,18 @@ void AEIRayShadows::ApplyShares()
 			FSaved New;
 			New.Id = R.id;
 			New.bShadows = L->CastShadows != 0;
+			New.bSampled = SampledLighting(*L);
 			New.SourceRadius = L->SourceRadius;
 			New.Base = L->Intensity;
 			Saved = &Chosen.Add(L, New);
 			if (UEIScriptSubsystem::IsScriptPointLight(*L))
 			{
 				Saved->bScript = true;
-				Saved->bSampled = SampledLighting(*L);
 				Saved->Lift = ei::lights::fireLift(L->AttenuationRadius / 100.0f) * 100.0f;
 				Saved->LiftedAt = FVector(TNumericLimits<double>::Max());
-				// Lifted clear of its bowl, the sampled pass may trace it like every other light.
-				SetSampledLighting(*L, true);
 			}
+			// Only the selected, shadowed share participates in sampled direct lighting.
+			SetSampledLighting(*L, true);
 			L->SetCastShadows(true);
 			if (bTracedShadows)
 			{
@@ -284,6 +293,8 @@ void AEIRayShadows::ApplyShares()
 			++Changes;
 		}
 		LiftScriptLight(L, *Saved);
+		if (auto* Day = UEIDaylightSubsystem::Get(this))
+			Day->UpdateLandShadow(*L, EIRenderLighting::EffectiveMode() > 0);
 		if (L->Intensity != Saved->Written)
 		{
 			Saved->Base = L->Intensity;
@@ -297,6 +308,9 @@ void AEIRayShadows::ApplyShares()
 		else
 		{
 			ShowTwin(L, *Saved, Saved->Base * (1.0f - Share));
+			if (Saved->Twin && Saved->bShadows)
+				if (auto* Day = UEIDaylightSubsystem::Get(this))
+					Day->UpdateLandShadow(*Saved->Twin, EIRenderLighting::EffectiveMode() > 0);
 		}
 		L->SetIntensity(Saved->Base * Share);
 		Saved->Written = L->Intensity;
@@ -410,6 +424,10 @@ void AEIRayShadows::Scan(UWorld* World)
 		{
 			continue;
 		}
+		// Authored shadow casters also exist outside the dynamic selection.
+		if (L->CastShadows || L->LightFunctionMaterial)
+			if (auto* Day = UEIDaylightSubsystem::Get(this))
+				Day->UpdateLandShadow(*L, EIRenderLighting::EffectiveMode() > 0);
 		// CreatePointLight sources (the Riendel villa's fires, the Suslanger braziers) compete like the torches:
 		// left out, the villa fire threw no shadow in either mode and the moon's showed beside it (CL-164/165).
 		// A chosen one stands above its flames (LiftScriptLight), so a brazier bowl no longer hides it.

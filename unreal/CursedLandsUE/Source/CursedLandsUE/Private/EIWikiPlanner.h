@@ -62,6 +62,7 @@ private:
  friend class FEIWikiPlannerSavedRecipeTest;
  friend class FEIWikiLibraryReadCacheTest;
  friend class FEIWikiPlannerSearchIndexTest;
+ friend class FEIWikiPlannerCopyLinkTest;  // CursedLands.Wiki.Planner.OversizedBuildHasNoLink (AUD-6bd9588)
  // AUD-933d55b: CatalogChoices' titles and base names prepared once, in their order; each key typed ranks them all
  // (ei::wiki::search::Index::ranks) instead of a one-row index per row (search::score).
  ei::wiki::search::Index CatalogIndex;

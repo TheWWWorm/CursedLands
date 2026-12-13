@@ -24,25 +24,33 @@ EI_TEST_CASE(testSavedLayoutAddedMobs, "saved AddMob layout: a missing file refu
 	CHECK(!savedlayout::matches({{true, false, 0}}, 0, 0, {10, 11}));
 }
 
-EI_TEST_CASE(testSavedLayoutQuestOverlay, "saved side quest overlay: a restored zone merges the one its rows used (CL-322)") {
-	// Finished since the save: no active quest, the recorded overlay still merges.
-	CHECK(savedlayout::overlayToMerge("q:sq_wolves", "") == "sq_wolves");
-	// The recorded one before another active quest on the map.
-	CHECK(savedlayout::overlayToMerge("q:sq_wolves", "sq_bandits") == "sq_wolves");
-	// A new zone, or a save that merged none: the campaign's active quest.
-	CHECK(savedlayout::overlayToMerge("", "sq_bandits") == "sq_bandits");
-	CHECK(savedlayout::overlayToMerge("", "").empty());
-	CHECK(savedlayout::overlayToMerge("q:", "sq_bandits") == "sq_bandits");
-	CHECK(savedlayout::overlayToMerge("zone", "") .empty());
+EI_TEST_CASE(testSavedLayoutQuestOverlay, "saved side quest overlays: the rows' overlays keep their places, the active one plays (CL-322, CL-730)") {
+	using savedlayout::QuestOverlay;
+	const auto ids = [](const std::vector<QuestOverlay>& v) {
+		std::string out;
+		for (const QuestOverlay& o : v) out += o.id + "@" + std::to_string(o.after) + (o.retired ? "r" : "") + (o.moved ? "m" : "") + " ";
+		return out;
+	};
+	// A new zone, or a save that merged none: the campaign's active quest, after the saved AddMob files.
+	CHECK(ids(savedlayout::questOverlays({}, "", 0, 0, "sq_bandits")) == "sq_bandits@0m ");
+	CHECK(ids(savedlayout::questOverlays({}, "", 0, 2, "sq_bandits")) == "sq_bandits@2m ");
+	CHECK(savedlayout::questOverlays({}, "", 0, 0, "").empty());
+	CHECK(savedlayout::questOverlays({}, "q:", 0, 0, "").empty() && savedlayout::questOverlays({}, "zone", 0, 0, "").empty());
+	// A save before the list: its one recorded overlay at its place, ids as the quest map has them.
+	CHECK(ids(savedlayout::questOverlays({}, "q:sq_wolves", 0, 2, "sq_wolves")) == "sq_wolves@0 ");
+	// Finished since the save: its records keep their places and it retires (before: it merged and played again).
+	CHECK(ids(savedlayout::questOverlays({}, "q:sq_wolves", 0, 2, "")) == "sq_wolves@0r ");
+	// CL-730: another quest of the map taken since: the old one retires, the new one follows the saved files
+	// (before: the old one merged again and the new one never did).
+	CHECK(ids(savedlayout::questOverlays({}, "q:sq_wolves", 0, 2, "sq_bandits")) == "sq_wolves@0r sq_bandits@2m ");
+	// The list: every recorded overlay in order, the active one playing where it was recorded.
+	CHECK(ids(savedlayout::questOverlays({{"sq_wolves", 0, true, true}, {"sq_bandits", 2, false, true}}, "q:sq_bandits", 2, 3, "sq_bandits"))
+		== "sq_wolves@0rm sq_bandits@2m ");
+	CHECK(ids(savedlayout::questOverlays({{"sq_wolves", 0, true, true}, {"sq_bandits", 2, false, true}}, "q:sq_bandits", 2, 3, "sq_bears"))
+		== "sq_wolves@0rm sq_bandits@2rm sq_bears@3m ");
+	// Places stay within the saved files; a repeated id counts once.
+	CHECK(ids(savedlayout::questOverlays({{"sq_wolves", 5, false, true}, {"sq_wolves", 1, false, true}}, "", 0, 3, "sq_wolves")) == "sq_wolves@3m ");
+	CHECK(ids(savedlayout::questOverlays({}, "q:z12q1", -1, 3, "z12q1")) == "z12q1@0 ");
 }
 
-EI_TEST_CASE(testSavedLayoutQuestUnitsPlace, "saved side quest units: after the saved AddMob files when taken since (CL-324)") {
-	// Saved without an overlay, two AddMob files: the quest taken since puts its units after both files' rows.
-	CHECK(savedlayout::questUnitsAfterMobs("", 0, 2) == 2);
-	CHECK(savedlayout::questUnitsAfterMobs("", 0, 0) == 0);
-	// Merged at arrival (the old saves' place): the quest's units right after the zone's own.
-	CHECK(savedlayout::questUnitsAfterMobs("q:z12q1", 0, 2) == 0);
-	// Taken since, then saved again: the recorded place, kept within the saved files.
-	CHECK(savedlayout::questUnitsAfterMobs("q:z12q1", 2, 3) == 2);
-	CHECK(savedlayout::questUnitsAfterMobs("q:z12q1", 5, 3) == 3 && savedlayout::questUnitsAfterMobs("q:z12q1", -1, 3) == 0);
-}
+

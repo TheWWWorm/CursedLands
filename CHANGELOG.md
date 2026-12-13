@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.1
+
+- Unreal: Quests: a revisited zone runs its script again, as the original does, so quests that depend on progress made elsewhere are offered on the return. After the Orc Chronicle the village elder gives the gold quest and the Dead City quest also when the chronicle was finished first [#330](https://github.com/TheWWWorm/CursedLands/issues/330), and in Ingos the labyrinth is offered also when the governor's chest was found before the dryads' thanks.
+- Unreal: Side quests: zone 6's side quests start, a zone's next side quest starts after a finished one, side-quest characters no longer clash with a zone's own, and after the Suslanger teleport-panel side quest the panels can be used again for the final portal.
+- Unreal: Campaign: a hero standing on a lever's use spot uses it (the witch chapter's lever and chest), Lost in Astral's tomb opens the Rift exit again on a revisit, and the Jigran duel keeps Kel's fragments.
+- Unreal: Frame generation and game speed: frame generation keeps its timing at low frame rates and at double speed, after reloads and speed changes, and a changed window size or toggle restarts it cleanly. DLSS, FSR and Ray Reconstruction switch without leaving the previous upscaler active, unsupported options can be switched off, and the frame time they receive is the whole rendered frame.
+- Unreal: Path tracing and shadows: land no longer leaks light into shadow, unshadowed lights and water lighting are handled apart, still images restart accumulation on scene and camera changes, and the shadow setting shows when path tracing manages it.
+- Unreal: Co-op: effects reach every seat completely and through each seat's own fog, effects that arrive early are kept, a shared arrival waits for every player, selected figures refresh on both seats, and frozen guest animations rejoin the host's.
+- Unreal: Display: the saved frame limit and sync are restored when the game opens, a refused quick travel says so before the loading cover, and stalled windows no longer hold the game.
+
+Unreal co-op uses protocol 1043 and online Arena uses protocol 1014. See [the release notes](docs/releases/2.2.1.md).
+
 ## 2.2.0
 
 - Unreal: Autochess and Arena: maps with HD Lands and other HD land textures load faster, and an online match reuses the courtyard its landing prepared. The online pages say why a join or session ended, the host's battles use the room's speed, a guest's Undo follows the host's, and a lost game offers only the main menu. Reserves no longer blink when the interface rebuilds, units walk to their places at their pace, two-star ranks wear their own skins, storm bolts are thin strips again, and the result waits for the shown battle to end.

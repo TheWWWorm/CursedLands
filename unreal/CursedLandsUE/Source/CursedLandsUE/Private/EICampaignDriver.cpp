@@ -13,7 +13,9 @@
 #include "EIDialogBox.h"
 #include "EIFormats_controls.h"
 #include "EIGameData.h"
+#include "EIGridNav.h"
 #include "EICampaignSubsystem.h"
+#include "EICoopSessionSubsystem.h"
 #include "EILever.h"
 #include "EIMapActor.h"
 #include "EIMovieSubsystem.h"
@@ -21,7 +23,9 @@
 #include "EIPlayGameState.h"
 #include "EIPlayerController.h"
 #include "EIScriptSubsystem.h"
+#include "EISpells.h"
 #include "EISaveGame.h"
+#include "EISideQuests.h"
 #include "EITravelMap.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
@@ -124,6 +128,12 @@ struct FDriver
 	TWeakObjectPtr<UWorld> World;
 	FTSTicker::FDelegateHandle Ticker;
 	int32 AttachTicks = 0;
+	// The route's god mode ("god N"), given to every world the run reaches, as godot/campaign_driver.gd keeps
+	// s.state.god_modes[0]: a "god 0" before a scripted trip must hold in its zone (LiA cz3j: Kel's death scene).
+	int32 GodWanted = 1;
+	// The zones reached since the last leave / go / waitzone finished: a scene zone that plays its briefing and
+	// sends the party on during a wait (LiA cz4j -> gz36j) still counts for the next waitzone.
+	TArray<FString> ZonesSinceTravel;
 	uint64 AttachFrame = 0;
 	bool bAwaitWorld = false, bFinished = false, bEnding = false;
 	FString ReloadLabel;
@@ -152,7 +162,7 @@ struct FDriver
 	TArray<FString> Offered(AEIPlayGameMode& M) const;
 	AEIUnit* TopicOwner(AEIPlayGameMode& M, const FString& Key) const;
 	bool OpGo(AEIPlayGameMode& M, const FString& Zone, float Dt);
-	bool OpUse(AEIPlayGameMode& M, int64 Id, float Dt);
+	bool OpUse(AEIPlayGameMode& M, int64 Id, float Dt, bool bWalk = false);
 	bool OpLoot(AEIPlayGameMode& M, const FString& Spec, float Dt);
 	bool OpSteal(AEIPlayGameMode& M, const FString& Spec, float Dt);
 	bool OpCheckpoint(AEIPlayGameMode& M, const FString& Label, float Dt);
@@ -289,6 +299,18 @@ bool FDriver::QuestItem(AEIPlayGameMode& M, const FString& Item) const
 		for (const auto& P : GS->Bag)
 		{
 			if (P.Key.Equals(Item, ESearchCase::IgnoreCase))
+			{
+				return true;
+			}
+		}
+	}
+	// ACC-53f4846: a battle zone holds only its own quest items in the bag; the party's others are stored with it
+	// (HeldQuestItems, CL-735) until a zone that takes them. The party still has them, as Godot's one list does.
+	{
+		const FEIQuestBag* Stored = &M.HeldQuestItems;
+		for (const auto& P : Stored->Items)
+		{
+			if (P.Value > 0 && P.Key.Equals(Item, ESearchCase::IgnoreCase))
 			{
 				return true;
 			}
@@ -448,6 +470,14 @@ TSharedRef<FJsonObject> FDriver::Snapshot(AEIPlayGameMode& M, const FString& Lab
 			{
 				Items += P.Value;
 			}
+		}
+	}
+	// The party's stored quest items too (ACC-53f4846: a battle zone's bag holds only its own), as QuestItem.
+	{
+		const FEIQuestBag* Stored = &M.HeldQuestItems;
+		for (const auto& P : Stored->Items)
+		{
+			if (P.Value > 0) Quest.AddUnique(P.Key.ToLower());
 		}
 	}
 	Quest.Sort();
@@ -791,7 +821,7 @@ bool FDriver::OpTalkAll(AEIPlayGameMode& M, float Dt)
 	return false;
 }
 
-bool FDriver::OpUse(AEIPlayGameMode& M, int64 Id, float Dt)
+bool FDriver::OpUse(AEIPlayGameMode& M, int64 Id, float Dt, bool bWalk)
 {
 	AEIUnit* H = Hero(M);
 	AEIUnitAI* AI = H ? Cast<AEIUnitAI>(H->GetController()) : nullptr;
@@ -803,8 +833,21 @@ bool FDriver::OpUse(AEIPlayGameMode& M, int64 Id, float Dt)
 			Fail(FString::Printf(TEXT("no lever %lld"), Id));
 			return true;
 		}
-		const FVector L = Lever->GetActorLocation();
-		Teleport(M, H, float(L.X) / 100.0f, -float(L.Y) / 100.0f);
+		FVector L = Lever->GetActorLocation();
+		// PAR-c087c61 (CL-683): a lever with use spots is worked only from a spot the hero can walk to. Put on the
+		// lever itself (inside its obstacle, or on top of a chest) the hero reaches none and the order fails, so it
+		// starts on the first open spot instead, where a player who walked up would stand.
+		for (const FVector& Spot : Lever->UseSpots(H->UseRadius()))
+		{
+			FVector Open;
+			if (EINavQuery::Project(&M, H, Spot, 0.0f, Open, FVector(20.0, 20.0, 400.0)))
+			{
+				L = Spot;
+				break;
+			}
+		}
+		// "walkuse" (Unreal only): the hero orders the use from where it stands and walks to the spot itself.
+		if (!bWalk) Teleport(M, H, float(L.X) / 100.0f, -float(L.Y) / 100.0f);
 		H->Stats.Dex = 999.0f;
 		H->Stats.StealValue = 999.0f;
 		Op.StartX = float(Lever->State());
@@ -816,7 +859,7 @@ bool FDriver::OpUse(AEIPlayGameMode& M, int64 Id, float Dt)
 	Op.Waited += Dt;
 	if (Op.Stage == 1)
 	{
-		if ((AI && AI->IsIdle() && Op.Waited > 0.2f) || Op.Waited > 400 * LogicTick)
+		if ((AI && AI->IsIdle() && Op.Waited > 0.2f) || Op.Waited > (bWalk ? 4000 : 400) * LogicTick)
 		{
 			AEILever* Lever = M.Map ? M.Map->FindLever(Id) : nullptr;
 			UE_LOG(LogTemp, Display, TEXT("EICampaign use %lld state %g -> %d refused %d after %.2f s hero state %s at %s lever at %s usable %d"), Id, Op.StartX, Lever ? Lever->State() : -1,
@@ -899,6 +942,7 @@ bool FDriver::OpSteal(AEIPlayGameMode& M, const FString& Spec, float Dt)
 		Teleport(M, H, float(L.X) / 100.0f + 1.0f, -float(L.Y) / 100.0f);
 		H->Stats.Dex = 999.0f;
 		H->Stats.StealValue = 999.0f;
+		Op.Wanted = float(AI->StealsDone);
 		AI->OrderSteal(Victim, false);
 		Op.Stage = 1;
 		return false;
@@ -908,6 +952,15 @@ bool FDriver::OpSteal(AEIPlayGameMode& M, const FString& Spec, float Dt)
 	{
 		if ((AI && AI->IsIdle() && Op.Waited > 0.2f) || Op.Waited > 600 * LogicTick)
 		{
+			// A patrolling victim can walk out of reach during the clip, and then nothing is stolen (PAR-b1b92f5, as in
+			// game.exe): the route means the theft, so try again from beside the victim, up to five times.
+			if (AI && float(AI->StealsDone) <= Op.Wanted && ++Op.Failures < 5)
+			{
+				UE_LOG(LogTemp, Display, TEXT("EICampaign steal %s: no theft (left reach %d, gave up %d), again"), *Spec, AI->StealsLeftReach, AI->StealsGaveUp);
+				Op.Stage = 0;
+				Op.Waited = 0.0f;
+				return false;
+			}
 			Op.Stage = 2;
 			Op.Waited = 0.0f;
 		}
@@ -1180,12 +1233,14 @@ bool FDriver::Step(AEIPlayGameMode& M, const TArray<FString>& W, float Dt)
 	}
 	if (Name == TEXT("new"))
 	{
+		GodWanted = 1;
 		M.GodMode = 1;
 		return Wait(Dt, 8);
 	}
 	if (Name == TEXT("god"))
 	{
-		M.GodMode = FCString::Atoi(*W[1]);
+		GodWanted = FCString::Atoi(*W[1]);
+		M.GodMode = GodWanted;
 		return true;
 	}
 	if (Name == TEXT("skip"))
@@ -1220,7 +1275,14 @@ bool FDriver::Step(AEIPlayGameMode& M, const TArray<FString>& W, float Dt)
 		{
 			return Wait(Dt, 8);
 		}
-		Op.StartX += FMath::Max(Dt, 0.016f);
+		if (ZonesSinceTravel.ContainsByPredicate([&W](const FString& Z) { return Z.Equals(W[1], ESearchCase::IgnoreCase); }))
+		{
+			UE_LOG(LogTemp, Display, TEXT("EICampaign waitzone %s: reached and left again for %s"), *W[1], *M.CurrentZone);
+			return true;
+		}
+		// 170 s of game time (a paused world counts 16 ms a frame). Each frame counted at least 16 ms ended the wait
+		// after some 20 s of game time in a fast headless run, before LiA cz3j's scene (about 22 s) sent the party on.
+		Op.StartX += Dt > 0.0f ? Dt : 0.016f;
 		if (Op.StartX > 170.0f)
 		{
 			Fail(FString::Printf(TEXT("scripted travel never reached it (in %s)"), *M.CurrentZone));
@@ -1283,10 +1345,28 @@ bool FDriver::Step(AEIPlayGameMode& M, const TArray<FString>& W, float Dt)
 	}
 	if (Name == TEXT("report"))
 	{
+		if (W[1] == TEXT("casts"))
+		{
+			// The script's casts so far: Cast orders (refused ones too), CastSpellPoint / CastSpellUnit, and whom they reached.
+			const UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(&M);
+			const UEISpellSubsystem* Spells = UEISpellSubsystem::Get(&M);
+			UE_LOG(LogTemp, Display, TEXT("EICampaign report casts: script %d refused %d from %d | spells from %d applied %d targets %s | areas landed %d struck %d last ticks %d power %.1f damage %.1f"),
+				Script ? Script->ScriptCasts : 0, Script ? Script->ScriptCastsRefused : 0, Script ? Script->ScriptCastsFrom : 0,
+				Spells ? Spells->CastsFrom : 0, Spells ? Spells->CastsFromApplied : 0, Spells ? *FString::Join(Spells->CastsFromTargets, TEXT(",")) : TEXT("-"),
+				Spells ? Spells->AreasLanded : 0, Spells ? Spells->AreaStruck : 0, Spells ? Spells->LastAreaTicks : 0,
+				Spells ? Spells->LastPower : 0.0f, Spells ? Spells->LastDamage : 0.0f);
+			return true;
+		}
 		const AEIUnit* Seen = UnitOf(M, W[1]);
 		const AEIUnitAI* SeenAI = Seen ? Cast<AEIUnitAI>(Seen->GetController()) : nullptr;
-		UE_LOG(LogTemp, Display, TEXT("EICampaign report %s at %.3f,%.3f alive %d state %s"), *W[1], Seen ? Seen->GetActorLocation().X / 100.0 : 0.0, Seen ? -Seen->GetActorLocation().Y / 100.0 : 0.0,
-			Seen && Seen->IsAlive() ? 1 : 0, SeenAI ? *SeenAI->StateName() : TEXT("-"));
+		// What a script's SleepUntilIdle on it waits for: its script order, its own order, cast, target or action clip.
+		const UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(&M);
+		UE_LOG(LogTemp, Display, TEXT("EICampaign report %s at %.3f,%.3f alive %d state %s hp %.0f busy %d ordered %d casting %d target %s action %d invulnerable %d god %d"), *W[1],
+			Seen ? Seen->GetActorLocation().X / 100.0 : 0.0, Seen ? -Seen->GetActorLocation().Y / 100.0 : 0.0,
+			Seen && Seen->IsAlive() ? 1 : 0, SeenAI ? *SeenAI->StateName() : TEXT("-"), Seen ? Seen->HP : 0.0f,
+			Seen && Script && Script->IsScriptBusy(Seen) ? 1 : 0, SeenAI && SeenAI->IsOrdered() ? 1 : 0, SeenAI && SeenAI->IsCasting() ? 1 : 0,
+			SeenAI && SeenAI->CurrentTarget() ? *SeenAI->CurrentTarget()->GetName() : TEXT("-"), Seen && Seen->InAction() ? 1 : 0,
+			Seen && Seen->Invulnerable() ? 1 : 0, M.GodMode);
 		return true;
 	}
 	if (Name == TEXT("teleport_unit"))
@@ -1356,6 +1436,51 @@ bool FDriver::Step(AEIPlayGameMode& M, const TArray<FString>& W, float Dt)
 	{
 		return OpTalk(M, W[1], Dt);
 	}
+	if (Name == TEXT("sidequest"))
+	{
+		// sidequest <id>: the village's side-quest panel takes the quest (EISideQuests::Accept, as the panel's
+		// accept button); its offer conversation plays and closes, and the quest is active (campaign_driver.gd).
+		UEIBriefingSubsystem* B = UEIBriefingSubsystem::Get(&M);
+		const FString Id = W[1].ToLower();
+		if (Op.Stage == 0)
+		{
+			if (B->IsActive())
+			{
+				return false;
+			}
+			if (!EISideQuests::Accept(&M, Id))
+			{
+				Fail(TEXT("side quest not offered here: ") + Id);
+				return true;
+			}
+			Op.Stage = 1;
+			Op.Waited = 0.0f;
+			return false;
+		}
+		if (Op.Stage == 1)
+		{
+			Op.Waited += Dt;
+			if (B->IsActive() || Op.Waited <= 0.1f)
+			{
+				if (Op.Waited > 60.0f)
+				{
+					Fail(TEXT("side quest offer did not finish: ") + Id);
+					return true;
+				}
+				return false;
+			}
+			const UEICampaignSubsystem* Campaign = UEICampaignSubsystem::Get(&M);
+			const FString* State = Campaign ? Campaign->SideQuests.Find(Id) : nullptr;
+			if (!State || !State->Equals(TEXT("active"), ESearchCase::IgnoreCase))
+			{
+				Fail(FString::Printf(TEXT("side quest %s is %s after its offer"), *Id, State ? **State : TEXT("absent")));
+				return true;
+			}
+			Op.Stage = 2;
+			Op.Waited = 0.0f;
+		}
+		return Wait(Dt, 4);
+	}
 	if (Name == TEXT("talk_all"))
 	{
 		return OpTalkAll(M, Dt);
@@ -1400,6 +1525,43 @@ bool FDriver::Step(AEIPlayGameMode& M, const TArray<FString>& W, float Dt)
 		}
 		return Wait(Dt, 4);
 	}
+	if (Name == TEXT("wound"))
+	{
+		// wound ID FRACTION: the unit keeps that share of its health (campaign_driver.gd).
+		if (Op.Stage == 0)
+		{
+			AEIUnit* U = UnitOf(M, W[1]);
+			if (!U || !U->IsAlive())
+			{
+				Fail(TEXT("no living unit ") + W[1]);
+				return true;
+			}
+			U->HP = U->Stats.MaxHP * FCString::Atof(*W[2]);
+			Op.Stage = 1;
+		}
+		return Wait(Dt, 4);
+	}
+	if (Name == TEXT("clear"))
+	{
+		// clear X Y R: every living unit hostile to the hero within R of (X, Y) dies (campaign_driver.gd).
+		if (Op.Stage == 0)
+		{
+			AEIUnit* H = Hero(M);
+			const FVector2D Centre(FCString::Atof(*W[1]), FCString::Atof(*W[2]));
+			const double Range = FCString::Atof(*W[3]);
+			for (AEIUnit* U : S ? S->ScriptUnits() : TArray<AEIUnit*>())
+			{
+				const FVector L = U->GetActorLocation();
+				if (H && U != H && U->IsAlive() && FVector2D::Distance(FVector2D(L.X / 100.0, -L.Y / 100.0), Centre) <= Range
+					&& U->AttitudeToSide(H->Side) == ETeamAttitude::Hostile)
+				{
+					U->KillBy(H);
+				}
+			}
+			Op.Stage = 1;
+		}
+		return Wait(Dt, 4);
+	}
 	if (Name == TEXT("collect") || Name == TEXT("loot"))
 	{
 		return OpLoot(M, W[1], Dt);
@@ -1431,6 +1593,10 @@ bool FDriver::Step(AEIPlayGameMode& M, const TArray<FString>& W, float Dt)
 	{
 		return OpUse(M, FCString::Atoi64(*W[1]), Dt);
 	}
+	if (Name == TEXT("walkuse"))
+	{
+		return OpUse(M, FCString::Atoi64(*W[1]), Dt, true);
+	}
 	if (Name == TEXT("steal"))
 	{
 		return OpSteal(M, W[1], Dt);
@@ -1450,7 +1616,26 @@ bool FDriver::Step(AEIPlayGameMode& M, const TArray<FString>& W, float Dt)
 		++Checks;
 		if (!QuestItem(M, W[1]))
 		{
-			Fail(TEXT("missing quest item ") + W[1]);
+			// Name what the party holds, so a missing item shows where it went.
+			FString Held;
+			if (const AEIPlayGameState* GS = M.GetGameState<AEIPlayGameState>())
+			{
+				for (const auto& P : GS->Bag) Held += FString::Printf(TEXT(" %s:%d"), *P.Key.ToLower(), P.Value);
+			}
+			if (const FEIQuestBag* Stored = &M.HeldQuestItems)
+			{
+				Held += TEXT(" | held");
+				for (const auto& P : Stored->Items) Held += FString::Printf(TEXT(" %s:%d"), *P.Key.ToLower(), P.Value);
+			}
+			if (const UEICoopSessionSubsystem* Seats = UEICoopSessionSubsystem::Get(&M))
+			{
+				if (const TMap<FString, int32>* Campaign = Seats->CampaignBagNow())
+				{
+					Held += TEXT(" | campaign");
+					for (const auto& P : *Campaign) Held += FString::Printf(TEXT(" %s:%d"), *P.Key.ToLower(), P.Value);
+				}
+			}
+			Fail(FString::Printf(TEXT("missing quest item %s (bag%s)"), *W[1], *Held));
 		}
 		return true;
 	}
@@ -1514,7 +1699,8 @@ bool FDriver::OnTick(float Dt)
 		AttachFrame = GFrameCounter;
 		const UEIScriptSubsystem* S = UEIScriptSubsystem::Get(M);
 		AttachTicks = S ? S->Ticks : 0;
-		M->GodMode = 1;
+		M->GodMode = GodWanted;
+		ZonesSinceTravel.Add(M->CurrentZone);
 	}
 	// A leave under way notes every tick its target is the current zone, before any gate below: a cutscene zone
 	// (LiA cz2h) can show its briefing and send the party on within ten frames, before the step's own checks ran
@@ -1575,6 +1761,10 @@ bool FDriver::OnTick(float Dt)
 	if (Step(*M, Words, GameDt))
 	{
 		UE_LOG(LogTemp, Display, TEXT("EICampaign %d: %s"), At + 1, *Line);
+		if (Words[0] == TEXT("leave") || Words[0] == TEXT("go") || Words[0] == TEXT("waitzone"))
+		{
+			ZonesSinceTravel.Reset();
+		}
 		Next();
 		// A checkpoint is a place to let a waiting build in, as a chapter line is.
 		if (Words[0] == TEXT("cp") && ChunkSeconds > 0.0 && FPlatformTime::Seconds() - Started > ChunkSeconds)

@@ -82,6 +82,7 @@ private:
 	FVector2f Pointer = FVector2f::ZeroVector;  // local pixels, for the tip
 	TFunction<void(int32)> Chosen;
 	void Relayout(float K) const;
+	friend class FEIDeathNoticeActionsTest;  // CursedLands.Coop.Session.DeathNoticeFollowsLoadPermission
 	// The 800 x 600 point under a local pixel position.
 	FVector2f ToPoints(const FGeometry& G, const FVector2f& Local) const;
 };

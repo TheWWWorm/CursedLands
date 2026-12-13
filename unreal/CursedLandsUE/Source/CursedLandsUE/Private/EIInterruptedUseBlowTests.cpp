@@ -79,6 +79,25 @@ bool FEIInterruptedUseBlowTest::RunTest(const FString& Parameters)
 	AI->BlowTarget = Enemy;
 	AI->OrderAttack(Enemy, -1, false);
 	TestTrue(TEXT("a swing in a fight keeps its blow"), AI->bBlowCommitted && AI->ImpactIn > 0.0f);
+	// GPA-combat-2: a walk order keeps the swing too; the blow stays with its target and reach and lands on its clock.
+	AI->State = AEIUnitAI::EState::Fighting;
+	AI->Target = Enemy;
+	AI->bBlowCommitted = true;
+	AI->ImpactIn = 0.3f;
+	AI->BlowTarget = Enemy;
+	AI->BlowReach2 = FMath::Square(300.0f);
+	AI->bBlowLands = true;
+	AI->DetachedBlowIn = -1.0f;
+	const int32 Detached = AI->BlowsDetached, Dropped = AI->BlowsDropped;
+	AI->OrderMove(Hero->GetActorLocation() + FVector(4000.0, 0.0, 0.0), true);
+	TestFalse(TEXT("the order ends the swing's claim on the order"), AI->bBlowCommitted);
+	TestTrue(TEXT("but the blow is kept apart and counts down (before: ImpactIn was cleared, the blow was gone)"),
+		AI->DetachedBlowIn > 0.0f && AI->DetachedBlowIn <= 0.3f);
+	TestTrue(TEXT("on its own target"), AI->DetachedBlowTarget.Get() == Enemy);
+	TestEqual(TEXT("with the planned reach"), AI->DetachedBlowReach2, FMath::Square(300.0f));
+	TestTrue(TEXT("as a landing blow"), AI->bDetachedLands);
+	TestEqual(TEXT("one blow was detached"), AI->BlowsDetached, Detached + 1);
+	TestEqual(TEXT("and none dropped"), AI->BlowsDropped, Dropped);
 	return !HasAnyErrors();
 }
 #endif

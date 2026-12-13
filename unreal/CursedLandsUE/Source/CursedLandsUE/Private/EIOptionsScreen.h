@@ -47,6 +47,7 @@ public:
 		int32 Max = 0, To = -1;
 		bool bApplied = true;
 		TArray<FString> Choices;
+		int32 ClearOnlyValue = 0;  // unsupported saved value beside Off
 	};
 
 	void Construct(const FArguments& InArgs);
@@ -177,6 +178,8 @@ private:
 	FVector2f Pointer = FVector2f(-1.0f, -1.0f);
 	FString Text(const FString& Key, const FString& Fallback) const;
 	FString TipText(const FString& Key) const;
+	// A key action's name as its row and the "Key already mapped" question show it.
+	FString ActionLabel(const FString& Name) const;
 	std::map<int, ei::options::Row> HitRows() const;
 	void Restore();
 	bool Finish();

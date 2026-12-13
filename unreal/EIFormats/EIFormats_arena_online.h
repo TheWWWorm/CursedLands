@@ -17,7 +17,7 @@
 namespace ei::arena::online {
 
 constexpr int Port = 27016, Seats = 9, ViewBudget = 8, CommandBudget = 30;
-constexpr int Protocol = 1013;  // this engine's wire; Godot's is 5. 1013: 2.2.0 keeps the older stable release apart. 1012: a guest says it has entered the match (CL-579). 1011: the stable 2.0.0 keeps the previews apart. 1009: the fx event carries its whole recipe (CL-327). 1010: every round start auto-arranges (CL-491)
+constexpr int Protocol = 1014;  // this engine's wire; Godot's is 5. 1014: 2.2.1 keeps the older stable release apart. 1013: 2.2.0 keeps the older stable release apart. 1012: a guest says it has entered the match (CL-579). 1011: the stable 2.0.0 keeps the previews apart. 1009: the fx event carries its whole recipe (CL-327). 1010: every round start auto-arranges (CL-491)
 // ArenaOnlineSession.join: Session.parse_address(address, PORT). A typed port is kept, 27015 included; only a bare
 // host takes the autochess port (AUD-c20e20c: every 27015 became 27016).
 inline netmenu::Address joinAddress(const std::string& raw) { return netmenu::parseAddress(raw, Port); }

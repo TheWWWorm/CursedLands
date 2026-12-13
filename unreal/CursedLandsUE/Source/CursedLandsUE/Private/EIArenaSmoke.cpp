@@ -1,3 +1,5 @@
+#include "EIPlayerController.h"
+#include "EIWiki.h"
 #include "EIGroundMarks.h"
 #include "EIArenaState.h"
 #include "EIArenaScreen.h"
@@ -175,6 +177,7 @@ struct FEIArenaSmoke
     int32 Phase=0,Frames=0,Clicks=0,Keys=0,Uid=0,RecruitCount=0;
     bool NullMapContext=false,RenderDiagnostic=false,AORestoreProbe=false,EscapeProbe=false,EscapeComplete=false;
     int32 EscapeSelected=0,EscapePlayer=0,EscapeItem=0;
+    bool WikiProbe=false,WikiComplete=false;FKey WikiKey;int32 WikiWatched=0,WikiSelected=0;
     TArray<FString> LandingChoices,LandingVisited;int32 LandingChoiceIndex=0;
     FEIArenaFxOwner FxOldOwner;int32 FxHazeBefore=0,FxImmediateHazes=-1;bool FxPreviewGeometry=false,FxPreviewRejected=false;int32 FxNewId=0;uint64 FxNewGeneration=0;bool FxSameMap=false,FxReplayOkay=false;
     bool FxResetProbe=false,FxResetComplete=false,FxResetViolation=false;bool FxMarksSplashed=false;int32 FxOwn[3]{},FxOther[3]{};int32 FxImmediateOwn=-1,FxImmediateOther=-1;
@@ -425,7 +428,7 @@ struct FEIArenaSmoke
             J->SetNumberField(TEXT("ui_sounds"),Audio->UiSounds);
             J->SetStringField(TEXT("ui_sound_last"),Audio->LastUi);
         }
-        J->SetBoolField(TEXT("render_diagnostic"),RenderDiagnostic);J->SetStringField(TEXT("render_diagnostic_step"),DiagnosticStep);
+        J->SetBoolField(TEXT("render_diagnostic"),RenderDiagnostic);J->SetBoolField(TEXT("wiki_up"),EIWiki::Up(M->GetWorld()));J->SetStringField(TEXT("render_diagnostic_step"),DiagnosticStep);
         if(RenderDiagnostic){
             if(auto Traces=IConsoleManager::Get().FindConsoleVariable(TEXT("r.Lumen.ScreenProbeGather.ScreenTraces"))){J->SetNumberField(TEXT("render_screen_traces"),Traces->GetInt());J->SetNumberField(TEXT("render_screen_trace_flags"),uint32(Traces->GetFlags()));}
             if(auto View=M->GetWorld()->GetGameViewport()){J->SetBoolField(TEXT("render_gi"),View->EngineShowFlags.GlobalIllumination);J->SetBoolField(TEXT("render_ao"),View->EngineShowFlags.AmbientOcclusion);J->SetBoolField(TEXT("render_shadows"),View->EngineShowFlags.DynamicShadows);}
@@ -534,7 +537,7 @@ struct FEIArenaSmoke
     void Finish(AEIArenaGameMode* M,const FString& Why=FString())
     {
         if(Done)return;CancelPendingScreenshot();RestoreRenderDiagnostic(M);Error=Why;Record(M,TEXT("finish"));Done=true;
-        auto J=MakeShared<FJsonObject>();J->SetBoolField(TEXT("fx_hidden_probe"),FxHiddenProbe);J->SetBoolField(TEXT("fx_hidden_complete"),FxHiddenComplete);J->SetBoolField(TEXT("fx_hazard_probe"),FxHazardProbe);J->SetBoolField(TEXT("fx_hazard_complete"),FxHazardComplete);J->SetBoolField(TEXT("fx_finish_probe"),FxFinishProbe);J->SetBoolField(TEXT("fx_finish_complete"),FxFinishComplete);J->SetBoolField(TEXT("fx_reset_probe"),FxResetProbe);J->SetBoolField(TEXT("fx_reset_complete"),FxResetComplete);J->SetBoolField(TEXT("escape_probe"),EscapeProbe);J->SetBoolField(TEXT("escape_probe_complete"),EscapeComplete);J->SetNumberField(TEXT("escape_selected_before"),EscapeSelected);J->SetNumberField(TEXT("escape_player_before"),EscapePlayer);J->SetBoolField(TEXT("ao_restore_probe"),AORestoreProbe);J->SetBoolField(TEXT("complete"),Why.IsEmpty());J->SetStringField(TEXT("error"),Why);
+        auto J=MakeShared<FJsonObject>();J->SetBoolField(TEXT("fx_hidden_probe"),FxHiddenProbe);J->SetBoolField(TEXT("fx_hidden_complete"),FxHiddenComplete);J->SetBoolField(TEXT("fx_hazard_probe"),FxHazardProbe);J->SetBoolField(TEXT("fx_hazard_complete"),FxHazardComplete);J->SetBoolField(TEXT("fx_finish_probe"),FxFinishProbe);J->SetBoolField(TEXT("fx_finish_complete"),FxFinishComplete);J->SetBoolField(TEXT("fx_reset_probe"),FxResetProbe);J->SetBoolField(TEXT("fx_reset_complete"),FxResetComplete);J->SetBoolField(TEXT("escape_probe"),EscapeProbe);J->SetBoolField(TEXT("escape_probe_complete"),EscapeComplete);J->SetBoolField(TEXT("wiki_probe"),WikiProbe);J->SetBoolField(TEXT("wiki_probe_complete"),WikiComplete);J->SetNumberField(TEXT("escape_selected_before"),EscapeSelected);J->SetNumberField(TEXT("escape_player_before"),EscapePlayer);J->SetBoolField(TEXT("ao_restore_probe"),AORestoreProbe);J->SetBoolField(TEXT("complete"),Why.IsEmpty());J->SetStringField(TEXT("error"),Why);
         J->SetNumberField(TEXT("phase"),Phase);J->SetNumberField(TEXT("clicks"),Clicks);J->SetNumberField(TEXT("keys"),Keys);J->SetStringField(TEXT("last_input"),LastInput);
         J->SetNumberField(TEXT("native_damage"),NativeDamage);J->SetNumberField(TEXT("native_winner"),NativeWinner);
         J->SetNumberField(TEXT("native_alive_0"),NativeAlive[0]);J->SetNumberField(TEXT("native_alive_1"),NativeAlive[1]);
@@ -597,7 +600,7 @@ void AEIArenaGameMode::SmokeTick()
     if(!State()||State()->SmokeFile.IsEmpty())return;
     if(GShaderCompilingManager&&GShaderCompilingManager->IsCompiling())GShaderCompilingManager->FinishAllCompilation();
     if(!Smoke){
-        Smoke=MakeShared<FEIArenaSmoke>();Smoke->NullMapContext=AEIMapActor::Find(nullptr)==nullptr;Smoke->Layout=FParse::Param(FCommandLine::Get(),TEXT("EIArenaSmokeLayout"));Smoke->RenderDiagnostic=FParse::Param(FCommandLine::Get(),TEXT("EIArenaRenderDiagnostic"));Smoke->EscapeProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaEscapeProbe"));Smoke->FxResetProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaFxResetProbe"));Smoke->FxFinishProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaFxFinishProbe"));Smoke->FxHazardProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaFxHazardProbe"));Smoke->FxHiddenProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaFxHiddenProbe"));Smoke->AudioProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaAudioProbe"));
+        Smoke=MakeShared<FEIArenaSmoke>();Smoke->NullMapContext=AEIMapActor::Find(nullptr)==nullptr;Smoke->Layout=FParse::Param(FCommandLine::Get(),TEXT("EIArenaSmokeLayout"));Smoke->RenderDiagnostic=FParse::Param(FCommandLine::Get(),TEXT("EIArenaRenderDiagnostic"));Smoke->EscapeProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaEscapeProbe"));Smoke->WikiProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaWikiProbe"));Smoke->FxResetProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaFxResetProbe"));Smoke->FxFinishProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaFxFinishProbe"));Smoke->FxHazardProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaFxHazardProbe"));Smoke->FxHiddenProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaFxHiddenProbe"));Smoke->AudioProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaAudioProbe"));
         Smoke->OnlineSelectionProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaOnlineSelectionProbe"));
         Smoke->EquipmentReopenProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaEquipmentReopenProbe"));
         Smoke->LandingLayoutProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaLandingLayoutProbe"));
@@ -1254,7 +1257,7 @@ void AEIArenaGameMode::SmokeTick()
         if(!OwnUnit||!OtherUnit||BoardFor(OwnUnit)!=Own->second.get()||BoardFor(OtherUnit)!=Other->second.get()||CanScope(OwnUnit,OtherUnit)){
             Fail(TEXT("Native arena boards share combat scope"));break;
         }
-        P.Record(this,TEXT("rival-inspected"),true);P.Next(P.EscapeProbe?4920:490);break;}
+        P.Record(this,TEXT("rival-inspected"),true);P.Next(P.EscapeProbe?4920:P.WikiProbe?4930:490);break;}
     // The selected real rival is legitimate in the ordinary scouting view.
     // Do not depend on selection surviving the source show-all transition.
     case 4920:Click(TEXT("menu"),4921);break;
@@ -1270,6 +1273,24 @@ void AEIArenaGameMode::SmokeTick()
         if(S->bMenu){Fail(TEXT("One Escape did not close the rival menu"));break;}
         if(S->bOverview||S->Watched!=1||S->Selected!=P.EscapeSelected||S->SelectedPlayer!=P.EscapePlayer||S->PickedItem!=P.EscapeItem){Fail(TEXT("Rival menu Escape changed the underlying selection"));break;}
         P.EscapeComplete=true;P.Record(this,TEXT("rival-escape-closed"));P.Next(490);break;
+    // AUD-4ee5a66: the configured wiki key in Trials, as one ordinary Slate key (an empty pointer: the wiki's home page).
+    case 4930:{
+        const TArray<FKey> Keys=AEIPlayerController::OptionKeysNow(TEXT("wiki_context"));
+        if(Keys.IsEmpty()){Fail(TEXT("No wiki key is configured"));break;}
+        if(EIWiki::Up(GetWorld())){Fail(TEXT("The wiki was already up"));break;}
+        P.WikiKey=Keys[0];P.WikiWatched=S->Watched;P.WikiSelected=S->Selected;
+        P.Record(this,TEXT("wiki-before"));
+        FSlateApplication::Get().ProcessKeyDownEvent(FKeyEvent(P.WikiKey,FModifierKeysState(),0,false,0,0));
+        FSlateApplication::Get().ProcessKeyUpEvent(FKeyEvent(P.WikiKey,FModifierKeysState(),0,false,0,0));++P.Keys;P.Next(4931);break;}
+    case 4931:
+        if(!EIWiki::Up(GetWorld())){if(P.PhaseTime()>3)Fail(TEXT("The wiki key opened nothing in Trials"));break;}
+        P.Record(this,TEXT("wiki-opened"));
+        FSlateApplication::Get().ProcessKeyDownEvent(FKeyEvent(P.WikiKey,FModifierKeysState(),0,false,0,0));
+        FSlateApplication::Get().ProcessKeyUpEvent(FKeyEvent(P.WikiKey,FModifierKeysState(),0,false,0,0));++P.Keys;P.Next(4932);break;
+    case 4932:
+        if(EIWiki::Up(GetWorld())){if(P.PhaseTime()>3)Fail(TEXT("The wiki key did not close the wiki"));break;}
+        if(S->Watched!=P.WikiWatched||S->Selected!=P.WikiSelected){Fail(TEXT("The wiki's close changed the board"));break;}
+        P.WikiComplete=true;P.Record(this,TEXT("wiki-closed"));P.Next(490);break;
     case 490:
         P.AORestoreProbe=FParse::Param(FCommandLine::Get(),TEXT("EIArenaAORestoreProbe"));
         if(P.AORestoreProbe)if(auto Camera=ArenaCamera->GetCameraComponent()){

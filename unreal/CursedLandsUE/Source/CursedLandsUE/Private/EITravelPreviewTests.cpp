@@ -85,6 +85,29 @@ bool FEITravelPreviewTest::RunTest(const FString& Parameters)
 	Map->Hover(X, Y);
 	TestFalse(TEXT("Off: the name stays"), Map->HoverName.IsEmpty());
 	TestNull(TEXT("without the map"), Map->HoverPreview.Get());
+	// AUD-10c01cc (travel_map.gd _on_press): anyone may open an explored region's objectives; only the leader travels.
+	{
+		TArray<FString> Pages;
+		int32 Routes = 0;
+		Map->OnObjectives = [&Pages](const FString& Zone) { Pages.Add(Zone); };
+		Map->OnPicked = [&Routes](const FEITravelOption&) { ++Routes; };
+		ON_SCOPE_EXIT { Map->OnObjectives = nullptr; Map->OnPicked = nullptr; Map->bReadOnly = false; };
+		Map->Hover(-1000.0f, -1000.0f);
+		if (TestTrue(TEXT("the explored section stands on a bare piece, away from the buttons"),
+			Map->PieceAt(X, Y) >= 0 && Map->BriefAt(X, Y) < 0 && ei::travel::buttonAt(X, Y, Map->Width800, Map->bNoCamp) < 0))
+		{
+			Map->bReadOnly = true;
+			Map->Press(X, Y);
+			if (TestEqual(TEXT("a read-only map opens an explored region's objectives (before: the press was refused)"), Pages.Num(), 1))
+				TestEqual(TEXT("for that region"), Pages[0], Shown);
+			TestEqual(TEXT("and picks no route"), Routes, 0);
+			Map->Press(Hx, Hy);
+			TestEqual(TEXT("an unexplored region opens nothing"), Pages.Num(), 1);
+			Map->bReadOnly = false;
+			Map->Press(X, Y);
+			TestEqual(TEXT("control: the leader's map opens it too"), Pages.Num(), 2);
+		}
+	}
 	return !HasAnyErrors();
 }
 #endif

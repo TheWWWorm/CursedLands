@@ -22,6 +22,7 @@ struct FEIFrozenFrame;
 class SEINetworkPanel : public SLeafWidget, public IEIPadPanel
 {
 	friend class FEIUiDriver;  // the UI state comparison opens the character screens
+	friend class FEINetworkListScrollTest;  // PAR-8c65a74
 	friend class FEINetworkCharPadTest;
 	friend class FEICoopOptionsReturnTest;  // PAR-5054f9c
 public:

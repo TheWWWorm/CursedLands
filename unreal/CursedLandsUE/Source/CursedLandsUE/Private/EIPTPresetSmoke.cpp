@@ -296,7 +296,7 @@ void EIPTPresetSmoke::Start(UEIDaylightSubsystem* Day)
    case 7:Probe->Json->SetBoolField(TEXT("cancel_prompt"),Play->MenuBox.IsValid() && Play->MenuBox->IsUp());Key(Probe,EKeys::Escape);break;
    case 8:{Probe->Json->SetBoolField(TEXT("esc_keeps"),!Play->MenuBox->IsUp()&&Probe->Panel->IsUp()&&Probe->Panel->Changed());Probe->Panel->Cancel();Play->MenuBox->Answer(false);TArray<uint8> CurrentFile;FFileHelper::LoadFileToArray(CurrentFile,*EIOptions::Path());Probe->Json->SetBoolField(TEXT("cancel_bytes"),CurrentFile==Probe->BeforeUnrelated);Probe->Json->SetBoolField(TEXT("cancel_closed"),!Probe->Panel->IsUp());Record(TEXT("cancelled"));SelectQuality();Footer(Probe,ActiveWorld,true);break;}
    case 9:Record(TEXT("quality-accepted"));Shot(TEXT("quality-accepted"),true);Probe->AfterCapture=[Probe,Play,ActiveWorld](){Page(Probe,Play,ei::options::PathGroup);ScreenLink(Probe,ActiveWorld);Page(Probe,Play,ei::options::PathGroup);};break; // to Display through the link, then back: the selector stands on the path tracing page
-   case 10:Record(TEXT("managed-screen"));Shot(TEXT("managed-screen"));Probe->AfterCapture=[Probe](){Select(Probe,"lighting_mode");Key(Probe,EKeys::Right);};break;
+   case 10:Record(TEXT("managed-screen"));Shot(TEXT("managed-screen"));Probe->AfterCapture=[Probe](){Select(Probe,"rt_shadows");Key(Probe,EKeys::Right);Select(Probe,"lighting_mode");Key(Probe,EKeys::Right);};break;
    case 11:Record(TEXT("legacy-blocked"));Footer(Probe,ActiveWorld,false);break;
    case 12:Page(Probe,Play,0);SelectLighting(Probe);Key(Probe,EKeys::Right);break; // Quality -> Original light (the preset lets go)
    case 13:Record(TEXT("pending-off"));Shot(TEXT("pending-off"));Probe->AfterCapture=[Probe,ActiveWorld](){Footer(Probe,ActiveWorld,true);};break;

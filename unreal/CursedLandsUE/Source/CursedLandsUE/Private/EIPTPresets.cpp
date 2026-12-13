@@ -62,7 +62,7 @@ bool Tuning() {
 }
 FTuning SavedTuning(){return {EIOptions::Get("pt_accumulation"),EIOptions::Get("pt_restir"),EIOptions::Get("pt_sharc"),EIOptions::Get("pt_refraction")};}
 
-int32 DisplayValue(){return OwnsSaved()?ei::path_presets::mode(EIOptions::Get("pt_mode")):EIRenderLighting::EffectiveMode()>=2?-1:0;}
+int32 DisplayValue(){return ei::path_presets::displayMode(OwnsSaved(),EIOptions::Get("pt_mode"),EIRenderLighting::EffectiveMode());}
 const TCHAR* Help(){return TEXT("Performance traces one indirect light bounce at quarter resolution; Balanced traces two; Quality traces four and uses RTXDI direct-light sampling. These presets use responsive path tracing. Water, refraction, denoising and Screen upscaling settings keep their current behavior. Changes apply with the check mark.");}
 const TCHAR* CapabilityBlock(UWorld* World) {
  if(detail::ProgressiveView(World))return TEXT("The current renderer uses progressive path tracing. Responsive presets are unavailable in this view.");

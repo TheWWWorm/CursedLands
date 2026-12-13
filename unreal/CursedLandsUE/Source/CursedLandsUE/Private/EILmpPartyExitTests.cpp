@@ -2,8 +2,11 @@
 // CL-341: the guests' alone-exit check kept its own copy of the party exit and the open-exit test beside the host's
 // exit tick. Both now ask EILmp::PartyExit, which runs the host's ExitOpen.
 #include "EILmp.h"
+#include "EIFormats.h"
+#include "EIGameData.h"
 #include "EIPlayGameMode.h"
 #include "EIScriptSubsystem.h"
+#include "EISideQuests.h"
 #include "EIUnit.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -124,8 +127,19 @@ bool FEILmpLeaveExitTest::RunTest(const FString& Parameters)
         // Outside LMP only the host leads (leave_player()), wherever its party stands.
         TestTrue(TEXT("the host's box leaves"), EILmp::LeaveExitAllowed(*Mode, Zone, 1, 0, Party));
         TestFalse(TEXT("a guest's order does not"), EILmp::LeaveExitAllowed(*Mode, Zone, 1, 1, Party));
+        // AUD-be56f24: the campaign's archives that stand for a zone.
+        TestFalse(TEXT("the campaign maps side quests to its zones"), EISideQuests::CampaignZones(World).empty());
     }
     TGuardValue<bool> On(Lmp->bActive, true);
+    TestTrue(TEXT("in the network game an archive is its own zone (before: z3q2 moved to zone3obr's page)"),
+        EISideQuests::CampaignZones(World).empty());
+    // AUD-8420459: leaving a session forgets the quest this process hosted, so a later guest session loads the host's.
+    Lmp->Cycle.quest = "z7q1";
+    Lmp->KnownQuest = TEXT("z7q1");
+    Lmp->Leave();
+    TestTrue(TEXT("left without the quest it hosted (before: kept)"), Lmp->Cycle.quest.empty());
+    TestTrue(TEXT("and without a received one"), Lmp->KnownQuest.IsEmpty());
+    Lmp->bActive = true;  // the rest of this test is in LMP
     for (const int64 Leader : {int64(0), int64(1)})
     {
         // The host's yes and a guest's order: one rule.
@@ -143,4 +157,49 @@ bool FEILmpLeaveExitTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("a pending travel holds every other leave"), EILmp::LeaveExitAllowed(*Mode, Zone, 0, 1, Party));
     return !HasAnyErrors();
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEILmpRotatedExitTest, "CursedLands.Coop.Exits.RotatedExitAreaFollowsItsAngle",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEILmpRotatedExitTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    UEIGameDataSubsystem* Data = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* W = Context.World(); W && W->GetGameInstance())
+                if (auto* D = W->GetGameInstance()->GetSubsystem<UEIGameDataSubsystem>(); D && D->IsOpen()) { GI = W->GetGameInstance(); Data = D; break; }
+    if (!TestTrue(TEXT("game instance with open data"), GI && Data)) return false;
+    const ei::daylight::Campaign Campaign = ei::daylight::parseCampaign(Data->Game().text("map.txt"));
+    ei::daylight::Zone One;                              // one exit only, so no neighbour answers for it
+    for (const ei::daylight::Zone& Z : Campaign.zones)
+        for (const ei::daylight::ZoneExit& E : Z.exits)
+            if (One.exits.empty() && E.hasRemove && E.removeAngle != 0.0f && !E.to.empty() && E.to != "none") One.exits.push_back(E);
+    if (!TestFalse(TEXT("the campaign has an exit with an authored angle"), One.exits.empty())) return false;
+    const ei::daylight::ZoneExit& E = One.exits[0];
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    AEIUnit* Hero = World->SpawnActor<AEIUnit>();
+    if (!TestNotNull(TEXT("a hero"), Hero)) return false;
+    Hero->bPlayerUnit = true;
+    const TArray<const AEIUnit*> Party = {Hero};
+    const float Cx = (E.removeRect[0] + E.removeRect[2]) * 0.5f, Cy = (E.removeRect[1] + E.removeRect[3]) * 0.5f;
+    const float Reach = 0.5f * FMath::Sqrt(FMath::Square(E.removeRect[2] - E.removeRect[0]) + FMath::Square(E.removeRect[3] - E.removeRect[1])) + 1.0f;
+    int32 Both = 0, CornerOnly = 0, TipOnly = 0;
+    for (float Y = Cy - Reach; Y <= Cy + Reach; Y += 0.25f)
+        for (float X = Cx - Reach; X <= Cx + Reach; X += 0.25f)
+        {
+            const bool bBox = X >= E.removeRect[0] && X < E.removeRect[2] && Y >= E.removeRect[1] && Y < E.removeRect[3];   // the old test, written out
+            Hero->SetActorLocation(FVector(X * 100.0f, -Y * 100.0f, 0.0f));
+            const bool bExit = EILmp::PartyExit(World, One, Party) == 0;
+            Both += bBox && bExit; CornerOnly += bBox && !bExit; TipOnly += !bBox && bExit;
+        }
+    TestTrue(TEXT("the middle of the area triggers"), Both > 0);
+    TestTrue(TEXT("a corner of the unrotated box no longer triggers (before: it did)"), CornerOnly > 0);
+    TestTrue(TEXT("a tip of the rotated area outside the box now triggers (before: it did not)"), TipOnly > 0);
+    return !HasAnyErrors();
+}
+
 #endif

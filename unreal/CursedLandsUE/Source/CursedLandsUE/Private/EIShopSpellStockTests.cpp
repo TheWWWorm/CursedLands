@@ -159,4 +159,58 @@ bool FEIShopSpellStockTest::RunTest(const FString& Parameters)
 	}
 	return !HasAnyErrors();
 }
+
+// PAR-ca6c316: the constructor's stamina limit is the best hero's maximum x Int / 25 (0x60ffe0), not the raw maximum.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIConstructorPartyLimitsTest, "CursedLands.Campaign.Camp.ConstructorLimitScalesWithIntelligence",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIConstructorPartyLimitsTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* GI = nullptr;
+	if (GEngine) for (const FWorldContext& Context : GEngine->GetWorldContexts())
+		if (UWorld* Open = Context.World(); Open && Open->GetGameInstance()) {GI = Open->GetGameInstance(); break;}
+	if (!TestNotNull(TEXT("game instance"), GI)) return false;
+	auto* Data = GI->GetSubsystem<UEIGameDataSubsystem>();
+	if (!TestTrue(TEXT("campaign database"), Data && Data->IsOpen())) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->SetGameInstance(GI);
+	ON_SCOPE_EXIT {World->DestroyWorld(false); GEngine->DestroyWorldContext(World);};
+	AEIPlayGameState* GS = World->SpawnActor<AEIPlayGameState>();
+	if (!TestNotNull(TEXT("a play state"), GS)) return false;
+	World->SetGameState(GS);
+	UEICampSubsystem* Camp = UEICampSubsystem::Get(World);
+	AEIPlayerController* PC = World->SpawnActor<AEIPlayerController>();
+	if (PC && World->GetFirstPlayerController() != PC) World->AddController(PC);
+	if (!TestTrue(TEXT("camp and seat"), Camp && PC && World->GetFirstPlayerController() == PC)) return false;
+	const auto Hero = [&](float Intel, float MaxStamina)
+	{
+		AEIUnit* U = World->SpawnActor<AEIUnit>();
+		U->bPlayerUnit = true;
+		U->Skills.Init(0, ei::play::SkillCount);
+		U->Stats.Intel = Intel;
+		U->Stats.MaxMana = MaxStamina;
+		return U;
+	};
+	AEIUnit* Wise = Hero(40.0f, 50.0f);     // 50 x 40 / 25 = 80 mana units
+	AEIUnit* Dull = Hero(10.0f, 50.0f);     // 50 x 10 / 25 = 20
+	if (!TestTrue(TEXT("two heroes"), Wise && Dull)) return false;
+	const auto Stamina = [&](const TArray<AEIUnit*>& Party)
+	{
+		PC->SetParty(Party);
+		PC->SelectOnly(Party[0]);
+		return Camp->PartyLimits(TEXT("fireball")).stamina;
+	};
+	TestEqual(TEXT("Int 40 with a maximum of 50 builds up to 80 (before: 50)"), Stamina({Wise}), 80);
+	TestEqual(TEXT("Int 10 with a maximum of 50 builds only 20 (before: 50)"), Stamina({Dull}), 20);
+	TestEqual(TEXT("the best hero of the party counts"), Stamina({Dull, Wise}), 80);
+	// GPA-spells-14: a fallen hero's knowledge counts (the original's roster includes the dead).
+	Wise->Kill();
+	if (!TestFalse(TEXT("the wise hero has fallen"), Wise->IsAlive())) return false;
+	TestEqual(TEXT("the fallen best hero still sets the limit (before: only the living counted, 20)"), Stamina({Dull, Wise}), 80);
+	TestEqual(TEXT("alone and fallen, the party still has its limit"), Stamina({Wise}), 80);
+	return !HasAnyErrors();
+}
 #endif

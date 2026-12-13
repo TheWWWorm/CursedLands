@@ -1,4 +1,5 @@
 #include "EILmp.h"
+#include "EIGameEngine.h"
 #include "EILmpHits.h"
 #include "EICampaignSubsystem.h"
 #include "EICoopFrontend.h"
@@ -712,6 +713,12 @@ FString UEILmpSubsystem::QuestForMob(const UObject* Context, const FString& Mob)
 	const ei::daylight::Zone* Z = C.zone(LmpNarrow(Quest));
 	return Z && LmpWide(Z->mob).Equals(Mob, ESearchCase::IgnoreCase) ? Quest : FString();
 }
+void UEILmpSubsystem::TickFrame(UWorld* World)
+{
+	// CL-704: the core ticker runs once after all early steps, with only the final slice.
+	Tick(World, UEIGameEngine::ShownFrameSeconds());
+}
+
 void UEILmpSubsystem::Tick(UWorld* World, float DeltaSeconds)
 {
 	if (!World || World->GetNetMode() == NM_Client) return;
@@ -1853,6 +1860,11 @@ bool FEILmpDepartureProjectionTest::RunTest(const FString& Parameters)
 	const auto GuestBody = DepartureToll(*Hero, 200, 17, &GuestBag, nullptr);
 	TestEqual(TEXT("guest body belongs to its player"), GuestBody.Body.LmpBodyOwner, int64(17));
 	TestEqual(TEXT("guest toll uses its own purse"), GuestBody.Toll.moneyLost, 10);
+	// PAR-ab7abd7: an exact half of a coin goes to the even number, as in the original.
+	const auto Lost = [&](int32 Purse) { return DepartureToll(*Hero, Purse, 18, nullptr, nullptr).Toll.moneyLost; };
+	TestEqual(TEXT("10 gold loses 0.5: none (before: 1)"), Lost(10), 0);
+	TestEqual(TEXT("50 gold loses 2.5: 2 (before: 3)"), Lost(50), 2);
+	TestEqual(TEXT("150 gold loses 7.5: 8"), Lost(150), 8);
 	TestEqual(TEXT("guest body contains its own finds"), GuestBody.Body.Loot, TArray<FString>{TEXT("money[10]"), TEXT("guest find[3]")});
 	TestEqual(TEXT("preparing guest body leaves its bag"), GuestBag.FindRef(TEXT("guest find")), 3);
 	Hero->Kill();

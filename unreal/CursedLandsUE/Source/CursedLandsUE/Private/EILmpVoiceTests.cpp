@@ -4,6 +4,7 @@
 // voice. The voice now goes with the record (FEISavedUnit / FEIUnitSpawn::Voice) through ApplyCharacterRecord and
 // every SaveState, and the host's view carries it to a guest's replica (Appearance::voice); both voice families on
 // both seats read one rule (ei::unitview::voicePrototype).
+#include "EICoopSessionPlayerController.h"
 #include "EICoopViewWire.h"
 #include "EIGameData.h"
 #include "EILmp.h"
@@ -88,6 +89,55 @@ bool FEILmpVoiceDeployedTest::RunTest(const FString& Parameters)
 	const ei::coopview::Metadata Decoded = EICoopViewWire::Decode(Sent, 1);
 	TestEqual(TEXT("the guest's decoded view speaks with it"), FString(UTF8_TO_TCHAR(ei::unitview::voicePrototype(Decoded.appearance).c_str())), Voice);
 	TestTrue(TEXT("the decoded view is valid"), ei::coopview::valid(Decoded));
+	return !HasAnyErrors();
+}
+
+// PAR-dcc24e4: the host takes a guest's character file through accept(), which now bounds the experience debt like the
+// experience (CoopProgress.sanitize_hero): no negative debt, at most 1e9.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEILmpGuestDebtTest, "CursedLands.Coop.Lmp.GuestExperienceDebtIsBounded",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEILmpGuestDebtTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* GI = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (UWorld* W = Context.World(); W && W->GetGameInstance() && UEIGameDataSubsystem::Get(W) && UEIGameDataSubsystem::Get(W)->IsOpen())
+			{
+				GI = W->GetGameInstance();
+				break;
+			}
+	if (!TestNotNull(TEXT("a game instance with open data"), GI)) return false;
+	UEILmpSubsystem* Lmp = GI->GetSubsystem<UEILmpSubsystem>();
+	if (!TestNotNull(TEXT("the LMP subsystem"), Lmp)) return false;
+	const TArray<FString> Faces = Lmp->Faces(false);
+	if (!TestTrue(TEXT("a face to play"), Faces.Num() > 0)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("an isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->SetGameInstance(GI);
+	ON_SCOPE_EXIT {World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
+	AEICoopSessionPlayerController* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
+	if (!TestNotNull(TEXT("the guest's controller"), Guest)) return false;
+	constexpr int64 Owner = 7;
+	ON_SCOPE_EXIT
+	{
+		Lmp->Waiting.Remove(Guest);
+		Lmp->GuestCharacters.Remove(Owner);
+		Lmp->Purses.Remove(Owner);
+	};
+	struct FCase { float Sent, Taken; };
+	for (const FCase Case : {FCase{-1.0e6f, 0.0f}, FCase{250.0f, 250.0f}, FCase{5.0e9f, 1.0e9f}})
+	{
+		ei::lmp::Character C;
+		if (!TestTrue(TEXT("a new character"), Lmp->NewCharacter(Faces[0], C))) return false;
+		C.debt = Case.Sent;
+		Lmp->ReceiveCharacter(Guest, UEILmpSubsystem::ToJson(C));
+		FEISavedUnit Record;
+		if (!TestTrue(FString::Printf(TEXT("the host takes a file with debt %g"), Case.Sent), Lmp->TakeGuestRecord(Guest, Owner, Record))) return false;
+		TestEqual(FString::Printf(TEXT("debt %g is taken as %g (before: as sent)"), Case.Sent, Case.Taken), Record.ExperienceDebt, Case.Taken);
+	}
 	return !HasAnyErrors();
 }
 

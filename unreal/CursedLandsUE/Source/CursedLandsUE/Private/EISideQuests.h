@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "EIFormats_sidequests.h"
+#include "EIFormats_savedlayout.h"
 
 // Side quests (game/side_quests.gd SideQuests, a remake feature on the
 // original's quest maps; ei::sidequests): the quests of maps/*.mq, the
@@ -44,12 +45,15 @@ void Finish(const UObject* Context, const FString& Id);
 // SideQuests.check_rewards: in a village, a done quest's reward conversation.
 bool CheckRewards(const UObject* Context);
 // The active quest that plays on this zone map ("" none).
-// The active quest playing on a zone whose terrain (#res .mpr) is Terrain (ei::sidequests::activeOnTerrain).
-FString ActiveForMap(const UObject* Context, const FString& Terrain);
-// CL-322: the restored zone's recorded quest world (UEISaveGame::ScriptQuestSource, "q:<id>"; empty for a new
-// zone), set by StartPlay before the map loads. OverlayForMap: the quest the map merges (savedlayout::overlayToMerge).
-void SetRestoredQuestSource(const UObject* Context, const FString& QuestSource);
-FString OverlayForMap(const UObject* Context, const FString& Terrain);
+// The active quest playing on a zone whose terrain (#res .mpr) is Terrain (ei::sidequests::activeOnZone);
+// CL-733: or whose object map (.mob) is MobName, as the quest names gz6g's zone6 (terrain zone6_2).
+FString ActiveForMap(const UObject* Context, const FString& Terrain, const FString& MobName);
+// CL-322 / CL-730: the restored zone's saved overlays (UEISaveGame::QuestOverlays, or an older save's
+// ScriptQuestSource "q:<id>" and QuestUnitsAfterMobs) and its AddMob file count, set by StartPlay before the map
+// loads (null: a new zone). OverlaysForMap: the overlays the map merges with Active the quest that plays
+// (ei::savedlayout::questOverlays).
+void SetRestoredLayout(const UObject* Context, const class UEISaveGame* Save);
+std::vector<ei::savedlayout::QuestOverlay> OverlaysForMap(const UObject* Context, const FString& Active);
 // SideQuests.text: a quest map's "briefing <id>" text ("" none).
 std::string BriefingText(const UObject* Context, const FString& Id);
 // ZoneObjectives in a village, both seats: the zones whose quests are open (browseZones over the active archives,

@@ -20,6 +20,8 @@
 #include "EICoopGuest.h"
 #include "EIUnitView.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "EIGraphicsSettings.h"
+#include "EIRenderLighting.h"
 #include "EIDirectAim.h"
 #include "EIEquipmentView.h"
 #include "EICharacterView.h"
@@ -396,6 +398,37 @@ bool FEICoopGuestStateIsolationTest::RunTest(const FString& Parameters)
     ON_SCOPE_EXIT { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); };
     auto* PC = World->SpawnActor<AEICoopSessionPlayerController>();
     if (!TestNotNull(TEXT("actual guest controller"), PC)) return false;
+    // CL-690: visual lane 3 gets ahead of the second batch of introductions.
+    PC->PendingGameplay.Epoch=3;PC->PendingGameplay.Baseline=7;
+    FEICoopGuestEvent Effects;
+    Effects.Entity=3;Effects.Entities={7,1,77};Effects.Names={TEXT("silence")};
+    Effects.Values={FString()};Effects.Numbers={80};Effects.Hours={1.f};
+    PC->ApplyGuestEffects(Effects);
+    Effects.Names[0]=TEXT("stench");
+    PC->ApplyGuestEffects(Effects);
+    auto* Late=World->SpawnActor<AEICoopReplica>();
+    PC->InstallGuestReplica(77,Late);
+    TestTrue(TEXT("late introduction inherits first accepted revision"),Late->Effects.contains("silence"));
+    Effects.Entities={7,2};Effects.Names.Reset();Effects.Values.Reset();Effects.Numbers.Reset();Effects.Hours.Reset();
+    PC->ApplyGuestEffects(Effects);
+    TestTrue(TEXT("next complete revision clears it"),Late->Effects.empty());
+    Effects.Entities={7,3};Effects.Slots={256,4};
+    for(int32 Unit=13;Unit<=77;++Unit)
+        for(const TCHAR* Name:{TEXT("stench"),TEXT("haste"),TEXT("shield"),TEXT("silence")}) {
+            Effects.Entities.Add(Unit);Effects.Names.Add(Name);Effects.Values.Add(FString());
+            Effects.Numbers.Add(80);Effects.Hours.Add(1.f);
+        }
+    PC->ApplyGuestEffects(Effects);
+    TestTrue(TEXT("65th unit has all four effects"),Late->Effects.size()==4 && Late->Effects.contains("silence"));
+    Effects.Entities[1]=4;
+    Effects.Names.Last()=TEXT("slow");
+    Effects.Slots.Pop();
+    PC->ApplyGuestEffects(Effects);
+    TestTrue(TEXT("missing final page preserves entire revision"),Late->Effects.contains("silence"));
+    Effects.Slots.Add(4);
+    PC->ApplyGuestEffects(Effects);
+    TestTrue(TEXT("intact retry replaces final row"),Late->Effects.contains("slow") && !Late->Effects.contains("silence"));
+    PC->Replicas.Remove(77);Late->Destroy();
     PC->GuestState.Hero = Record;
     PC->GuestState.bHero=true;PC->bGuestInventoryReady=true;
     const auto EquipmentWithoutActor=EIEquipmentView::Read(PC);
@@ -861,6 +894,15 @@ bool FEICoopReplicaSelectionWhiteTest::RunTest(const FString& Parameters)
     Marks->PresentSelection(Selected, false);
     TestTrue(TEXT("a selected replica is drawn white"), Replica->Figure->LitBy(UEIFigureComponent::LitSelected));
     TestEqual(TEXT("one white unit"), Marks->WhiteUnits, 1);
+    // CL-713: simulate the previous lighting mode on an already selected, stationary guest.
+    const int32 CurrentMode = EIRenderLighting::EffectiveMode();
+    const bool Path = CurrentMode == 2 || CurrentMode == 3;
+    Replica->Figure->SetComponentTickEnabled(false);
+    Replica->Figure->RefreshLighting(Path ? 0 : 3);
+    TestEqual(TEXT("previous mode selection emission"), Replica->Figure->LitParts() > 0, Path);
+    EIGraphicsSettings::RefreshWorld(World);
+    TestEqual(TEXT("world refresh changes guest selection emission"), Replica->Figure->LitParts() > 0, !Path);
+    TestTrue(TEXT("selection survives mode change"), Replica->Figure->LitBy(UEIFigureComponent::LitSelected));
     Marks->PresentSelection({}, false);
     TestFalse(TEXT("deselected, the white goes"), Replica->Figure->LitBy(UEIFigureComponent::LitSelected));
     TestTrue(TEXT("the host unit itself is not white"), !Native->Figure || !Native->Figure->LitBy(UEIFigureComponent::LitSelected));

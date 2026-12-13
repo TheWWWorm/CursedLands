@@ -44,7 +44,7 @@ struct FEILmpWorldBuild
 		UEIGridNav* Nav = UEIGridNav::Get(&Mode);
 		if (Nav) Nav->BeginBuild();
 		for (int32 I = 0; I < Mode.Map->UnitSpawns.Num(); ++I)
-			if (AEIUnit* U = Mode.SpawnUnit(Mode.Map->UnitSpawns[I], false)) U->SpawnIndex = I;
+			if (AEIUnit* U = Mode.Map->UnitSpawns[I].bRetired ? nullptr : Mode.SpawnUnit(Mode.Map->UnitSpawns[I], false)) U->SpawnIndex = I;
 		if (Nav) Nav->FinishBuild();
 		return true;
 	}

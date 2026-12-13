@@ -155,6 +155,12 @@ EI_TEST_CASE(testAutoUpscale,"A player who never chose an upscaler gets DLSS, el
     CHECK(autoUpscale(true, fsr4, false, 1080).rtx == 2 && autoUpscale(true, fsr4, false, 1080).fsr == 0);
     CHECK(autoUpscale(true, none, false, 1440).rtx == 2 && autoUpscale(true, none, false, 2160).rtx == 4 && autoUpscale(true, none, false, 4320).rtx == 5);
     // FSR 4 only where it runs; FSR 3.1 alone is not chosen.
+    // CL-718: only the quality was chosen. The adapter can still change on the next launch.
+    for (int quality : {0, 1, 2, 3}) {
+        const auto choice = autoUpscale(false, fsr4, false, 1440, quality);
+        CHECK(choice.fsr == 2 && choice.fsrQuality == quality);
+        CHECK(autoUpscale(true, fsr4, false, 1440, quality).rtx == 2);
+    }
     const AutoUpscale amd = autoUpscale(false, fsr4, false, 1440);
     CHECK(amd.rtx == 0 && amd.fsr == 2 && amd.fsrQuality == 1 && autoUpscale(false, fsr4, false, 2160).fsrQuality == 3);
     CHECK(autoUpscale(false, fsr3, false, 1440).fsr == 0 && autoUpscale(false, none, false, 1440).fsr == 0);

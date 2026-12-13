@@ -99,7 +99,8 @@ void ApplyAutoUpscaler()
 	if (GEngine && GEngine->GameViewport && GEngine->GameViewport->Viewport) Height = GEngine->GameViewport->Viewport->GetSizeXY().Y;
 	if (Height <= 0 && UGameUserSettings::GetGameUserSettings()) Height = UGameUserSettings::GetGameUserSettings()->GetScreenResolution().Y;
 	if (Height <= 0) return;
-	const ei::fsr::AutoUpscale Pick = ei::fsr::autoUpscale(EIDlss::Supported(), EIFsr::Facts(), EIDlss::CommandLineOwnsSettings(), Height);
+	const ei::fsr::AutoUpscale Pick = ei::fsr::autoUpscale(EIDlss::Supported(), EIFsr::Facts(), EIDlss::CommandLineOwnsSettings(), Height,
+		EIOptions::IsSet("fsr_quality") ? EIOptions::Get("fsr_quality") : -1);
 	if (Pick.rtx > 0) EIOptions::Set("rtx_upscaling", Pick.rtx);
 	else if (Pick.fsr > 0)
 	{
@@ -181,8 +182,8 @@ namespace EIOptions
 bool GCommitFailsForTest = false;
 // PAR-139de0d: the file write fails after the new upscaler was applied.
 bool GWriteFailsForTest = false;
-// The renderer takes a new upscaler without being asked (a runner where DLSS and FSR cannot run).
-bool GUpscalerAcceptsForTest = false;
+// Scoped renderer substitute for failure injection. Exercise the actual transition sequence.
+TFunction<bool(bool, int32, int32)> ApplyForTest;
 #endif
 int32 UpscalerRestores = 0;  // PAR-139de0d: the previous upscaler put back after a failed Apply
 int32 UpscalerRefusals = 0;  // UPS-a4ac929: Applies a refused upscaler failed
@@ -436,20 +437,42 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
         || S.Values["pt_ray_reconstruction"] != Old.at("pt_ray_reconstruction")) && !EIDlss::CommandLineOwnsSettings();
     const bool NewFsr = S.Values["fsr_upscaling"] > 0 && S.Values["rtx_upscaling"] == 0
         && (S.Values["fsr_upscaling"] != Old.at("fsr_upscaling") || S.Values["fsr_quality"] != Old.at("fsr_quality"));
-    // The previous upscaler back, after a refusal or a failed write (PAR-139de0d: the write's failure kept the new one).
+    const auto ApplyProvider = [](bool Dlss, int32 Mode, int32 Detail)
+    {
+#if WITH_DEV_AUTOMATION_TESTS
+        if (ApplyForTest) return ApplyForTest(Dlss, Mode, Detail);
+#endif
+        return Dlss ? EIDlss::Apply(Mode, Detail) : EIFsr::ApplyUpscaling(Mode, Detail);
+    };
+    // CL-686: retire the live competitor before validating its replacement. Roll back
+    // in the opposite order, including a provider that changed state before refusing.
+    const bool Switching = NewDlss || NewFsr;
+    const auto Active = [&](bool Dlss)
+    {
+#if WITH_DEV_AUTOMATION_TESTS
+        if (ApplyForTest) return Old.at(Dlss ? "rtx_upscaling" : "fsr_upscaling") > 0;
+#endif
+        return Dlss ? EIDlss::Enabled() : EIFsr::UpscalingActive();
+    };
+    const bool HadDlss = Switching && Active(true);
+    const bool HadFsr = Switching && Active(false);
+    bool Attempted = false;
     const auto RestoreUpscaler = [&]
     {
-        if (NewDlss || NewFsr) ++UpscalerRestores;
-        if (NewDlss) EIDlss::Apply(Old.at("rtx_upscaling"), Old.at("pt_ray_reconstruction"));
-        if (NewFsr) EIFsr::ApplyUpscaling(Old.at("rtx_upscaling") == 0 ? Old.at("fsr_upscaling") : 0, Old.at("fsr_quality"));
+        if (!Switching) return;
+        ++UpscalerRestores;
+        if (Attempted && NewDlss && !HadDlss) ApplyProvider(true, 0, 0);
+        if (Attempted && NewFsr && !HadFsr) ApplyProvider(false, 0, Old.at("fsr_quality"));
+        if (HadDlss) ApplyProvider(true, Old.at("rtx_upscaling"), Old.at("pt_ray_reconstruction"));
+        else if (HadFsr) ApplyProvider(false, Old.at("fsr_upscaling"), Old.at("fsr_quality"));
     };
     {
-        bool bAccepts = false;
-#if WITH_DEV_AUTOMATION_TESTS
-        bAccepts = GUpscalerAcceptsForTest;
-#endif
-        const bool Refused = !bAccepts && ((NewDlss && !EIDlss::Apply(S.Values["rtx_upscaling"], S.Values["pt_ray_reconstruction"]))
-            || (NewFsr && !EIFsr::ApplyUpscaling(S.Values["fsr_upscaling"], S.Values["fsr_quality"])));
+        const bool Released = (!NewDlss || !HadFsr || ApplyProvider(false, 0, Old.at("fsr_quality")))
+            && (!NewFsr || !HadDlss || ApplyProvider(true, 0, 0));
+        Attempted = Released && Switching;
+        const bool Refused = !Released
+            || (NewDlss && !ApplyProvider(true, S.Values["rtx_upscaling"], S.Values["pt_ray_reconstruction"]))
+            || (NewFsr && !ApplyProvider(false, S.Values["fsr_upscaling"], S.Values["fsr_quality"]));
         if (Refused)
         {
             S.Values = Old;
@@ -612,9 +635,12 @@ void ApplyScreen()
 	{
 		return;  // a profile without them keeps the engine's
 	}
-	U->SetVSyncEnabled(Get("vsync") > 0);
-	const int32 Limit = ei::options::fpsLimit(Get("fps_limit"));
-	U->SetFrameRateLimit(Limit < 0 ? DisplayRefresh() : float(Limit));
+	if (IsSet("vsync")) U->SetVSyncEnabled(Get("vsync") > 0);
+	if (IsSet("fps_limit"))
+	{
+		const int32 Limit = ei::options::fpsLimit(Get("fps_limit"));
+		U->SetFrameRateLimit(Limit < 0 ? DisplayRefresh() : float(Limit));
+	}
 	U->ApplyNonResolutionSettings();
 }
 

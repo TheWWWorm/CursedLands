@@ -105,6 +105,23 @@ bool FEIRayShadowsScriptTwinTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("released"), Selector->Chosen.Contains(Fire));
 	TestTrue(TEXT("the released fire is back in its flames"), Fire->GetComponentLocation().Equals(InFlames, 0.5));
 	TestEqual(TEXT("and in its own pass"), SampledFlag(*Fire), OwnPass);
+	// CL-711: repeat the admission with an ordinary unshadowed source.
+	// Start a fresh selection. The other light still owns the hysteresis-protected slot.
+	Selector->Retune(true);
+	Selector->Budget = ei::gfx::ShadowBudget(1);
+	Fire->ComponentTags.Remove(FName(TEXT("EIScriptPointLight")));
+	SetSampledFlag(*Fire, true);
+	AEIRayShadows::SetBaseShadows(*Fire, false);
+	TestTrue(TEXT("unshadowed source excluded from sampled direct"), SampledFlag(*Fire) <= 0);
+	Assign(true);
+	Selector->Budget.advance(.1f);
+	Selector->ApplyShares();
+	Twin = TwinOf();
+	if (!TestNotNull(TEXT("ordinary source has a fading twin"), Twin)) return false;
+	TestTrue(TEXT("only the chosen share casts"), Fire->CastShadows && !Twin->CastShadows);
+	TestTrue(TEXT("only the chosen share may be sampled"), SampledFlag(*Fire) != 0 && SampledFlag(*Twin) <= 0);
+	AEIRayShadows::Forget(World, Fire);
+	TestTrue(TEXT("release restores ordinary unshadowed pass"), !Fire->CastShadows && SampledFlag(*Fire) <= 0);
 	return !HasAnyErrors();
 }
 #endif

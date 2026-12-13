@@ -418,3 +418,14 @@ bool UEIScriptSubsystem::RestoreScriptOrders(const UEISaveGame& Save)
 	}
 	return true;
 }
+
+// GH-330: a zone entry restarts the zone's script, as game.exe's EnterZone does (ScriptResetZone).
+void UEIScriptSubsystem::RestartZoneScripts()
+{
+	if (!Machine.IsValid()) return;
+	Machine->resetZone();
+	ClearWorldFxRuntime();
+	WorldFx.clear();
+	bStarted = true;
+	++ZoneRestarts;
+}

@@ -19,6 +19,7 @@
 #include "EIWindSubsystem.h"
 #include "EIRulesProfiles.h"
 #include "EIRenderLighting.h"
+#include "EIDlss.h"
 #include "EIDisplayTransform.h"
 #include "EIFormats_gfx.h"
 #include "EIRayShadows.h"
@@ -311,7 +312,7 @@ FString EIApplySampledLighting()
 	}
 	if (Dlss == TEXT("sr") || Dlss == TEXT("rr"))
 	{
-		if (!Console.FindConsoleVariable(TEXT("r.NGX.DLSS.Enable")))
+		if (!Console.FindConsoleVariable(TEXT("r.NGX.DLSS.Enable")) || !EIDlss::Supported())
 		{
 			Out.Add(TEXT("DLSS unavailable"));
 		}
@@ -323,16 +324,9 @@ FString EIApplySampledLighting()
 			}
 			SetCVar(TEXT("r.NGX.DLSS.Enable"), 1);
 			if (Dlss == TEXT("rr"))
-			{
-				// Ray Reconstruction replaces the engine's denoisers it covers.
-				SetCVar(TEXT("r.NGX.DLSS.DenoiserMode"), 1);
-				SetCVar(TEXT("r.Shadow.Denoiser"), 0);
-				SetCVar(TEXT("r.Lumen.Reflections.ScreenSpaceReconstruction"), 0);
-				SetCVar(TEXT("r.Lumen.Reflections.Temporal"), 0);
-				SetCVar(TEXT("r.Lumen.Reflections.ExportHitT"), 1);
-				SetCVar(TEXT("r.Lumen.Reflections.BilateralFilter"), 0);
-			}
-			Out.Add(Dlss == TEXT("rr") ? TEXT("DLSS SR 66.7% + RR") : TEXT("DLSS SR 66.7%"));
+				Out.Add(EIDlss::EnableLaunchReconstruction() ? TEXT("DLSS SR 66.7% + RR") : TEXT("DLSS SR 66.7%, RR unavailable"));
+			else
+				Out.Add(TEXT("DLSS SR 66.7%"));
 		}
 	}
 	GEISampledLighting = FString::Join(Out, TEXT(", "));

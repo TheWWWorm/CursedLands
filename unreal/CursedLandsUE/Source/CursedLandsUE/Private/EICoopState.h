@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "EICoopTypes.h"
+#include "EICoopReplica.h"
 #include "EIFormats_coop.h"
 #include "EIFormats_coop_snapshots.h"
 #include "EIFormats_coop_views.h"
@@ -96,6 +97,8 @@ struct FEICoopClientState
     int32 HelloAttempts = 0;
     FEICoopManifest Manifest;
     FString Error, Result;
+    // A visual snapshot may beat the reliable introduction of its carrier.
+    TMap<int64,TArray<AEICoopReplica::FEffect>> PendingEffects;
     std::map<int64, ei::coop::ReplicaFence> Fences;
     int64 Epoch = 0, BaselineSerial = 0, Owned = 0, Host = 0, Outbound = 0;
     int64 LocalPlayer = -1;

@@ -13,6 +13,10 @@ namespace ei::path_presets {
 constexpr int Off=0, Balanced=1, Quality=2, Performance=3;
 inline constexpr std::array<int,4> Order{Off,Performance,Balanced,Quality};
 inline int mode(int stored) {return stored<0?Off:stored>Performance?Quality:stored;}
+// CL-695: legacy ReSTIR GI also has no matching rung on the preset ladder.
+inline int displayMode(bool owned, int stored, int effective) {
+ return owned ? mode(stored) : effective > 0 ? -1 : Off;
+}
 inline int continuationBounces(int stored) {constexpr int Bounces[]{0,2,4,1};return Bounces[mode(stored)];}
 inline int choiceIndex(int stored) {
  const int normalized=mode(stored);

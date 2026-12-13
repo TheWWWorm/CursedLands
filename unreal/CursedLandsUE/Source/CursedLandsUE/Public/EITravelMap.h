@@ -149,6 +149,7 @@ private:
 	friend class FEICoopOneTravelObjectivesTest;
 	friend class FEIObjectivesFrameReleaseTest;  // AUD-f0d2cbd
 	friend class FEITravelPreviewTest;  // CL-550
+	friend class FEIWorldMapCampTest;  // CursedLands.Campaign.Camp.WorldMapCampAvailable (GPA-spells-1)
 
 	struct FFigure
 	{

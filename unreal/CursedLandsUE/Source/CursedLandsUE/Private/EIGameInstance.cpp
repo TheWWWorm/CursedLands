@@ -4,6 +4,7 @@
 #include "EIOptions.h"
 #include "EIMenuGameMode.h"
 #include "Engine/World.h"
+#include "Engine/GameViewportClient.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/CommandLine.h"
 #if WITH_DEV_AUTOMATION_TESTS
@@ -34,6 +35,10 @@ void UEIGameInstance::Init()
 	Super::Init();
 	// CL-636: the window the engine creates next takes the player's stored display mode.
 	EIOptions::StageLaunchDisplayMode();
+	// CL-715: restore explicit limits once the real window and its monitor are known.
+	// Use a single startup callback, independent of travel and window-mode overrides.
+	if (!GIsEditor && GIsClient && !IsRunningCommandlet())
+		UGameViewportClient::OnViewportCreated().AddStatic(&EIOptions::ApplyScreen);
 }
 
 TSubclassOf<AGameModeBase> UEIGameInstance::OverrideGameModeClass(TSubclassOf<AGameModeBase> GameModeClass,

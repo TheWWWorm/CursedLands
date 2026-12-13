@@ -4,6 +4,7 @@
 // _check_exits, _lever_unit and village_move_limit (game/session.gd). The decisions
 // are ei::controls (EIFormats_controls.h); this is their Unreal side.
 #include "EIPlayerController.h"
+#include "EIHostilitySubsystem.h"
 #include "Engine/Engine.h"
 #include "HAL/IConsoleManager.h"
 #include "EIDeathNotice.h"
@@ -1177,7 +1178,7 @@ void AEIPlayerController::SyncClock()
 	{
 		bClockSynced = true;
 		GameSpeed = Want;
-		UGameplayStatics::SetGlobalTimeDilation(this, GameSpeed == 1 ? 55.0f / 27.0f : 1.0f);
+		UEIHostilitySubsystem::SetFieldSpeed(this, GameSpeed);
 	}
 }
 
@@ -1361,12 +1362,12 @@ void AEIPlayerController::ControlsSmoke()
 		// CL-557 (-EIPlayClockSave=fastkeep): the fast clock stays on through the load, as the player had it; the
 		// loaded world's frames and its clock's pace over 2 s, then again after the speed is turned off and on.
 		static double PaceReal = 0.0, PaceWorld = 0.0;
-		static uint64 PaceFrames = 0;
-		const auto PaceStart = [&]() { PaceReal = FPlatformTime::Seconds(); PaceWorld = GetWorld()->GetTimeSeconds(); PaceFrames = GFrameCounter; };
+		static uint32 PaceFrames = 0;  // GFrameNumber advances once per render, including at 2x.
+		const auto PaceStart = [&]() { PaceReal = FPlatformTime::Seconds(); PaceWorld = GetWorld()->GetTimeSeconds(); PaceFrames = GFrameNumber; };
 		const auto Pace = [&]()
 		{
 			const double Real = FMath::Max(1e-3, FPlatformTime::Seconds() - PaceReal);
-			return FString::Printf(TEXT("fps=%.1f,rate=%.2f"), double(GFrameCounter - PaceFrames) / Real, (GetWorld()->GetTimeSeconds() - PaceWorld) / Real);
+			return FString::Printf(TEXT("fps=%.1f,rate=%.2f"), double(uint32(GFrameNumber - PaceFrames)) / Real, (GetWorld()->GetTimeSeconds() - PaceWorld) / Real);
 		};
 		const bool bKeep = ClockCase == TEXT("fastkeep");
 		switch (ClockStep)
@@ -1719,6 +1720,7 @@ void AEIPlayerController::ControlsSmoke()
 	}
 	AEIUnit* Second = Party.IsValidIndex(1) ? Party[1].Get() : nullptr;
 	AEIUnit* Third = Party.IsValidIndex(2) ? Party[2].Get() : nullptr;
+	static int32 PanSlider = 50;  // the slider the probe raises for one step and puts back (GPA-controls-14)
 	switch (Step)
 	{
 	case 0:
@@ -1878,9 +1880,15 @@ void AEIPlayerController::ControlsSmoke()
 		Mode->OpenEscMenu();
 		P.Set(TEXT("esc_blocks_field"), FieldInputBlocked() ? TEXT("1") : TEXT("0"));
 		P.Set(TEXT("esc_blocks_camera"), CameraInputBlocked() ? TEXT("1") : TEXT("0"));
+		// GPA-controls-5: the pan is held behind the menu; the camera must not move.
+		Cam->Follow(nullptr);
+		P.Origin = Cam->GetActorLocation();
+		PanInput = FVector2D(1.0, 0.0);
 		break;
 	case 11:
 	{
+		P.Set(TEXT("esc_pan_moved_cm"), FString::Printf(TEXT("%.1f"), FVector::Dist2D(Cam->GetActorLocation(), P.Origin)));
+		PanInput = FVector2D::ZeroVector;
 		const int32 Stance = First->Stance;
 		Key(EKeys::C, true);
 		Key(EKeys::C, false);
@@ -2022,7 +2030,9 @@ void AEIPlayerController::ControlsSmoke()
 	case 15:
 		P.PanFast = float(FVector::Dist2D(Cam->GetActorLocation(), P.Origin) / (Now - P.PanFrom));
 		P.Set(TEXT("camera_pan_cm_per_s"), FString::Printf(TEXT("%.0f %.0f"), P.PanNormal, P.PanFast));
-		// And in the active pause.
+		// And in the active pause, with the pan slider 25 higher (GPA-controls-14: x2).
+		PanSlider = EIOptions::Get("cam_pan_speed");
+		EIOptions::Set("cam_pan_speed", PanSlider + 25);
 		SetClockSector(0);
 		PanInput = FVector2D(1.0, 0.0);
 		P.Origin = Cam->GetActorLocation();
@@ -2032,6 +2042,8 @@ void AEIPlayerController::ControlsSmoke()
 	{
 		P.Set(TEXT("camera_pan_paused"), FString::Printf(TEXT("%.0f"), FVector::Dist2D(Cam->GetActorLocation(), P.Origin) / (Now - P.PanFrom)));
 		P.Set(TEXT("camera_pause_was_on"), IsPaused() ? TEXT("1") : TEXT("0"));
+		P.Set(TEXT("camera_pan_slider"), FString::Printf(TEXT("%d %d"), PanSlider, EIOptions::Get("cam_pan_speed")));
+		EIOptions::Set("cam_pan_speed", PanSlider);
 		PanInput = FVector2D::ZeroVector;
 		SetClockSector(0);
 		// A zone exit: every living hero in it after the deliberate click: the box (Story 1).

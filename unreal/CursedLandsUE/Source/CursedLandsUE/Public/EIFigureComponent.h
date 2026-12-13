@@ -471,6 +471,7 @@ private:
     friend class FEIFigurePTSelectionGlowTest;
     friend class FEIFigureLitSteadyTest;  // CursedLands.Rendering.Figure.SteadyHighlightWritesOnce (AUD-e085969)
     friend class FEIFigureMorphPickTest;  // CursedLands.Figure.MorphedPartVertices (AUD-953f21f)
+    friend class FEIHiddenFigurePoseTest;  // CursedLands.Campaign.Figure.HiddenBoardFigureSkipsPose (LDP-a4155dd)
 #endif
 	uint8 LitReasons = 0;
 	float Stealth = 0.0f;

@@ -28,6 +28,7 @@ public:
 	static FVector MinimapCentre(const class AEICameraPawn* Cam);
 	friend class FEIUiDriver;
 	friend class FEISpellTextureCacheTest;  // CursedLands.Campaign.Hud.SpellTextureCached (AUD-adde770)
+	friend class FEIPanelTabTipKeysTest;
 	friend class FEILogTabTipKeysTest;  // AUD-1beaee0: the log tabs name their bound keys
 	friend class FEICoopOneUnderMenusTest;  // CL-368: the targeting line drawn under the menus
 	friend class FEICoopOneFaceWikiTest;  // CL-421: the host's drawn face strip
@@ -463,6 +464,8 @@ private:
 	friend class FEIPanelMoveKindTest;  // CursedLands.Coop.Panel.SpeedMoveKind (PAR-f3da802)
 	friend class FEIEnemyBarIdReuseTest;  // CursedLands.Campaign.Hud.EnemyBarIdReuse (AUD-e8320de)
 	friend class FEIMinimapDirectCentreTest;  // CursedLands.Campaign.Hud.MinimapDirectCentre (AUD-1310cf7)
+	friend class FEIJournalScrollbarTest;  // CursedLands.Campaign.Hud.JournalScrollbar (AUD-226d081)
+	friend class FEILogPortraitClickTest;  // CursedLands.Campaign.Hud.LogTabsReachablePortrait (AUD-1e10b08)
 	void DrawUnitPanel(class AEIPlayerController* PC);
 	using FPanelLinePainter = TFunctionRef<void(const ei::hud::Rect&, const FString&, FLinearColor, bool, bool)>;
 	void DrawPanelDetails(const struct FEICoopPanelDetails& Details, bool bParty, bool bCompare,

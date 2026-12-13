@@ -86,4 +86,59 @@ bool FEIAckAttackChannelTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("a unit first entered by its line starts its frames silently"), Held && Held->bFar);
 	return !HasAnyErrors();
 }
+// AUD-94235da: game_sound.gd _ack_play compares only the unit's last line, so A, B, A plays the second A; the same line
+// again at once is still the repeat the 5 s filter drops.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIVoiceLastLineTest, "CursedLands.Campaign.Audio.RepeatFilterKeepsTheLastLine",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIVoiceLastLineTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* Game = nullptr;
+	if (!TestNotNull(TEXT("engine"), GEngine)) return false;
+	for (const auto& Context : GEngine->GetWorldContexts())
+		if (auto* Data = UEIGameDataSubsystem::Get(Context.World()); Data && Data->IsOpen() && Data->Game().db)
+		{
+			Game = Context.World()->GetGameInstance();
+			break;
+		}
+	if (!TestNotNull(TEXT("a game with its data open"), Game)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->SetGameInstance(Game);
+	ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+	UEIAudioSubsystem* Audio = UEIAudioSubsystem::Get(World);
+	AEIUnit* Unit = World->SpawnActor<AEIUnit>();
+	if (!TestTrue(TEXT("audio and a unit"), Audio && Unit)) return false;
+	ON_SCOPE_EXIT { Audio->Voices.Reset(); Audio->UnitStates.Reset(); };
+	if (!TestTrue(TEXT("the game's acks are open"), Audio->EnsureOpen() && !Audio->AckTable.empty())) return false;
+	// Two different move lines of the game's own voices, each a sample the mixer has.
+	TArray<FString> Lines;
+	for (const auto& [Section, Names] : Audio->AckTable.sets)
+		for (const auto& [Name, Fields] : Names)
+		{
+			const std::vector<ei::acks::Line>* Found = Lines.Num() < 2 ? ei::acks::lines(Audio->AckTable, {Name}, ei::acks::MOVE) : nullptr;
+			for (const ei::acks::Line& L : Found ? *Found : std::vector<ei::acks::Line>())
+			{
+				const FString Wav = UTF8_TO_TCHAR(L.wav.c_str());
+				if (Lines.Num() < 2 && !Lines.Contains(Wav) && Audio->Sfx(Wav)) Lines.Add(Wav);
+			}
+		}
+	if (!TestEqual(TEXT("two different move lines with samples"), Lines.Num(), 2)) return false;
+	const FString& A = Lines[0];
+	const FString& B = Lines[1];
+	const int32 Played = Audio->AcksPlayed, Repeated = Audio->AcksRepeated;
+	Audio->Play(Unit, ei::acks::MOVE, A);
+	Audio->Play(Unit, ei::acks::MOVE, B);
+	Audio->Play(Unit, ei::acks::MOVE, A);
+	TestEqual(TEXT("A, B, A: all three are said (before: the second A was dropped)"), Audio->AcksPlayed, Played + 3);
+	TestEqual(TEXT("and none is counted as a repeat"), Audio->AcksRepeated, Repeated);
+	// Control: the same line straight after itself is the repeat the filter exists for.
+	Audio->Play(Unit, ei::acks::MOVE, A);
+	TestEqual(TEXT("A, A: the second is a repeat"), Audio->AcksRepeated, Repeated + 1);
+	TestEqual(TEXT("and is not said"), Audio->AcksPlayed, Played + 3);
+	return !HasAnyErrors();
+}
+
 #endif

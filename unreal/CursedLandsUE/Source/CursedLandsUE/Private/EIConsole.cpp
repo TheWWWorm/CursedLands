@@ -2,6 +2,7 @@
 
 #include "Dom/JsonObject.h"
 #include "EIDiagnostics.h"
+#include "EIGameEngine.h"
 #include "EIFormats_console.h"
 #include "HAL/FileManager.h"
 #include "Input/Reply.h"
@@ -750,7 +751,7 @@ void UEIConsoleSubsystem::Run(const FString& Line)
 		if (Cmd == TEXT("report"))
 		{
 			FString Rhi = GDynamicRHI ? GDynamicRHI->GetName() : TEXT("none");
-			FString Header = FString::Printf(TEXT("Version: %s | Platform: %s\nRenderer: %s | Adapter: %s | FPS: %.0f\n\n"), *EIFooter::Version(), ANSI_TO_TCHAR(FPlatformProperties::IniPlatformName()), *Rhi, *GRHIAdapterName, 1.0 / FMath::Max(FApp::GetDeltaTime(), 0.0001));
+			FString Header = FString::Printf(TEXT("Version: %s | Platform: %s\nRenderer: %s | Adapter: %s | FPS: %.0f\n\n"), *EIFooter::Version(), ANSI_TO_TCHAR(FPlatformProperties::IniPlatformName()), *Rhi, *GRHIAdapterName, 1.0 / FMath::Max(double(UEIGameEngine::ShownFrameSeconds()), 0.0001));
 			Text = Header + Text;
 			AEIPlayGameMode* Mode = nullptr;
 			if (GamePlayable(Mode) && Mode)
@@ -765,7 +766,7 @@ void UEIConsoleSubsystem::Run(const FString& Line)
 	}
 	if (Cmd == TEXT("lastfps"))
 	{
-		Append(FString::Printf(TEXT("%.0f"), 1.0 / FMath::Max(FApp::GetDeltaTime(), 0.0001)));
+		Append(FString::Printf(TEXT("%.0f"), 1.0 / FMath::Max(double(UEIGameEngine::ShownFrameSeconds()), 0.0001)));
 		return;
 	}
 	if (Cmd == TEXT("cursor"))

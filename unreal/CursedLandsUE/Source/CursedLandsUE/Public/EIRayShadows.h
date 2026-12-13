@@ -35,6 +35,8 @@ public:
 	// Read-only opt-in snapshot: actual table membership, not inferred flags.
 	bool SelectionForDiagnostics(const UPointLightComponent* Light, bool& PreviousShadows, float& PreviousRadius) const;
 	int32 Traced() const { return Chosen.Num(); }
+	// The sampled direct pass traces every light it gathers, including lights without a cast flag.
+	static void SetBaseShadows(UPointLightComponent& Light, bool bCast);
 	// local_lighting.gd _sync_lava: a lava light that left its bank (reassigned to another, or no longer chosen) gives
 	// up its shadow at once (_forget_shadow), and while retired (fading out at its old bank, or an inactive slot) it is
 	// no shadow candidate (the d.active gate). AUD-ba7f906: retiring lava lights took the fire slots.

@@ -119,6 +119,23 @@ bool FEIUseKneelTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("nor crosses back"), Stand.CrossesBack, 0);
 	TestTrue(TEXT("and collects the body"), Stand.TakenAt >= 0);
 	TestTrue(TEXT("the crawling looter took longer (the crossing before the use)"), Crawl.TakenAt > Stand.TakenAt);
+	// WPT-304f9b2: the clip a loot plays is the exact modifier's (standing 48, bow 52; kneeling 53, bow 22), never another special.
+	const auto SpecialModifiers = [&](const FRun& Run)
+	{
+		TArray<uint32> Mods;
+		for (const FString& Clip : Run.Clips)
+			if (const ei::anim::AdbClip* Rec = Data->AdbRecord(Stats.Figure, Clip))
+				if ((Rec->code & 0x3c0000u) == 0x40000u) Mods.Add((Rec->code & 0x3fc00000u) / ei::anim::MOD_1);
+		return Mods;
+	};
+	TArray<uint32> StandMods = SpecialModifiers(Stand);
+	for (int32 Again = 1; Again <= 8; ++Again) StandMods.Append(SpecialModifiers(Loot(ei::play::StanceStand, 2000.0 + 400.0 * Again)));
+	TestTrue(TEXT("standing loots played special clips"), StandMods.Num() >= 8);
+	for (const uint32 M : StandMods) TestTrue(FString::Printf(TEXT("a standing loot plays modifier 48 or 52, not %u"), M), M == 48u || M == 52u);
+	TArray<uint32> CrawlMods = SpecialModifiers(Crawl);
+	for (int32 Again = 1; Again <= 4; ++Again) CrawlMods.Append(SpecialModifiers(Loot(ei::play::StanceCrawl, -2000.0 - 400.0 * Again)));
+	TestTrue(TEXT("crawling loots played special clips"), CrawlMods.Num() >= 4);
+	for (const uint32 M : CrawlMods) TestTrue(FString::Printf(TEXT("a crawling loot plays modifier 53 or 22, not %u"), M), M == 53u || M == 22u);
 	return !HasAnyErrors();
 }
 #endif

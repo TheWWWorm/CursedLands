@@ -42,3 +42,23 @@ EI_TEST_CASE(testLoadingCover, "loading screen keeps its cover over the first fr
 	CHECK(!coverDone(7, 0));
 	CHECK(coverDone(8, 0));
 }
+
+EI_TEST_CASE(testLoadingDrawStall, "CL-692: stalled loading draws fall back after ten seconds at any tick rate") {
+    for (int hz : {30, 120}) {
+        for (int firstDraw : {0, 9}) {
+            int draws = 0;
+            double progress = 0;
+            int ticks = 0;
+            while (!drawStalled(progress, double(ticks) / hz)) {
+                if (++ticks == firstDraw * hz) {
+                    ++draws;
+                    progress = double(ticks) / hz;
+                }
+                CHECK(ticks <= (firstDraw + 10) * hz);
+            }
+            CHECK(ticks == (firstDraw + 10) * hz);
+            CHECK(!coverDone(draws, 0));
+            CHECK(coverDone(draws + 3, 3));
+        }
+    }
+}

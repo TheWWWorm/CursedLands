@@ -566,6 +566,7 @@ private:
     void ApplyGuestSpellCue(const FEICoopGuestEvent& Event);
     void ApplyGuestVisionFog(const FEICoopGuestEvent& Event);
     void ApplyGuestEffects(const FEICoopGuestEvent& Event);
+    void InstallGuestReplica(int64 Id,AEICoopReplica* Actor);
     void ApplyGuestMagicFx(const FEICoopGuestEvent& Event);
     void ApplyGuestRunningSpells(const FEICoopGuestEvent& Event);
     void ApplyGuestScriptSound(const FEICoopGuestEvent& Event);

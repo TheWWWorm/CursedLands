@@ -78,6 +78,36 @@ bool FEIOwnerlessAreaFilterTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("PAR-08f4b37: a unit whose logical spot left the 6 m area is spared (before: struck where drawn)"),
         Spells->AreaHit(nullptr, Area, FVector(0.0, 0.0, 0.0)), 0);
     TestEqual(TEXT("PAR-08f4b37: and struck where its logical spot is"), Spells->AreaHit(nullptr, Area, FVector(700.0, 0.0, 0.0)), 1);
+    // GPA-spells-2 / GPA-spells-3: a lasting spell's strike (owner only) and a dead caster's area still pay the party,
+    // and the dead caster's race filter still holds.
+    const ei::Database* Db = Data->Game().db.get();
+    ei::spells::Spell Bolt = ei::spells::parse(*Db, "lightning{t2}");
+    if (!TestNotNull(TEXT("the lightning prototype"), Bolt.proto)) return false;
+    Bolt.effect = 1.0e5;  // enough to kill a hero-sized body whatever its armour
+    Bolt.radius = 6.0;
+    Bolt.filter = 0u;
+    AEIUnit* Ally = Spawn(FVector(6000.0, 0.0, 100.0));
+    AEIUnit* VictimA = Spawn(FVector(9000.0, 0.0, 100.0));
+    AEIUnit* VictimB = Spawn(FVector(0.0, 4000.0, 100.0));
+    if (!TestTrue(TEXT("an ally and two victims"), Ally && VictimA && VictimB)) return false;
+    Caster->bPlayerUnit = Ally->bPlayerUnit = true;   // the Human prototype spawns as no player's unit
+    VictimA->Stats.KillExperience = VictimB->Stats.KillExperience = 200.0f;
+    const int32 Gains = Ally->ExperienceGains;
+    // spells-2: SpellDamage(..., bOwnerOnly = true) is a wall's or fog's later strike; the caster stays the killer.
+    Spells->SpellDamage(Caster, Bolt, VictimA, true);
+    TestFalse(TEXT("the owner-only strike killed its victim"), VictimA->IsAlive());
+    TestEqual(TEXT("and paid the party (before: the strike named no killer, no experience)"), Ally->ExperienceGains, Gains + 1);
+    // spells-3: the caster dies; its area still honours its filter and still credits it.
+    Caster->Kill();
+    if (!TestFalse(TEXT("the caster lies dead"), Caster->IsAlive())) return false;
+    Area.filter = 4u;   // spare humans (the fh rune)
+    TestEqual(TEXT("a dead caster's filtered area spares the human (before: it counted as ownerless and struck it)"),
+        Spells->AreaHit(Caster, Area, FVector(700.0, 0.0, 0.0)), 0);
+    TestTrue(TEXT("the spared human lives"), Human->IsAlive());
+    const int32 Before = Ally->ExperienceGains;
+    TestEqual(TEXT("a dead caster's area strikes"), Spells->AreaHit(Caster, Bolt, FVector(0.0, 4000.0, 0.0)), 1);
+    TestFalse(TEXT("and kills"), VictimB->IsAlive());
+    TestEqual(TEXT("the kill is credited to the dead caster's party (before: no credit)"), Ally->ExperienceGains, Before + 1);
     return !HasAnyErrors();
 }
 #endif

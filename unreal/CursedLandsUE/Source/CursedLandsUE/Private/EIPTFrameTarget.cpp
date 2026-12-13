@@ -48,6 +48,23 @@ void RestoreBefore()
 	Before.Reset();
 }
 
+std::array<float, 4> TargetValues(int32 Want)
+{
+	return {2.0f, float(ei::path_presets::TargetMinPercent), float(ei::path_presets::TargetMaxPercent), 1000.0f / float(Want)};
+}
+
+bool OwnsTarget(int32 Want)
+{
+	const auto Values = TargetValues(Want);
+	for (size_t I = 0; I < Values.size(); ++I)
+	{
+		const auto* V = Find(I);
+		if (!V || !Writable(V) || (uint32(V->GetFlags()) & uint32(ECVF_SetByMask)) != uint32(ECVF_SetByGameSetting)
+			|| !FMath::IsNearlyEqual(V->GetFloat(), Values[I], 0.01f)) return false;
+	}
+	return true;
+}
+
 // All four or none: each must be writable, and each must read back as written.
 bool Write(int32 Want)
 {
@@ -63,8 +80,7 @@ bool Write(int32 Want)
 		for (size_t I = 0; I < Vars.size(); ++I) Was[I] = {Vars[I]->GetFloat(), uint32(Vars[I]->GetFlags()) & uint32(ECVF_SetByMask)};
 		Before = Was;
 	}
-	const std::array<float, 4> Values{2.0f /* enabled */, float(ei::path_presets::TargetMinPercent), float(ei::path_presets::TargetMaxPercent),
-		1000.0f / float(Want)};
+	const auto Values = TargetValues(Want);
 	for (const size_t I : {size_t(1), size_t(2), size_t(3), size_t(0)}) Vars[I]->Set(Values[I], ECVF_SetByGameSetting);
 	for (size_t I = 0; I < Vars.size(); ++I)
 		if (!FMath::IsNearlyEqual(Vars[I]->GetFloat(), Values[I], 0.01f)) return false;
@@ -74,9 +90,8 @@ bool Write(int32 Want)
 
 int32 ApplyTarget(int32 Want)
 {
-	// A target in force stays while the renderer still lets it own the mode; a higher priority takes it back.
-	const IConsoleVariable* Mode = Find(0);
-	if (Want == AppliedTarget && (Want == 0 || (Mode && Writable(Mode)))) return AppliedTarget;
+	// A higher priority can take back any part of the target, including its millisecond budget.
+	if (Want == AppliedTarget && (Want == 0 || OwnsTarget(Want))) return AppliedTarget;
 	if (Want > 0 && Write(Want))
 	{
 		if (Want != AppliedTarget)

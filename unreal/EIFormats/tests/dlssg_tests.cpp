@@ -3,6 +3,21 @@
 #include "ei_test.h"
 #include <string>
 
+EI_TEST_CASE(testDlssGenerationWindow, "CL-717: generated presents must resume after every resize") {
+    ei::dlssg::PresentWindow w;
+    CHECK(!w.observe(7, 0, true));
+    CHECK(!w.observe(7, .125, true));
+    CHECK(!w.observe(7, .25, true));
+    CHECK(!w.observe(8, 1, true));
+    CHECK(!w.observe(9, 1.125, true));
+    CHECK(w.observe(10, 1.25, true));
+    w = {}; // final resize, only the previous window had presents
+    for (unsigned i = 0; i < 60; ++i) CHECK(!w.observe(i, i / 60., i == 0));
+    CHECK(!w.observe(60, 1, true));
+    CHECK(!w.observe(61, 1.125, true));
+    CHECK(w.observe(62, 1.25, true));
+}
+
 EI_TEST_CASE(testDlssFrameGenerationRules, "rtx_frame_generation: RtxGraphics.reason_for order and its Off/On row") {
     using namespace ei::dlssg;
     Facts f;

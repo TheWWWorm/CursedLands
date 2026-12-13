@@ -118,6 +118,23 @@ bool FEITrapSeenRestoreTest::RunTest(const FString& Parameters)
 	W.Traps->Restore(Old);
 	W.Traps->TickAuthority(ei::play::LogicTick);
 	TestEqual(TEXT("an older save casts at the occupants again"), W.Traps->Casts, 5);
+	// AUD-0733951: an older Godot row (active and cooldown, no mask) keeps the mask the map gave the trap; a newer row's
+	// own mask, zero and all bits alike, is restored (before: -1, every living faction in range).
+	{
+		FEISavedTrap Row;
+		Row.Nid = 900; Row.bActive = true; Row.Timer = 0; Row.Mask = -1; Row.bHasMask = false;
+		W.Traps->Traps = {FEITrapRestoreWorld::Trap(900, 0, 10.0f, 10.0f)};
+		TestEqual(TEXT("the older row is restored"), W.Traps->Restore(TArray<FEISavedTrap>({Row})), 1);
+		TestEqual(TEXT("it keeps the map's mask"), W.Traps->Traps[0].T.mask, uint32(1u << 1));
+		Row.bHasMask = true; Row.Mask = 0;
+		W.Traps->Traps = {FEITrapRestoreWorld::Trap(900, 0, 10.0f, 10.0f)};
+		W.Traps->Restore(TArray<FEISavedTrap>({Row}));
+		TestEqual(TEXT("a newer row's explicit zero mask is kept"), W.Traps->Traps[0].T.mask, uint32(0));
+		Row.Mask = -1;
+		W.Traps->Traps = {FEITrapRestoreWorld::Trap(900, 0, 10.0f, 10.0f)};
+		W.Traps->Restore(TArray<FEISavedTrap>({Row}));
+		TestEqual(TEXT("and an all-bits mask"), W.Traps->Traps[0].T.mask, 0xffffffffu);
+	}
 	return !HasAnyErrors();
 }
 

@@ -1797,7 +1797,9 @@ void UEIFigureComponent::Resume(const FString& Clip, float Rate, float AtTime)
 
 void UEIFigureComponent::SyncReplicaClip(const FString& Clip, float Rate, float AtTime, float Interval)
 {
-	if (Clip != ClipName || (Current && !Current->loop
+	// A held pose cannot converge by rate correction. Seek once, even on the same loop.
+	if (Rate == 0.f && Clip == ClipName && PlayRate == 0.f && Time == AtTime) return;
+	if (Rate == 0.f || Clip != ClipName || (Current && !Current->loop
 		&& FMath::Min(Time, Current->length) - AtTime > 2.f * Interval * Rate))
 	{
 		Resume(Clip, Rate, AtTime);

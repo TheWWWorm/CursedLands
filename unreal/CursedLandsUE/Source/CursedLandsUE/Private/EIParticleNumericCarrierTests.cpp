@@ -160,4 +160,56 @@ bool FEIParticleUploadTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("a tall deploy guide reaches by its longest side"), EIParticleUpload::BehindEye(-300.0f, FVector(1.0, 5.0, 1.0)));
     return !HasAnyErrors();
 }
+// AUD-957596d: particle_system.gd removes only a deleted effect whose update is done. A script's poison fog (type 0x2007,
+// 50 % to emit per update) that was never deleted stays, whether or not its first roll emitted.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIPoisonFogStaysTest, "CursedLands.Campaign.Fx.ScriptedPoisonFogStays",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIPoisonFogStaysTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* W = Context.World(); W && W->GetGameInstance()) { GI = W->GetGameInstance(); break; }
+    if (!TestNotNull(TEXT("game instance"), GI)) return false;
+    auto* Data = GI->GetSubsystem<UEIGameDataSubsystem>();
+    if (!TestTrue(TEXT("campaign database"), Data && Data->IsOpen())) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    AEIParticles* Fx = AEIParticles::Find(World);
+    if (!Fx) Fx = World->SpawnActor<AEIParticles>();
+    UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(World);
+    if (!TestTrue(TEXT("particles and the script"), Fx && Script)) return false;
+    Script->EnsureReplicaHost();
+    using ei::script::Value;
+    constexpr int32 Count = 24;  // each source rolls its own first update: about half would have been dropped
+    for (int32 I = 0; I < Count; ++I)
+    {
+        ei::scriptworldfx::Command C;
+        C.name = "CreateParticleSource";
+        C.id = 100 + I;
+        C.args = {Value::number(100 + I), Value::number(10 + 3 * I), Value::number(-10), Value::number(1), Value::number(1), Value::string("poisonfog")};
+        Script->ReplayWorldFxCommand(C);
+    }
+    TArray<int32> Ids;
+    for (int32 I = 0; I < Count; ++I)
+    {
+        const int32* Id = Script->ParticleSources.Find(100 + I);
+        if (!TestNotNull(*FString::Printf(TEXT("source %d was made"), I), Id)) return false;
+        Ids.Add(*Id);
+    }
+    const int32 TicksBefore = Fx->Ticks;
+    for (int32 T = 0; T < 8; ++T) Fx->Tick(0.06f);
+    if (!TestTrue(TEXT("the particles ran their updates"), Fx->Ticks >= TicksBefore + 4)) return false;
+    int32 Gone = 0;
+    for (const int32 Id : Ids) Gone += Fx->HasEffect(Id) ? 0 : 1;
+    TestEqual(TEXT("no never-deleted poison fog is gone (before: about half)"), Gone, 0);
+    return !HasAnyErrors();
+}
+
 #endif

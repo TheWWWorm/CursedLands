@@ -690,7 +690,7 @@ void UEILoadingScreen::End()
 	Stable = 0;
 	CoverTicks = 0;
 	bCoverTickFallback = false;
-	LastViewportDraw = 0.0;
+	LastViewportDraw = FPlatformTime::Seconds();  // grace starts now, even without a first draw
 	if (!View.IsValid() || !Window.IsValid())
 	{
 		Remove();
@@ -707,7 +707,7 @@ void UEILoadingScreen::OnViewportDrawn(FViewport*)
 	if (!bFinishing || bSplash) return;
 	const double Now = FPlatformTime::Seconds();
 	const bool bCompiling = GShaderCompilingManager && GShaderCompilingManager->IsCompiling();
-	Stable = LastViewportDraw > 0.0 && Now - LastViewportDraw < 0.1 && !bCompiling ? Stable + 1 : 0;
+	Stable = Drawn > 0 && Now - LastViewportDraw < 0.1 && !bCompiling ? Stable + 1 : 0;
 	LastViewportDraw = Now;
 	++Drawn;
 }
@@ -728,15 +728,16 @@ bool UEILoadingScreen::TickCover(float Delta)
 		}
 		return true;
 	}
+	if (bSplash) LastViewportDraw = FPlatformTime::Seconds();
 	bSplash = false;
 	// Keep the cover through the finished world's first real draws (first-use
 	// pipelines hitch them), bounded for animated scenes. The draws are the viewport's own (OnViewportDrawn); a run
 	// where no viewport draws within 10 s counts ticks instead, so the cover cannot stay forever.
 	++CoverTicks;
-	if (!bCoverTickFallback && Drawn == 0 && CoverTicks > 600)
+	if (!bCoverTickFallback && ei::loading::drawStalled(LastViewportDraw, FPlatformTime::Seconds()))
 	{
 		bCoverTickFallback = true;
-		UE_LOG(LogTemp, Warning, TEXT("EILoading cover: no viewport draw after %d ticks, counting ticks"), CoverTicks);
+		UE_LOG(LogTemp, Warning, TEXT("EILoading cover: viewport stalled for 10 seconds (%d total ticks), counting ticks"), CoverTicks);
 	}
 	if (bCoverTickFallback)
 	{

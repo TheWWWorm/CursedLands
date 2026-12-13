@@ -3,6 +3,8 @@
 // Mirror left the reflection hidden until the old countdown ran out; and a script's water-level change (SetWaterOffset)
 // left the mirror on the old level until the next poll. Godot invalidates its selection on a level change. Now
 // leaving Mirror and a level change (AEIMapActor::FlushWaterRebuild) both make the next frame scan. Real zone8 water.
+#include "EIFormats.h"
+#include "EIFormats_arena_terrain.h"
 #include "EIGameData.h"
 #include "EIMapActor.h"
 #include "EIOptions.h"
@@ -113,4 +115,60 @@ bool FEIWaterMirrorRescanTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("the mirror is on the raised level"), FMath::IsNearlyEqual(Mirror->Plane, Seen + 1.5f, 0.05f));
 	return !HasAnyErrors();
 }
+// AUD-28b5fa1: terrain.gd frees the reflection with its terrain. The mirror is an actor of its own (owner = the map) that
+// the engine does not destroy with its owner; a map discarded in a living world left it registered.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIWaterMirrorLifetimeTest, "CursedLands.Rendering.Water.MirrorLeavesWithItsMap",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIWaterMirrorLifetimeTest::RunTest(const FString& Parameters)
+{
+	UGameInstance* GI = nullptr;
+	if (GEngine)
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+			if (Context.World() && Context.World()->GetGameInstance()) { GI = Context.World()->GetGameInstance(); break; }
+	if (!TestNotNull(TEXT("game instance"), GI)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	World->SetGameInstance(GI);
+	ON_SCOPE_EXIT
+	{
+		World->EndPlay(EEndPlayReason::Quit);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/CursedLandsUE.EIPlayGameMode"), TRAVEL_Absolute);
+	if (!TestTrue(TEXT("campaign authority installed"), World->SetGameMode(URL))) return false;
+	World->InitializeActorsForPlay(URL);
+	World->BeginPlay();
+
+	ei::Bytes Header(38, 0);
+	const auto Put = [&](int32 Offset, uint32 Value) { for (int32 I = 0; I < 4; ++I) Header[Offset + I] = uint8(Value >> (8 * I)); };
+	Put(0, ei::Terrain::MP_MAGIC); Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(28, 64);
+	AEIMapActor* Map = World->SpawnActor<AEIMapActor>();
+	if (!TestNotNull(TEXT("a map"), Map)) return false;
+	Map->InitializeQueryFixture(ei::arena::courtyardHeader(Header, false), ei::Mob(), {});
+	// The mirror as the map's build spawns it (EIMapActor.cpp:4210): owned by the map, listed on it.
+	FActorSpawnParameters Params;
+	Params.Owner = Map;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AEIWaterMirror* Mirror = World->SpawnActor<AEIWaterMirror>(AEIWaterMirror::StaticClass(), FTransform::Identity, Params);
+	if (!TestNotNull(TEXT("the map's mirror"), Mirror)) return false;
+	Mirror->Map = Map;
+	Map->WaterMirror = Mirror;
+	// A mirror some other actor owns is not the map's to remove.
+	AEIWaterMirror* Foreign = World->SpawnActor<AEIWaterMirror>(AEIWaterMirror::StaticClass(), FTransform::Identity, FActorSpawnParameters());
+	if (!TestNotNull(TEXT("an unowned mirror"), Foreign)) return false;
+	const TWeakObjectPtr<AEIWaterMirror> Watch(Mirror);
+	TestTrue(TEXT("the mirror is alive before the map goes"), Watch.IsValid() && IsValid(Mirror));
+
+	Map->Destroy();
+	TestFalse(TEXT("the discarded map's mirror is gone with it (before: still registered)"), Watch.IsValid());
+	TestTrue(TEXT("the unowned mirror stays"), IsValid(Foreign));
+	Foreign->Destroy();
+	return !HasAnyErrors();
+}
+
 #endif

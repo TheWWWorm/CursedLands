@@ -133,6 +133,22 @@ bool FEIHireControlledTest::RunTest(const FString& Parameters)
 	Fresh->MobName = TEXT("merc1");
 	TestFalse(TEXT("a held companion is not hired again"), Mode->HireMerc(1, 0));
 	TestTrue(TEXT("the fresh NPC stays an NPC"), Fresh->MercNumber < 0 && !Mode->Party.Contains(Fresh));
+	// AUD-80bea77: a companion dismissed elsewhere comes back through a fresh NPC of this village with the record he
+	// was dismissed with (before: the record was discarded and the NPC kept what it carried).
+	AEIUnit* Rehire = Mode->SpawnUnit(Spec(TEXT("merc2"), FVector(2900, -2500, 0), 3), false);
+	if (!TestNotNull(TEXT("a fresh village NPC for merc2"), Rehire)) return false;
+	Mode->Units.AddUnique(Rehire);
+	Rehire->MobName = TEXT("merc2");
+	FEISavedUnit Kept;
+	Hero->SaveState(Kept);  // a real trained character's record
+	Kept.Merc = 2;
+	Kept.bDismissedMerc = true;
+	Kept.TotalExperience = Rehire->TotalExperience + 4321.0f;
+	Mode->DismissedMercs.Add(Kept);
+	TestTrue(TEXT("the rehire succeeds"), Mode->HireMerc(2, 0));
+	TestEqual(TEXT("through the fresh NPC itself"), Rehire->MercNumber, 2);
+	TestEqual(TEXT("with the experience he was dismissed with (before: the NPC's own)"), Rehire->TotalExperience, Kept.TotalExperience);
+	TestFalse(TEXT("his dismissed record is spent"), Mode->DismissedMercs.ContainsByPredicate([](const FEISavedUnit& P) { return P.Merc == 2; }));
 	return true;
 }
 #endif

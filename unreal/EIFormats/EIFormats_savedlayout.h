@@ -39,24 +39,41 @@ inline bool matches(const std::vector<Row>& rows, size_t savedMobs, size_t resto
 	return true;
 }
 
-// CL-322: the side quest overlay a zone merges. A restored zone (an explicit load, a revisit) merges the overlay
-// its rows were numbered with: the VM's recorded quest world "q:<id>" (VM::saveState questSource), even when that
-// quest has been finished since, else every later row binds to another actor. Without a recorded overlay, the
-// campaign's active quest for the map (SideQuests.active_in).
-inline std::string overlayToMerge(const std::string& savedQuestSource, const std::string& active) {
-	if (savedQuestSource.size() > 2 && savedQuestSource.compare(0, 2, "q:") == 0) return savedQuestSource.substr(2);
-	return active;
-}
+// CL-322 / CL-324 / CL-730: the side quest overlays whose unit records a zone's spawns hold, in spawn order. A
+// zone's rows are keyed by spawn index, so a restored zone (an explicit load, a revisit) places the units of every
+// overlay its rows were numbered with, each after the saved AddMob files it followed (0: right after the zone's own
+// records). Only the campaign's active quest for the map (SideQuests.active_in) plays: a recorded quest that is not
+// it is retired (its records keep their places and spawn nothing, as Godot, which keys its rows by uid, drops a
+// finished quest's units), and the active quest's script alone merges. An active quest the rows do not hold yet (taken
+// since the save) follows every saved AddMob file. A save before the list (CL-730) recorded one overlay, the VM's
+// quest world "q:<id>" with its place, and numbered its units as the quest map has them (moved false: CL-729's fresh
+// ids are not applied to those rows).
+struct QuestOverlay {
+	std::string id;
+	int after = 0;         // saved AddMob files whose unit records come before this overlay's
+	bool retired = false;  // not the active quest: places its records, spawns none, merges no script
+	bool moved = true;     // CL-729: its units that share a NID with the zone's AddMob files moved to fresh ids
+};
 
-// CL-324: how many of a restored zone's saved AddMob files have their unit records before the side quest's. A zone
-// that merged its overlay when its rows were saved keeps the place it recorded (0, the zone's own records, for a
-// quest merged at arrival); one saved without an overlay (the quest taken since) has every saved file's units first,
-// so the saved rows keep their actors and the quest's units follow them. Godot keys its rows by uid and simply adds
-// the quest's units.
-inline int questUnitsAfterMobs(const std::string& savedQuestSource, int savedAfter, int savedMobs) {
-	if (savedQuestSource.size() > 2 && savedQuestSource.compare(0, 2, "q:") == 0)
-		return savedAfter < 0 ? 0 : savedAfter > savedMobs ? savedMobs : savedAfter;
-	return savedMobs;
+inline std::vector<QuestOverlay> questOverlays(std::vector<QuestOverlay> saved, const std::string& savedQuestSource,
+	int savedAfter, int savedMobs, const std::string& active) {
+	const auto clampAfter = [savedMobs](int after) { return after < 0 ? 0 : after > savedMobs ? savedMobs : after; };
+	if (saved.empty() && savedQuestSource.size() > 2 && savedQuestSource.compare(0, 2, "q:") == 0)
+		saved.push_back({savedQuestSource.substr(2), savedAfter, false, false});
+	std::vector<QuestOverlay> out;
+	bool haveActive = false;
+	for (QuestOverlay o : saved) {
+		if (o.id.empty()) continue;
+		bool seen = false;
+		for (const QuestOverlay& k : out) seen = seen || k.id == o.id;
+		if (seen) continue;
+		o.after = clampAfter(o.after);
+		o.retired = o.id != active;
+		haveActive = haveActive || !o.retired;
+		out.push_back(o);
+	}
+	if (!active.empty() && !haveActive) out.push_back({active, savedMobs < 0 ? 0 : savedMobs, false, true});
+	return out;
 }
 
 }  // namespace ei::savedlayout

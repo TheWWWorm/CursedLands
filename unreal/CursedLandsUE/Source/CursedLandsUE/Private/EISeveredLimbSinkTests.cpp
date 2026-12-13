@@ -115,6 +115,9 @@ bool FEISeveredLimbBoxTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("a shape that auto-welds (ShapeComponent default)"), Second->BodyInstance.bAutoWeld);
     TestEqual(TEXT("the same collision as the root"), Second->GetCollisionProfileName(), Limb->Box->GetCollisionProfileName());
     TestEqual(TEXT("the camera passes through it too"), Second->GetCollisionResponseToChannel(ECC_Camera), ECR_Ignore);
+    // AUD-8b8867d: nor does the root box stop the camera or a sight trace.
+    TestEqual(TEXT("the camera passes through the root box"), Limb->Box->GetCollisionResponseToChannel(ECC_Camera), ECR_Ignore);
+    TestEqual(TEXT("and a sight trace does"), Limb->Box->GetCollisionResponseToChannel(ECC_Visibility), ECR_Ignore);
     const double Volume = 8.0 * (Extent.X * Extent.Y * Extent.Z + 7.5 * 7.5 * 30.0);
     const double WorldBox = (UpperPart->Bounds.GetBox() + LowerPart->Bounds.GetBox()).GetVolume();
     TestTrue(FString::Printf(TEXT("tighter than the world-axis box (%.0f vs %.0f cm3)"), Volume, WorldBox), Volume < WorldBox * 0.4);

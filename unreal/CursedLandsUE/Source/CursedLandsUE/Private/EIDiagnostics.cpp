@@ -784,6 +784,36 @@ bool FEIBackupMemberLimit::RunTest(const FString& Parameters)
 	TestTrue(TEXT("no text is offered for the oversized bundle"), Text.IsEmpty());
 	return true;
 }
+
+// AUD-dc6a8fc, FIX-bcc7213: an export that its own import could not take back, or that misses a save, fails.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIBackupWholeOrNothing, "CursedLands.Development.Saves.BackupIsWholeOrNothing", BackupTestFlags)
+bool FEIBackupWholeOrNothing::RunTest(const FString& Parameters)
+{
+	const FString Directory = BackupTestDirectory();
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Directory, false, true); };
+	IFileManager::Get().MakeDirectory(*Directory, true);
+	const FString Held = FPaths::Combine(Directory, TEXT("quick.sav"));
+	TestTrue(TEXT("two saves"), WriteBackupTestFile(BackupTestSave(TestCampaign), Held)
+		&& WriteBackupTestFile(BackupTestSave(TestCampaign), FPaths::Combine(Directory, TEXT("slot1.sav"))));
+	FString Text, Error;
+	TestTrue(TEXT("they export"), BuildBackup(Text, Error, Directory, TestCampaign) && Error.IsEmpty());
+	{
+		// Another program holds one of them and shares it with nobody.
+		const TUniquePtr<IFileHandle> Lock(IPlatformFile::GetPlatformPhysical().OpenWrite(*Held, true, false));
+		if (!TestTrue(TEXT("one is held"), Lock.IsValid())) return false;
+		Error.Reset();
+		TestFalse(TEXT("a save that cannot be read fails the export (before: it was left out)"), BuildBackup(Text, Error, Directory, TestCampaign));
+		TestTrue(TEXT("with nothing to write, and a reason"), Text.IsEmpty() && !Error.IsEmpty());
+	}
+	Error.Reset();
+	TestTrue(TEXT("let go, they export again"), BuildBackup(Text, Error, Directory, TestCampaign));
+	TArray<uint8> Large;
+	Large.SetNumZeroed(50 * 1024 * 1024);  // 64 MiB is the import's limit, and 48 MiB fill it as base64
+	if (!TestTrue(TEXT("a large save"), WriteBackupTestFile(Large, FPaths::Combine(Directory, TEXT("slot2.sav"))))) return false;
+	TestFalse(TEXT("a bundle the import would refuse fails the export (before: it succeeded)"), BuildBackup(Text, Error, Directory, TestCampaign));
+	TestTrue(TEXT("with nothing to write, and a reason"), Text.IsEmpty() && !Error.IsEmpty());
+	return !HasAnyErrors();
+}
 #endif
 
 FString ExportToFile(const FString& Path)

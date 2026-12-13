@@ -259,7 +259,7 @@ bool AEICoopSessionPlayerController::InstallGameplayActors() {
         }
         ReplicaMap=NewMap;ReplicaMapKey=MapKey;GuestRenderMode=RenderMode;AppliedWaterLevels.Reset();
     }
-    GuestTornadoRevision=-1;GuestEffectRevision=-1;  // the next rows are this baseline's
+    GuestTornadoRevision=-1;GuestEffectRevision=-1;CoopClient->PendingEffects.Reset();  // the next rows are this baseline's
     SceneryLeverRevision=SceneryObjectRevision=-1;if(NewMap)bGuestQuestMobApplied=false;
     if (EICoopSessionIdentity::MenuSession())
     {
@@ -326,6 +326,12 @@ void AEICoopSessionPlayerController::ClientSessionGameplayMetadata_Implementatio
     }
 }
 
+void AEICoopSessionPlayerController::InstallGuestReplica(int64 Id,AEICoopReplica* Actor) {
+    Replicas.Add(Id,Actor);
+    TArray<AEICoopReplica::FEffect> Rows;
+    if(CoopClient->PendingEffects.RemoveAndCopyValue(Id,Rows))Actor->ApplyEffects(Rows);
+}
+
 void AEICoopSessionPlayerController::ClientSessionGameplayEntities_Implementation(int64 Epoch,int64 Baseline,int64 Serial,const TArray<FEICoopSessionSpawn>& Added,const TArray<int64>& Removed) {
     if(GetNetMode()!=NM_Client || !HasGameplayBaseline() || Epoch!=PendingGameplay.Epoch || Baseline!=PendingGameplay.Baseline)return;
     if(Serial<=0 || Added.Num()+Removed.Num()>8){CloseGameplay(TEXT("invalid entity delta"));return;}
@@ -354,10 +360,10 @@ void AEICoopSessionPlayerController::ClientSessionGameplayEntities_Implementatio
     if(!IncomingGameplay.delta(uint64(Epoch),uint64(Baseline),DeltaRows,DeltaRemoved)){CloseGameplay(TEXT("entity delta commit failed"));return;}
     for(const int64 Id:Removed) {
         if(auto* Actor=Replicas.FindRef(Id).Get())Actor->Destroy();
-        Replicas.Remove(Id);CoopClient->Fences.erase(uint64(Id));
+        Replicas.Remove(Id);CoopClient->PendingEffects.Remove(Id);CoopClient->Fences.erase(uint64(Id));
     }
     for(const auto& Pair:Created) {
-        Replicas.Add(Pair.Key,Pair.Value);
+        InstallGuestReplica(Pair.Key,Pair.Value);
         auto& Fence=CoopClient->Fences[uint64(Pair.Key)];Fence.prepare(uint64(Epoch));Fence.baseline(uint64(Epoch),uint64(Serial));
     }
     Committed=true;

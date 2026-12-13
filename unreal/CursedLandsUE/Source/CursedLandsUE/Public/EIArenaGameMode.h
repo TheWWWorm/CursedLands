@@ -138,6 +138,8 @@ private:
 	friend class FEIArenaOnlineRoomSpeedTest;  // PAR-dbdb73e
 	friend class FEIArenaOnlineLostTest;  // PAR-bf91c63
 	friend class FEIArenaResultSettleTest;  // PAR-529d868
+	friend class FEIArenaTerminalSpeedTest;  // AUD-b310cb4
+	friend class FEIArenaRightGestureTest;  // AUD-0252355
 	friend void EIArenaShotsTick(AEIArenaGameMode*);  // CL-482: its real-mouse move picks a place the rules take
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEICoopCombatTargetScopeTest;
@@ -199,6 +201,7 @@ public:
 	// What the last left click on the field did (the chess pair's probe reads it): "refused", "unit", "hit", "ground".
 	FString LastClick;
 private:
+	friend class FEIArenaRightGestureTest;  // AUD-0252355
 	void Click();
 	void ClickField();
 	void Cancel();

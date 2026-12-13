@@ -3,6 +3,11 @@
 // AEIArenaGameMode::FinishBoard only stopped their movement and ticks. arena_pve_match.gd _stop_locomotion sets every
 // living unit's action to idle; FinishBoard now does the same, for a runner and a striker, and leaves a corpse alone.
 #include "EIArenaGameMode.h"
+#include "EIArenaProfile.h"
+#include "EIArenaSave.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "EIArenaState.h"
 #include "EIFormats_arena_content.h"
 #include "EIAudioSubsystem.h"
@@ -284,6 +289,81 @@ bool FEIArenaResultSettleTest::RunTest(const FString& Parameters)
     // A board this seat does not show gives no settle.
     Mode->PresentBoardEnd(3, 0);
     TestTrue(TEXT("an unshown battle does not settle"), Mode->Arena->SettleLeft <= 0);
+    return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIArenaTerminalSpeedTest, "CursedLands.Arena.Expedition.TerminalResultRestoresSpeedAndCountsOnce",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIArenaTerminalSpeedTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* Game = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* Open = UEIGameDataSubsystem::Get(Context.World()); Open && Open->IsOpen()) {Game = Context.World()->GetGameInstance(); break;}
+    if (!TestNotNull(TEXT("game instance with open data"), Game)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(true)
+        .CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Game);
+    FURL URL;
+    URL.AddOption(TEXT("game=/Script/CursedLandsUE.EIArenaGameMode"));
+    if (!TestTrue(TEXT("isolated arena game mode"), World->SetGameMode(URL))) {World->DestroyWorld(false); GEngine->DestroyWorldContext(World); return false;}
+    AEIArenaGameMode* Mode = World->GetAuthGameMode<AEIArenaGameMode>();
+    const FString ProfileFile = FPaths::Combine(FPaths::GetPath(EIArenaSave::Path(0)), TEXT("arena-profile.json"));
+    TArray<uint8> KeptProfile;
+    const bool bHadProfile = FFileHelper::LoadFileToArray(KeptProfile, *ProfileFile);
+    ON_SCOPE_EXIT
+    {
+        if (bHadProfile) FFileHelper::SaveArrayToFile(KeptProfile, *ProfileFile); else IFileManager::Get().Delete(*ProfileFile);
+        if (Mode && Mode->Arena) Mode->EndPlay(EEndPlayReason::Quit);
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    if (!TestNotNull(TEXT("arena mode"), Mode)) return false;
+    Mode->Arena.Reset(new FEIArenaState());
+    Mode->Arena->Mode = 0;      // the Expedition
+    Mode->Arena->bLanding = true;  // SaveRun writes nothing
+    UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(World);
+    FString Error;
+    Mode->Arena->DataToken = Data ? Data->ActivateArena(Mode, FString(), Error) : 0;
+    if (!TestTrue(FString::Printf(TEXT("the arena's data (%s)"), *Error), Mode->Arena->DataToken != 0 && Data->ArenaBaseDatabase())) return false;
+    Mode->Arena->Content = std::make_unique<ei::arena::ContentView>(*Data->ArenaBaseDatabase());
+    IFileManager::Get().Delete(*ProfileFile);
+
+    // A battle at 2x ends with the player's board resolving the run: wave, lives, who won.
+    const auto Resolve = [&](int32 Wave, int32 Lives, int32 Winner, const TCHAR* Case) -> float
+    {
+        auto Expedition = std::make_unique<ei::arena::Run>(Mode->Arena->Content->stateContent());
+        Expedition->begin(4242, 0, 0);
+        Expedition->stage = "fight";
+        Expedition->wave = Wave;
+        Expedition->lives = Lives;
+        Mode->Arena->Run = std::move(Expedition);
+        auto& Board = Mode->Arena->Boards[0];
+        Board = std::make_unique<FEIArenaBoard>();
+        Board->Player = 0;
+        Board->bFighting = true;
+        UGameplayStatics::SetGlobalTimeDilation(World, 2.0f);
+        Mode->FinishBoard(*Board, Winner);
+        UE_LOG(LogTemp, Display, TEXT("EIArenaTerminalSpeed %s: stage %hs"), Case, Mode->Run()->stage.c_str());
+        return UGameplayStatics::GetGlobalTimeDilation(World);
+    };
+    TestEqual(TEXT("a round that goes on keeps the battle speed until its result timer (control)"), Resolve(7, 3, 0, TEXT("won round")), 2.0f);
+    TestTrue(TEXT("wave 7 is on its result screen"), Mode->Run()->stage == "result");
+    TestEqual(TEXT("the 2x final wave is won: speed back to 1 (before: stayed 2)"), Resolve(ei::arena::WaveCount, 3, 0, TEXT("final wave")), 1.0f);
+    TestTrue(TEXT("the run is won"), Mode->Run()->stage == "won");
+    // AUD-c7b6640: that completion is in the profile once ...
+    const auto Profile = EIArenaProfile::Read();
+    TestEqual(TEXT("one win"), int32(Profile.get("wins").integer()), 1);
+    TestEqual(TEXT("best wave 30"), int32(Profile.get("best_wave").integer()), ei::arena::WaveCount);
+    // ... and Continue on that finished run (BeginRun's retry: EIArenaProfile::Settled) counts nothing more.
+    TestTrue(TEXT("the retry writes"), EIArenaProfile::Settled(*Mode->Run(), nullptr));
+    TestEqual(TEXT("still one win (before: two)"), int32(EIArenaProfile::Read().get("wins").integer()), 1);
+    TestEqual(TEXT("the 2x last life lost: speed back to 1 (before: stayed 2)"), Resolve(12, 1, 1, TEXT("last life")), 1.0f);
+    TestTrue(TEXT("the run is lost"), Mode->Run()->stage == "lost");
     return !HasAnyErrors();
 }
 

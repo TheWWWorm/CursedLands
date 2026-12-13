@@ -2,6 +2,7 @@
 #include "EIPlayGameMode.h"
 #include "EIPlayGameModeInternal.h"
 #include "EIFormats_shops.h"
+#include "EIGameEngine.h"
 
 // Cached process command line; timers keep their original value captures and never retain a mode pointer.
 void RequestPlaySmokeScreenshot(const FString& Name, bool bShowUI, bool bAddSuffix)
@@ -463,13 +464,18 @@ void AEIPlayGameMode::SmokeTick(float DeltaSeconds)
 		DeltaSeconds = FMath::Min(DeltaSeconds, 1.0f / 30.0f);
 	}
 	Elapsed += DeltaSeconds;
-	if (Elapsed > 3.0f)
+	// A split world ticks several times between draws. Sample the whole frame and its GPU timings once.
+	static TWeakObjectPtr<AEIPlayGameMode> SampledMode;
+	static uint32 SampledFrame = 0;
+	if (Elapsed > 3.0f && (SampledMode.Get() != this || SampledFrame != GFrameNumber))
 	{
-		FrameMsAll.Add(float(FApp::GetDeltaTime() * 1000.0));
+		SampledMode = this;
+		SampledFrame = GFrameNumber;
+		FrameMsAll.Add(UEIGameEngine::ShownFrameSeconds() * 1000.0f);
 		// What the player sees: the frames after the compile screen left (EIShaderWarmup).
 		if (!EIShaderWarmup::Active())
 		{
-			const float VisibleMs = float(FApp::GetDeltaTime() * 1000.0);
+			const float VisibleMs = FrameMsAll.Last();
 			VisibleFrameMsMax = FMath::Max(VisibleFrameMsMax, VisibleMs);
 			EIShaderWarmup::NoteFrame(Elapsed, VisibleMs);
 			VisibleHitches50 += VisibleMs > 50.0f ? 1 : 0;

@@ -1152,7 +1152,7 @@ bool UEICoopFrontend::Tick(float DeltaSeconds)
 	if (MenuSession() || ScreenUp()) Attach();
 	TickLobbyMusic(CurrentWorld(GetGameInstance()));
 	if (FrameDelay > 0 && (FrameDelay -= DeltaSeconds) <= 0 && Frame.IsValid()) FEIFrozenFrame::Request(Frame);
-	if (auto* Lmp = GetGameInstance()->GetSubsystem<UEILmpSubsystem>()) Lmp->Tick(CurrentWorld(GetGameInstance()), DeltaSeconds);
+	if (auto* Lmp = GetGameInstance()->GetSubsystem<UEILmpSubsystem>()) Lmp->TickFrame(CurrentWorld(GetGameInstance()));
 	TickAway();
 	TickHostModsDownload();
 	EICoopMenuDriver::Tick(this, DeltaSeconds);

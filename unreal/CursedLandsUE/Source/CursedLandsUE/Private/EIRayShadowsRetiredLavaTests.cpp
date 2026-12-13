@@ -4,6 +4,8 @@
 // local_lighting.gd forgets the shadow of a reassigned or inactive slot (_forget_shadow) and admits only active lava
 // (d.active). A retired light now leaves its slot at once and frees it for another light.
 #include "EIRayShadows.h"
+#include "EIMapActor.h"
+#include "EIOptions.h"
 #include "Components/PointLightComponent.h"
 #include "Engine/PointLight.h"
 #include "Engine/World.h"
@@ -30,7 +32,7 @@ bool FEIRayShadowsRetiredLavaTest::RunTest(const FString& Parameters)
 	Selector->ById.Add(FireId, Fire);
 	const ei::Vec3 Eye{0, 0, 0};
 	const ei::gfx::ViewPlanes View = ei::gfx::viewPlanes(Eye, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 1.0f, 1.0f);
-	const auto Hold = [&]
+	const auto Hold = [&](int32 Steps = 20)
 	{
 		// One slot: the nearer (lava) light holds it, the fire waits behind it.
 		Selector->Budget = ei::gfx::ShadowBudget(1);
@@ -44,9 +46,9 @@ bool FEIRayShadowsRetiredLavaTest::RunTest(const FString& Parameters)
 		Lights[1].range = 8;
 		Lights[1].strength = 1;
 		Selector->Budget.assign(Lights, Eye, Eye, View);
-		for (int32 Step = 0; Step < 20; ++Step) Selector->Budget.advance(0.05f);
+		for (int32 Step = 0; Step < Steps; ++Step) Selector->Budget.advance(0.05f);
 		Selector->ApplyShares();
-		return Selector->Budget.share(LavaId) >= 1.0f && Selector->Traced() == 1;
+		return Selector->Budget.share(LavaId) >= (Steps == 20 ? 1.0f : 0.001f) && Selector->Traced() == 1;
 	};
 
 	if (!TestTrue(TEXT("the lava light holds the slot"), Hold())) return false;
@@ -65,6 +67,32 @@ bool FEIRayShadowsRetiredLavaTest::RunTest(const FString& Parameters)
 	AEIRayShadows::Forget(World, Lava);
 	TestEqual(TEXT("a forgotten light's record goes"), Selector->Traced(), 0);
 	TestTrue(TEXT("and its id leaves the budget"), Selector->Budget.share(LavaId) < 0.0f);
+	// CL-710: reuse the winning light as a torch, both fading in and fully admitted.
+	auto* Map = World->SpawnActor<AEIMapActor>();
+	if (!TestNotNull(TEXT("torch map"), Map)) return false;
+	const int32 Old = EIOptions::Get("gfx_firelight");
+	ON_SCOPE_EXIT { EIOptions::Preview({{"gfx_firelight", Old}}); };
+	Lava->SetMobility(EComponentMobility::Movable);
+	auto& Torch = Map->Torches.AddDefaulted_GetRef();
+	Torch.Light = Lava;
+	Torch.Range = 8;
+	Torch.Intensity = 10;
+	Torch.OriginalPosition = Lava->GetComponentLocation();
+	EIOptions::Preview({{"gfx_firelight", 1}});
+	Map->UpdateLights(0.0f);
+	for (int32 Steps : {4,20})
+	{
+		for (int32 Enhanced : {0,1})
+		{
+			if (!TestTrue(TEXT("torch occupies the slot"), Hold(Steps))) return false;
+			EIOptions::Preview({{"gfx_firelight", Enhanced}});
+			Map->UpdateLights(0.0f);
+			TestEqual(TEXT("no stale torch snapshot"), Selector->Traced(), 0);
+			AEIRayShadows::Forget(World, Lava);
+			TestEqual(TEXT("cast flag after release"), !!Lava->CastShadows, Enhanced != 0);
+			TestEqual(TEXT("radius after release"), Lava->SourceRadius > 0, Enhanced != 0);
+		}
+	}
 	return !HasAnyErrors();
 }
 #endif

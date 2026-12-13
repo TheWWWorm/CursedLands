@@ -3,6 +3,7 @@
 // override it. CL-534: the protocol is ei::discord::Client, one piece of code for every platform; each platform here
 // supplies only its transport (Windows: the named pipe; Linux and other Unix: the socket, as Godot's ipc_paths).
 #include "Containers/Ticker.h"
+#include "Async/Async.h"
 #include "EIArenaGameMode.h"
 #include "EIArenaText.h"
 #include "EICoopFrontend.h"
@@ -48,9 +49,17 @@ struct FPipeTransport : ei::discord::Transport
 	bool isOpen() const override { return Pipe != INVALID_HANDLE_VALUE; }
 	long write(const uint8_t* Data, size_t Size) override
 	{
-		DWORD Written = 0;
-		if (!WriteFile(Pipe, Data, DWORD(Size), &Written, nullptr)) return -1;
-		return long(Written);
+		// A non-blocking pipe takes a write whole or not at all: small pieces, so that a queue longer than the peer's
+		// buffer still drains (AUD-ae84b49).
+		size_t Sent = 0;
+		while (Sent < Size)
+		{
+			DWORD Written = 0;
+			if (!WriteFile(Pipe, Data + Sent, DWORD(FMath::Min<size_t>(Size - Sent, 512)), &Written, nullptr)) return -1;
+			if (Written == 0) break;
+			Sent += Written;
+		}
+		return long(Sent);
 	}
 	long read(std::vector<uint8_t>& Into, size_t Limit) override
 	{
@@ -215,4 +224,83 @@ bool FEIDiscordPipeTest::RunTest(const FString& Parameters)
 	CloseHandle(Server);
 	return !HasAnyErrors();
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIDiscordStalledPeerTest, "CursedLands.Platform.Discord.StalledPeerDoesNotBlock",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIDiscordStalledPeerTest::RunTest(const FString& Parameters)
+{
+	const std::string Path = "\\\\.\\pipe\\ei-discord-stall-" + std::to_string(FPlatformProcess::GetCurrentProcessId());
+	HANDLE Server = CreateNamedPipeW(*FString(UTF8_TO_TCHAR(Path.c_str())), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT,
+		1, 1024, 1024, 0, nullptr);
+	if (!TestTrue(TEXT("a pipe to listen on"), Server != INVALID_HANDLE_VALUE)) return false;
+	ConnectNamedPipe(Server, nullptr);
+	const auto Drain = [Server](std::string& Into)
+	{
+		uint8 Buffer[4096];
+		DWORD Got = 0;
+		while (ReadFile(Server, Buffer, sizeof Buffer, &Got, nullptr) && Got > 0) Into.append(reinterpret_cast<const char*>(Buffer), Got);
+	};
+	FPipeTransport Transport;
+	ei::discord::Client Client;
+	const std::vector<std::string> Paths{Path};
+	const std::string Id = ei::discord::PackagedApplicationId;
+	Client.tick(Transport, Paths, 0.0, true, Id, "Ruins", 100, 42);
+	std::string Stream;
+	Drain(Stream);  // the handshake
+	const std::string Ready = "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\",\"data\":{}}";
+	const uint32 Header[2] = {1, uint32(Ready.size())};
+	std::string Frame(reinterpret_cast<const char*>(Header), 8);
+	Frame += Ready;
+	DWORD Written = 0;
+	WriteFile(Server, Frame.data(), DWORD(Frame.size()), &Written, nullptr);
+	Client.tick(Transport, Paths, 1.0, true, Id, "Ruins", 100, 42);
+	TestTrue(TEXT("READY taken"), Client.ready);
+	Drain(Stream);
+	Stream.clear();
+
+	// The peer now reads nothing. Twelve changed activities of 400 bytes each, 16 s apart (the client's update spacing).
+	const auto Details = [](int32 I) { return std::string(400, char('a' + I % 26)) + std::to_string(I); };
+	TFuture<bool> Ticks = Async(EAsyncExecution::ThreadPool, [&]
+	{
+		for (int32 I = 0; I < 12; ++I) Client.tick(Transport, Paths, 20.0 + 16.0 * I, true, Id, Details(I), 100, 42);
+		return true;
+	});
+	const bool bReturned = Ticks.WaitFor(FTimespan::FromSeconds(5.0));
+	TestTrue(TEXT("the game's writes return while the client reads nothing (before: the third write blocked)"), bReturned);
+	if (!bReturned)
+	{
+		CloseHandle(Server);  // releases the blocked writer
+		Ticks.Wait();
+		return false;
+	}
+	TestTrue(TEXT("the pipe is still open"), Transport.isOpen());
+	TestFalse(TEXT("what the pipe could not take waits in the client's queue"), Client.outgoing.empty());
+
+	// The client reads again: every activity arrives, whole and in order, the last one included.
+	for (int32 Round = 0; Round < 60 && (!Client.outgoing.empty() || Round < 3); ++Round)
+	{
+		Drain(Stream);
+		Client.tick(Transport, Paths, 400.0 + Round, true, Id, Details(11), 100, 42);
+	}
+	Drain(Stream);
+	TestTrue(TEXT("the queue is empty"), Client.outgoing.empty());
+	int32 Frames = 0;
+	size_t At = 0;
+	bool bWhole = true;
+	while (At + 8 <= Stream.size())
+	{
+		uint32 Op = 0, Size = 0;
+		FMemory::Memcpy(&Op, Stream.data() + At, 4);
+		FMemory::Memcpy(&Size, Stream.data() + At + 4, 4);
+		if (Op != 1 || At + 8 + Size > Stream.size()) { bWhole = false; break; }
+		++Frames;
+		At += 8 + Size;
+	}
+	TestTrue(TEXT("the bytes are whole SET_ACTIVITY frames"), bWhole && At == Stream.size());
+	TestEqual(TEXT("one frame per changed activity"), Frames, 12);
+	TestTrue(TEXT("the last activity arrived"), Stream.find(Details(11)) != std::string::npos);
+	CloseHandle(Server);
+	return !HasAnyErrors();
+}
+
 #endif

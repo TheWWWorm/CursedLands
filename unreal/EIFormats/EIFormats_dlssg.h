@@ -3,6 +3,23 @@
 // the row's reason (reason_for) and the per-frame gate shares FsrGraphics.campaign_gate's view.
 // Pure rules; the Streamline calls live in EIDlssFG.
 namespace ei::dlssg {
+// CL-717: count distinct rendered frames reporting multiple presents. A mode
+// request or a stale measurement on one frame cannot demonstrate recovery.
+struct PresentWindow {
+    unsigned frame = 0, samples = 0;
+    double start = 0, last = 0;
+    bool seen = false;
+    bool observe(unsigned rendered, double now, bool generated) {
+        if (seen && rendered == frame) return false;
+        frame = rendered;
+        seen = true;
+        if (!generated || now - last > .25 || now < last) samples = 0;
+        if (!generated) return false;
+        if (!samples++) start = now;
+        last = now;
+        return samples >= 3 && now - start >= .25;
+    }
+};
 struct Facts {
 	bool engine = false;        // this build has Streamline's DLSS-G (the NvRTX engine)
 	bool sr = false;            // DLSS itself runs on this GPU and driver

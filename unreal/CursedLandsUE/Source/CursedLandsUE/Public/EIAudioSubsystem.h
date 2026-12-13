@@ -221,6 +221,7 @@ private:
 	friend struct FEIAmbientPauseProbe;
 	void LogMixerVoices() const;
 	friend class FEICoopGuestStateIsolationTest;
+	friend class FEIQuietAckOrderTest;
 	friend class FEICoopWorldRolesTest;
 	friend class FEICoopVoiceIdentityTest;
 	friend class FEIVoiceHandoffTest;  // AUD-5953ee8
@@ -233,6 +234,8 @@ private:
 	friend class FEITorchRemovedTest;  // CursedLands.Campaign.Audio.RemovedTorchSilent (AUD-ee8940c)
 	friend class FEIGameOverSilenceTest;  // CursedLands.Campaign.Audio.GameOverSilence (PAR-14f779f)
 	friend class FEISharedOneShotPcmTest;  // CursedLands.Campaign.Audio.OneShotsShareCachedPcm (AUD-a4293f2)
+	friend class FEIRandomSourceMarginTest;  // CursedLands.Campaign.Audio.RandomSourceSilentAtItsOuterRadius (AUD-324fc65)
+	friend class FEIVoiceLastLineTest;  // CursedLands.Campaign.Audio.RepeatFilterKeepsTheLastLine (AUD-94235da)
 	struct FVoice
 	{
 		double Until = 0.0;  // the playing line's end (game seconds)

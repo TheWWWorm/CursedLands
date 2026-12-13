@@ -295,6 +295,7 @@ public:
 	FString ItemLogText(const FString& Id, int32 Count = 1);
 	// A texts.res entry's first line, trimmed ("" when missing).
 	FString TextLine(const FString& Key);
+	int32 TextLineReads = 0;  // lines read from the archive (load audit LDP-23d4b0b: a repeat asks the kept table)
 	const FString* VillagePersona(int64 ScriptId);
 	// A tip's whole text (GameData.text, stripped): its title line and the
 	// lines under it (TextLine keeps the first only).

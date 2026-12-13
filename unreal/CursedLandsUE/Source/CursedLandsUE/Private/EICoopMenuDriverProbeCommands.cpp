@@ -13,6 +13,7 @@
 #include "EIGrass.h"
 #include "EIHeroLights.h"
 #include "EIMusicSubsystem.h"
+#include "EIPlayerSwap.h"
 #include "EIWindSubsystem.h"
 #include "EICoopReplica.h"
 #include "EngineUtils.h"
@@ -100,6 +101,11 @@ bool RunOverlayCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld*
 		State->SetBoolField(TEXT("wind"), Wind && Wind->IsRunning());
 		State->SetNumberField(TEXT("hero_lights"), Lights ? Lights->Shown() : -1);
 		State->SetNumberField(TEXT("music_combat"), Music ? Music->CombatFlag : -1);
+		State->SetStringField(TEXT("music_forced"), Music ? Music->ForcedPlaying() : FString());
+		// The round trip this seat's player list shows for each player (AUD-d2fbbfb; -1: none).
+		TArray<TSharedPtr<FJsonValue>> Pings;
+		for (int64 Owner = 0; Owner < 2; ++Owner) Pings.Add(MakeShared<FJsonValueNumber>(EIPlayerSwap::PingOf(World, Owner)));
+		State->SetArrayField(TEXT("pings"), Pings);
 		State->SetNumberField(TEXT("faces"), Hud->FacesDrawn);
 		State->SetNumberField(TEXT("faces_own"), Hud->FaceOwn);
 		if (const auto* Host = Cast<AEIPlayerController>(PC))
@@ -149,6 +155,14 @@ bool RunOverlayCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld*
 		else if (!Best) Result = TEXT("no such unit");
 		else if (On == TEXT("fogged")) Spells->MagicFx(Best, Spell, 20.0f, 1.0f);
 		else Spells->CastUnit(Hero, Spell, Best, Best->FeetLocation());
+	}
+	else if (Cmd == TEXT("seatmusic"))
+	{
+		// Host: the track the zone plays now, forced as a script's PlayMusic forces one.
+		auto* Music = UEIMusicSubsystem::Get(World);
+		const FString Track = Music ? FString(UTF8_TO_TCHAR(Music->Rules().current().c_str())) : FString();
+		if (Track.IsEmpty()) Result = TEXT("no zone track");
+		else Music->PlayForced(Track);
 	}
 	else if (Cmd == TEXT("seatmiss"))
 	{

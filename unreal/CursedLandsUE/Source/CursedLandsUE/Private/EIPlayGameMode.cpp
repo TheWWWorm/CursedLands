@@ -197,6 +197,7 @@ void AEIPlayGameMode::SpawnMapUnits(const UEISaveGame* Save)
 		// the spawn; they are spawned unbuilt. A Godot save's untouched row stays as the map has it.
 		const FEISavedUnit* Row = Save && Save->Units.IsValidIndex(I) ? &Save->Units[I] : nullptr;
 		const bool bUnbuilt = Row && !Row->bPresent && !Row->bImportUntouched;
+		if (Map->UnitSpawns[I].bRetired) continue;  // CL-730: a retired side quest's record keeps its row, no actor
 		if (AEIUnit* U = SpawnUnit(Map->UnitSpawns[I], false, bUnbuilt))
 		{
 			U->SpawnIndex = I;
@@ -576,6 +577,7 @@ bool AEIPlayGameMode::AddMob(const FString& File, ei::Mob& Out, TArray<AEIUnit*>
 	if (auto* Spells = GetWorld()->GetSubsystem<UEISpellSubsystem>()) Spells->LightMapCampfires(*Map, Out);
 	for (int32 I = First; I < Map->UnitSpawns.Num(); ++I)
 	{
+		if (Map->UnitSpawns[I].bRetired) continue;  // CL-730
 		if (AEIUnit* U = SpawnUnit(Map->UnitSpawns[I], false))
 		{
 			U->SpawnIndex = I;

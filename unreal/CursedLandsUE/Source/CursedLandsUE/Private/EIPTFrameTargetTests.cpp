@@ -61,6 +61,16 @@ bool FEIPTFrameTargetHeldTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("still the scalability level's"), Read(1).Priority, uint32(ECVF_SetByScalability));
 	TestEqual(TEXT("the mode's priority back"), Read(0).Priority, uint32(ECVF_SetByScalability));
 
+	for (size_t I : {size_t(1), size_t(2), size_t(3)})
+	{
+		const auto Was = Read(I);
+		TestEqual(TEXT("target before override"), EIPTFrameTarget::ApplyTarget(60), 60);
+		Put(I, 33.33f, ECVF_SetByConsole);
+		TestEqual(TEXT("CL-696: target no longer owned"), EIPTFrameTarget::ApplyTarget(60), 0);
+		TestEqual(TEXT("console value retained"), Read(I).Value, 33.33f);
+		TestEqual(TEXT("mode restored"), Read(0).Value, 0.f);
+		Put(I, Was.Value, EConsoleVariableFlags(Was.Priority));
+	}
 	// A target taken back by a higher priority while in force: no longer reported.
 	TestEqual(TEXT("in force again"), EIPTFrameTarget::ApplyTarget(30), 30);
 	Put(0, 0.0f, ECVF_SetByConsole);

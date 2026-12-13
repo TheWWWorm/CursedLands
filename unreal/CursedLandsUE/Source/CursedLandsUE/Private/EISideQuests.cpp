@@ -12,6 +12,7 @@
 #include "EIGameData.h"
 #include "EIPlayGameState.h"
 #include "EIScriptSubsystem.h"
+#include "EISaveGame.h"
 #include "EIUnrealConvert.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
@@ -369,35 +370,51 @@ bool CheckRewards(const UObject* Context)
 	return true;
 }
 
-FString ActiveForMap(const UObject* Context, const FString& Terrain)
+FString ActiveForMap(const UObject* Context, const FString& Terrain, const FString& MobName)
 {
-	return EIUnreal::Wide(ei::sidequests::activeOnTerrain(All(Context), States(Context), EIUnreal::Utf8(Terrain)));
+	return EIUnreal::Wide(ei::sidequests::activeOnZone(All(Context), States(Context), EIUnreal::Utf8(Terrain), EIUnreal::Utf8(MobName)));
 }
 
 namespace
 {
-TMap<TObjectKey<UWorld>, FString>& RestoredQuestSources()
+struct FRestoredLayout
 {
-	static TMap<TObjectKey<UWorld>, FString> Sources;
-	return Sources;
+	std::vector<ei::savedlayout::QuestOverlay> Overlays;
+	std::string Source;
+	int After = 0;
+	int Mobs = 0;
+};
+TMap<TObjectKey<UWorld>, FRestoredLayout>& RestoredLayouts()
+{
+	static TMap<TObjectKey<UWorld>, FRestoredLayout> Layouts;
+	return Layouts;
 }
 }
 
-void SetRestoredQuestSource(const UObject* Context, const FString& QuestSource)
+void SetRestoredLayout(const UObject* Context, const UEISaveGame* Save)
 {
-	if (UWorld* World = Context ? Context->GetWorld() : nullptr)
+	UWorld* World = Context ? Context->GetWorld() : nullptr;
+	if (!World) return;
+	if (!Save)
 	{
-		if (QuestSource.IsEmpty()) RestoredQuestSources().Remove(World);
-		else RestoredQuestSources().Add(World, QuestSource);
+		RestoredLayouts().Remove(World);
+		return;
 	}
+	FRestoredLayout L;
+	for (const FEISavedQuestOverlay& O : Save->QuestOverlays)
+		L.Overlays.push_back({EIUnreal::Utf8(O.Id.ToLower()), O.AfterMobs, false, O.bMovedIds});
+	L.Source = EIUnreal::Utf8(Save->ScriptQuestSource.ToLower());
+	L.After = Save->QuestUnitsAfterMobs;
+	L.Mobs = Save->AddedMobs.Num();
+	RestoredLayouts().Add(World, MoveTemp(L));
 }
 
-FString OverlayForMap(const UObject* Context, const FString& Terrain)
+std::vector<ei::savedlayout::QuestOverlay> OverlaysForMap(const UObject* Context, const FString& Active)
 {
 	const UWorld* World = Context ? Context->GetWorld() : nullptr;
-	const FString* Saved = World ? RestoredQuestSources().Find(World) : nullptr;
-	return EIUnreal::Wide(ei::savedlayout::overlayToMerge(Saved ? EIUnreal::Utf8(*Saved) : std::string(),
-		EIUnreal::Utf8(ActiveForMap(Context, Terrain))));
+	const FRestoredLayout* L = World ? RestoredLayouts().Find(World) : nullptr;
+	return L ? ei::savedlayout::questOverlays(L->Overlays, L->Source, L->After, L->Mobs, EIUnreal::Utf8(Active.ToLower()))
+		: ei::savedlayout::questOverlays({}, "", 0, 0, EIUnreal::Utf8(Active.ToLower()));
 }
 
 std::string BriefingText(const UObject* Context, const FString& Id)

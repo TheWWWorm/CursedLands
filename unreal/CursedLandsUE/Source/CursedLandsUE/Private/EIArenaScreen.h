@@ -69,6 +69,10 @@ public:
 
 	// The header's phase line, for the co-op driver's reports.
 	FString ShownPhase() const { return PhaseText(); }
+	// The header's clock line ("First place", "Eliminated", the countdown), for the pair driver (ONE-3b9fe37).
+	FString ShownClock() const { return ClockText(); }
+	// The damage report's roster: the fought army while preparing (aui::damageArmy, AUD-e66d1a7), else FieldArmy.
+	const std::vector<ei::arena::Entry>& DamageArmy() const;
 private:
 	struct FHoverRow { TWeakPtr<SWidget> Widget; FString Key, Help, Title, Item; bool bInModal = false; };
 	struct FNotice { int32 Uid = 0, Family = -1, OldRank = 0, Rank = 0; FString From, To; bool bNextRound = false; };
@@ -182,8 +186,6 @@ private:
 	std::string Stage() const;
 	ei::arena::Tournament* League() const;
 	const std::vector<ei::arena::Entry>& FieldArmy() const;
-	// The damage report's roster: the fought army while preparing (aui::damageArmy, AUD-e66d1a7), else FieldArmy.
-	const std::vector<ei::arena::Entry>& DamageArmy() const;
 	int32 StandingResult(int32 Player) const;
 	FLinearColor StandingColor(int32 Player) const;
 	void UpdateBanner(float Dt, bool Covered);

@@ -117,6 +117,33 @@ def windowless_viewport(text):
     return text
 
 
+def render_frame_ids(text):
+    """CL-701. The render thread advances once per frame, even when several worlds tick."""
+    for dest in ("PrepareDescOuter.frameID", "interpolateParams->frameID"):
+        old = f"{dest} = View->Family->FrameCounter;"
+        new = f"{dest} = GFrameNumberRenderThread;"
+        if text.count(old) + text.count(new) != 1:
+            raise ValueError("The plugin's frame generation IDs changed. Review the prepare and dispatch paths.")
+        text = text.replace(old, new)
+    if text.count("ConfigDesc.frameID = interpolateParams->frameID;") != 1:
+        raise ValueError("Check that FSR configuration and dispatch still share the same ID.")
+    return text
+
+
+def presentation_time(text, interpolation):
+    """CL-716: EI supplies the whole rendered interval on the game view."""
+    target, view = ("PrepareDescOuter", "View->") if interpolation else ("FsrDispatchParams", "View.")
+    family = view + "Family->"
+    prefix = target + ".frameTimeDelta = "
+    world = family + "Time.GetDeltaWorldTimeSeconds()"
+    real = family + "Time.GetDeltaRealTimeSeconds()"
+    old = prefix + world + " * 1000.f;"
+    new = prefix + f"(!GIsEditor && {family}bIsMainViewFamily ? {real} : {world}) * 1000.f;"
+    if text.count(old) + text.count(new) != 1:
+        raise ValueError(f"unrecognized FSR timing for {target}")
+    return text.replace(old, new)
+
+
 def install(plugin, project):
     source = Path(plugin) / "FSR"
     if not (source / "FSR.uplugin").is_file():
@@ -134,7 +161,8 @@ def refresh(project):
     if not (destination / "FSR.uplugin").is_file():
         raise SystemExit(f"{destination} is not an installed AMD FSR plugin")
     edits = (("FSR.uplugin", source_descriptor), (BACKEND_RULES, nvapi_rules), (BACKEND, swapchain_provider),
-             (UPSCALER, forwarded_denoiser), (INTERPOLATION, windowless_viewport))
+             (UPSCALER, lambda text: presentation_time(forwarded_denoiser(text), False)),
+             (INTERPOLATION, lambda text: presentation_time(render_frame_ids(windowless_viewport(text)), True)))
     changed = {}
     for name, edit in edits:
         path = destination / name

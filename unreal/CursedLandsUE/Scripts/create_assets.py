@@ -9,7 +9,7 @@ To regenerate only M_EIGrass using the existing MPC_EIWind, append
 figure, portrait and flame materials, append -EIArenaUiMaterialsOnly. To regenerate the two water materials
 using the existing MPC_EIWeather, append -EIWaterMaterialsOnly. To regenerate
 the lit figure variants, append -EIFigureMaterialsOnly. To regenerate only the glow outline (M_EIOutline, CL-543),
-append -EIOutlineMaterialOnly.
+append -EIOutlineMaterialOnly. To rebuild the sun and local terrain shadow function only, append -EILandShadowOnly.
 
 Re-running without a targeted flag replaces all materials. After building the project module, generate
 its source-only arena surround meshes once (and after source mesh changes):
@@ -3333,6 +3333,21 @@ def cloud_sheet_shadow():
     land_sun.set_editor_property("texture", unreal.load_asset("/Engine/EngineResources/Black"))
     land_sun.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
     shade = custom_node(m, """
+// CL-708: local shadow rays still see terrain when sun visibility comes from the field.
+// LandSun.g is the height in metres. Avoid both endpoints and bias for half-float heights.
+if (LocalLamp.w > 0.5) {
+    float3 delta = LocalLamp.xyz - P;
+    int steps = clamp((int)ceil(length(delta.xy) / 50.0), 2, 64);
+    [loop] for (int i = 1; i < steps; ++i) {
+        float3 q = P + delta * ((float)i / steps);
+        float2 grid = float2(q.x - LandSunSize.z, LandSunSize.w - q.y) / 100.0;
+        if (all(grid >= 0.0) && all(grid <= LandSunSize.xy - 1.0)) {
+            float h = LandSun.SampleLevel(LandSunSampler, (grid + 0.5) / LandSunSize.xy, 0.0).g;
+            if (h > q.z / 100.0 + 0.08) return 0.0;
+        }
+    }
+    return 1.0;
+}
 float3 eye = P / 100.0;
 float3 sun = normalize(ToSun);
 // ei::gfx::landSunVisibility: the land's own shadow, interpolated per grid vertex. It holds for
@@ -3355,6 +3370,7 @@ return land * (1.0 - density * SheetShadow);
         "SheetNoise": (noise_texture(m, "SheetNoise", -650, 200), ""),
         "SheetOn": (param(scalar, "SheetOn", 1.0, 300), ""),
         "LandSun": (land_sun, ""), "LandSunSize": (param(unreal.MaterialExpressionVectorParameter, "LandSunSize", unreal.LinearColor(0, 0, 0, 0), 650), "RGBA"),
+        "LocalLamp": (param(unreal.MaterialExpressionVectorParameter, "LocalLamp", unreal.LinearColor(0, 0, 0, 0), 800), "RGBA"),
         "SheetShadow": (param(scalar, "SheetShadow", 0.0, 350), ""),
         "SheetThreshold": (param(scalar, "SheetThreshold", 1.0, 400), ""),
         "PhaseX": (param(scalar, "PhaseX", 0.0, 450), ""),
@@ -5218,6 +5234,12 @@ def main():
 
 if unreal.SystemLibrary.parse_param(unreal.SystemLibrary.get_command_line(), "EIArenaUiMaterialsOnly"):
     arena_ui_materials()
+elif unreal.SystemLibrary.parse_param(unreal.SystemLibrary.get_command_line(), "EILandShadowOnly"):
+    m = cloud_sheet_shadow()
+    errors = MEL.recompile_material(m)
+    if errors or not ASSETS.save_loaded_asset(m):
+        raise RuntimeError(f"Could not rebuild local land shadow material: {errors}")
+    unreal.log(f"EI_ASSETS created {m.get_path_name()}")
 elif unreal.SystemLibrary.parse_param(unreal.SystemLibrary.get_command_line(), "EIGrassMaterialOnly"):
     grass_material_only()
 elif unreal.SystemLibrary.parse_param(unreal.SystemLibrary.get_command_line(), "EIWaterMaterialsOnly"):

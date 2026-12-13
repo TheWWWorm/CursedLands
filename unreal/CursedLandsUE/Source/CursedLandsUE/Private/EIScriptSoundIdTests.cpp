@@ -209,6 +209,45 @@ bool FEIScriptFxIdRoundedTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("the same fractional id deletes it (before: it addressed 2, and the source stayed)"), Journal(TEXT("CreateParticleSource")).IsEmpty());
 	Script->RunSnippet(TEXT("CreatePointLight(4.6,1,1,0,5,1,1,1)"), nullptr, true);
 	TestTrue(TEXT("a point light too: the rounded id"), Journal(TEXT("CreatePointLight")) == TArray<int32>({5}));
+	// AUD-54b8b19: two automatic particle sources are two sources.
+	const auto ParticleIds = [&]
+	{
+		TArray<FEISavedScriptFxCommand> Records;
+		Script->WorldFxRecords(Records);
+		TArray<int32> Ids;
+		for (const FEISavedScriptFxCommand& R : Records)
+			if (R.Name == TEXT("CreateParticleSource")) Ids.Add(R.Id);
+		return Ids;
+	};
+	const TArray<int32> ParticlesBefore = ParticleIds();
+	Script->RunSnippet(TEXT("CreateParticleSource(-1,5,5,0,1,\"teleport\") CreateParticleSource(-1,6,6,0,1,\"teleport\")"), nullptr, true);
+	const TArray<int32> Particles = ParticleIds();
+	if (TestEqual(TEXT("two automatic particle sources add two creations (before: the second replaced the first)"), Particles.Num() - ParticlesBefore.Num(), 2))
+	{
+		const int32 A = Particles.Last(1), B = Particles.Last();
+		TestTrue(TEXT("with two different negative ids"), A < 0 && B < 0 && A != B);
+		Script->RunSnippet(FString::Printf(TEXT("DeleteParticleSource(%d)"), A), nullptr, true);
+		TestEqual(TEXT("deleting the first leaves the second"), ParticleIds().Num(), Particles.Num() - 1);
+		TestTrue(TEXT("and it is the second"), ParticleIds().Contains(B) && !ParticleIds().Contains(A));
+	}
+	// AUD-ecd7457: a long-lived source keeps one move and one size, not every update.
+	Script->RunSnippet(TEXT("CreatePointLight(9,1,1,0,5,1,1,1)"), nullptr, true);
+	for (int32 I = 0; I < 40; ++I) Script->RunSnippet(FString::Printf(TEXT("MovePointLight(9,%d,2,0)"), I + 2), nullptr, true);
+	Script->RunSnippet(TEXT("CreateParticleSource(11,3,3,0,1,\"teleport\")"), nullptr, true);
+	for (int32 I = 0; I < 40; ++I) Script->RunSnippet(FString::Printf(TEXT("SetParticleSourceSize(11,%d)"), I + 2), nullptr, true);
+	TArray<FEISavedScriptFxCommand> Kept;
+	Script->WorldFxRecords(Kept);
+	int32 Moves = 0, Sizes = 0;
+	float LastMoveX = 0.0f, LastSize = 0.0f;
+	for (const FEISavedScriptFxCommand& R : Kept)
+	{
+		if (R.Name == TEXT("MovePointLight") && R.Id == 9) { ++Moves; LastMoveX = R.Args[1].Num; }
+		if (R.Name == TEXT("SetParticleSourceSize") && R.Id == 11) { ++Sizes; LastSize = R.Args[1].Num; }
+	}
+	TestEqual(TEXT("40 moves of one light are one command (before: 40)"), Moves, 1);
+	TestEqual(TEXT("and it is the last position"), LastMoveX, 41.0f);
+	TestEqual(TEXT("40 sizes of one source are one command (before: 40)"), Sizes, 1);
+	TestEqual(TEXT("and it is the last size"), LastSize, 41.0f);
 	return !HasAnyErrors();
 }
 

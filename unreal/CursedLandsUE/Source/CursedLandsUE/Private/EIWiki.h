@@ -25,6 +25,7 @@ template<typename OptionType> class SComboBox;
 class SEIWiki : public SCompoundWidget, public IEIPadPanel
 {
  friend class FEIWikiPadPanelTest;
+ friend class FEIWikiSearchSubtitlesTest;
  friend class FEIWikiAddToPlanStaysTest;
  friend class FEIWikiMapMarkFollowsTheVisitTest;
  friend class FEIWikiConstructorCopyLinkTest;

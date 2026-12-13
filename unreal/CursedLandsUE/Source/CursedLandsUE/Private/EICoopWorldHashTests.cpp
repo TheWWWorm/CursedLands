@@ -28,6 +28,15 @@ bool FEICoopWorldHashTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("a later map"), FFileHelper::SaveStringToFile(TEXT("second, changed"), *FPaths::Combine(Dir, TEXT("zone2.mob"))));
     TestEqual(TEXT("a change to a later map changes it (before: only zone1 counted)"), EICoopBridge::MapsHash(Dir),
         FString(TEXT("18ac7c868ca82ef086997593386a8f89")));
+    // LDP-8dcff96: the digest is kept while name, size and write time are unchanged (before: every file was read and hashed again).
+    const FString Later = FPaths::Combine(Dir, TEXT("zone2.mob"));
+    const FString Kept = EICoopBridge::MapsHash(Dir);
+    const FDateTime Stamp = IFileManager::Get().GetTimeStamp(*Later);
+    TestTrue(TEXT("the same bytes' length, other content"), FFileHelper::SaveStringToFile(TEXT("second, CHANGED"), *Later));
+    TestTrue(TEXT("its write time put back"), IFileManager::Get().SetTimeStamp(*Later, Stamp));
+    TestEqual(TEXT("an unchanged name, size and time answers from the kept digest"), EICoopBridge::MapsHash(Dir), Kept);
+    TestTrue(TEXT("a later write time"), IFileManager::Get().SetTimeStamp(*Later, Stamp + FTimespan::FromSeconds(5)));
+    TestNotEqual(TEXT("is seen and hashed again"), EICoopBridge::MapsHash(Dir), Kept);
     TestEqual(TEXT("no maps, no digest"), EICoopBridge::MapsHash(FPaths::Combine(Dir, TEXT("none"))), FString());
 
     // The stock data: the English, Russian and German editions here all give Godot's 856c25... over 137 maps.

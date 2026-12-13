@@ -1,0 +1,465 @@
+#if WITH_DEV_AUTOMATION_TESTS
+// The guest-purse economy rules, run on the real functions in an isolated campaign world with a fake session authority
+// (as CursedLands.Coop.Lmp.HeldGameplayContext and CursedLands.Campaign.Script.QuestItemStack build theirs).
+#include "EIFormats_coopguest.h"
+#include "EIMapActor.h"
+#include "EIFormats_arena_terrain.h"
+#include "EILmp.h"
+#include "EICamp.h"
+#include "EICharacterView.h"
+#include "EICoopSessionGameplayState.h"
+#include "EICoopSessionIdentity.h"
+#include "EICoopSessionState.h"
+#include "EICoopSessionSubsystem.h"
+#include "EIFormats.h"
+#include "EIFormats_shops.h"
+#include "EIGameData.h"
+#include "EIPlayGameMode.h"
+#include "EIPlayGameState.h"
+#include "EISaveGame.h"
+#include "EIScriptSubsystem.h"
+#include "EIUnit.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
+#include "Engine/World.h"
+#include "Misc/AutomationTest.h"
+#include "Misc/ScopeExit.h"
+
+struct FEIGuestPurseWorld
+{
+	UGameInstance* Game = nullptr;
+	UEIGameDataSubsystem* Data = nullptr;
+	UWorld* World = nullptr;
+	AEIPlayGameMode* Mode = nullptr;
+	AEIPlayGameState* GS = nullptr;
+	UEICoopSessionSubsystem* Session = nullptr;
+	bool bMenuChanged = false, bMenuWas = false;
+
+	bool Begin(FAutomationTestBase& Test)
+	{
+		if (GEngine)
+			for (const FWorldContext& Context : GEngine->GetWorldContexts())
+				if (auto* Candidate = UEIGameDataSubsystem::Get(Context.World());
+					Candidate && Candidate->IsOpen() && Candidate->CampaignId() == TEXT("cursed_lands") && Candidate->Game().db)
+				{
+					Game = Context.World()->GetGameInstance();
+					Data = Candidate;
+					break;
+				}
+		if (!Test.TestTrue(TEXT("stock campaign data and a game instance"), Game && Data)) return false;
+		Session = Game->GetSubsystem<UEICoopSessionSubsystem>();
+		if (!Test.TestTrue(TEXT("a session subsystem with no session running"), Session && !Session->Authority)) return false;
+		const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+			.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+		World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+		if (!Test.TestNotNull(TEXT("isolated world"), World)) return false;
+		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+		World->SetGameInstance(Game);
+		const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/CursedLandsUE.EIPlayGameMode"), TRAVEL_Absolute);
+		if (!Test.TestTrue(TEXT("campaign mode installed"), World->SetGameMode(URL))) return false;
+		World->InitializeActorsForPlay(URL);
+		Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+		GS = World->GetGameState<AEIPlayGameState>();
+		if (!GS)
+		{
+			GS = World->SpawnActor<AEIPlayGameState>();
+			World->SetGameState(GS);
+		}
+		if (!Test.TestTrue(TEXT("campaign mode and game state"), Mode && GS)) return false;
+		// The session as the menu runs it, over this world.
+		bMenuWas = EICoopSessionIdentity::MenuSession();
+		bMenuChanged = true;
+		EICoopSessionIdentity::SetMenuSession(true);
+		Session->Authority = MakeShared<FEICoopSessionAuthority>();
+		auto& A = *Session->Authority;
+		A.World = World;
+		A.Started = true;
+		A.ActivePurse = -1;
+		const uint64 Key = EICoopWorldKey(World);
+		if (!Test.TestTrue(TEXT("loaded session world"),
+			A.WorldLease.begin(Key + 1000, 1) && A.WorldLease.adopt(1, Key + 1000, Key) && A.WorldLease.complete(Key))) return false;
+		A.Gameplay = MakeShared<FEICoopSessionGameplayState>();
+		A.Gameplay->Mode = Mode;
+		A.Gameplay->Ready = true;
+		return Test.TestTrue(TEXT("session gameplay ready"), Session->GameplayReady());
+	}
+	void End()
+	{
+		if (Session) Session->Authority.Reset();
+		if (bMenuChanged) EICoopSessionIdentity::SetMenuSession(bMenuWas);
+		if (World)
+		{
+			World->EndPlay(EEndPlayReason::Quit);
+			World->DestroyWorld(false);
+			GEngine->DestroyWorldContext(World);
+			World = nullptr;
+		}
+	}
+	FEICoopSessionAuthority& Auth() const { return *Session->Authority; }
+};
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIFixItemsEveryoneTest, "CursedLands.Coop.Guest.FixItemsEveryone",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+// AUD-5851451 (CampaignState.fix_items): the script's FixItems mends the party, the incoming party the transition staged,
+// the parked parties and their bags, the waiting and dismissed companions, and every player's heroes, records and bags;
+// before, only Mode->Party and the active bag.
+bool FEIFixItemsEveryoneTest::RunTest(const FString& Parameters)
+{
+	FEIGuestPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this)) return false;
+	UEIScriptSubsystem* Script = Fix.World->GetSubsystem<UEIScriptSubsystem>();
+	if (!TestNotNull(TEXT("the script subsystem"), Script)) return false;
+	const FString Worn = TEXT("long bow.iron@4.5"), Whole = TEXT("long bow.iron");
+	const auto WornRecord = []
+	{
+		FEISavedUnit R;
+		R.ArmorWear = {3.0f};
+		R.WeaponWear = {1.5f};
+		R.QuickItems = {TEXT("long bow.iron@2.0")};
+		return R;
+	};
+	// The incoming party the bz13h transition staged, a parked party with its bag, the waiting and dismissed companions.
+	Fix.Mode->SwappedRecords = {WornRecord()};
+	FEISavedParty Parked;
+	Parked.Members = {WornRecord()};
+	Parked.Bag.Add(Worn, 1);
+	Fix.Mode->StoredParties = {Parked};
+	Fix.Mode->WaitingMercs = {WornRecord()};
+	Fix.Mode->DismissedMercs = {WornRecord()};
+	Fix.GS->Bag.Add(Worn, 1);  // the active bag: the one the old code did mend
+	// Guest 2: a private purse, its own hero record and bag waiting behind a role, a role's record and bag, a carried hero.
+	auto& A = Fix.Auth();
+	A.Guests.FindOrAdd(2);
+	auto& Guest = A.Guests.FindChecked(2);
+	Guest.bOwnPurse = true;
+	Guest.Bag.Add(Worn, 1);
+	Guest.NormalHero = WornRecord();
+	Guest.NormalBag.Add(Worn, 2);
+	Guest.RoleRecords.Add(TEXT("story"), WornRecord());
+	Guest.RoleBags.Add(TEXT("story"), TMap<FString, int32>{{Worn, 1}});
+	A.CarriedHeroes.Add(2, WornRecord());
+
+	const int32 Fixed = Script->FixItems();
+	TestTrue(TEXT("something was mended"), Fixed > 0);
+	// Control: what the old code mended.
+	TestFalse(TEXT("the active bag is mended"), Fix.GS->Bag.Contains(Worn));
+	TestEqual(TEXT("and its stack is whole"), Fix.GS->Bag.FindRef(Whole), 1);
+	// Everything the old code skipped.
+	const FEISavedUnit& Incoming = Fix.Mode->SwappedRecords[0];
+	TestTrue(TEXT("the incoming party's staged record is mended (before: worn)"),
+		Incoming.ArmorWear[0] == 0.0f && Incoming.WeaponWear[0] == 0.0f && Incoming.QuickItems[0] == Whole);
+	const FEISavedParty& Stored = Fix.Mode->StoredParties[0];
+	TestTrue(TEXT("a parked party's member is mended"), Stored.Members[0].ArmorWear[0] == 0.0f);
+	TestTrue(TEXT("and its bag"), !Stored.Bag.Contains(Worn) && Stored.Bag.FindRef(Whole) == 1);
+	TestTrue(TEXT("a waiting companion is mended"), Fix.Mode->WaitingMercs[0].ArmorWear[0] == 0.0f);
+	TestTrue(TEXT("a dismissed companion is mended"), Fix.Mode->DismissedMercs[0].WeaponWear[0] == 0.0f);
+	TestTrue(TEXT("a guest's private bag is mended (before: worn)"), !Guest.Bag.Contains(Worn) && Guest.Bag.FindRef(Whole) == 1);
+	TestTrue(TEXT("its own hero's waiting record and bag are mended"),
+		Guest.NormalHero.ArmorWear[0] == 0.0f && !Guest.NormalBag.Contains(Worn) && Guest.NormalBag.FindRef(Whole) == 2);
+	TestTrue(TEXT("a role's record and bag are mended"),
+		Guest.RoleRecords.FindChecked(TEXT("story")).ArmorWear[0] == 0.0f && !Guest.RoleBags.FindChecked(TEXT("story")).Contains(Worn));
+	TestTrue(TEXT("a carried hero is mended"), A.CarriedHeroes.FindChecked(2).ArmorWear[0] == 0.0f);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGuestBagRechargeTest, "CursedLands.Coop.Guest.PrivateBagRecharges",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+// AUD-6b2e8c1 (_recharge_items: every present player's own bag): a spent charged item in a guest's private bag
+// regains charge with the world's tick; before, only the bag standing in the game state did.
+bool FEIGuestBagRechargeTest::RunTest(const FString& Parameters)
+{
+	FEIGuestPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this)) return false;
+	const ei::Database& Db = *Fix.Data->Game().db;
+	FString Spent;
+	for (const TCHAR* Candidate : {TEXT("uniquegipathadagan plate.steel|healing{it}"), TEXT("uniquegipathadagan helm.iron|prot_fire{it}"),
+		TEXT("uniquegipathadagan plate.adamantium|regeneration{ic;e2;e2;e2}")})
+	{
+		const FString Id = FString(Candidate) + TEXT("@0~3.0");  // "<item>@<lost>~<spent>"
+		if (FString(UTF8_TO_TCHAR(ei::shops::recharge(Db, TCHAR_TO_UTF8(*Id)).c_str())) != Id) { Spent = Id; break; }
+	}
+	if (!TestFalse(TEXT("precondition: a stock charged item that recharges"), Spent.IsEmpty())) return false;
+
+	auto& A = Fix.Auth();
+	A.Gameplay->OwnerEntity.Add(2, 7);  // guest 2 stands in this world
+	A.Guests.FindOrAdd(2);
+	A.Guests.FindOrAdd(3);              // guest 3 is in no world
+	A.Guests.FindChecked(2).bOwnPurse = true;
+	A.Guests.FindChecked(2).Bag.Add(Spent, 1);
+	A.Guests.FindChecked(3).bOwnPurse = true;
+	A.Guests.FindChecked(3).Bag.Add(Spent, 1);
+	Fix.GS->Bag.Add(Spent, 1);  // the host's own bag
+
+	const int32 StepsBefore = A.GuestBagSteps, MovedBefore = A.GuestRecharges;
+	Fix.GS->RechargeBag(0.2f);  // three 0.055 s steps
+	TestFalse(TEXT("control: the active bag recharged"), Fix.GS->Bag.Contains(Spent));
+	TestTrue(TEXT("the present guest's private bag recharged (before: untouched)"), !A.Guests.FindChecked(2).Bag.Contains(Spent));
+	TestTrue(TEXT("and it was counted"), A.GuestBagSteps > StepsBefore && A.GuestRecharges > MovedBefore);
+	TestTrue(TEXT("a guest in no world is not stepped"), A.Guests.FindChecked(3).Bag.Contains(Spent));
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGuestBrokenGearTest, "CursedLands.Coop.Guest.BrokenGearToItsOwnersBag",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+// AUD-3f2792d (Session._on_item_worn): the broken piece goes into its wearer's own bag.
+bool FEIGuestBrokenGearTest::RunTest(const FString& Parameters)
+{
+	FEIGuestPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this)) return false;
+	const ei::Database& Db = *Fix.Data->Game().db;
+	const FString Pieces[2] = {TEXT("uniquegipathadagan plate.steel|healing{it}"), TEXT("uniquegipathadagan helm.iron|prot_fire{it}")};
+	float Max[2];
+	for (int32 I = 0; I < 2; ++I) Max[I] = ei::play::itemMaxDurability(Db, TCHAR_TO_UTF8(*Pieces[I]));
+	if (!TestTrue(TEXT("two stock armour pieces that can break"), Max[0] > 0.0f && Max[1] > 0.0f)) return false;
+	const auto SpawnHero = [&](const FString& Piece) -> AEIUnit*
+	{
+		FEIUnitSpawn Row;
+		Row.Prototype = TEXT("Human Hero");
+		const auto Stats = Fix.Data->UnitStats(Row.Prototype);
+		Row.Template = Stats.Figure;
+		Row.Complexion = Stats.Complexion;
+		Row.Texture = TEXT("default0");
+		Row.bHasArmors = true;
+		Row.Armors = {Piece};
+		return AEIPlayGameMode::SpawnUnitIn(Fix.World, Row, true);
+	};
+	AEIUnit* GuestHero = SpawnHero(Pieces[0]);
+	AEIUnit* HostHero = SpawnHero(Pieces[1]);
+	if (!TestTrue(TEXT("two figured heroes"), GuestHero && GuestHero->Figure && HostHero && HostHero->Figure)) return false;
+	TestFalse(TEXT("ordinary, vulnerable heroes"), GuestHero->Invulnerable() || HostHero->Invulnerable());
+
+	auto& A = Fix.Auth();
+	A.Guests.FindOrAdd(2);
+	A.Guests.FindChecked(2).bOwnPurse = true;
+	A.Gameplay->Entities.Add(7, TWeakObjectPtr<AEIUnit>(GuestHero));
+	A.Gameplay->EntityForUnit.Add(TWeakObjectPtr<AEIUnit>(GuestHero), 7);
+	A.Gameplay->OwnerEntity.Add(2, 7);
+	if (!TestEqual(TEXT("the guest's hero is its entity"), Fix.Session->GuestOwnerOf(GuestHero), int64(2))) return false;
+	TestEqual(TEXT("the host's hero is nobody's guest"), Fix.Session->GuestOwnerOf(HostHero), int64(-1));
+
+	const auto Break = [](AEIUnit* U, const FString& Piece, float Durability)
+	{
+		U->Armors = {Piece};
+		U->ArmorWear = {Durability - 0.5f};  // a step from breaking
+		ei::play::Wear Blow;
+		Blow.armors = {{0, 5.0f}};
+		U->WearArmor(Blow);
+	};
+	const int32 Broken = GuestHero->ItemsBroken + HostHero->ItemsBroken;
+	Break(GuestHero, Pieces[0], Max[0]);
+	Break(HostHero, Pieces[1], Max[1]);
+	if (!TestEqual(TEXT("both pieces broke"), GuestHero->ItemsBroken + HostHero->ItemsBroken, Broken + 2)) return false;
+	const auto Holds = [](const TMap<FString, int32>& Bag, const FString& Piece)
+	{
+		for (const TPair<FString, int32>& P : Bag) if (P.Key.StartsWith(Piece)) return true;
+		return false;
+	};
+	TestTrue(TEXT("the guest's broken piece is in the guest's bag"), Holds(A.Guests.FindChecked(2).Bag, Pieces[0]));
+	TestFalse(TEXT("and not in the host's (before: it was)"), Holds(Fix.GS->Bag, Pieces[0]));
+	TestTrue(TEXT("control: the host hero's broken piece is in the host's bag"), Holds(Fix.GS->Bag, Pieces[1]));
+	TestFalse(TEXT("and not in the guest's"), Holds(A.Guests.FindChecked(2).Bag, Pieces[1]));
+	TestEqual(TEXT("the host's purse stands again"), A.ActivePurse, int64(-1));
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGuestConstrPartyTest, "CursedLands.Coop.Guest.ConstructorLimitsOfTheActingPlayer",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+// AUD-fa97d67 (session.gd 3853-3862, 3966-3974): the constructor's limits are the requesting player's heroes and
+// companions; a stronger host hero beside a weak guest does not lift them.
+bool FEIGuestConstrPartyTest::RunTest(const FString& Parameters)
+{
+	FEIGuestPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this)) return false;
+	UEICampSubsystem* Camp = UEICampSubsystem::Get(Fix.World);
+	if (!TestNotNull(TEXT("the camp"), Camp)) return false;
+	const auto SpawnHero = [&]() -> AEIUnit*
+	{
+		FEIUnitSpawn Row;
+		Row.Prototype = TEXT("Human Hero");
+		const auto Stats = Fix.Data->UnitStats(Row.Prototype);
+		Row.Template = Stats.Figure;
+		Row.Complexion = Stats.Complexion;
+		Row.Texture = TEXT("default0");
+		return AEIPlayGameMode::SpawnUnitIn(Fix.World, Row, true);
+	};
+	AEIUnit* HostHero = SpawnHero();
+	AEIUnit* GuestHero = SpawnHero();
+	if (!TestTrue(TEXT("two heroes"), HostHero && GuestHero)) return false;
+	HostHero->Stats.MaxMana = 400.0f;  HostHero->Stats.Intel = 25.0f;   // a strong stamina pool
+	GuestHero->Stats.MaxMana = 10.0f;  GuestHero->Stats.Intel = 25.0f;  // a weak one
+	Fix.Mode->Party.Add(HostHero);
+	auto& A = Fix.Auth();
+	A.Guests.FindOrAdd(2);
+	A.Gameplay->Entities.Add(7, TWeakObjectPtr<AEIUnit>(GuestHero));
+	A.Gameplay->EntityForUnit.Add(TWeakObjectPtr<AEIUnit>(GuestHero), 7);
+	A.Gameplay->OwnerEntity.Add(2, 7);
+	const FEICharacterView Guest = EICharacterView::FromNative(GuestHero), Host = EICharacterView::FromNative(HostHero);
+	const auto Units = [](const FEICharacterView& V) { return int32(V.Stats.MaxMana / (25.0f / V.Stats.Intel)); };
+	if (!TestTrue(TEXT("precondition: the host hero is the stronger"), Units(Host) > Units(Guest) && Units(Guest) > 0)) return false;
+
+	Camp->Acting = GuestHero;  // the guest's order runs in its own scope (UEICampSubsystem::ActingScope)
+	Camp->bActing = true;
+	const TArray<AEIUnit*> Party = Camp->ConstrParty();
+	TestTrue(TEXT("the constructor's party is the acting player's hero alone"), Party.Num() == 1 && Party[0] == GuestHero);
+	const ei::spells::Limits Limits = Camp->PartyLimits(TEXT("healing{e1}"));
+	TestEqual(TEXT("its stamina limit is the guest's, not the host hero's (before: the combined roster's best)"), Limits.stamina, Units(Guest));
+	Camp->bActing = false;
+	Camp->Acting = nullptr;
+	return !HasAnyErrors();
+}
+// AUD-13463fe: SideQuests._lmp_complete pays every player in the game into its own purse; a guest kept only for its
+// return (disconnected) takes nothing, a guest at its own base is credited on its return.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEILmpHandInPayeesTest, "CursedLands.Coop.Lmp.HandInPaysConnectedPlayersOnly",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEILmpHandInPayeesTest::RunTest(const FString& Parameters)
+{
+	FEIGuestPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this)) return false;
+	UEILmpSubsystem* Lmp = Fix.Game->GetSubsystem<UEILmpSubsystem>();
+	if (!TestNotNull(TEXT("the LMP subsystem"), Lmp)) return false;
+	ON_SCOPE_EXIT
+	{
+		Lmp->GuestCharacters.Reset();
+		Lmp->AtPrivateBase.Reset();
+		Lmp->BaseCredits.Reset();
+		Lmp->Purses.Reset();
+	};
+	// Guest 1 is connected with a purse of its own; guest 2 is a cached character no one plays now (a disconnected
+	// guest's kept hero); guest 3 will be away at a base of its own.
+	{
+		auto Peer = MakeUnique<FEICoopSessionAuthority::FPeer>();
+		Peer->Handle = ei::cooprost::Connection{101};
+		Peer->Owner = ei::cooprost::Owner{1};
+		Peer->Admitted = true;
+		Fix.Auth().Peers.Add(MoveTemp(Peer));
+		FEICoopSessionGuest& One = Fix.Auth().Guests.FindOrAdd(1);
+		One.bOwnPurse = true;
+		One.Money = 0;
+	}
+	Lmp->GuestCharacters.Add(2, ei::lmp::Character());
+	Fix.GS->Money = 0;
+
+	// 600 gold and 300 experience between the host and one connected guest: 300 and 150 each.
+	Lmp->PayAll(*Fix.Mode, 600, 300.0f);
+	TestEqual(TEXT("each player's share counts the host and the connected guest only (before: the orphan too)"), Lmp->LastHandInShare, 300);
+	TestEqual(TEXT("one player was paid"), Lmp->HandInsPaid, 1);
+	TestEqual(TEXT("the host took its share"), Fix.GS->Money, 300);
+	TestEqual(TEXT("the connected guest's own purse took its share"), Fix.Auth().Guests.FindChecked(1).Money, 300);
+	TestEqual(TEXT("the orphan's purse took nothing (before: it was paid)"), Lmp->PurseOf(2), 0);
+
+	// A guest away at its own base: the reward waits as a credit on the character it brings back.
+	Lmp->GuestCharacters.Add(3, ei::lmp::Character());
+	Lmp->AtPrivateBase.Add(3);
+	Lmp->PayAll(*Fix.Mode, 600, 300.0f);
+	TestEqual(TEXT("three players share it now"), Lmp->LastHandInShare, 200);
+	TestEqual(TEXT("one more held for the player at its base"), Lmp->HandInsHeld, 1);
+	const ei::lmp::HandInCredit* Credit = Lmp->BaseCredits.Find(3);
+	if (TestNotNull(TEXT("the base guest's credit (before: none)"), Credit))
+	{
+		TestEqual(TEXT("its money"), Credit->money, 200);
+		TestEqual(TEXT("its experience"), Credit->exp, 100.0f);
+	}
+	TestEqual(TEXT("the connected guest took the second share"), Fix.Auth().Guests.FindChecked(1).Money, 500);
+	TestEqual(TEXT("the orphan still took nothing"), Lmp->PurseOf(2), 0);
+	TestEqual(TEXT("the host's second share"), Fix.GS->Money, 500);
+	return !HasAnyErrors();
+}
+
+// PAR-48a629c (coop_progress.gd _credit_var): a joiner credited a quest objective through the quest rule (in step, not
+// clean or present) also gets the parent quest at the host's value while the host has it open (above the joiner's,
+// below 2). A finished quest is not brought along.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGuestJoinerQuestCreditTest, "CursedLands.Coop.Guest.ObjectiveCreditBringsTheHostsQuest",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIGuestJoinerQuestCreditTest::RunTest(const FString& Parameters)
+{
+	FEIGuestPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this)) return false;
+	UEIScriptSubsystem* Script = Fix.World->GetSubsystem<UEIScriptSubsystem>();
+	if (!TestNotNull(TEXT("the script subsystem"), Script)) return false;
+	Fix.Mode->Map = Fix.World->SpawnActor<AEIMapActor>();
+	if (!TestNotNull(TEXT("a map for the script"), Fix.Mode->Map.Get())) return false;
+	Fix.Mode->CurrentZone = TEXT("gz1g");
+	Fix.Mode->CurrentMap = Fix.Mode->CurrentMob = TEXT("zone1");
+	ei::Bytes Header(38, 0);
+	const auto Put = [&](int32 At, uint32 Value) { for (int32 I = 0; I < 4; ++I) Header[At + I] = uint8(Value >> (I * 8)); };
+	Put(0, ei::Terrain::MP_MAGIC); Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(28, 64);
+	ei::Mob Mob;
+	Mob.scriptText = "WorldScript()";
+	Fix.Mode->Map->InitializeQueryFixture(ei::arena::courtyardHeader(std::move(Header), false), Mob, {});
+	if (!TestTrue(TEXT("the native script VM starts"), Script->Start(Fix.Mode->Map, {}, {}))) return false;
+
+	auto& A = Fix.Auth();
+	FEICoopSessionGuest& Joiner = A.Guests.Add(5);
+	Joiner.bOwnPurse = true;
+	Joiner.Name = TEXT("Joiner");
+	Joiner.Joiner.inSync = true;     // in step with the host's story, but not clean and not present: the quest branch
+	Joiner.Joiner.clean = false;
+	Joiner.Joiner.present = false;
+	Joiner.Joiner.active = true;
+
+	Script->SetVar("q.gz1g.q0g", 1.0f);       // the host has the quest open
+	Script->SetVar("q.gz1g.q0g.1", 1.0f);     // and has just reached its first objective
+	Script->SetVar("q.gz1g.q1g", 2.0f);       // a quest the host finished
+	Script->SetVar("q.gz1g.q1g.1", 1.0f);     // one of its objectives changes later
+	A.LastHostVars.Add(TEXT("q.gz1g.q0g"), 1.0f);   // the two quests themselves are not news for this pass
+	A.LastHostVars.Add(TEXT("q.gz1g.q1g"), 2.0f);
+	Fix.Session->CreditGuests(*Fix.Mode);
+
+	TestEqual(TEXT("the objective is credited"), Joiner.Vars.FindRef(TEXT("q.gz1g.q0g.1")), 1.0f);
+	TestEqual(TEXT("with the host's open quest (before: the objective alone)"), Joiner.Vars.FindRef(TEXT("q.gz1g.q0g")), 1.0f);
+	TestEqual(TEXT("the quest is a credit of the package too"), Joiner.Credits.FindRef(TEXT("q.gz1g.q0g")), 1.0f);
+	TestEqual(TEXT("control: an objective of a finished quest is credited"), Joiner.Vars.FindRef(TEXT("q.gz1g.q1g.1")), 1.0f);
+	TestFalse(TEXT("but its finished quest is not brought along"), Joiner.Vars.Contains(TEXT("q.gz1g.q1g")));
+	return !HasAnyErrors();
+}
+
+// PAR-e9ba709 (coop_progress.gd _settle: e.active and e.in_sync): a joiner that left the session is credited no
+// campaign quest item. detach() keeps inSync, so the quest-item rule must look at active as the variable and the
+// side-quest rules do (AUD-bf4c5be).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGuestDetachedQuestItemTest, "CursedLands.Coop.Guest.DetachedJoinerGetsNoQuestItem",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIGuestDetachedQuestItemTest::RunTest(const FString& Parameters)
+{
+	FEIGuestPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this)) return false;
+	const FString Key = TEXT("sackofgold");
+	if (!TestTrue(TEXT("sackofgold is a campaign quest item"), UEIGameDataSubsystem::IsQuestItem(Fix.Mode, Key))) return false;
+	auto& A = Fix.Auth();
+	A.Guests.Add(5);
+	A.Guests.Add(6);
+	FEICoopSessionGuest& Present = A.Guests.FindChecked(5);
+	FEICoopSessionGuest& Gone = A.Guests.FindChecked(6);
+	for (FEICoopSessionGuest* G : {&Present, &Gone})
+	{
+		G->bOwnPurse = true;
+		G->Joiner.inSync = G->Joiner.clean = G->Joiner.present = G->Joiner.active = true;
+	}
+	Present.Name = TEXT("Present");
+	Gone.Name = TEXT("Gone");
+	ei::coopguest::detach(Gone.Joiner);  // the peer's disconnect (RemovePeer -> ei::coopguest::detach)
+	if (!TestTrue(TEXT("a detached joiner stays in step but is no longer active"), Gone.Joiner.inSync && !Gone.Joiner.active)) return false;
+
+	Fix.GS->Bag.Add(Key, 1);  // the host picks the campaign's quest item up
+	Fix.Session->CreditGuests(*Fix.Mode);
+	TestEqual(TEXT("control: the joiner still in the session is credited the item"), Present.QuestItems.FindRef(Key), 1);
+	TestEqual(TEXT("and it is a credit of its package"), Present.CreditedQuestItems.FindRef(Key), 1);
+	TestFalse(TEXT("the disconnected joiner is credited nothing (before: the item)"), Gone.QuestItems.Contains(Key));
+	TestFalse(TEXT("and no credit is recorded for it"), Gone.CreditedQuestItems.Contains(Key));
+	return !HasAnyErrors();
+}
+
+#endif

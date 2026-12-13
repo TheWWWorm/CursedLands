@@ -2,6 +2,7 @@
 // AUD-520ebd7: every fog ray (the eye ray and up to four body rays for each hidden pair) copied its query and walked
 // the map's list of crowns left out of sight. The pass now builds that query once and each pair copies it once. The
 // verdicts stay: a creature behind a wall is hidden after all five rays, one in the open is seen by the eye ray.
+#include "EIOptions.h"
 #include "EIGameData.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
@@ -84,6 +85,20 @@ bool FEIFogSightQueryTest::RunTest(const FString& Parameters)
 	// Four hidden pairs take five rays each, the open one one ray.
 	TestEqual(TEXT("the rays"), Rays - Rays0, 4 * 5 + 1);
 	TestEqual(TEXT("one sight query for the pass (before: one a ray)"), Queries - Queries0, 1);
+	// AUD-bd77d56: the option is read on every refresh. Off shows what the wall hid; on again hides it again.
+	{
+		const int32 WasFog = EIOptions::Get("unit_fog");
+		ON_SCOPE_EXIT { EIOptions::Set("unit_fog", WasFog); };
+		EIOptions::Set("unit_fog", 0);
+		TestFalse(TEXT("with the option off the fog is not active"), Fog->IsActive());
+		Fog->TickAuthority(10.0f);  // past the refresh countdown
+		for (const AEIUnit* U : Behind)
+			TestFalse(TEXT("with the option off a creature behind the wall shows (before: still hidden)"), U->bFogged);
+		EIOptions::Set("unit_fog", 1);
+		Fog->TickAuthority(10.0f);
+		for (const AEIUnit* U : Behind)
+			TestTrue(TEXT("with the option on again the wall hides it again"), U->bFogged);
+	}
 	return !HasAnyErrors();
 }
 

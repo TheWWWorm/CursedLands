@@ -58,6 +58,7 @@ class CURSEDLANDSUE_API AEIMenuGameMode : public AGameModeBase
 public:
 	friend class FEIUiDriver;
 	friend class FEICoopOptionsReturnTest;  // CursedLands.Menu.Network.CoopOptionsKeepTheScreen (PAR-5054f9c)
+	friend class FEIDataFolderErrorsTest;  // CursedLands.Menu.DataFolder.UnreadableFolderErrors (AUD-fafada2, AUD-79a38b4)
 	AEIMenuGameMode();
 	// Music-group audio components in any world (a game's track left over too): live ones, or only those playing
 	// (a muted test profile stops its voices). Smoke reports (GitHub #162).

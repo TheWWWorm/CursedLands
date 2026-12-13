@@ -295,6 +295,8 @@ public:
 
 private:
 	friend class FEIEquipmentPhaseBuffTest;  // CursedLands.Campaign.Spells.EquipmentPhaseKeepsFullCounter (AUD-044e0d8)
+	friend class FEISpellAreaCostsTest;
+	friend class FEIFlierIgnoresSpellAreaTest;
 	friend class FEIFireballBlastNoiseTest;  // CursedLands.Campaign.Spells.FireballBlastNoise (PAR-2103cfa)
 	friend class FEIMagicFxRecastTest;  // CursedLands.Campaign.Spells.MagicFxRecastReplaces (AUD-8a3af50)
 	friend class FEIQuietEffectSaveTest;  // CursedLands.Campaign.Save.AutomaticEffectStaysQuiet (AUD-cdcb969)
@@ -316,6 +318,7 @@ private:
 	friend class FEIFrozenBuffExpiryWakeTest;  // CursedLands.Campaign.Spells.FrozenBuffExpiryWakes (AUD-5b1480d)
 	friend class FEIScriptClairvoyanceTest;  // CursedLands.Campaign.Script.ClairvoyanceSeenByScripts (AUD-947c6c4)
 	friend class FEIFireworkEndStopsBurstTest;  // CursedLands.Campaign.Spells.FireworkEndStopsBurst (AUD-e166ff6)
+	friend class FEIConstantAndCastCopiesTest;  // CursedLands.Campaign.Spells.ConstantCopyAndCastBothStay (PAR-040ab49)
 	struct FPending
 	{
 		TWeakObjectPtr<AEIUnit> Caster, Target;

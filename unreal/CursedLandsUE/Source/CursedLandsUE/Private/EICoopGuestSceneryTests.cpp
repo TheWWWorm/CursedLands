@@ -234,6 +234,20 @@ bool FEICoopGuestSceneryTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("a row already sounded stays silent"), GuestMoving->SwitchSoundsPlayed, Played + 1);
     }
 
+    // AUD-d616d73: the lever AddMob brought in answers SetCP and a scripted removal like a zone lever (before: no
+    // scenery binding; the actor stayed where it was and was never removed).
+    if (AEILever* Brought = Host->FindLever(AddedId))
+    {
+        const FVector Was = Brought->GetActorLocation();
+        const ei::Vec3 Moved{float(Was.X / 100.0) + 3.0f, float(-Was.Y / 100.0), 0.0f};
+        TestTrue(TEXT("the host moves the added lever as SetCP does"), Host->SetQueryObjectPosition(AddedId, Moved));
+        const FVector Now = Brought->GetActorLocation();
+        TestTrue(FString::Printf(TEXT("the added lever's actor follows (%s -> %s)"), *Was.ToString(), *Now.ToString()),
+            FMath::IsNearlyEqual(Now.X - Was.X, 300.0, 1.0) && FMath::IsNearlyEqual(Now.Y, Was.Y, 1.0));
+        TestTrue(TEXT("a scripted removal is applied"), Host->RemoveQueryObject(AddedId));
+        TestNull(TEXT("the removed lever is no longer registered"), Host->FindLever(AddedId));
+        TestFalse(TEXT("and its actor is gone"), IsValid(Brought));
+    }
     // Refusals: another world, an earlier baseline, a revision already taken, rows of an absent section.
     TestFalse(TEXT("another world's snapshot"), ei::coopguest::acceptScenery(2, 7, 3, 7, 4, -1, 3, 2, 1, 0, 0));
     TestFalse(TEXT("an earlier baseline's snapshot"), ei::coopguest::acceptScenery(3, 6, 3, 7, 4, -1, 3, 2, 1, 0, 0));

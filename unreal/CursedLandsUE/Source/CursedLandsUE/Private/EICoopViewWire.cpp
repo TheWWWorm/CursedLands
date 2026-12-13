@@ -3,7 +3,7 @@
 #include "EIUnitView.h"
 #include "EIFigureComponent.h"
 #include "EIUnitAI.h"
-#include "Misc/App.h"
+#include "EIGameEngine.h"
 #include "Engine/World.h"
 #include "GameFramework/WorldSettings.h"
 #include <set>
@@ -201,10 +201,12 @@ FEICoopMotion CaptureMotion(const AEIUnit& Unit,int64 Entity,int64 MetadataVersi
         Out.Gait.ClockScale=ClockScale;
     }
     Out.EyeIdleClip=Unit.EyeIdleClip();Out.InActionClip=Unit.InActionClip();
-    Out.HostTime=FApp::GetCurrentTime();
+    Out.HostTime=UEIGameEngine::MotionTime(Unit.GetWorld());
     const AEIUnitAI* AI=Cast<AEIUnitAI>(Unit.GetController());
     Out.ReviveStep=ei::play::reviveWire(AI?AI->ReviveProgress():-1.0f);
-    Out.AttackReady=AI && Unit.IsAlive() && !AI->DirectInputBusy();Out.DirectContacts=AI?uint32(AI->DirectContacts):0;
+    const auto Combat=EIUnitView::ReadCombat(Unit);
+    Out.AttackReady=Combat.ready;
+    Out.DirectContacts=Combat.contacts;
     return Out;
 }
 ei::coopview::Metadata Decode(const FEICoopViewMetadata& In,int64 Epoch)

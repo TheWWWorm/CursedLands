@@ -1027,6 +1027,24 @@ bool FEIGuestSpeakerTest::RunTest(const FString& Parameters)
     TestNull(TEXT("ActorUnit skips a fallen hero (the old broadcast's source)"), Talk->ActorUnit(TEXT("hero")));
     TestEqual(TEXT("every seat's speaker name is the fallen hero's"), Talk->TalkHeroName(), FString(TEXT("Zak")));
     Talk->TalkingHero = nullptr;
+    // ONE-81b1f04: whose walk-in a skip may cut short. With no guest session here SkipStaging is player 0's own skip.
+    Talk->bStaging = true;
+    Talk->bSpeakerChosen = true;
+    Talk->SpeakerOwner = 7;
+    const int32 Skips = Talk->StagingSkips;
+    Talk->SkipStaging();
+    TestEqual(TEXT("the host's skip leaves another player's walk-in alone (before: skipped)"), Talk->StagingSkips, Skips);
+    TestTrue(TEXT("which goes on"), Talk->bStaging);
+    Talk->SkipBy(8);
+    TestEqual(TEXT("so does a third player's"), Talk->StagingSkips, Skips);
+    Talk->SkipBy(7);
+    TestEqual(TEXT("the speaker's own skip works"), Talk->StagingSkips, Skips + 1);
+    Talk->bStaging = true;
+    Talk->bSpeakerChosen = false;
+    Talk->SkipStaging();
+    TestEqual(TEXT("the host skips a talk nobody chose"), Talk->StagingSkips, Skips + 2);
+    Talk->bStaging = false;
+    Talk->SpeakerOwner = 0;
     return !HasAnyErrors();
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEITopicListGateTest, "CursedLands.Coop.Talk.TopicListDoesNotBlock",

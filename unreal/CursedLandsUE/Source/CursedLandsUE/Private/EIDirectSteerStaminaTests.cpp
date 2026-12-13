@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EIFormats_spells.h"
 #include "EISaveGame.h"
 #include "EIFigureComponent.h"
 #include "EILever.h"
@@ -282,6 +283,47 @@ bool FEIConstantCountdownSaveTest::RunTest(const FString& Parameters)
 	Saved.ConstantCountdowns.Reset();
 	After->RestoreState(Saved);
 	TestTrue(TEXT("an older save has none"), After->ConstantCountdowns.empty());
+	return !HasAnyErrors();
+}
+
+// PAR-7750584: a Regeneration effect of power 0 leaves the natural health regeneration as it was (before: it stopped it).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIZeroRegenerationTest, "CursedLands.Campaign.Stamina.ZeroRegenerationLeavesNaturalRegen",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIZeroRegenerationTest::RunTest(const FString& Parameters)
+{
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false).CreatePhysicsScene(false)
+		.CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("world"), World)) return false;
+	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	const FTransform At(FVector(1000.0, -1000.0, 100.0));
+	AEIUnit* U = World->SpawnActorDeferred<AEIUnit>(AEIUnit::StaticClass(), At, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	if (!TestNotNull(TEXT("unit"), U)) return false;
+	U->AutoPossessAI = EAutoPossessAI::Disabled;
+	U->FinishSpawning(At);
+	U->Body.empty = true;
+	U->Stats.MaxHP = 100.0f;
+	U->Stats.HealthRegen = 0.01f;   // 1 HP a pulse
+	U->Stats.MaxMana = 0.0f;
+	U->Stats.ManaRegen = 0.0f;
+	const auto Gain = [&](float Mul)
+	{
+		U->Buffs.clear();
+		if (Mul >= 0.0f)
+		{
+			ei::spells::Buff B;
+			B.ticks = 100000;
+			B.regenMul = Mul;
+			ei::spells::addBuff(U->Buffs, "regeneration", B);
+		}
+		U->HP = 50.0f;
+		U->RegenPulse(ei::play::RegenSeconds);
+		return U->HP - 50.0f;
+	};
+	const float Plain = Gain(-1.0f);
+	if (!TestTrue(TEXT("natural regeneration heals"), Plain > 0.5f)) return false;
+	TestEqual(TEXT("a Regeneration of power 0 changes nothing (before: no healing)"), Gain(0.0f), Plain, 0.001f);
+	TestEqual(TEXT("a real Regeneration still multiplies"), Gain(3.0f), Plain * 3.0f, 0.001f);
 	return !HasAnyErrors();
 }
 #endif

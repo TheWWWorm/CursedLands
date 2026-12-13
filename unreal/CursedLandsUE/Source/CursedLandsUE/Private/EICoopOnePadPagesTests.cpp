@@ -27,6 +27,10 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "EICamp.h"
+#include "EIDaylightSubsystem.h"
+#include "EITouchActions.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -119,6 +123,22 @@ struct FEICoopOnePageSeats
         if (Replica) Guest->Replicas.Add(Entity, Replica);
         return Test.TestTrue(TEXT("a replica takes the host's row"), bShown);
     }
+    // A host unit's next motion row (its life and health) reaches the guest's replica, as OneUnitFacts sends it.
+    mutable int64 PushSerial = 10000;
+    bool Push(FAutomationTestBase& Test, const AEIUnit& U, int64 Entity) const
+    {
+        AsHost();
+        const FEICoopMotion Row = EICoopViewWire::CaptureMotion(U, Entity, 1);  // the row's metadata version is Show()'s 1
+        AsGuest();
+        AEICoopReplica* Replica = Guest->Replicas.FindRef(Entity);
+        return Test.TestTrue(TEXT("the replica takes the host's next row"),
+            Replica && Replica->ApplyViewMotion(Epoch, ++PushSerial, Row) == ei::coopview::Decision::Accepted);
+    }
+    void GuestVillage(bool bOn) const { Guest->GuestState.bVillage = bOn; }
+    void GuestLmp(bool bOn) const { Guest->GuestState.bLmp = bOn; }
+    void GuestSplit(bool bOn) const { Guest->GuestState.bSplit = bOn; }
+    const auto& HostSelected() const { return Host->Selected; }
+    void GuestPermissions(int32 Mask) const { Guest->GuestState.Permissions = Mask; }
     void Unshow(int64 Entity) const { Guest->Replicas.Remove(Entity); }  // the host's next rows drop it
 
     bool Spawn(FAutomationTestBase& Test)
@@ -404,6 +424,251 @@ bool FEICoopOnePadWorldLabelsTest::RunTest(const FString& Parameters)
         EIOptions::Set("coop_player_names", 1);
         TestNull(TEXT("guest: the name tags show the host's hero instead"), Named(true));
     }
+    return !HasAnyErrors();
+}
+
+// ONE-4bbf0b6 (game.gd "revived", 1452-1456): any own unit that lay dead and lives again runs _keep_selection, a companion's
+// rise included. The guest's copy took only the hero. Both seats: the hero and its companion lie dead, the companion rises
+// first; the shared flow selects it and counts once.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneRevivedFocusTest, "CursedLands.Coop.Architecture.OneRevivedFocus",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneRevivedFocusTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePageSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    for (const bool bGuest : {false, true})
+    {
+        const FString N = bGuest ? TEXT("guest") : TEXT("host");
+        AEICampaignViewController* Seat = bGuest ? static_cast<AEICampaignViewController*>(S.Guest) : S.Host;
+        const uint64 CompKey = bGuest ? uint64(S.CompId) : uint64(S.Comp->GetUniqueID());
+        const auto On = [&] { if (bGuest) S.AsGuest(); else S.AsHost(); };
+        const auto Settle = [&]  // the host's units changed: the guest's replicas get the rows
+        {
+            S.AsHost();
+            return !bGuest || (S.Push(*this, *S.Lead, S.LeadId) && S.Push(*this, *S.Comp, S.CompId));
+        };
+        const auto Chosen = [&]
+        {
+            TArray<uint64> Out;
+            if (bGuest) for (const uint64 Id : S.Guest->HUDSelection().selected()) Out.Add(Id);
+            else for (const TWeakObjectPtr<AEIUnit>& U : S.HostSelected()) if (U.IsValid()) Out.Add(uint64(U->GetUniqueID()));
+            return Out;
+        };
+        S.AsHost();
+        S.HostSelects({});
+        S.Lead->Kill();
+        S.Comp->Kill();
+        if (!Settle()) return false;
+        On();
+        Seat->FieldKeepRevivedFocus();  // the tick that sees both lying dead
+        if (!TestFalse(*(N + TEXT(": both own units are down")), Seat->FieldHasOwnUnits())) return false;
+        const int32 Before = Seat->RevivedFocus;
+        S.AsHost();
+        S.Comp->Rise(1.0f);
+        if (!Settle()) return false;
+        On();
+        Seat->FieldKeepRevivedFocus();
+        TestEqual(*(N + TEXT(": the companion's rise runs the focus (before: a guest only for its hero)")), Seat->RevivedFocus, Before + 1);
+        TestTrue(*(N + TEXT(": and selects the companion")), Chosen() == TArray<uint64>{CompKey});
+        Seat->FieldKeepRevivedFocus();
+        TestEqual(*(N + TEXT(": only on the rising tick")), Seat->RevivedFocus, Before + 1);
+        // The hero rises next: the seat already has a selection, so no focus is taken from the companion.
+        S.AsHost();
+        S.Lead->Rise(1.0f);
+        if (!Settle()) return false;
+        On();
+        Seat->FieldKeepRevivedFocus();
+        TestEqual(*(N + TEXT(": the hero's later rise steals nothing")), Seat->RevivedFocus, Before + 1);
+        TestTrue(*(N + TEXT(": the companion stays selected")), Chosen() == TArray<uint64>{CompKey});
+    }
+    return !HasAnyErrors();
+}
+
+// ONE-d4aec7c (pad_field.gd _rumble_poll / _light_poll): each seat's SeatPadFeedback gives its own units' life, its leader's
+// health and maximum, from the unit (host) or the view row (guest). Both seats must agree while the party's state changes.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOnePadFeedbackTest, "CursedLands.Coop.Architecture.OnePadFeedback",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOnePadFeedbackTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePageSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    struct FFeel { TMap<uint64, bool> Units; uint64 Leader = 0; float Health = 0, MaxHealth = 0; int32 Level = -1; };
+    const auto Feel = [](const AEICampaignViewController& Seat)
+    {
+        FFeel F;
+        TArray<TPair<uint64, bool>> Units;
+        Seat.SeatPadFeedback(Units, F.Leader, F.Health, F.MaxHealth, F.Level);
+        for (const auto& U : Units) F.Units.Add(U.Key, U.Value);
+        return F;
+    };
+    S.AsHost();
+    S.HostSelects({S.Lead});
+    S.AsGuest();
+    if (!TestTrue(TEXT("guest: selects its hero"), S.Guest->SelectHUD(S.LeadId))) return false;
+    S.AsHost();
+    S.Lead->HP = 20.0f;  // the leader is hurt
+    if (!S.Push(*this, *S.Lead, S.LeadId)) return false;
+    S.AsHost();
+    const FFeel Host = Feel(*S.Host);
+    S.AsGuest();
+    const FFeel Guest = Feel(*S.Guest);
+    TestEqual(TEXT("host: the leader"), Host.Leader, uint64(S.Lead->GetUniqueID()));
+    TestEqual(TEXT("guest: the leader is its hero"), Guest.Leader, uint64(S.LeadId));
+    TestEqual(TEXT("host: the leader's health"), Host.Health, 20.0f);
+    TestEqual(TEXT("guest: the same health (before: none, so the pad's damage rumble and light never saw it)"), Guest.Health, Host.Health);
+    TestEqual(TEXT("guest: the same maximum"), Guest.MaxHealth, Host.MaxHealth);
+    TestTrue(TEXT("both seats list both own units, alive"),
+        Host.Units.Num() == 2 && Guest.Units.Num() == 2
+        && Guest.Units.FindRef(uint64(S.LeadId)) && Guest.Units.FindRef(uint64(S.CompId)));
+    // The companion falls: the dead flag the pad's death rumble watches.
+    S.AsHost();
+    S.Comp->Kill();
+    if (!S.Push(*this, *S.Comp, S.CompId)) return false;
+    S.AsHost();
+    const FFeel HostDown = Feel(*S.Host);
+    S.AsGuest();
+    const FFeel GuestDown = Feel(*S.Guest);
+    const bool* HostComp = HostDown.Units.Find(uint64(S.Comp->GetUniqueID()));
+    const bool* GuestComp = GuestDown.Units.Find(uint64(S.CompId));
+    TestTrue(TEXT("host: the fallen companion reads dead"), HostComp && !*HostComp);
+    TestTrue(TEXT("guest: the fallen companion reads dead (before: no unit list)"), GuestComp && !*GuestComp);
+    return !HasAnyErrors();
+}
+
+// ONE-2c57b7d (player_swap.gd place_ok -> Session.camp_available, no living-party condition): in a village the camp is
+// available to both seats whatever the party's state. The guest's own copy added "has a living party member".
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopCampWithPartyDownTest, "CursedLands.Coop.Architecture.CampWithPartyDown",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopCampWithPartyDownTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePageSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(S.World);
+    UEICampSubsystem* Camp = UEICampSubsystem::Get(S.World);
+    if (!TestTrue(TEXT("the world's daylight and camp"), Day && Camp)) return false;
+    const auto PreviousZone = Day->Zone;
+    ON_SCOPE_EXIT {Day->Zone = PreviousZone;};
+    // The whole party lies down on both seats.
+    S.AsHost();
+    S.Lead->Kill();
+    S.Comp->Kill();
+    if (!S.Push(*this, *S.Lead, S.LeadId) || !S.Push(*this, *S.Comp, S.CompId)) return false;
+    S.AsGuest();
+    if (!TestFalse(TEXT("guest: every own unit lies down"), S.Guest->FieldHasOwnUnits())) return false;
+    S.AsHost();
+    TestFalse(TEXT("host: no own unit is up"), S.Host->FieldHasOwnUnits());
+
+    Day->Zone.type = "brief";  // a village on the host
+    S.GuestVillage(true);      // and the host's fact on the guest
+    S.AsHost();
+    TestTrue(TEXT("host: in a village the camp is available with the party down"), Camp->CampAvailable());
+    S.AsGuest();
+    TestTrue(TEXT("guest: the same (before: a living party member was required)"), S.Guest->GuestCampAvailable());
+    TestTrue(TEXT("guest: the pad's inventory entry is ready as well"), S.Guest->SeatPadInventoryReady());
+    EIGamepadRing::FPageState State;
+    S.Guest->FieldPadPageState(TEXT("system"), 0, State);
+    TestTrue(TEXT("guest: the ring's inventory page entry is on"), State.bInventory);
+
+    Day->Zone.type = "game";
+    S.GuestVillage(false);
+    S.AsHost();
+    TestFalse(TEXT("host: outside a village and the map: no camp"), Camp->CampAvailable());
+    S.AsGuest();
+    TestFalse(TEXT("guest: nor here"), S.Guest->GuestCampAvailable());
+    return !HasAnyErrors();
+}
+
+// ONE-dd3ed8c (pad_field.gd _system_entries): the ring's Quick save / Quick load are on exactly when the seat's keys may use
+// them. In an LMP game the guest's keys refuse (Session.can_quick_save_load), so its ring greys them.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOnePadQuickLmpTest, "CursedLands.Coop.Architecture.OnePadQuickLmp",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOnePadQuickLmpTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePageSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    S.AsGuest();
+    S.GuestPermissions(4 | 8);  // the host allows quick save and quick load (as FEICoopGuestQuickReasonTest sets it)
+    S.GuestLmp(false);
+    EIGamepadRing::FPageState State;
+    S.Guest->FieldPadPageState(TEXT("system"), 0, State);
+    TestTrue(TEXT("outside LMP the ring offers Quick save and Quick load"), State.bSave && State.bLoad);
+    S.GuestLmp(true);
+    S.Guest->FieldPadPageState(TEXT("system"), 0, State);
+    TestFalse(TEXT("LMP: the ring's Quick save is off (before: the permission alone)"), State.bSave);
+    TestFalse(TEXT("LMP: the ring's Quick load is off"), State.bLoad);
+    TestEqual(TEXT("the ring's save is the keys' rule"), State.bSave, S.Guest->SeatQuickAllowed(true));
+    TestEqual(TEXT("the ring's load is the keys' rule"), State.bLoad, S.Guest->SeatQuickAllowed(false));
+    S.GuestLmp(false);
+    S.GuestSplit(true);  // a split party (PAR-7727972) refuses on both
+    S.Guest->FieldPadPageState(TEXT("system"), 0, State);
+    TestFalse(TEXT("a split party: the ring greys Quick save"), State.bSave);
+    S.GuestSplit(false);
+    return !HasAnyErrors();
+}
+
+// ONE-2fe6fa9 (touch_actions.gd _show_menu): one entry table on both seats; "Side quests" where the village offers them.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneTouchMenuTest, "CursedLands.Coop.Architecture.OneTouchMenu",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneTouchMenuTest::RunTest(const FString& Parameters)
+{
+    if (!FSlateApplication::IsInitialized()) { AddWarning(TEXT("no Slate here: the touch bar is not built")); return true; }
+    FEICoopOnePageSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(S.World);
+    if (!TestNotNull(TEXT("the world's daylight"), Day)) return false;
+    const auto PreviousZone = Day->Zone;
+    ON_SCOPE_EXIT {Day->Zone = PreviousZone;};
+    for (const bool bVillage : {false, true})
+    {
+        Day->Zone.type = bVillage ? "brief" : "game";
+        S.GuestVillage(bVillage);
+        S.AsHost();
+        TSharedRef<SEITouchActions> HostBar = SNew(SEITouchActions).Controller(S.Host);
+        HostBar->ToggleMenu();
+        S.AsGuest();
+        TSharedRef<SEITouchActions> GuestBar = SNew(SEITouchActions).Guest(S.Guest);
+        GuestBar->ToggleMenu();
+        const FString Where = bVillage ? TEXT("village") : TEXT("field");
+        if (!TestTrue(*(Where + TEXT(": both menus open")), HostBar->IsPopupOpen() && GuestBar->IsPopupOpen())) continue;
+        TestEqual(*(Where + TEXT(": the host offers Side quests exactly in a village")), HostBar->EntryNames().Contains(TEXT("Side quests")), bVillage);
+        TestEqual(*(Where + TEXT(": so does the guest (before: a different condition)")), GuestBar->EntryNames().Contains(TEXT("Side quests")), bVillage);
+        TestTrue(*(Where + TEXT(": one entry table for both seats")), HostBar->EntryNames() == GuestBar->EntryNames());
+        TestTrue(*(Where + TEXT(": the shared entries are there")), HostBar->EntryNames().Contains(TEXT("Inventory")) && HostBar->EntryNames().Contains(TEXT("Journal")));
+    }
+    return !HasAnyErrors();
+}
+
+// ONE-1bd0ced (session.gd "steal", Game.cast_on SCIENCE): one order with one target filter, for a click, the pad ring and a
+// guest's command. The host's ring refuses a unit of the players, the thief itself and a hidden target.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneStealRefusalsTest, "CursedLands.Coop.Architecture.OneStealRefusals",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneStealRefusalsTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePageSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    S.AsHost();
+    S.HostSelects({S.Lead});
+    AEIUnitAI* AI = Cast<AEIUnitAI>(S.Lead->GetController());
+    if (!TestNotNull(TEXT("the thief's AI"), AI)) return false;
+    const int32 Orders = AI->StealOrders;
+    TestFalse(TEXT("a unit of the players is no victim (before: the host ordered it)"), S.Host->OrderStealBy(S.Lead, S.Comp, false));
+    TestFalse(TEXT("the thief itself is none"), S.Host->OrderStealBy(S.Lead, S.Lead, false));
+    S.Enemy->SetActorHiddenInGame(true);
+    TestFalse(TEXT("a hidden target is none"), S.Host->OrderStealBy(S.Lead, S.Enemy, false));
+    S.Enemy->SetActorHiddenInGame(false);
+    TestEqual(TEXT("no order was given by the refusals"), AI->StealOrders, Orders);
+    TestTrue(TEXT("a living stranger is stolen from"), S.Host->OrderStealBy(S.Lead, S.Enemy, false));
+    TestEqual(TEXT("through the one order"), AI->StealOrders, Orders + 1);
+    TestTrue(TEXT("the same answer from the shared order itself"), AEIPlayerController::StealOrder(S.Lead, S.Enemy, false));
+    TestFalse(TEXT("and its refusal of a player unit"), AEIPlayerController::StealOrder(S.Lead, S.Comp, false));
+    S.Enemy->Kill();
+    TestFalse(TEXT("a dead victim is none"), S.Host->OrderStealBy(S.Lead, S.Enemy, false));
     return !HasAnyErrors();
 }
 #endif

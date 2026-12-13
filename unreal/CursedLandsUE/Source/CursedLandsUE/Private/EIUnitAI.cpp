@@ -1060,6 +1060,17 @@ bool AEIUnitAI::FindLeverUseSpot(const AEILever* Lever)
 		return true;
 	}
 	if (Spots.IsEmpty()) return true;
+	// CL-683: a unit already within reach of an open spot uses it from there (PlanAction plans within 0.2 m). The
+	// path search from a spot to itself finds no route, which failed the order of a unit standing on its spot.
+	for (const FVector& Spot : Spots)
+	{
+		if (FVector::Dist2D(EILogicAt(U), Spot) <= ei::play::UseSpotReach * 100.0f)
+		{
+			UseSpot = FVector(Spot.X, Spot.Y, EILogicAt(U).Z);
+			bUseSpot = true;
+			return true;
+		}
+	}
 	int32 Best = MAX_int32;
 	double BestLength = 1e30;
 	for (const FVector& Spot : Spots)

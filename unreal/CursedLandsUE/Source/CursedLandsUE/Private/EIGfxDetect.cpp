@@ -1,4 +1,5 @@
 #include "EIGfxDetect.h"
+#include "EIGameEngine.h"
 #include "GenericPlatform/GenericApplication.h"
 #include "EIFormats_graphics_options.h"
 #include "EIFormats_options.h"
@@ -415,6 +416,7 @@ public:
  }
 };
 struct FWatch {
+ uint32 LastFrame=MAX_uint32;
  float Acc=0,Tick=0,Shown=0;
  double TickReal=0;
  int32 Frames=0;
@@ -473,6 +475,10 @@ void WatchTick(UWorld* World,float Dt) {
   Seed=-1;
  }
  if(!World || World->IsPaused())return; // paused: nothing counts
+ // CL-725: the watch is shared across worlds. Measure real frames, independent of simulation speed.
+ if(W.LastFrame==GFrameNumber)return;
+ W.LastFrame=GFrameNumber;
+ Dt=UEIGameEngine::ShownFrameSeconds();
  if(W.bVisible){
   W.Shown+=Dt;
   if(W.Shown>WatchShown){WatchHide();W.Log+=TEXT("expired;");}

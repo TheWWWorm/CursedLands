@@ -119,6 +119,15 @@ struct Receipt {
         close();return false;
     }
 };
+// CL-691: on a shared arrival wait for every admitted seat's gameplay ACK before
+// confirming the first one. A late join or expiry of the host hold has no barrier.
+template<class Peers, class Acknowledged>
+bool arrivalReady(bool holding, const Peers& peers, Acknowledged acknowledged) {
+    if (holding) for (const auto& peer : peers)
+        if (peer->Admitted && !peer->Closing && !acknowledged(*peer)) return false;
+    return true;
+}
+
 // An ACK schedules one confirmation. Authority/input/pose readiness must wait
 // until the normal peer pump actually queues it within its existing budget.
 class Activation {

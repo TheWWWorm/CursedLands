@@ -163,14 +163,14 @@ inline bool restartNotice(int before, int after, const Facts& f, bool swapchain)
 // the output's height: Quality up to 1440 lines, Performance up to 2160, Ultra Performance above
 // (FSR has no Ultra Performance row: Performance). rtx and fsrQuality are the option rows' values.
 struct AutoUpscale { int rtx = 0; int fsr = 0; int fsrQuality = 1; };
-inline AutoUpscale autoUpscale(bool dlss, const Facts& f, bool launch, int height) {
+inline AutoUpscale autoUpscale(bool dlss, const Facts& f, bool launch, int height, int savedQuality = -1) {
 	AutoUpscale a;
 	if (launch) return a;
 	const int step = height <= 1440 ? 0 : height <= 2160 ? 1 : 2;
 	if (dlss) a.rtx = step == 0 ? 2 : step == 1 ? 4 : 5;
 	else if (blockUpscaling(f, 2, false, false) == Block::None) {
 		a.fsr = 2;
-		a.fsrQuality = step == 0 ? 1 : 3;
+		a.fsrQuality = savedQuality >= 0 && savedQuality <= 3 ? savedQuality : (step == 0 ? 1 : 3);
 	}
 	return a;
 }

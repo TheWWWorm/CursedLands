@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EIScriptSubsystem.h"
 #include "EIGridNav.h"
 #include "EIFormats_arena_terrain.h"
 #include "EIMapActor.h"
@@ -330,6 +331,22 @@ bool FEIStationaryFloorRiderTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("a cooldown tick refuses at once"), (Nav->FindSpot(Rider, FVector(800, 300, 0), 0.0f, Cooldown, Spot), Cooldown), int32(9));
 	}
 
+	// AUD-551213c: SetCP on a switched lift keeps the switched deck in the movement grid and the height query.
+	{
+		const float CellX = 6.25f, CellY = 6.25f;
+		if (!TestTrue(TEXT("the switched deck stands in the movement grid"), Nav->Grid->cellHeight({CellX, CellY}) > 29.0)) return false;
+		TestTrue(TEXT("SetCP writes the lift's own position again"), Map->SetQueryObjectPosition(Lift.nid, {8, 6, 0}));
+		TestTrue(TEXT("the movement grid still has the switched deck (before: the authored 1 m deck)"),
+			Nav->Grid->cellHeight({CellX, CellY}) > 29.0);
+		TestTrue(TEXT("and the height query agrees"), Map->QuantizedHeightAtEI(CellX, CellY) > 29.0);
+		// A move: the switched deck covers the cell it moved onto and leaves the one it left.
+		TestTrue(TEXT("SetCP moves the lift 1 m west"), Map->SetQueryObjectPosition(Lift.nid, {7, 6, 0}));
+		TestTrue(TEXT("the cell it now covers has the switched deck (before: the authored deck)"),
+			Nav->Grid->cellHeight({5.25f, CellY}) > 29.0);
+		TestTrue(TEXT("and so does the height query"), Map->QuantizedHeightAtEI(5.25f, CellY) > 29.0);
+		TestTrue(TEXT("SetCP moves it back"), Map->SetQueryObjectPosition(Lift.nid, {8, 6, 0}));
+		TestTrue(TEXT("the cell it left is ground again"), Nav->Grid->cellHeight({5.25f, CellY}) < 5.0);
+	}
 	Map->SetQueryObjectMorph(Lift.nid, 0.f);
 	Nav->LogicTick(0.165);
 	Check(TEXT("same stationary rider follows the lift down"), *Rider, 800, 102);
@@ -477,4 +494,234 @@ bool FEIGridAuthoredStandingFloorTest::RunTest(const FString& Parameters)
 
     return !HasAnyErrors();
 }
+// AUD-3656874: a widening lever relocates the unit only its switched stamp encloses (4.25 m away: beyond the old radius + 0.5 m).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGrowingLeverRelocationTest, "CursedLands.Campaign.Navigation.GrowingLeverRelocatesWhatItEncloses",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIGrowingLeverRelocationTest::RunTest(const FString& Parameters)
+{
+	if (!TestNotNull(TEXT("engine context registry"), GEngine)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated native navigation world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT
+	{
+		World->EndPlay(EEndPlayReason::Quit);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	auto* Map = World->SpawnActor<AEIMapActor>();
+	auto* Nav = UEIGridNav::Get(World);
+	if (!TestTrue(TEXT("actual map and Grid movement subsystem"), Map && Nav)) return false;
+
+	ei::Bytes Header(38, 0);
+	const auto Put = [&Header](int At, uint32 Value)
+	{
+		for (int Index = 0; Index < 4; ++Index) Header[At + Index] = uint8(Value >> (8 * Index));
+	};
+	Put(0, ei::Terrain::MP_MAGIC);
+	Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(24, 0); Put(28, 64);
+	auto Terrain = ei::arena::courtyardHeader(std::move(Header), false);
+	if (!TestTrue(TEXT("flat decoded fixture terrain"), bool(Terrain))) return false;
+	Terrain->maxAltitude = 64.0f;
+	std::fill(Terrain->heights.begin(), Terrain->heights.end(), 0.0f);
+	std::fill(Terrain->heightSamples.begin(), Terrain->heightSamples.end(), 0);
+	Map->InitializeQueryFixture(std::move(Terrain), {}, {});
+
+	// The lever's model: a 3 m block, 1 m half width at rest and 6 m switched (nav_tests.cpp NavGrow).
+	auto Model = std::make_shared<ei::FigModel>();
+	ei::FigModel::Part Body;
+	Body.name = "body";
+	Body.hasFig = true;
+	Body.fig.n = 8;
+	Body.fig.data.resize(40 + 8 * 40, 0);
+	float Bounds[80] = {};
+	for (int Index = 0; Index < 8; ++Index)
+	{
+		const float Half = (Index & 2) ? 6.f : 1.f;
+		Bounds[24 + 3 * Index] = Bounds[25 + 3 * Index] = -Half;
+		Bounds[48 + 3 * Index] = Bounds[49 + 3 * Index] = Half;
+		Bounds[50 + 3 * Index] = 3.f;
+	}
+	FMemory::Memcpy(Body.fig.data.data() + 40, Bounds, sizeof(Bounds));
+	Body.bone.resize(24, 0);
+	Model->parts.push_back(std::move(Body));
+	ei::MobObject Lever;
+	Lever.kind = "LEVER";
+	Lever.templ = "grow_lever";
+	Lever.nid = 10;
+	Lever.position = {16, 16, 0};
+
+	Nav->AppliesCache = 1;
+	Nav->Grid = MakeUnique<ei::nav::Grid>();
+	Nav->bPrepared = true;
+	ei::nav::CellSource Ground;
+	Ground.quadsX = Ground.quadsY = 32;
+	Ground.vertexWidth = 33;
+	Ground.maxAltitude = 51.1;
+	Ground.heights.assign(33 * 33, 0.0f);
+	Ground.costOf.fill(2);
+	Ground.ground.assign(32 * 32, 0);
+	if (!TestTrue(TEXT("flat grid with the resting lever"), Nav->Grid->build(Ground, {{Lever, Model}}, 1))) return false;
+
+	// EI metres (x east, y south) to Unreal centimetres: (X * 100, -Y * 100).
+	const auto Spawn = [&](double X, double Y) -> AEIUnit*
+	{
+		const FTransform Transform(FVector(X * 100.0, -Y * 100.0, 500.0));
+		auto* Unit = World->SpawnActorDeferred<AEIUnit>(AEIUnit::StaticClass(), Transform, nullptr, nullptr,
+			ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+		if (Unit)
+		{
+			Unit->AutoPossessAI = EAutoPossessAI::Disabled;
+			Unit->FinishSpawning(Transform);
+			Unit->SetActorTickEnabled(false);
+			Unit->SetActorEnableCollision(false);
+			Unit->HP = 100;
+			Unit->SetActorLocation(FVector(X * 100.0, -Y * 100.0, Unit->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
+			Nav->AddUnit(Unit);
+		}
+		return Unit;
+	};
+	AEIUnit* Inner = Spawn(20.25, 16.25);  // 4.25 m from the lever: outside the resting stamp, inside the switched one
+	AEIUnit* Away = Spawn(28.25, 28.25);   // outside both
+	if (!TestTrue(TEXT("both units have grid rows"), Inner && Away && Nav->RowOf(Inner) && Nav->RowOf(Away))) return false;
+	const FVector InnerFrom = Inner->GetActorLocation(), AwayFrom = Away->GetActorLocation();
+	const int32 Displaced = Nav->Displaced;
+
+	Nav->ObjectMorph(Lever.nid, 1.0f);
+	TestEqual(TEXT("exactly one unit is relocated (before: none, the stamp sealed it in)"), Nav->Displaced, Displaced + 1);
+	const FVector InnerTo = Inner->GetActorLocation();
+	const double Dx = InnerTo.X / 100.0 - 16.0, Dy = -InnerTo.Y / 100.0 - 16.0;
+	TestTrue(TEXT("the unit moved"), FVector::Dist2D(InnerFrom, InnerTo) > 100.0);
+	TestTrue(TEXT("and stands outside the 6 m stamp"), FMath::Max(FMath::Abs(Dx), FMath::Abs(Dy)) >= 5.9);
+	TestTrue(TEXT("the far unit stays"), Away->GetActorLocation().Equals(AwayFrom, 1.0));
+
+	// Shrinking back encloses nobody.
+	const int32 AfterGrow = Nav->Displaced;
+	Nav->ObjectMorph(Lever.nid, 0.0f);
+	TestEqual(TEXT("shrinking back relocates nobody"), Nav->Displaced, AfterGrow);
+	return !HasAnyErrors();
+}
+
+// AUD-d0aea87 (0x4b6760 case 0x8e): SetCP stands the units its object now covers beside it; SetCPFast does not.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIObjectSettledTest, "CursedLands.Campaign.Navigation.SetCPStandsTheCoveredUnit",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIObjectSettledTest::RunTest(const FString& Parameters)
+{
+	if (!TestNotNull(TEXT("engine context registry"), GEngine)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated native navigation world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT
+	{
+		World->EndPlay(EEndPlayReason::Quit);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	auto* Map = World->SpawnActor<AEIMapActor>();
+	auto* Nav = UEIGridNav::Get(World);
+	auto* Script = UEIScriptSubsystem::Get(World);
+	if (!TestTrue(TEXT("actual map, Grid movement and script subsystems"), Map && Nav && Script)) return false;
+
+	ei::Bytes Header(38, 0);
+	const auto Put = [&Header](int At, uint32 Value)
+	{
+		for (int Index = 0; Index < 4; ++Index) Header[At + Index] = uint8(Value >> (8 * Index));
+	};
+	Put(0, ei::Terrain::MP_MAGIC);
+	Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(24, 0); Put(28, 64);
+	auto Terrain = ei::arena::courtyardHeader(std::move(Header), false);
+	if (!TestTrue(TEXT("flat decoded fixture terrain"), bool(Terrain))) return false;
+	Terrain->maxAltitude = 64.0f;
+	std::fill(Terrain->heights.begin(), Terrain->heights.end(), 0.0f);
+	std::fill(Terrain->heightSamples.begin(), Terrain->heightSamples.end(), 0);
+
+	// A 3 m block, 1.5 m half width, named "body" (nav_tests.cpp NavBox): it blocks like a pillar.
+	auto Model = std::make_shared<ei::FigModel>();
+	ei::FigModel::Part Body;
+	Body.name = "body";
+	Body.hasFig = true;
+	Body.fig.n = 1;
+	Body.fig.data.resize(80, 0);
+	float Bounds[10] = {};
+	Bounds[3] = Bounds[4] = -1.5f;
+	Bounds[5] = 0.0f;
+	Bounds[6] = Bounds[7] = 1.5f;
+	Bounds[8] = 3.0f;
+	FMemory::Memcpy(Body.fig.data.data() + 40, Bounds, sizeof(Bounds));
+	Model->parts.push_back(std::move(Body));
+	const auto Pillar = [](uint32 Nid, float X, float Y)
+	{
+		ei::MobObject O;
+		O.kind = "OBJECT";
+		O.templ = "settle_pillar";
+		O.nid = Nid;
+		O.position = {X, Y, 0};
+		return O;
+	};
+	const ei::MobObject Moved = Pillar(11, 8, 8), Fast = Pillar(12, 48, 8);
+	ei::Mob Mob;
+	Mob.scriptText = "WorldScript()";
+	Mob.objects = {Moved, Fast};
+	Map->InitializeQueryFixture(std::move(Terrain), Mob, {{"settle_pillar", Model}});
+
+	Nav->AppliesCache = 1;
+	Nav->Grid = MakeUnique<ei::nav::Grid>();
+	Nav->bPrepared = true;
+	ei::nav::CellSource Ground;
+	Ground.quadsX = Ground.quadsY = 32;
+	Ground.vertexWidth = 33;
+	Ground.maxAltitude = 51.1;
+	Ground.heights.assign(33 * 33, 0.0f);
+	Ground.costOf.fill(2);
+	Ground.ground.assign(32 * 32, 0);
+	if (!TestTrue(TEXT("flat grid with both pillars"), Nav->Grid->build(Ground, {{Moved, Model}, {Fast, Model}}, 1))) return false;
+	if (!TestTrue(TEXT("the script starts on the fixture map"), Script->Start(Map, {}, {}))) return false;
+
+	// EI metres (x east, y south) to Unreal centimetres: (X * 100, -Y * 100).
+	const auto Spawn = [&](double X, double Y) -> AEIUnit*
+	{
+		const FTransform Transform(FVector(X * 100.0, -Y * 100.0, 500.0));
+		auto* Unit = World->SpawnActorDeferred<AEIUnit>(AEIUnit::StaticClass(), Transform, nullptr, nullptr,
+			ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+		if (Unit)
+		{
+			Unit->AutoPossessAI = EAutoPossessAI::Disabled;
+			Unit->FinishSpawning(Transform);
+			Unit->SetActorTickEnabled(false);
+			Unit->SetActorEnableCollision(false);
+			Unit->HP = 100;
+			Unit->SetActorLocation(FVector(X * 100.0, -Y * 100.0, Unit->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()));
+			Nav->AddUnit(Unit);
+		}
+		return Unit;
+	};
+	AEIUnit* ForSetCP = Spawn(16.25, 16.25);
+	AEIUnit* ForFast = Spawn(56.25, 16.25);
+	if (!TestTrue(TEXT("both units have grid rows"), ForSetCP && ForFast && Nav->RowOf(ForSetCP) && Nav->RowOf(ForFast))) return false;
+	const FVector FastFrom = ForFast->GetActorLocation(), SetCPFrom = ForSetCP->GetActorLocation();
+
+	// SetCPFast: the pillar lands on the unit and the unit stays (the original's case 0xad).
+	const int32 Before = Nav->Displaced;
+	TestTrue(TEXT("SetCPFast dispatches"), Script->RunSnippet(TEXT("SetCPFast(GetObject(12),56.25,16.25,0)"), nullptr, true));
+	Script->Tick(0.055f);
+	TestEqual(TEXT("SetCPFast displaces nobody"), Nav->Displaced, Before);
+	TestTrue(TEXT("and the unit stays under the pillar"), ForFast->GetActorLocation().Equals(FastFrom, 1.0));
+
+	// SetCP: the same move stands the covered unit beside the pillar (case 0x8e).
+	TestTrue(TEXT("SetCP dispatches"), Script->RunSnippet(TEXT("SetCP(GetObject(11),16.25,16.25,0)"), nullptr, true));
+	Script->Tick(0.055f);
+	TestEqual(TEXT("SetCP relocates exactly one unit (before: none)"), Nav->Displaced, Before + 1);
+	const FVector To = ForSetCP->GetActorLocation();
+	TestTrue(TEXT("the unit moved off the pillar's centre"), FVector::Dist2D(SetCPFrom, To) > 100.0);
+	const double Dx = To.X / 100.0 - 16.25, Dy = -To.Y / 100.0 - 16.25;
+	TestTrue(TEXT("and stands outside its 3 m block"), FMath::Max(FMath::Abs(Dx), FMath::Abs(Dy)) >= 1.5);
+	return !HasAnyErrors();
+}
+
 #endif

@@ -126,13 +126,15 @@ const FDelayedAutoRegisterHelper FsrSwapChainChoice(EDelayedRegisterRunPhase::Pr
 	TArray<FString> Lines;
 	if (FFileHelper::LoadFileToString(Text, *File) && Text.ParseIntoArrayLines(Lines) > 0)
 	{
+		// Match the merged row and the runtime gate. A conflicting profile belongs to DLSS
+		// regardless of row order, before either provider can claim the first swap chain.
+		bool bFsr = false, bDlss = false;
 		for (const FString& Line : Lines)
 		{
-			if (Line.StartsWith(TEXT("fsr_frame_generation=")) && FCString::Atoi(*Line + 21) > 0)
-			{
-				Proxy->Set(1, ECVF_SetByCode);
-			}
+			if (Line.StartsWith(TEXT("fsr_frame_generation="))) bFsr = FCString::Atoi(*Line + 21) > 0;
+			if (Line.StartsWith(TEXT("rtx_frame_generation="))) bDlss = FCString::Atoi(*Line + 21) > 0;
 		}
+		if (bFsr && !bDlss) Proxy->Set(1, ECVF_SetByCode);
 	}
 });
 }

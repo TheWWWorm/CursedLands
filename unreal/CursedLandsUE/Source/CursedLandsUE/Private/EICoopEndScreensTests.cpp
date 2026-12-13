@@ -1,4 +1,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "Engine/GameInstance.h"
+#include "Engine/Engine.h"
+#include "EIText.h"
+#include "EIRenderLighting.h"
+#include "EIGameData.h"
 #include "EICoopBroadcast.h"
 #include "EICoopSessionPlayerController.h"
 #include "EICredits.h"
@@ -51,6 +56,31 @@ bool FEICoopEndOfGameBoxTest::RunTest(const FString& Parameters)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIDeathNoticeActionsTest, "CursedLands.Coop.Session.DeathNoticeFollowsLoadPermission",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEIDeathNoticeActionsTest::RunTest(const FString& Parameters)
+{
+    // AUD-df92494: a guest without the Load permission has no Load button to hover or reach with the pad.
+    if (!TestTrue(TEXT("Slate"), FSlateApplication::IsInitialized())) return false;
+    for (const bool bAllow : {true, false})
+    {
+        TSharedRef<SEIDeathNotice> Notice = SNew(SEIDeathNotice);
+        int32 Got = -1;
+        Notice->bAllowLoad = bAllow;
+        Notice->Show(TEXT("Game over"), TEXT("All is lost."), FString(), [&Got](int32 C) { Got = C; });
+        Notice->Relayout(1.0f);
+        TestEqual(bAllow ? TEXT("with the permission") : TEXT("without it (before: 3 buttons)"), Notice->Actions.Num(), bAllow ? 3 : 2);
+        TestEqual(TEXT("a place for each button"), int32(Notice->Layout.buttons.size()), bAllow ? 3 : 2);
+        TestEqual(TEXT("Load is there when it may be used"), Notice->Actions.Contains(int32(SEIDeathNotice::Load)), bAllow);
+        Notice->Choose(SEIDeathNotice::Load);
+        TestEqual(TEXT("Load answers only with the permission"), Got, bAllow ? int32(SEIDeathNotice::Load) : -1);
+        TestEqual(TEXT("a refused Load leaves the notice up"), Notice->IsUp(), !bAllow);
+        Notice->Close();
+    }
+    return !HasAnyErrors();
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopEndingCreditsTest, "CursedLands.Coop.Session.EndingCreditsOneSequence",
     (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
 
@@ -88,4 +118,54 @@ bool FEICoopEndingCreditsTest::RunTest(const FString& Parameters)
     TestNull(TEXT("the guest went on through the shared close"), PC->GuestCreditsMusic.Get());
     return true;
 }
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICreditsGraphicsLinesTest, "CursedLands.Menu.CreditsOpenWithTheGraphicsTechnologies",
+    (EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEICreditsGraphicsLinesTest::RunTest(const FString& Parameters)
+{
+    // GAP-af8a081: GraphicsAttribution.credits_bbcode ahead of the scroll: what this package carries.
+    if (!TestTrue(TEXT("Slate for the panel and the font measure"), FSlateApplication::IsInitialized())) return false;
+    const TArray<SEICredits::FLine> Own = EIGraphicsCreditLines();
+    FString Joined;
+    for (const SEICredits::FLine& Line : Own) Joined += Line.Text + TEXT("\n");
+    const bool bGraphics = EI_WITH_FSR != 0 || EI_WITH_DLSS != 0 || EIRenderLighting::BuiltIn();
+    if (bGraphics)
+        TestTrue(TEXT("the block opens with its heading"), Own.Num() > 0 && Own[0].Text == EIText::T(TEXT("Graphics technologies")));
+    else
+        TestFalse(TEXT("a package with no graphics SDK carries no such block"), Joined.Contains(EIText::T(TEXT("Graphics technologies"))));
+#if EI_WITH_FSR
+    TestTrue(TEXT("AMD FSR is credited"), Joined.Contains(TEXT("FSR")));
+#endif
+#if EI_WITH_DLSS
+    TestTrue(TEXT("NVIDIA DLSS is credited, in the port's own wording"), Joined.Contains(TEXT("DLSS")));
+#endif
+    TestFalse(TEXT("no Streamline or Reflex: the port ships neither"), Joined.Contains(TEXT("Streamline")) || Joined.Contains(TEXT("Reflex")));
+    TestTrue(TEXT("the Unreal Engine notice ends the block"), Joined.Contains(TEXT("Epic Games")));
+
+    // The panel the menu and the ending open: the same lines first, then the outro's.
+    UGameInstance* Game = nullptr;
+    if (GEngine)
+        for (const FWorldContext& Context : GEngine->GetWorldContexts())
+            if (auto* Open = UEIGameDataSubsystem::Get(Context.World()); Open && Open->IsOpen())
+            {
+                Game = Context.World()->GetGameInstance();
+                break;
+            }
+    if (!TestNotNull(TEXT("a game with its data open"), Game)) return false;
+    UWorld* World = EndScreensWorld();
+    if (!TestNotNull(TEXT("isolated world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Game);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    TSharedRef<SEICredits> Panel = SNew(SEICredits);
+    TestTrue(TEXT("res/outro.res fills the panel"), EIFillCredits(World, *Panel));
+    if (!TestTrue(TEXT("the graphics lines and then the scroll's"), Panel->Lines.Num() > Own.Num())) return false;
+    bool bFirst = true;
+    for (int32 I = 0; I < Own.Num() && bFirst; ++I)
+        bFirst = Panel->Lines[I].Text == Own[I].Text && Panel->Lines[I].Fs == Own[I].Fs;
+    TestTrue(TEXT("the package's lines come first, in order (before: the scroll started with the outro)"), bFirst);
+    TestTrue(TEXT("credits.scr's speed is kept"), Panel->Speed > 0.0f);
+    return !HasAnyErrors();
+}
+
 #endif

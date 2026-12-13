@@ -76,6 +76,29 @@ EI_TEST_CASE(coopGameplayConfirmationBudget,"Full normal frame defers ACK confir
     activation.reset();CHECK(!activation.active());CHECK(core.baseline_wait(42));CHECK(activation.acknowledge());CHECK(!activation.flush(reserve,send));CHECK(input().applied==0 && mutations==1);
 }
 
+EI_TEST_CASE(coopGameplayArrivalBarrier,"CL-691: fast guest waits for the other baseline before activation") {
+    struct Seat { bool Admitted=true, Closing=false; ei::coopgame::Permit permit; };
+    Seat fast,slow,joining;
+    joining.Admitted=false;
+    Seat* peers[]={&fast,&slow,&joining};
+    auto ready=[&](bool held){return ei::coopgame::arrivalReady(held,peers,
+        [](const Seat& seat){return seat.permit.ready(2,1,7);});};
+    CHECK(fast.permit.target(gameHeader()) && slow.permit.target(gameHeader()));
+    CHECK(fast.permit.acknowledge(2,1,7,100));
+    ei::coopgame::Activation active;
+    CHECK(active.acknowledge());
+    int sent=0;
+    auto pump=[&]{return ready(true) && active.flush([]{return true;},[&]{++sent;});};
+    CHECK(!pump() && sent==0 && active.pending());
+    CHECK(ready(false));  // timeout
+    slow.Closing=true;
+    CHECK(ready(true));   // disconnect
+    slow.Closing=false;
+    CHECK(!slow.permit.acknowledge(2,1,6,100) && !pump());
+    CHECK(slow.permit.acknowledge(2,1,7,100) && pump());
+    CHECK(!pump() && sent==1 && active.active());
+}
+
 EI_TEST_CASE(coopGameplayReceiptBound,"Deferred receipt coalesces exact reasons and applied counts or refuses atomically at bounds") {
     ei::coopgame::Receipt receipt;const uint8_t first[]={1,4,1},next[]={2,8};
     CHECK(receipt.append(2,3,first,3));CHECK(receipt.append(5,2,next,2));CHECK(receipt.append(3,0,nullptr,0));

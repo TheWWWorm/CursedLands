@@ -87,6 +87,7 @@ public:
 
 private:
 	friend class FEIMusicTrackExistsTest;
+	friend class FEIMusicFadeEndTest;
 	friend class FEIMusicCatchUpSampleTest;
 	friend class FEIPausedMusicTest;  // CursedLands.Campaign.Music.PlaysOnInAPause (PAR-7f714db)
 	double LastRealTime = -1.0;

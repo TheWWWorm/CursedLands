@@ -215,4 +215,97 @@ bool FEIPadLineWalkTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("a plain ground order is not a line order"), Row->Mover->line || Row->Mover->walkingLine());
 	return true;
 }
+// GAP-6751287: unit.gd _do_direct_move on the grid. The hero steers diagonally into a 3 m cliff from x = 16 m: the wall-side axis is
+// refused and the other carries it along the wall (native testDirectGridStep, here through the campaign's grid motor).
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIDirectWallSlideTest, "CursedLands.Campaign.Movement.DirectStepSlidesAlongAWall",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIDirectWallSlideTest::RunTest(const FString& Parameters)
+{
+	if (!TestNotNull(TEXT("engine"), GEngine)) return false;
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+	auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated campaign world"), World)) return false;
+	auto* Game = NewObject<UGameInstance>(GEngine);
+	FWorldContext& Context = GEngine->CreateNewWorldContext(EWorldType::Game);
+	Context.OwningGameInstance = Game;
+	Context.SetCurrentWorld(World);
+	World->SetGameInstance(Game);
+	ON_SCOPE_EXIT
+	{
+		World->EndPlay(EEndPlayReason::Quit);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/CursedLandsUE.EIPlayGameMode"), TRAVEL_Absolute);
+	if (!TestTrue(TEXT("campaign authority installed"), World->SetGameMode(URL))) return false;
+	World->InitializeActorsForPlay(URL);
+	auto* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+	auto* Map = World->SpawnActor<AEIMapActor>();
+	auto* Nav = UEIGridNav::Get(World);
+	if (!TestTrue(TEXT("campaign mode, map and grid"), Mode && Map && Nav)) return false;
+	ei::Bytes Header(38, 0);
+	const auto Put = [&](int32 Offset, uint32 Value)
+	{
+		for (int32 Index = 0; Index < 4; ++Index) Header[Offset + Index] = uint8(Value >> (Index * 8));
+	};
+	Put(0, ei::Terrain::MP_MAGIC);
+	Put(8, 3);
+	Put(12, 3);
+	Put(16, 2);
+	Put(20, 256);
+	Put(28, 64);
+	auto Terrain = ei::arena::courtyardHeader(std::move(Header), false);
+	if (!TestNotNull(TEXT("flat terrain"), Terrain.get())) return false;
+	ei::Mob Mob;
+	Map->InitializeQueryFixture(std::move(Terrain), Mob, {});
+	Mode->Map = Map;
+
+	// A 32 m square grid with a 3 m cliff from x = 16 m (the native NavStep): 10 height steps a metre.
+	Nav->AppliesCache = 1;
+	Nav->Grid = MakeUnique<ei::nav::Grid>();
+	Nav->bPrepared = true;
+	ei::nav::CellSource Ground;
+	Ground.quadsX = Ground.quadsY = 32;
+	Ground.vertexWidth = 33;
+	Ground.maxAltitude = 51.1;
+	Ground.heights.assign(33 * 33, 0.0f);
+	for (int32 Y = 0; Y <= 32; ++Y)
+		for (int32 X = 16; X <= 32; ++X) Ground.heights[size_t(Y) * 33 + size_t(X)] = 3.0f;
+	Ground.costOf.fill(2);
+	Ground.ground.assign(32 * 32, 0);
+	if (!TestTrue(TEXT("the cliff grid"), Nav->Grid->build(Ground, {}, 1))) return false;
+
+	const FVector Start(1375.0, -1025.0, 90.0);  // EI (13.75, 10.25)
+	const FTransform Transform(FRotator::ZeroRotator, Start);
+	auto* Hero = World->SpawnActorDeferred<AEIUnit>(AEIUnit::StaticClass(), Transform, Map, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	auto* AI = World->SpawnActor<AEIUnitAI>();
+	if (!TestTrue(TEXT("hero and its mind"), Hero && AI)) return false;
+	Hero->AutoPossessAI = EAutoPossessAI::Disabled;
+	Hero->FinishSpawning(Transform);
+	Hero->SetActorEnableCollision(false);
+	Hero->SetActorTickEnabled(false);
+	Hero->HP = 100;
+	Hero->bPlayerUnit = true;
+	Hero->bAggressive = false;
+	Hero->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+	AI->SetActorTickEnabled(false);
+	AI->Possess(Hero);
+	Nav->AddUnit(Hero);
+	UEIGridNav::FRow* Row = Nav->RowOf(Hero);
+	if (!TestTrue(TEXT("the hero has a grid row"), Row && Row->Mover && Row->Handle >= 0)) return false;
+	AI->SetDirectControlled(true);
+	ON_SCOPE_EXIT { AI->SetDirectControlled(false); };
+	if (!TestTrue(TEXT("the hero is steered by the grid"), AI->bDirectControlled)) return false;
+
+	const ei::Vec2 From = Nav->Grid->unit(Row->Handle).pos;
+	Hero->DirectSteer = FVector2D(0.70710678, -0.70710678);  // EI (+x, +y): into the cliff and along it
+	for (int32 Tick = 0; Tick < 40; ++Tick) Nav->LogicTick(World->GetTimeSeconds());
+	const ei::Vec2 To = Nav->Grid->unit(Row->Handle).pos;
+	TestTrue(TEXT("the hero stepped on the grid (before: the capsule moved it, not the grid)"), Row->DirectSteps > 0);
+	TestTrue(TEXT("it slid along the wall (before: the diagonal was refused whole)"), To.y - From.y > 1.5f);
+	TestTrue(TEXT("and never into the cliff"), To.x < 16.0f);
+	return !HasAnyErrors();
+}
+
 #endif
