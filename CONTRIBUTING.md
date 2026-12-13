@@ -55,7 +55,7 @@ Use `-platform=Linux` (with the UE Linux cross-compile toolchain) or `-platform=
 On macOS:
 
 ```sh
-& "$ue/Build/BatchFiles/RunUAT.sh" BuildCookRun "-project=$project" -noP4 -platform=Mac -clientconfig=Development -build -cook -stage -pak -iostore -nocompileeditor -unattended "-stagingdirectory=$HOME/Games/CursedLands-stage" -utf8output
+"$ue/Build/BatchFiles/RunUAT.sh" BuildCookRun "-project=$project" -noP4 -platform=Mac -clientconfig=Development -build -cook -stage -pak -iostore -nocompileeditor -unattended "-stagingdirectory=$HOME/Games/CursedLands-stage" -utf8output
 ```
 
 Packaging always cooks everything, so it costs 12–15 minutes even when only C++ changed. Do not run the build's own `Binaries/Mac/CursedLandsUE.app`: its rpaths point at engine folders and it dies in `dyld`. Only the staged app runs.

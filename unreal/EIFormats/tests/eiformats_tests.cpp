@@ -2192,6 +2192,8 @@ static void testTexts() {
 	CHECK(text::toUtf8(Bytes{'Z', 'a', 0xBF, 0xF3, 0xB3, 0xE6, ' ', 'g', 0xEA, 0x9C, 'l', 0xB9, ' ', 'j', 'a', 0x9F, 0xF1}, 1250) ==
 		"Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 g\xC4\x99\xC5\x9Bl\xC4\x85 ja\xC5\xBA\xC5\x84");
 	CHECK(text::toUtf8(Bytes{0xA3, 0xB9, 'k', 'a', 0, 'x'}, 1250) == "\xC5\x81\xC4\x85ka");
+	// The 1250 letters that differ from Latin-1 on 0xC0..0xFF: Ŕ Ă Ĺ (0xC0, 0xC3, 0xC5) and ŕ ă ĺ (0xE0, 0xE3, 0xE5); Á (0xC1) does not.
+	CHECK(text::toUtf8(Bytes{0xC0, 0xC3, 0xC5, 0xE0, 0xE3, 0xE5, 0xC1}, 1250) == "\xC5\x94\xC4\x82\xC4\xB9\xC5\x95\xC4\x83\xC4\xBA\xC3\x81");
 	Bytes ru(60, 0xE0), de(70, 'a');
 	de.insert(de.end(), 50, 0xFC);  // 50 umlauts, still more ASCII letters than high bytes
 	auto ruArc = ResArchive::fromBytes(makeRes({{"string 1", ru}, {"unit goblin_scout", Bytes{0xC3, 0xEE, '\r', '\n', 'x'}}}));
