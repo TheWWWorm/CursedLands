@@ -4,7 +4,7 @@ Thank you for helping. Cursed Lands is an Unreal Engine 5.8 C++ project in [`unr
 
 ## What you need
 
-- **Windows 10/11 x64** (the main development platform) with **Unreal Engine 5.8** from the Epic Games Launcher and **Visual Studio 2022** with the "Game development with C++" workload. Linux works with a source-built UE 5.8 and its clang toolchain.
+- **Windows 10/11 x64** (the main development platform) with **Unreal Engine 5.8** from the Epic Games Launcher and **Visual Studio 2022** with the "Game development with C++" workload. Linux works with a source-built UE 5.8 and its clang toolchain. **macOS on Apple silicon** works with the same launcher install (it ships the Mac binaries) and Xcode's command line tools.
 - **Python 3.11+** for the tools and tests, with Pillow and numpy (`python -m pip install pillow numpy`, as CI does); many image checks need them.
 - An Evil Islands installation, for example the GOG version (the folder with `res`, `maps` and `config`).
 
@@ -24,6 +24,19 @@ $assets = (Resolve-Path unreal/CursedLandsUE/Scripts/create_assets.py).Path
 
 The second command generates the project's materials and startup map (`Content/` is not tracked); run it again whenever `create_assets.py` changes. The third makes the snow around the Autochess courtyard, once. `-EIRoot` points at your game; without it the game asks for the folder at start. You can also open the `.uproject` in the editor and press Play.
 
+On macOS the same steps, with `Mac` instead of `Win64` (add `nohup … &` and poll the log for the editor build, it takes about 20 minutes cold):
+
+```sh
+ue="/Users/Shared/Epic Games/UE_5.8/Engine"
+project="$PWD/unreal/CursedLandsUE/CursedLandsUE.uproject"
+"$ue/Build/BatchFiles/Mac/Build.sh" CursedLandsUEEditor Mac Development -Project="$project" -WaitMutex
+"$ue/Binaries/Mac/UnrealEditor-Cmd" "$project" -run=pythonscript -script="$PWD/unreal/CursedLandsUE/Scripts/create_assets.py" -unattended -nosound -log
+"$ue/Binaries/Mac/UnrealEditor-Cmd" "$project" -run=EIImport -EIArenaMeshes -unattended -nosound -log
+"$ue/Binaries/Mac/UnrealEditor" "$project" -game -windowed -ResX=1600 -ResY=900 -EIRoot="$HOME/Games/Evil Islands"
+```
+
+The Mac app is packaged without the App Sandbox (`Build/Mac/Entitlements.plist`, which UBT picks up for Mac game targets); with the engine's default entitlements a packaged game cannot read the player's game folder.
+
 Optional pieces:
 
 - **AMD FSR:** download AMD's FSR 3 Unreal plugin and run `python unreal/tools/install_fsr_plugin.py --plugin <FSR folder> --project unreal/CursedLandsUE`. Without it the FSR options report unavailable.
@@ -39,9 +52,18 @@ Before packaging, stage the Autochess pictures and fonts: `python unreal/tools/i
 
 Use `-platform=Linux` (with the UE Linux cross-compile toolchain) or `-platform=Android -cookflavor=ASTC -package` (with the Android SDK, NDK and JDK that UE 5.8 asks for) for the other platforms.
 
+On macOS:
+
+```sh
+& "$ue/Build/BatchFiles/RunUAT.sh" BuildCookRun "-project=$project" -noP4 -platform=Mac -clientconfig=Development -build -cook -stage -pak -iostore -nocompileeditor -unattended "-stagingdirectory=$HOME/Games/CursedLands-stage" -utf8output
+```
+
+Packaging always cooks everything, so it costs 12–15 minutes even when only C++ changed. Do not run the build's own `Binaries/Mac/CursedLandsUE.app`: its rpaths point at engine folders and it dies in `dyld`. Only the staged app runs.
+
 ## Tests
 
-- **Native library tests** (no engine, no game data): `python unreal/tools/harness/native_tests.py` builds and runs every case in `unreal/EIFormats/tests/` with MSVC, g++ or clang++. Add a name to run only matching cases. These run in CI.
+- **Native library tests** (no engine, no game data): `python unreal/tools/harness/native_tests.py` builds and runs every case in `unreal/EIFormats/tests/` with MSVC, g++ or clang++. Add a name to run only matching cases. These run in CI (Windows and Linux). On macOS one case fails, `nav_tests` "nav crowd stamps keep the per-cell painter's routes": it hashes 236 routes, the count agrees, the hash does not. It fails on Apple silicon and on x86-64 through Rosetta alike, so it is the toolchain, not the architecture; nudging `pow`/`atan2`/`cos`/`sin` by one ulp changes nothing, so it is not the math library either. Everything else is green (1398 of 1399).
+- A **cooked** build cannot run `-nullrhi` (`FApp::CanEverRender() || !FPlatformProperties::RequiresCookedData`), so test the packaged game in a window.
 - **Automation tests** run inside the game: `UnrealEditor.exe <project> -game -nullrhi -unattended -EINoStartMovies "-ExecCmds=Automation RunTests CursedLands" -TestExit="Automation Test Queue Empty"`. Many of them need your game data (`-EIRoot=...`).
 
 Every bug fix and feature comes with a test that fails without the change: a native case for rules and formats, an automation test for behaviour in the engine.

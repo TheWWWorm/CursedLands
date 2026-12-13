@@ -42,3 +42,9 @@ private_inputs/
 
 # Desktop launcher dependencies and generated output.
 launcher/node_modules/
+
+# macOS and the packaging toolchain leave these behind; only Build/Mac/Entitlements.plist belongs in the repo.
+.DS_Store
+unreal/CursedLandsUE/Build/Mac/CursedLandsUE.PackageVersionCounter
+unreal/CursedLandsUE/Build/Mac/FileOpenOrder/
+unreal/CursedLandsUE/Build/Mac/Resources/
