@@ -523,8 +523,10 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
 		S.bScreenPreviewed = false;
 		ApplyScreen();
 	}
-	if (S.Values["display_mode"] != CurrentDisplayMode()
-		|| ei::options::windowMode(S.Values["display_mode"], HoldsBorderless(S.Values["rtx_frame_generation"])) != ActualWindowMode())
+	const bool bModeChanged = S.Values["display_mode"] != Old.at("display_mode")
+		|| S.Values["rtx_frame_generation"] != Old.at("rtx_frame_generation");
+	if (bModeChanged && (S.Values["display_mode"] != CurrentDisplayMode()
+		|| ei::options::windowMode(S.Values["display_mode"], HoldsBorderless(S.Values["rtx_frame_generation"])) != ActualWindowMode()))
 	{
 		ApplyDisplayMode(S.Values["display_mode"]);
 		ApplyResolution();

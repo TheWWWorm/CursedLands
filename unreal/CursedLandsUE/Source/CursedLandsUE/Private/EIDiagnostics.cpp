@@ -186,6 +186,7 @@ void UEIDiagnostics::Initialize(FSubsystemCollectionBase& Collection)
 	const FTimespan LocalOffset = FTimespan::FromMinutes(FMath::RoundToInt((FDateTime::Now() - FDateTime::UtcNow()).GetTotalMinutes()));
 	FDateTime LatestCrash = FDateTime::MinValue();
 	FDateTime LatestWrite = FDateTime::MinValue();
+	TArray<FString> CrashMarkers;
 	for (const FString& File : Files)
 	{
 		const FString Path = FPaths::Combine(DiagnosticsDir(), File);
@@ -203,6 +204,7 @@ void UEIDiagnostics::Initialize(FSubsystemCollectionBase& Collection)
 		const std::string Verdict = ei::diagnostics::leftMarkerVerdict(Utf8, bHandheld);
 		if (Verdict == "crash")
 		{
+			CrashMarkers.Add(Path);
 			const FDateTime WriteTime = IFileManager::Get().GetTimeStamp(*Path);
 			FDateTime CrashTime = WriteTime != FDateTime::MinValue() ? WriteTime + LocalOffset : WriteTime;
 			if (const FString* TimeRow = Lines.FindByPredicate([](const FString& Row) { return Row.StartsWith(TEXT("time="), ESearchCase::CaseSensitive); }))
@@ -227,6 +229,10 @@ void UEIDiagnostics::Initialize(FSubsystemCollectionBase& Collection)
 			UE_LOG(LogTemp, Display, TEXT("EIDiagnostics: previous session %s (not a crash)"),
 				Verdict == "background" ? TEXT("was closed by the system in the background") : TEXT("was closed without the focus, from the recent apps"));
 		}
+	}
+	for (const FString& Path : CrashMarkers)
+	{
+		if (Path != PreviousMarker) IFileManager::Get().Delete(*Path);
 	}
 	Marker = FPaths::Combine(DiagnosticsDir(), FString::Printf(TEXT("running_%u.cfg"), Own));
 	WriteMarker();

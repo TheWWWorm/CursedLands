@@ -1732,6 +1732,7 @@ bool SEIOptions::Finish()
 {
 	const ei::options::KeyMap Changed = ei::options::changedKeys(Keys, KeyDefaults);
 	ei::options::Values ToFile = Values;
+ if (Values.at("display_mode") == Snapshot.at("display_mode")) ToFile["display_mode"] = EIOptions::Get("display_mode");
  if(!bPathPresetTouched && !EIPTPresets::OwnsSaved())ToFile.erase("pt_mode");
  const bool bLegacyLightingChanged = !bPathPresetTouched && EIPTPresets::SavedOff() &&
   Values.at("lighting_mode") != Snapshot.at("lighting_mode");
