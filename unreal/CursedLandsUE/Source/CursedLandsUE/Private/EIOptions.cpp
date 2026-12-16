@@ -187,6 +187,7 @@ TFunction<bool(bool, int32, int32)> ApplyForTest;
 #endif
 int32 UpscalerRestores = 0;  // PAR-139de0d: the previous upscaler put back after a failed Apply
 int32 UpscalerRefusals = 0;  // UPS-a4ac929: Applies a refused upscaler failed
+int32 DisplayModeApplies = 0;  // display mode applications (options tests)
 FString Path()
 {
 	FString File;
@@ -523,8 +524,10 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
 		S.bScreenPreviewed = false;
 		ApplyScreen();
 	}
-	if (S.Values["display_mode"] != CurrentDisplayMode()
-		|| ei::options::windowMode(S.Values["display_mode"], HoldsBorderless(S.Values["rtx_frame_generation"])) != ActualWindowMode())
+	const bool bModeChanged = S.Values["display_mode"] != Old.at("display_mode")
+		|| S.Values["rtx_frame_generation"] != Old.at("rtx_frame_generation");
+	if (bModeChanged && (S.Values["display_mode"] != CurrentDisplayMode()
+		|| ei::options::windowMode(S.Values["display_mode"], HoldsBorderless(S.Values["rtx_frame_generation"])) != ActualWindowMode()))
 	{
 		ApplyDisplayMode(S.Values["display_mode"]);
 		ApplyResolution();
@@ -657,6 +660,7 @@ void ApplyDisplayMode(int32 Mode)
 	{
 		return;
 	}
+	++DisplayModeApplies;
 	EIDlssFG::SuspendForViewportChange();
 	U->SetFullscreenMode(M);
 	if (M != EWindowMode::Windowed)

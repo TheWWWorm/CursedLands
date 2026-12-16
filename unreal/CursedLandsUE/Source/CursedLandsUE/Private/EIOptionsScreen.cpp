@@ -1732,6 +1732,11 @@ bool SEIOptions::Finish()
 {
 	const ei::options::KeyMap Changed = ei::options::changedKeys(Keys, KeyDefaults);
 	ei::options::Values ToFile = Values;
+	const int32 SavedDisplayMode = EIOptions::Get("display_mode");
+	// Snapshot["display_mode"] comes from the window (Open), unlike the saved rows: an unrelated save keeps the
+	// stored display mode instead of writing the window's current one over it.
+	if (Values.at("display_mode") == Snapshot.at("display_mode")) ToFile["display_mode"] = SavedDisplayMode;
+	const bool bDisplayModePicked = Values.at("display_mode") != Snapshot.at("display_mode");
  if(!bPathPresetTouched && !EIPTPresets::OwnsSaved())ToFile.erase("pt_mode");
  const bool bLegacyLightingChanged = !bPathPresetTouched && EIPTPresets::SavedOff() &&
   Values.at("lighting_mode") != Snapshot.at("lighting_mode");
@@ -1758,6 +1763,13 @@ bool SEIOptions::Finish()
  const bool Committed = bPathPresetTouched ? EIOptions::CommitPreset(ToFile, &Changed) :
   bLegacyLightingChanged ? EIOptions::CommitLegacyLighting(ToFile,&Changed) : EIOptions::Commit(ToFile, &Changed);
  if(!Committed){if(PadChanged)UEIGamepadSubsystem::SaveBindings(PadKeysSnapshot);SaveError();return false;}
+ // Picking the display mode that is already stored differs only from the window: Commit saw no stored change,
+ // so make the window match the choice.
+ if (bDisplayModePicked && ToFile["display_mode"] == SavedDisplayMode)
+ {
+  EIOptions::ApplyDisplayMode(SavedDisplayMode);
+  EIOptions::ApplyResolution();
+ }
  if (bLegacyCampaign && Values["difficulty"] != EICampaignDifficultyLevel()) EISetDifficultyLevel(Values["difficulty"]);
  // _apply: Original look switched (by its row or the switches one by one) is the player's choice, noted in the
  // detection record with the tier it went on over (AUD-c6d0338).
