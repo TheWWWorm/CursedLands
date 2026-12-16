@@ -38,6 +38,7 @@ public:
 
 private:
 	friend class FEIWorldStepsFrameTimeTest;  // CL-557
+	friend class FEIDiagnosticsMarkersTest;  // stale crash markers
 	FString Marker, PreviousMarker, LastNote;
 	// CrashReport.info state / focus: Android and iOS may end a paused app at any time, which is not a crash.
 	FString State = TEXT("foreground"), Focus = TEXT("in");
@@ -58,6 +59,7 @@ private:
 	TArray<int32> Buckets;
 	bool Tick(float Dt);
 	void WriteMarker();
+	void ScanMarkers(const FString& Dir, bool bHandheld);
 	void AcknowledgePrevious();
 	FString InfoText() const;
 };

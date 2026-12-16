@@ -159,36 +159,21 @@ void UEIDiagnostics::WriteMarker()
 	if (!Marker.IsEmpty()) FFileHelper::SaveStringToFile(InfoText(), *Marker, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 }
 
-void UEIDiagnostics::Initialize(FSubsystemCollectionBase& Collection)
+void UEIDiagnostics::ScanMarkers(const FString& Dir, bool bHandheld)
 {
-	Super::Initialize(Collection);
-	UE_LOG(LogEIDiagnostics, Display, TEXT("session %s"), *DiagnosticsSession());
-	if (GLog) GLog->Flush();
-	// Test set-up: the marker a killed session would have left.
-	if (FParse::Param(FCommandLine::Get(), TEXT("EICrashPlant")))
-	{
-		// -EICrashPlantState=background, -EICrashPlantFocus=out: a session the phone's system ended, or one closed from the
-		// recent-apps screen.
-		FString PlantState = TEXT("foreground"), PlantFocus = TEXT("in");
-		FParse::Value(FCommandLine::Get(), TEXT("EICrashPlantState="), PlantState);
-		FParse::Value(FCommandLine::Get(), TEXT("EICrashPlantFocus="), PlantFocus);
-		FFileHelper::SaveStringToFile(FString::Printf(TEXT("version=test\nlast=zone planted\nlog=%s\nstate=%s\nfocus=%s\n"), *DiagnosticsLogFile(), *PlantState, *PlantFocus),
-			*FPaths::Combine(DiagnosticsDir(), TEXT("running_99999999.cfg")));
-	}
-	// A phone or handheld; -EIHandheldMarkers tests that rule on a PC.
-	const bool bHandheld = PLATFORM_ANDROID || PLATFORM_IOS || FParse::Param(FCommandLine::Get(), TEXT("EIHandheldMarkers"));
 	// CrashReport.scan: a marker of a process that no longer runs is a session that
 	// ended unexpectedly; another running instance's marker is left alone.
 	TArray<FString> Files;
-	IFileManager::Get().FindFiles(Files, *FPaths::Combine(DiagnosticsDir(), TEXT("running_*.cfg")), true, false);
+	IFileManager::Get().FindFiles(Files, *FPaths::Combine(Dir, TEXT("running_*.cfg")), true, false);
 	const uint32 Own = FPlatformProcess::GetCurrentProcessId();
 	// Markers record local time. Convert a legacy marker's UTC file timestamp to the same clock.
 	const FTimespan LocalOffset = FTimespan::FromMinutes(FMath::RoundToInt((FDateTime::Now() - FDateTime::UtcNow()).GetTotalMinutes()));
 	FDateTime LatestCrash = FDateTime::MinValue();
 	FDateTime LatestWrite = FDateTime::MinValue();
+	TArray<FString> CrashMarkers;
 	for (const FString& File : Files)
 	{
-		const FString Path = FPaths::Combine(DiagnosticsDir(), File);
+		const FString Path = FPaths::Combine(Dir, File);
 		const int32 Pid = ei::diagnostics::markerPid(TCHAR_TO_UTF8(*File));
 		// A phone runs one process of the app, and Android has no process query (a fatal error there): any other
 		// marker is an earlier session's.
@@ -203,6 +188,7 @@ void UEIDiagnostics::Initialize(FSubsystemCollectionBase& Collection)
 		const std::string Verdict = ei::diagnostics::leftMarkerVerdict(Utf8, bHandheld);
 		if (Verdict == "crash")
 		{
+			CrashMarkers.Add(Path);
 			const FDateTime WriteTime = IFileManager::Get().GetTimeStamp(*Path);
 			FDateTime CrashTime = WriteTime != FDateTime::MinValue() ? WriteTime + LocalOffset : WriteTime;
 			if (const FString* TimeRow = Lines.FindByPredicate([](const FString& Row) { return Row.StartsWith(TEXT("time="), ESearchCase::CaseSensitive); }))
@@ -228,6 +214,32 @@ void UEIDiagnostics::Initialize(FSubsystemCollectionBase& Collection)
 				Verdict == "background" ? TEXT("was closed by the system in the background") : TEXT("was closed without the focus, from the recent apps"));
 		}
 	}
+	for (const FString& Path : CrashMarkers)
+	{
+		if (Path != PreviousMarker) IFileManager::Get().Delete(*Path);
+	}
+}
+
+void UEIDiagnostics::Initialize(FSubsystemCollectionBase& Collection)
+{
+	Super::Initialize(Collection);
+	UE_LOG(LogEIDiagnostics, Display, TEXT("session %s"), *DiagnosticsSession());
+	if (GLog) GLog->Flush();
+	// Test set-up: the marker a killed session would have left.
+	if (FParse::Param(FCommandLine::Get(), TEXT("EICrashPlant")))
+	{
+		// -EICrashPlantState=background, -EICrashPlantFocus=out: a session the phone's system ended, or one closed from the
+		// recent-apps screen.
+		FString PlantState = TEXT("foreground"), PlantFocus = TEXT("in");
+		FParse::Value(FCommandLine::Get(), TEXT("EICrashPlantState="), PlantState);
+		FParse::Value(FCommandLine::Get(), TEXT("EICrashPlantFocus="), PlantFocus);
+		FFileHelper::SaveStringToFile(FString::Printf(TEXT("version=test\nlast=zone planted\nlog=%s\nstate=%s\nfocus=%s\n"), *DiagnosticsLogFile(), *PlantState, *PlantFocus),
+			*FPaths::Combine(DiagnosticsDir(), TEXT("running_99999999.cfg")));
+	}
+	// A phone or handheld; -EIHandheldMarkers tests that rule on a PC.
+	const bool bHandheld = PLATFORM_ANDROID || PLATFORM_IOS || FParse::Param(FCommandLine::Get(), TEXT("EIHandheldMarkers"));
+	ScanMarkers(DiagnosticsDir(), bHandheld);
+	const uint32 Own = FPlatformProcess::GetCurrentProcessId();
 	Marker = FPaths::Combine(DiagnosticsDir(), FString::Printf(TEXT("running_%u.cfg"), Own));
 	WriteMarker();
 	// CrashReport._notification: paused (background) and resumed, focus out and in; each writes the marker at once.
