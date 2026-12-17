@@ -30,6 +30,21 @@ let activeVersion, draft, directory;
 const ADDRESS = /^\/wiki\/(en|ru|de)\/(?:(lost-in-astral)(?:\/|$))?(.*)$/;
 const ASTRAL_PATH = 'lost-in-astral/';
 
+// The page as the worker sent it. Its title can tell apart pages with one name.
+const served = {path: location.pathname, title: document.title};
+
+// Links carry a version or a highlighted creature in the #fragment
+// (#version=...&creature=...&build=...): in the query every one of them was
+// another copy of its page for search engines to crawl. An opened page has
+// them in its query, as before; only a shared build stays in the fragment.
+function opened(address) {
+  const url = new URL(address, location.origin), found = /^#((?:(?:version|creature)=[^&]*&?)+)(build=.*)?$/.exec(url.hash);
+  if (!found) return url;
+  for (const [name, value] of new URLSearchParams(found[1])) url.searchParams.set(name, value);
+  url.hash = found[2] || '';
+  return url;
+}
+
 function route() {
   const params = new URLSearchParams(location.search), found = ADDRESS.exec(location.pathname);
   // The first addresses (/wiki/?lang=&page=&campaign=) still open where the worker cannot redirect them.
@@ -50,7 +65,8 @@ function href(key, variant = '', language = lang, game = campaign) {
   // Put the context in the link itself so opening a new tab works too.
   if(key.startsWith('map/')&&entry?.kind==='creature'&&game===campaign)params.set('creature',entry.key);
   const path = '/wiki/' + language + '/' + (game === 'lost_in_astral' ? ASTRAL_PATH : '') + (key === 'home' ? '' : key);
-  return path + (params.size ? '?' + params : '') + (plans.has(game) ? '#build='+encode(plans.get(game)) : '');
+  const state = [params.toString(), plans.has(game) ? 'build='+encode(plans.get(game)) : ''].filter(Boolean).join('&');
+  return path + (state ? '#' + state : '');
 }
 
 function siteTitle() {
@@ -58,7 +74,7 @@ function siteTitle() {
 }
 
 function navigate(key, variant = '', language = lang) {
-  const url = new URL(href(key, variant, language),location.origin);
+  const url = opened(href(key, variant, language));
   if (key === route().key) {
     const current = new URLSearchParams(location.search);
     for (const name of ['spell','runes','craft','slot','creature','mapFilter','mapLayers']) if (current.has(name)) url.searchParams.set(name,current.get(name));
@@ -229,10 +245,12 @@ function showVersion(id) {
     history.replaceState(null,'',url);
   }});
   let builderLink=$('#open-constructor');if(!builderLink){builderLink=document.createElement('a');builderLink.id='open-constructor';builderLink.href='#constructor';$('.article-tools').append(builderLink);}builderLink.textContent=document.body.classList.contains('workbench-mode')?strings.returnArticle:entry.kind==='spell'?strings.spellConstructor:strings.itemConstructor;builderLink.hidden=$('#constructor').hidden;builderLink.onclick=e=>{e.preventDefault();document.body.classList.toggle('workbench-mode');const target=new URL(location.href);if(document.body.classList.contains('workbench-mode'))target.searchParams.set('craft','1');else target.searchParams.delete('craft');history.replaceState(null,'',target);builderLink.textContent=document.body.classList.contains('workbench-mode')?strings.returnArticle:entry.kind==='spell'?strings.spellConstructor:strings.itemConstructor;window.scrollTo({top:0,behavior:'instant'});};
-  document.title = entry.key === 'home' ? siteTitle() : version.title + ' · ' + siteTitle();
+  document.title = entry.key === 'home' ? siteTitle() : location.pathname === served.path && !route().variant ? served.title : version.title + ' · ' + siteTitle();
 }
 
 async function load() {
+  const address = opened(location.href);
+  if (address.href !== location.href) history.replaceState(null, '', address);
   const token = ++generation, target = route();
   if(location.hash.startsWith('#build=')){const shared=decode(location.hash.slice(7));if(shared&&shared.campaign===target.campaign)plans.set(target.campaign,shared);}
   // The shown article (the worker's on a first visit) stays until the next one is ready.
@@ -297,7 +315,7 @@ function showLibrary(){
   const heading=document.createElement('h1');heading.textContent=strings.localLibrary;$('#article-heading').append(heading);document.title=strings.localLibrary+' · '+siteTitle();
   mountLibrary($('#content'),{library,strings,catalog,campaign,getPage:e=>json(directory+'/pages/'+e.file,pages),onOpen:record=>{
     if(record.type==='character'){plans.set(record.plan.campaign,structuredClone(record.plan));history.pushState(null,'',href('mechanics/planning','',lang,record.plan.campaign));load();return;}
-    const row=record.plan.entries[0],url=new URL(href(row.key,row.variant,lang,record.plan.campaign),location.origin);url.searchParams.set('craft','1');if(row.spell)url.searchParams.set('spell',row.spell);url.searchParams.set('runes',row.runes.join(';'));history.pushState(null,'',url);load();
+    const row=record.plan.entries[0],url=opened(href(row.key,row.variant,lang,record.plan.campaign));url.searchParams.set('craft','1');if(row.spell)url.searchParams.set('spell',row.spell);url.searchParams.set('runes',row.runes.join(';'));history.pushState(null,'',url);load();
   },onAdd:record=>{
     const plan=plans.get(record.plan.campaign)||blank(record.plan.campaign);
     if(plan.entries.length>=32){$('#notice').textContent=strings.planFull;return;}
@@ -344,7 +362,7 @@ if (translations) {
       if(section){event.preventDefault();section.scrollIntoView({block:'start'});if(section.hasAttribute('tabindex'))section.focus({preventScroll:true});}
     } else if (!a.target && new URL(a.href).origin === location.origin && ADDRESS.test(new URL(a.href).pathname)) {
       event.preventDefault();
-      const url=new URL(a.href),targetCampaign=ADDRESS.exec(url.pathname)[2]?'lost_in_astral':'cursed_lands';
+      const url=opened(a.href),targetCampaign=ADDRESS.exec(url.pathname)[2]?'lost_in_astral':'cursed_lands';
       // Links already rendered in search results must not restore an older draft.
       if(plans.has(targetCampaign))url.hash='build='+encode(plans.get(targetCampaign));
       history.pushState(null, '', url); document.body.classList.remove('browse-open');$('#browse-toggle').setAttribute('aria-expanded','false');load();

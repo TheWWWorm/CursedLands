@@ -9,8 +9,10 @@
 // its title, description and translations; wiki.js takes the page over once
 // loaded. The pages are rendered here rather than written out as files because
 // three languages of both campaigns would add over 8,000 files to the site.
-// tools/prepare_public_wiki.py writes /wiki/sitemap.xml and
-// /wiki/data/unlisted.json (pages kept out of search) from the same data.
+// tools/prepare_public_wiki.py writes /wiki/sitemap.xml,
+// /wiki/data/unlisted.json (pages kept out of search) and
+// /wiki/data/search.json (the canonical page of near-identical ones, and words
+// that tell apart the titles of pages with one name) from the same data.
 const SITE = 'https://cursedlands.wwworm.com';
 const LANGUAGES = ['en', 'ru', 'de'];
 const LOCALES = { en: 'en_US', ru: 'ru_RU', de: 'de_DE' };
@@ -92,6 +94,8 @@ async function sha256(value) {
 }
 
 // The article HTML as wiki.js shows it: wiki:// links become page addresses
+// (a linked version goes in the #fragment, which wiki.js reads: as a ?version=
+// query each would be one more copy of the page for crawlers to fetch)
 // (a category link opens the contents with that category), the title moves
 // above the article, the picture follows it, a quest guide closes it and
 // second-level headings get the ids the table of contents links to.
@@ -106,7 +110,7 @@ function article(version, { lang, astral, key, strings }) {
       return `<a href="${base}" data-category="${escape(decodeURIComponent(target.slice(9)))}"`;
     }
     const variant = new URLSearchParams(unescape(query)).get('version');
-    const state = variant ? '?' + new URLSearchParams({ version: variant }) : '';
+    const state = variant ? '#' + new URLSearchParams({ version: variant }) : '';
     return `<a href="${escape(pagePath(lang, astral, target) + state)}"`;
   });
   body = body.replace(/<a href="(?!\/wiki\/)[^"]*"/g, '<a');
@@ -139,7 +143,7 @@ function contents({ lang, astral, strings }) {
 // Fills the shell for one page. Every replaced anchor must be found, so a
 // changed shell fails the wiki's worker test instead of losing tags quietly.
 function fill(shell, page) {
-  const { lang, astral, key, strings, status, noindex, version } = page;
+  const { lang, astral, key, strings, status, noindex, version, main, note } = page;
   const site = astral ? strings.astralSiteTitle : strings.siteTitle;
   let title = site, description = strings.description, heading = '', body, toc = '', hideToc = true, image = '/icon-512.png';
   if (status === 404 || key === 'home') {
@@ -154,11 +158,15 @@ function fill(shell, page) {
     const paragraph = /<p>([\s\S]*?)<\/p>/.exec(version.html);
     description = paragraph && plain(paragraph[1]) ? plain(paragraph[1]) : `${version.title}. ${strings.description}`;
     if (version.image) image = `/wiki/images/${version.image}.webp`;
+    if (note) {
+      title = `${version.title} (${note}) · ${site}`;
+      description = `${version.title} (${note}). ${description}`;
+    }
   }
-  const url = SITE + pagePath(lang, astral, key);
+  const url = SITE + (main ? pagePath(lang, main[0] === 'lost_in_astral', main[1]) : pagePath(lang, astral, key));
   const head = [`<link rel="canonical" href="${escape(url)}">`];
   if (noindex) head.push('<meta name="robots" content="noindex">');
-  else {
+  else if (!main) {
     for (const other of LANGUAGES) head.push(`<link rel="alternate" hreflang="${other}" href="${escape(SITE + pagePath(other, astral, key))}">`);
     head.push(`<link rel="alternate" hreflang="x-default" href="${escape(SITE + pagePath('en', astral, key))}">`);
   }
@@ -205,7 +213,7 @@ async function wikiPage(request, env, url, found) {
   const astral = Boolean(astralPath);
   if (rest === 'home') return redirect(url.origin + pagePath(lang, astral, 'home') + url.search, 301);
   const key = rest || 'home';
-  let status = 200, noindex = false, version = null;
+  let status = 200, noindex = false, version = null, main = null, note = '';
   if (key !== 'home' && key !== 'local-library') {
     const folder = `/wiki/data/${astral ? 'lost_in_astral/' : ''}${lang}`;
     const data = KEY.test(key) ? await asset(env, url.origin, `${folder}/pages/${(await sha256(key)).slice(0, 20)}.json`) : null;
@@ -213,8 +221,14 @@ async function wikiPage(request, env, url, found) {
       const page = await data.json();
       if (page.key !== key) throw new Error('Wiki page file holds another key: ' + key);
       version = page.versions.find(row => row.id === url.searchParams.get('version')) || page.versions[0];
-      const unlisted = await asset(env, url.origin, '/wiki/data/unlisted.json');
-      noindex = Boolean(unlisted && (await unlisted.json())[astral ? 'lost_in_astral' : 'cursed_lands'][lang].includes(key));
+      const campaign = astral ? 'lost_in_astral' : 'cursed_lands';
+      const [unlisted, search] = await Promise.all(['unlisted', 'search'].map(name => asset(env, url.origin, `/wiki/data/${name}.json`)));
+      noindex = Boolean(unlisted && (await unlisted.json())[campaign][lang].includes(key));
+      if (search && !noindex) {
+        const { canonical, titles } = (await search.json())[campaign];
+        main = canonical[key] || null;
+        note = titles[lang][key] || '';
+      }
     } else {
       status = 404;
     }
@@ -222,7 +236,7 @@ async function wikiPage(request, env, url, found) {
   if (status === 404 || key === 'local-library') noindex = true;
   const [shell, labels] = await Promise.all([asset(env, url.origin, '/wiki/'), asset(env, url.origin, '/wiki/i18n.json')]);
   const strings = (await labels.json())[lang];
-  const body = fill(await shell.text(), { lang, astral, key, strings, status, noindex, version });
+  const body = fill(await shell.text(), { lang, astral, key, strings, status, noindex, version, main, note });
   const headers = secure(new Headers({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache', 'Content-Security-Policy': WIKI_POLICY }));
   return new Response(request.method === 'HEAD' ? null : body, { status, headers });
 }
