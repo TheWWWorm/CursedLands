@@ -212,6 +212,9 @@ struct UnitRow {
 	bool trackedValid = false, trackedStanding = false, trackedDead = false;
 	Vec2 trackedPos;
 	float trackedRadius = 0;
+	// Spell searches traverse the sector's most recent arrivals first.
+	int sectorX = 0, sectorY = 0;
+	uint64_t sectorEntry = 0;
 };
 
 struct PathQuery {
@@ -515,6 +518,7 @@ private:
 	std::array<std::unique_ptr<Layer>, 8> layers_;
 	std::array<std::unique_ptr<Graph>, 8> graphs_;
 	std::vector<UnitRow> units_;
+	uint64_t sectorSequence_ = 0;
 	std::unordered_map<int64_t, std::vector<int>> buckets_;
 	std::vector<int64_t> unitBucket_;
 };

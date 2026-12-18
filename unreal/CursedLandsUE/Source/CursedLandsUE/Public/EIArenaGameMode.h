@@ -13,6 +13,7 @@ struct FEIArenaBoard;
 namespace ei { namespace arena { class Run; class ContentRules; struct Point; struct Value; struct Entry; struct CompanyOps; } }
 namespace ei { struct Vec3; namespace arena { namespace online { struct FightEvent; struct Member; } } }
 struct FEIFxRecipe;
+namespace ei { namespace spells { struct SpellLight; } }
 
 // A separate ephemeral world lifecycle. Play is the native unit/spell registry
 // interface only: campaign startup/tick, party, scripts and saves are bypassed.
@@ -68,6 +69,7 @@ public:
 	// ArenaPveScreen._round_finished and _sync_defeat_sound on every seat (PAR-f2edecc): the host's FinishBoard and a
 	// guest's board frame report a battle's end; the host's refresh and a guest's arrived state report a defeat.
 	void PresentBoardEnd(int32 Board, int32 Winner);
+	TArray<FString> BoardEnds;  // the ends this seat presented, "round:winner", for the reports
 	void PresentDefeat();
 	void RefreshScreen();
 	bool SaveRun();
@@ -99,6 +101,9 @@ public:
 	void OnlineRecordSound(int32 Kind, const FString& Path, const FVector& At, float MinM, float MaxM, class UAudioComponent* Loop);
 	void OnlineRecordBolt(int32 Id, const ei::Vec3& A, const ei::Vec3& B, double Param, float Secs, bool bDemon);
 	void OnlineRecordBoltRemoved(int32 Id);
+	// CL-980: a spell's light (UEISpellSubsystem::AddSpellLight); op 1 removed, 2 placed, 3 steered.
+	void OnlineRecordLight(int32 Id, const ei::spells::SpellLight& C, float Radius, const ei::Vec3& At, const ei::Vec3& Step, int32 MoveFrom, int32 Steps, int32 Life);
+	void OnlineRecordLightChange(int32 Id, int32 Op, const ei::Vec3& V);
 	void OnlineRecordMark(const AEIUnit* Unit, int32 Kind, int32 Part, float Loss);
     void SceneFields(FJsonObject& Out) const;
 	bool CanScope(const AEIUnit* A,const AEIUnit* B,bool bCombat=false) const;
@@ -151,6 +156,11 @@ private:
 	void BuildBoard(int32 Player,bool bOpponents,const AEIMapActor* AtlasSource = nullptr);
 	void StartRound(bool bExpired=false);
 	void FinishBoard(FEIArenaBoard& Board,int32 Winner);
+	// CL-981: a decided board's end on every seat: its effects run out, the living stand idle, the result is told. The
+	// host's FinishBoard calls it, a guest once the host's state holds the board's result.
+	void EndBoard(FEIArenaBoard& Board,int32 Winner);
+	void DrainFinishedBoards(float DeltaSeconds);
+	void OnlineSendBoards();
 	void ClearBoards();
 	// BeginRun's landing courtyard, set aside for board 0 (load audit LDP); one nobody adopted is destroyed.
 	void KeepLandingCourtyard();
@@ -182,6 +192,7 @@ private:
 	void OnlineDropReplays(struct FEIArenaBoard& Board);
 	void OnlineFightEvents(int32 Local, const ei::arena::Value& Events);
 	AEIUnit* OnlineSpawnReplica(struct FEIArenaBoard& Board, int64 Key, const ei::arena::Value& Record, int32 Team);
+	static void HoldFighter(AEIUnit& U);  // neither thinks, moves nor ticks: a fighter before its fight, and a guest's always
 	void OnlineClearMissiles(int32 Local);  // a guest's missile replicas of one board, or of all for -1
 	void OnlineWatch(int32 Player, bool bOverview);
 	bool OnlineAction(const FString& Key, int32 Id);

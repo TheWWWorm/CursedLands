@@ -66,15 +66,7 @@ void AEIUnit::RiseWithHealth(TOptional<float> Total)
 	RefreshBuffs();
 	const float Health = Total.Get(Stats.MaxHP);
 	if (!Total.IsSet()) Mana = Stats.MaxMana;
-	if (Body.empty)
-	{
-		HP = FMath::Clamp(Health, 0.0f, Stats.MaxHP);
-	}
-	else
-	{
-		ei::play::riseBody(Body, Health);
-		HP = ei::play::bodyHp(Body);
-	}
+	HP = RiseBody(Body, Stats.MaxHP, Health);
 	if (Figure)
 	{
 		Figure->SetSevered(ei::play::severedMask(Body), false, FVector::ZeroVector);
@@ -155,6 +147,7 @@ bool AEIUnit::CanHelpUp(const AEIUnit* Fallen) const
 
 void AEIUnitAI::OrderRevive(AEIUnit* Body, bool bRun)
 {
+	bOrderFailed = false;  // unit.gd order(): a new order (AUD-5db09b1)
 	AEIUnit* U = Unit();
 	if (State == EState::Dead || !U || !U->CanHelpUp(Body))
 	{
@@ -505,7 +498,7 @@ void AEIPlayGameMode::ReviveSmoke()
 		{
 			Party[1]->SetActorLocation(Party[0]->GetActorLocation() + Party[0]->GetActorRightVector() * 150.0f, false, nullptr, ETeleportType::TeleportPhysics);
 		}
-		Party[1]->TakeDamage(1e6f, FDamageEvent(), nullptr, nullptr);
+		Party[1]->Kill(ei::anim::BlowSide::Front);
 		break;
 	case 1:
 		PC->SelectMember(0);

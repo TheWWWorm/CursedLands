@@ -166,7 +166,6 @@ public:
  mutable int32 PadWheelPreselect = -1;
  mutable FString PadRingTitle;
  void GamepadEntries(const FString& Kind,int32 Page,TArray<FString>& Labels,TArray<FString>& Commands,TArray<int32>& Indices,TArray<FPadEntryInfo>* Info = nullptr)const;
- bool GamepadPointer()const;
 	void DirectFields(class FJsonObject& J) const;
 	// The keys of the spell column's cells (1-8) and the belt's bottom row (P, O, I, U).
 	static FKey SpellKey(int32 Slot);
@@ -308,21 +307,25 @@ public:
 	virtual void SeatChoosePadTarget(int32 Index, double HeldUntil) override;
 	TArray<FPadSoftTarget> PadCycleTargets;  // the list SeatPadTargets gave
 	virtual void SeatPadMenu() override;
-	virtual void SeatPadTogglePointer() override;
 	virtual int32 SeatPadViewMode() const override { return DirectMode; }
 	virtual void SeatPadView(int32 Mode) override { PadViewRequest = Mode; bPadViewChosen = true; }
 	virtual void SeatCancelDirectInput() override { CancelDirectInput(); }
 	virtual void SeatPadStopSteering() override { GamepadStopSteering(); }
 	virtual void SeatUpdatePadTarget(const FVector& GroundDir) override { UpdatePadTarget(GroundDir); }
-	virtual bool SeatPadUnits(uint64 Leader, FVector& LeaderAt, TArray<FEISeatPadUnit>& Out) const override;
+	// CL-995: the host's reads of its units (ReadUnit, EICoopCommand::UnitFacts) and its unit keys (GetUniqueID).
+	virtual void SeatUnits(TArray<uint64>& Out) const override;
+	virtual bool SeatUnit(uint64 Unit, FEISeatUnit& Out) const override;
+	virtual bool SeatHostileTo(uint64 Against, uint64 Unit) const override;
+	virtual bool SeatLeads(uint64 Leader) const override;
+	virtual uint64 SeatFirstSelected() const override;
+	static AEIUnit* UnitByKey(uint64 Key);
+	static uint64 KeyOf(const AEIUnit* Unit);
+	bool ReadUnit(AEIUnit* Unit, FEISeatUnit& Out) const;
 	virtual bool SeatPadPendingTargetOk(const FEISeatPadUnit& Unit) const override;
-	virtual bool SeatPadPointerOn() const override { return GamepadPointer(); }
 	virtual void SeatPadPointerClick() override;
 	virtual TArray<FKey> SeatAimKeys(int32 I) const override { return I >= 0 && I < 6 ? AimKeys[I] : TArray<FKey>(); }
 	virtual bool SeatAimWheelShown() const override { return bAimWheelOpen; }
 	virtual bool SeatFieldOpen() const override;
-	virtual bool SeatDirectAimKeys(TArray<FKey>& Keys) const override;
-	virtual void SeatOpenAimWheel(bool bDirectView) override { OpenAimWheel(); }
 	virtual bool SeatAimWheelPointer(float& X, float& Y) const override { return CursorPosition(X, Y); }
 	virtual void SeatReleaseMouseLook() override { SetDirectMouseLook(false); }
 	virtual ei::enemybars::InputUse* SeatInputUse() override { return &DeviceInput; }
@@ -340,8 +343,7 @@ public:
 	virtual int32 SeatLeaderGait() const override;
 	virtual void SeatUseBelt(int32 Slot, bool bNow) override;
 	virtual bool SeatVillage() const override;
-	virtual bool SeatTutorialCovered() const override;
-	virtual bool SeatMenusOver() const override;
+	virtual bool SeatWorldReady() const override;
 	virtual void SeatOwnUnitStates(TArray<TPair<uint64, bool>>& Out) const override;
 	virtual bool SeatLeaveBoxMayShow() const override;
 	virtual class SEIMessageBox* SeatLeaveBox() override;
@@ -354,7 +356,7 @@ public:
 	virtual void SeatSelectOnlySaid(uint64 Unit) override;
 	virtual bool SeatUnitFeet(uint64 Unit, FVector& Out) const override;
 	virtual void SeatClearPadTarget() override { PadTarget = FPadSoftTarget(); }
-	virtual bool SeatQuickAllowed(bool bSave) const override;
+	virtual FEIQuickFacts SeatQuickFacts() const override;
 	virtual bool SeatCanManageGame() const override { return true; }
 	virtual void SeatCloseEsc() override;
 	virtual void SeatOpenPlayers() override;
@@ -366,7 +368,6 @@ public:
 	// CL-379: the host's Esc menu lives on its game mode, which names what its game allows, records the presses for its
 	// smoke runs, holds the world's pause (authority) and adds its Save / Load screen.
 	virtual bool SeatEscSlots(struct FEIEscSeatSlots& Out) override;
-	virtual bool SeatEscCampaignAllows(bool bSave) const override;
 	virtual void SeatEscPressed(const FString& Action) override;
 	virtual void SeatEscPause(bool bOn) override;
 	virtual void SeatEscBuilt() override;
@@ -377,8 +378,6 @@ public:
 	virtual bool SeatChoiceArmed() const override;
 	virtual bool SeatPendingFriendly() const override;
 	virtual bool SeatSelfCastOk() const override;
-	virtual FEISeatHintTarget SeatDirectHintTarget() const override;
-	virtual FEISeatClick SeatPadClick() const override;
 	virtual bool SeatDirectPointer() const override { return bDirectPointer; }
 	virtual const TMap<FString, TArray<FKey>>* SeatDirectBindings() const override { return &DirectKeys; }
 	virtual bool SeatDirectCombatAction() const override;
@@ -386,6 +385,9 @@ public:
 	virtual void SeatCancelFieldGesture() override { FieldGesture.cancel(); }
 	// This seat's direct control primitives (CL-358, CL-359; EIDirectControl.cpp, EIDirectGuide.cpp).
 	virtual bool SeatDirectDriving() const override { return DirectUnit.IsValid(); }
+	virtual bool SeatDirectSteers() const override;
+	virtual bool SeatDirectSteer(const ei::direct::ControlFrame& Frame, bool bSprint, float DeltaSeconds) override;
+	virtual void SeatDirectFace() override;
 	virtual bool SeatDirectWaitNeutral() const override { return bDirectWaitNeutral; }
 	virtual bool SeatDirectLeaderBlocked() const override;
 	virtual bool SeatDirectSource(EIUnitView::Presentation& Out, float& Heading) const override;
@@ -403,9 +405,6 @@ public:
 	virtual bool SeatAimWheelPause() const override { return bAimWheelOpen && bAimWheelHoldsPause; }
 	// FieldClickRefused's host primitive (CL-465): its screens over the field (the aim wheel is the shared rule's).
 	virtual bool SeatClicksCovered() const override { return FieldScreenUp(); }
-	// FieldCancelPress's host primitive (CL-334): the authority's game over and ending hold its menu (a co-op defeat
-	// is not modal, GameOverBlocksField).
-	virtual bool SeatEscMenuBlocked() const override;
 	// FieldFaceClick's host primitives (CL-335).
 	virtual bool SeatPortraitArmed() const override { return HasPortraitTarget(); }
 	virtual void SeatCastPortrait(uint64 Unit, AActor* Body) override;
@@ -417,7 +416,7 @@ public:
 	virtual bool SeatPendingAimOk(AActor* Body, const FVector* Ground) override;
 	virtual bool SeatDirectHostile(AActor* Body) override;
 	virtual AActor* SeatDirectMelee(const EIUnitView::Presentation& Source, const FVector& Direction) override;
-	virtual bool SeatInteractUnitAt(const FVector2D& At, uint64 Skip, FEISeatInteractUnit& Out) const override;
+	virtual uint64 SeatUnitAtScreen(const FVector2D& At, uint64 Skip) const override;
 	virtual void SeatShownLoot(TArray<FEISeatInteractUnit>& Out) const override;
 	virtual bool SeatDirectInteractStop() override;
 	virtual bool SeatInteractUnit(uint64 Unit, AActor* Body) override;
@@ -437,13 +436,13 @@ public:
 	virtual bool SeatLeverSkill(uint64 Unit, float& Out) const override;
 	virtual void SeatLeverQuestIds(TArray<int32>& Out) const override;
 	virtual void SeatOpenQuests() override;
-	virtual void SeatQuick(bool bSave) override;
+	virtual void SeatQuick(bool bSave, bool bLatest) override;
 	virtual void SeatToggleCamp() override;
 	virtual bool SeatHasPendingChoice() const override;
 	virtual void SeatCancelPendingChoice() override;
 	virtual bool SeatExamining() const override;
 	virtual void SeatEndExamination() override;
-	virtual bool SeatPadTargetShown(FEISeatPadMark& Out) const override;
+	virtual uint64 SeatPadTargetKey(const AEILever*& Lever) const override;
 	virtual uint64 SeatExaminedUnit() const override;
 	virtual void SeatExamineUnit(uint64 Unit, AActor* Body) override;
 	virtual void SeatStopSelection() override;
@@ -465,7 +464,7 @@ public:
 	virtual bool SeatPadTargetAt(float X, float Y) override;
 	virtual FVector SeatPadAhead(const FVector& GroundDir) override { return PadAhead(GroundDir); }
 	virtual void SeatRingTakeTarget(const FVector& Ground) override { PadRingTarget = PadTarget; PadRingGround = Ground; }
-	virtual bool SeatRingUnit(FEISeatRingUnit& Out) const override;
+	virtual uint64 SeatRingTargetKey() const override;
 	virtual bool SeatRingHasLever() const override { return PadRingTarget.Lever.IsValid(); }
 	// The host's parts of the seats' pad pages and world labels (CL-457, CL-458).
 	virtual bool SeatPadLeaderSpells(uint64 Leader, std::vector<ei::unitview::KnownSpell>& Out) const override;
@@ -473,7 +472,6 @@ public:
 	virtual bool SeatPadInventoryReady() const override { return true; }  // the host's bag is its own
 	virtual bool SeatNetworkGame() const override;
 	virtual void SeatLabelEyes(TArray<FEISeatLabelEye>& Out) const override;
-	virtual void SeatLabelUnits(uint64 Leader, TArray<FEISeatLabelUnit>& Out) const override;
 	virtual bool SeatLabelFog() const override;
 	virtual bool SeatLabelExitOpen(int32 Exit) const override;
 	// Smoke: "selected" and "BigAttack" acknowledgements.
@@ -620,7 +618,6 @@ private:
 	// ground is picked under the cursor, and a living unit's move goes to the unit.
 	void OrderOn(AEIUnit* Clicked, bool bAdd, bool bDouble, bool bPointer = true);
 	// FieldOrderOn's host primitives (CL-338).
-	virtual void SeatClickFacts(uint64 Unit, AActor* Body, ei::controls::Click& C) override;
 	virtual bool SeatPointerGround(FVector& Out) override { return GroundUnderCursor(Out); }
 	virtual class AEILever* SeatPointerLever() override;
 	virtual bool SeatClickOrder(uint64 Unit, AActor* Body, bool bAdd, bool bDouble, const FVector* Ground, class AEILever* Lever) override;
@@ -826,11 +823,10 @@ private:
 	// TouchActions: the phone's menu and aim buttons (EITouchActions.h), null without touch controls.
 	TSharedPtr<class SEITouchActions> TouchActions;
 	// The wheel, its open flag, its opens and the placed pointer are the seats' shared ones (AEICampaignViewController).
-	bool bAimWheelDirect = false, bAimWheelHoldsPause = false, bAimWheelPausedBefore = false;
+	bool bAimWheelHoldsPause = false, bAimWheelPausedBefore = false;
 	int32 AimWheelStep = 0;
 	double AimWheelSmokeAt = 0.0, AimWheelOrderBefore = 0.0;
 	FString AimWheelLog;
-	void OpenAimWheel();
 	void FinishAimWheel();
 	void RemoveAimWheel();
 	void AimWheelSmoke();
@@ -850,7 +846,6 @@ private:
 	TArray<TWeakObjectPtr<AEIUnit>> Selected;
 	TArray<TWeakObjectPtr<AEIUnit>> Party;
 	FVector2D PanInput = FVector2D::ZeroVector, PadMoveInput = FVector2D::ZeroVector;
- bool bGamepadPointer=false,bPadTogglePointer=false;
  int32 PadViewRequest=-1;
  // The request is the player's chord (switch_view), not Auto following the device: it is saved as control_mode.
  bool bPadViewChosen=false;

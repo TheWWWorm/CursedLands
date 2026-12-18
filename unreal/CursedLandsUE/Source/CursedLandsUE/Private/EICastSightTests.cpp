@@ -168,6 +168,151 @@ bool FEICastSightTest::RunTest(const FString& Parameters)
 	Run(false, false);
 	Run(true, false);
 	Run(true, true);  // the party's own cast is not under the AI's CanActFrom here (GH-303 is the NPC's)
+
+	// GPA-ai-6 (54d140 / _fail_order NO_WAY_TO_ATTACK): an attack on a foe no path reaches ends, and that foe is left
+	// out for 20 ticks. Before, the order stood and the unit asked for the same path for ever.
+	const auto Attack = [&](bool bCliff)
+	{
+		const FString Label = bCliff ? TEXT("a foe behind a cliff") : TEXT("a foe on open ground");
+		const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+			.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+		auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+		if (!TestNotNull(TEXT("isolated world"), World)) return;
+		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+		World->SetGameInstance(Game);
+		World->InitializeActorsForPlay(FURL());
+		ON_SCOPE_EXIT
+		{
+			World->EndPlay(EEndPlayReason::Quit);
+			World->DestroyWorld(false);
+			GEngine->DestroyWorldContext(World);
+		};
+		auto* Nav = UEIGridNav::Get(World);
+		if (!TestNotNull(TEXT("native grid"), Nav)) return;
+		// The land from x 16 on lies 40 m higher along the whole map.
+		ei::nav::CellSource Land = Ground;
+		if (bCliff)
+			for (int32 Y = 0; Y <= 32; ++Y)
+				for (int32 X = 16; X <= 32; ++X) Land.heights[size_t(Y) * 33 + X] = 40.0f;
+		Nav->AppliesCache = 1;
+		Nav->Grid = MakeUnique<ei::nav::Grid>();
+		Nav->bPrepared = true;
+		if (!TestTrue(TEXT("the land in the production grid"), Nav->Grid->build(Land, {}, 1))) return;
+		const auto Spawn = [&](double X, int32 Side) -> AEIUnit*
+		{
+			const FTransform At(FVector(X, -1625, 90));
+			auto* Unit = World->SpawnActorDeferred<AEIUnit>(AEIUnit::StaticClass(), At, nullptr, nullptr,
+				ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+			if (!Unit) return nullptr;
+			Unit->AutoPossessAI = EAutoPossessAI::Disabled;
+			Unit->FinishSpawning(At);
+			Unit->SetActorEnableCollision(false);
+			Unit->SetActorTickEnabled(false);
+			Unit->Body.empty = true;
+			Unit->Stats.MaxHP = Unit->HP = 100.0f;
+			Unit->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+			auto* AI = World->SpawnActor<AEIUnitAI>();
+			if (!AI) return nullptr;
+			AI->SetActorTickEnabled(false);
+			AI->Possess(Unit);
+			Unit->SetSide(Side);
+			Nav->AddUnit(Unit);
+			return Unit;
+		};
+		auto* Fighter = Spawn(1225.0, 0);
+		auto* Foe = Spawn(2025.0, 3);
+		auto* AI = Fighter ? Cast<AEIUnitAI>(Fighter->GetController()) : nullptr;
+		if (!TestTrue(Label + TEXT(": fighter, foe and controller"), AI && Foe)) return;
+		AI->OrderAttack(Foe);
+		if (!TestTrue(Label + TEXT(": the attack is ordered"), AI->State == AEIUnitAI::EState::Fighting && AI->Target.Get() == Foe)) return;
+		const float Reach = AI->Reach(Foe);
+		if (!TestTrue(Label + TEXT(": it is out of the weapon's reach"), Reach < 700.0f)) return;
+		AI->Approach(Foe, 800.0f, Reach, false);
+		TestEqual(Label + TEXT(": the order ends for want of a way"), AI->AttackWaysFailed, bCliff ? 1 : 0);
+		TestEqual(Label + TEXT(": the failure is kept for the order's readers"), AI->OrderFailed(), bCliff);
+		TestEqual(Label + TEXT(": the attack goes on"), AI->State == AEIUnitAI::EState::Fighting && AI->Target.Get() == Foe, !bCliff);
+		TestEqual(Label + TEXT(": the foe is left out of the next choices"), AI->IsAiIgnored(Foe), bCliff);
+		if (bCliff)
+		{
+			const int32* Until = AI->AiIgnored.Find(Foe);
+			TestEqual(Label + TEXT(": for 20 ticks"), Until ? *Until - AI->LogicTick() : 0, 21);
+		}
+		else TestTrue(Label + TEXT(": the fighter is on its way"), AI->LastMoveResult == int32(EPathFollowingRequestResult::RequestSuccessful));
+	};
+	Attack(false);
+	Attack(true);
+
+	// GPA-movement-6: each size class has its own closures, so a big creature finds no way through a gap a person walks
+	// through. Before, every unit used one agent's mesh and a troll went through a 0.9 m corridor.
+	{
+		const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+			.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(true);
+		auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+		if (!TestNotNull(TEXT("isolated world"), World)) return false;
+		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+		World->SetGameInstance(Game);
+		World->InitializeActorsForPlay(FURL());
+		ON_SCOPE_EXIT
+		{
+			World->EndPlay(EEndPlayReason::Quit);
+			World->DestroyWorld(false);
+			GEngine->DestroyWorldContext(World);
+		};
+		auto* Nav = UEIGridNav::Get(World);
+		auto* Data = UEIGameDataSubsystem::Get(World);
+		if (!TestTrue(TEXT("native grid and data"), Nav && Data)) return false;
+		// Impassable ground along x 16, but for a 2 m gap round y 16.
+		ei::nav::CellSource Land = Ground;
+		Land.costOf[5] = 100;
+		for (int32 Y = 0; Y < 32; ++Y)
+			if (Y != 15 && Y != 16) Land.ground[size_t(Y) * 32 + 16] = 5;
+		Nav->AppliesCache = 1;
+		Nav->Grid = MakeUnique<ei::nav::Grid>();
+		Nav->bPrepared = true;
+		if (!TestTrue(TEXT("the gap in the production grid"), Nav->Grid->build(Land, {}, 1))) return false;
+		const auto Body = [&](const FString& Prototype) -> AEIUnit*
+		{
+			const FEIUnitStats Stats = Data->UnitStats(Prototype);
+			const FTransform At(FVector(1225, -1625, 90));
+			auto* Unit = World->SpawnActorDeferred<AEIUnit>(AEIUnit::StaticClass(), At, nullptr, nullptr,
+				ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+			if (!Unit) return nullptr;
+			Unit->AutoPossessAI = EAutoPossessAI::Disabled;
+			Unit->FinishSpawning(At);
+			Unit->SetActorTickEnabled(false);
+			Unit->Prototype = Prototype;
+			Unit->ApplyStats(Stats);
+			FEIUnitSpawn Look;
+			Look.Prototype = Prototype;
+			Look.Template = Stats.Figure;
+			Look.Complexion = Stats.Complexion;
+			if (Stats.bFound && !Stats.Figure.IsEmpty() && Unit->SetupGear(Look)) return Unit;
+			Unit->Destroy();
+			return nullptr;
+		};
+		AEIUnit* Person = Body(TEXT("Human Hero"));
+		AEIUnit* Big = nullptr;
+		for (const bool bNamed : {true, false})  // the likely ones first
+		for (const ei::DbRow& Row : Db->table("monster_prototypes"))
+		{
+			if (Big) break;
+			const FString Name = UTF8_TO_TCHAR(ei::Database::text(Row, "name").c_str());
+			if (bNamed && !Name.Contains(TEXT("troll")) && !Name.Contains(TEXT("ogre"))) continue;
+			Big = Body(Name);
+			if (Big && Big->MoveClass() >= 5) break;
+			if (Big) Big->Destroy();
+			Big = nullptr;
+		}
+		if (!TestTrue(TEXT("a person and a big creature"), Person && Big && Person->MoveClass() >= 1 && Person->MoveClass() < 5)) return false;
+		AddInfo(FString::Printf(TEXT("%s: class %d; the person: class %d"), *Big->Prototype, Big->MoveClass(), Person->MoveClass()));
+		const auto Beyond = [&](const AEIUnit* Unit)
+		{
+			EINavQuery::FPath Path;
+			return Nav->QueryPath(Unit, Unit->GetActorLocation(), FVector(2025, -1625, 90), EINavQuery::FPathOptions(), Path) && Path.End.X > 1700.0;
+		};
+		TestTrue(TEXT("the person's way leads through the gap"), Beyond(Person));
+		TestFalse(TEXT("the big creature has none (before: it walked through)"), Beyond(Big));
+	}
 	return !HasAnyErrors();
 }
 

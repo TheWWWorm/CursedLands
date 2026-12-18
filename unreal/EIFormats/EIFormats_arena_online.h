@@ -17,7 +17,7 @@
 namespace ei::arena::online {
 
 constexpr int Port = 27016, Seats = 9, ViewBudget = 8, CommandBudget = 30;
-constexpr int Protocol = 1014;  // this engine's wire; Godot's is 5. 1014: 2.2.1 keeps the older stable release apart. 1013: 2.2.0 keeps the older stable release apart. 1012: a guest says it has entered the match (CL-579). 1011: the stable 2.0.0 keeps the previews apart. 1009: the fx event carries its whole recipe (CL-327). 1010: every round start auto-arranges (CL-491)
+constexpr int Protocol = 1016;  // a fighter's row carries its magic and the frame the host's clock, and the events its spell lights (CL-980, CL-983, CL-984). 1015: this engine's wire; Godot's is 5. 1014: 2.2.1 keeps the older stable release apart. 1013: 2.2.0 keeps the older stable release apart. 1012: a guest says it has entered the match (CL-579). 1011: the stable 2.0.0 keeps the previews apart. 1009: the fx event carries its whole recipe (CL-327). 1010: every round start auto-arranges (CL-491)
 // ArenaOnlineSession.join: Session.parse_address(address, PORT). A typed port is kept, 27015 included; only a bare
 // host takes the autochess port (AUD-c20e20c: every 27015 became 27016).
 inline netmenu::Address joinAddress(const std::string& raw) { return netmenu::parseAddress(raw, Port); }
@@ -114,7 +114,7 @@ inline bool decodeMissiles(const Value& v, std::vector<MissilePose>& out) {
 constexpr int MaxFightEvents = 512;
 constexpr int64_t SpawnKeyBase = 1000000;  // row keys of fighters spawned during the fight (echoes, summons)
 struct FightEvent {
-    std::string kind;   // num fx fxo snd loop loopo bolt bolto mark
+    std::string kind;   // num fx fxo snd loop loopo bolt bolto light lighto mark
     int64_t id = 0;     // the host's effect, loop or bolt
     int team = -1;      // the fighter it concerns (-1 none) and its row key
     int64_t key = 0;
@@ -132,10 +132,13 @@ inline const std::vector<FightEventShape>& fightEventShapes() {
         {"fx", 23, {3, 9}},
         {"fxo", 6, {}},                // op (1 release 2 stop 3 remove 4 resize 5 move 6 place 7 attach), xyz, size, ticks
         {"snd", 6, {1}},               // kind (1 unit one-shot, 2 ranged), xyz, min, max
-        {"loop", 3, {0}},              // xyz
+        {"loop", 3, {0}},              // xyz, optionally followed by a custom min/max pair
         {"loopo", 4, {}},              // op (1 stop, 2 move), xyz
         {"bolt", 9, {0, 3}},           // a xyz, b xyz, param, seconds, demon
         {"bolto", 1, {}},              // op (1 remove)
+        // r g b, radius, at xyz, step xyz a tick, moves from tick, steps, life (UEISpellSubsystem::AddSpellLight, CL-980)
+        {"light", 13, {4}},
+        {"lighto", 4, {}},             // op (1 remove, 2 place, 3 step), xyz
         {"mark", 3, {}},               // kind (1 hit, 2 pool), part, loss
     };
     return shapes;
@@ -153,6 +156,7 @@ inline bool fightEventPointsOnBoard(const FightEvent& e) {
     if (e.kind == "fx" && (e.n[0] == 0 || e.n[0] == 3) && !on(6)) return false;
     if (e.kind == "fxo" && (e.n[0] == 5 || e.n[0] == 6) && !on(1)) return false;
     if (e.kind == "loopo" && e.n[0] == 2 && !on(1)) return false;
+    if (e.kind == "lighto" && e.n[0] == 2 && !on(1)) return false;
     return true;
 }
 inline Value encodeFightEvents(const std::vector<FightEvent>& events) {
@@ -177,7 +181,8 @@ inline std::vector<FightEvent> decodeFightEvents(const Value& v) {
         FightEvent e;
         e.kind = a[0].text();
         const FightEventShape* shape = fightEventShape(e.kind);
-        if (!shape || a.size() != 5 + shape->count || a[4].text().size() > 160) continue;
+        const bool rangedLoop = e.kind == "loop" && a.size() == 10;
+        if (!shape || (!rangedLoop && a.size() != 5 + shape->count) || a[4].text().size() > 160) continue;
         e.id = a[1].integer(); e.team = int(a[2].integer()); e.key = a[3].integer(); e.text = a[4].text();
         if (e.id < 0 || e.team < -1 || e.team > 1) continue;
         bool ok = true;
@@ -187,6 +192,7 @@ inline std::vector<FightEvent> decodeFightEvents(const Value& v) {
         }
         if (!ok || !fightEventPointsOnBoard(e)) continue;
         if ((e.kind == "snd" || e.kind == "loop") && e.text.empty()) continue;
+        if (rangedLoop && (e.n[3] < 0 || e.n[4] < e.n[3])) continue;
         out.push_back(std::move(e));
     }
     return out;
@@ -198,7 +204,7 @@ inline std::vector<FightEvent> decodeFightEvents(const Value& v) {
 // a limit). A replaced board frame of the same round hands its effects on to the newer one: an effect's end must
 // still arrive. A peer whose wire takes nothing for SilenceTimeout, or whose messages pass MaxWire, is let go. Godot
 // sends small board frames on an unreliable lane.
-inline bool endsEffect(const std::string& kind) { return kind == "fxo" || kind == "loopo" || kind == "bolto"; }
+inline bool endsEffect(const std::string& kind) { return kind == "fxo" || kind == "loopo" || kind == "bolto" || kind == "lighto"; }
 // Old effects first, then the new; past MaxFightEvents the oldest that end nothing go first.
 inline Value mergeFightEvents(const Value& older, const Value& newer) {
     Value::Array out;
@@ -508,6 +514,14 @@ inline Value Game::project(int player) const {
     Value::Array pool;
     for (const auto& [family, left] : run.poolLeft()) pool.push_back(Value::Object{{"family", family}, {"left", left}});
     out["pool_left"] = pool;
+    // CL-982: the round as it stands, for Tournament::showRound; the records above are the save's, from before it.
+    if (!run.boardResults.empty()) {
+        Value::Array results, now;
+        for (const auto& [p, r] : run.boardResults) results.push_back(Value::Array{localOf(player, p), r.winner, r.voided});
+        for (int server : order) now.push_back(run.health(server));
+        out["round_results"] = results;
+        out["round_health"] = now;
+    }
     out["rivals"] = rivals;
     out["rival_health"] = health;
     out["placements"] = placements;

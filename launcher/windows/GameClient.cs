@@ -116,6 +116,62 @@ namespace CursedLands.Launcher
             }, IntPtr.Zero);
             return result;
         }
+        [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint relation);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(IntPtr window, int index);
+        public static bool OnTaskbar(int processId)
+        {
+            // The shell's rule for a taskbar button: WS_EX_APPWINDOW, or an
+            // unowned window that is neither a tool window (Unreal's splash in
+            // a packaged game) nor WS_EX_NOACTIVATE.
+            bool found = false;
+            EnumWindows((window, ignored) => {
+                uint owner; GetWindowThreadProcessId(window, out owner);
+                if (owner != processId || !IsWindowVisible(window)) return true;
+                int style = GetWindowLong(window, -20);
+                found = (style & 0x40000) != 0 || (style & 0x08000080) == 0 && GetWindow(window, 4) == IntPtr.Zero;
+                return !found;
+            }, IntPtr.Zero);
+            return found;
+        }
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct ProcessEntry
+        {
+            public int Size, Usage, Id; public UIntPtr Heap; public int Module, Threads, Parent, Priority, Flags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+        }
+        [DllImport("kernel32.dll")] private static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint process);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32FirstW(IntPtr snapshot, ref ProcessEntry entry);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool Process32NextW(IntPtr snapshot, ref ProcessEntry entry);
+        [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder name, ref int size);
+        public static string ImagePath(Process process)
+        {
+            var name = new StringBuilder(32768); int size = name.Capacity;
+            return QueryFullProcessImageNameW(process.Handle, 0, name, ref size) ? name.ToString() : "";
+        }
+        // The game starts itself again to apply mods, a rules profile or newly
+        // imported files: the same executable, as a child of the process that
+        // then ends. Returns that child, or null when the game really closed.
+        // The caller still holds the ended process, so its ID was not reused.
+        public static Process Restarted(Process ended, string image, DateTime started)
+        {
+            IntPtr snapshot = CreateToolhelp32Snapshot(2, 0);
+            if (snapshot == (IntPtr)(-1)) return null;
+            try {
+                var entry = new ProcessEntry { Size = Marshal.SizeOf(typeof(ProcessEntry)) };
+                for (bool more = Process32FirstW(snapshot, ref entry); more; more = Process32NextW(snapshot, ref entry)) {
+                    if (entry.Parent != ended.Id) continue;
+                    Process child = null;
+                    try {
+                        child = Process.GetProcessById(entry.Id);
+                        // Opening the handle now keeps the exit code readable.
+                        if (image != "" && string.Equals(ImagePath(child), image, StringComparison.OrdinalIgnoreCase) && child.StartTime >= started && !child.HasExited) return child;
+                    } catch (ArgumentException) { } catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+                    if (child != null) child.Dispose();
+                }
+            } finally { CloseHandle(snapshot); }
+            return null;
+        }
         public string[] ProfileArguments()
         {
             // Stable save directory across game updates and rollback. An explicit

@@ -1,4 +1,5 @@
 #include "EIAtomicFile.h"
+#include "EINativePath.h"
 
 #include "HAL/FileManager.h"
 #include "HAL/PlatformFileManager.h"
@@ -17,7 +18,7 @@ namespace EIAtomicFile
 #if PLATFORM_WINDOWS
 static FString WindowsMovePath(const FString& Filename)
 {
-	FString Path = FPaths::ConvertRelativePathToFull(Filename).Replace(TEXT("/"), TEXT("\\"));
+	FString Path = Filename.Replace(TEXT("/"), TEXT("\\"));
 	// The platform file uses extended paths to open long names. Use the same
 	// namespace when renaming the already-written temporary file.
 	if (Path.Len() < MAX_PATH || Path.StartsWith(TEXT("\\\\?\\")) || Path.StartsWith(TEXT("\\\\.\\"))) return Path;
@@ -28,10 +29,12 @@ static FString WindowsMovePath(const FString& Filename)
 
 bool Replace(const FString& Target, const FString& Source)
 {
+	// GH-331: use the same on-disk paths as Unreal's OpenWrite. On Android a relative
+	// Saved path is redirected to app storage, including the sharper-art cache and receipt.
+	const FString To = EINativePath(Target), From = EINativePath(Source);
 #if PLATFORM_WINDOWS
-	return ::MoveFileExW(*WindowsMovePath(Source), *WindowsMovePath(Target), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+	return ::MoveFileExW(*WindowsMovePath(From), *WindowsMovePath(To), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
 #else
-	const FString To = FPaths::ConvertRelativePathToFull(Target), From = FPaths::ConvertRelativePathToFull(Source);
 	return std::rename(TCHAR_TO_UTF8(*From), TCHAR_TO_UTF8(*To)) == 0;
 #endif
 }

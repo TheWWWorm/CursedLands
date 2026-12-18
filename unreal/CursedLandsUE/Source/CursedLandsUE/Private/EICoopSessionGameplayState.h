@@ -32,6 +32,8 @@ struct FEICoopSessionGameplayState {
         ei::coopgame::DeliveryRotation DeliveryRotation;
         uint64 LastSendFrame=0;
         int32 CallsThisFrame=0,MaxCallsPerFrame=0,Acknowledgements=0;
+        int32 MotionThisFrame=0,MaxMotionPerFrame=0;
+        bool bMotionBudgetExceeded=false;
         TMap<int64,int32> SentMotionRows;
         int64 LastHitFeedback=0;
         ei::coopguest::PanelRequest PanelRequest;

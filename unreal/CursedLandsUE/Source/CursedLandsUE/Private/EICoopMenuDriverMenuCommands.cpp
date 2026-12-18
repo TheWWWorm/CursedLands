@@ -444,19 +444,9 @@ bool RunReportOrderCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		if (PC && PC->HasGameplayBaseline())
 		{
 			const int64 Self = OwnHeroEntity(PC);
-			int64 Best = 0;double BestD = 1e30;
-			const AActor* Hero = PC->HUDSubject(Self);
-			for (const int64 Id : PC->HUDSubjects())
-			{
-				const auto* V = PC->HUDView(Id);
-				const AActor* A = PC->HUDSubject(Id);
-				if (!V || !A || !Hero || V->party || !V->alive || Id == Self) continue;
-				if (!ei::unitview::canInspect(*V, PC->HUDContext().epoch)) continue;
-				const double Dist = FVector::DistSquared(A->GetActorLocation(), Hero->GetActorLocation());
-				if (Dist < BestD) {BestD = Dist;Best = Id;}
-			}
-			D.Target = Best;
 			PC->SelectHUD(Self);
+			const int64 Best = NearestProbeUnit(PC, ENearProbe::Foe).Entity;
+			D.Target = Best;
 			ei::coop::Command Command;
 			Command.action = ei::coop::Action::Attack;
 			Command.actor = uint64(Self);

@@ -282,15 +282,19 @@ bool AEIPlayerController::SeatFieldOpen() const
 	return CameraPawn() && EIControlGuide::CampaignFieldOpen(*this) && !FieldScreenUp() && !PanelOverField();
 }
 
-bool AEIPlayerController::SeatDirectAimKeys(TArray<FKey>& Keys) const
+bool AEICampaignViewController::FieldDirectAimKeys(TArray<FKey>& Keys) const
 {
-	if (DirectMode <= 1) return false;
-	if (const TArray<FKey>* Bound = DirectKeys.Find(TEXT("direct_aim"))) Keys = *Bound;
+	// pad_field.gd asks direct.active(), even between driven bodies. An unbound action stays unbound.
+	if (!FieldDirectView()) return false;
+	const auto* Bindings = SeatDirectBindings();
+	Keys = Bindings ? Bindings->FindRef(TEXT("direct_aim")) : TArray<FKey>();
 	return true;
 }
 
-void AEICampaignViewController::FieldOpenAimWheel(bool bCentred)
+void AEICampaignViewController::FieldOpenAimWheel(bool bDirectView)
 {
+	const bool bCentred = bDirectView && !SeatDirectPointer();
+	bAimWheelDirect = bCentred;
 	// pad_field.gd open_keyboard_aim, the host's and every guest's (CL-383): at the pointer, or the screen's centre with
 	// the look on the mouse. A held stick walk ends (_stop_moving), a buffered direct strike is dropped (_fire = false)
 	// and mouse look lets the pointer go (direct_control.gd _capture(false)).
@@ -348,13 +352,6 @@ void AEICampaignViewController::FieldRemoveAimWheel()
 		AimWheel.Reset();
 	}
 	bAimWheelOpen = false;
-}
-
-void AEIPlayerController::OpenAimWheel()
-{
-	// A direct view without its pointer centres the wheel, with the look on the mouse.
-	bAimWheelDirect = DirectMode > 1 && !bDirectPointer;
-	FieldOpenAimWheel(bAimWheelDirect);
 }
 
 void AEIPlayerController::SeatAimWheelOpened()

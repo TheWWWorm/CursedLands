@@ -1,5 +1,6 @@
 #include "EIPlayGameMode.h"
 #include "EILmp.h"
+#include "EIMods.h"
 #include "EIPlayGameModeInternal.h"
 
 DEFINE_LOG_CATEGORY(LogEIPlay);
@@ -365,6 +366,12 @@ bool AEIPlayGameMode::HireMerc(int32 N, int64 ByPlayer)
 	{
 		return false;
 	}
+	const auto Finish = [this, N](bool bHired)
+	{
+		// A travelling mercenary restores its dismissed record after HireUnit.
+		if (bHired) EIMods::CompanionExperience(this, "hire", N);
+		return bHired;
+	};
 	const FString Name = UTF8_TO_TCHAR(ei::training::mercName(N).c_str());
 	for (AEIUnit* U : Units)
 	{
@@ -372,11 +379,11 @@ bool AEIPlayGameMode::HireMerc(int32 N, int64 ByPlayer)
 		// spawned again from the map record (AUD-a690306).
 		if (U && U->MercNumber < 0 && (!U->bPlayerUnit || U->bScriptControlled) && !U->bPet && U->MobName.Equals(Name, ESearchCase::IgnoreCase))
 		{
-			return HireUnit(U, N, ByPlayer);
+			return Finish(HireUnit(U, N, ByPlayer));
 		}
 	}
 	// Else the companion comes from its map record.
-	return HireAbsentMerc(N, ByPlayer);
+	return Finish(HireAbsentMerc(N, ByPlayer));
 }
 
 bool AEIPlayGameMode::HireUnit(AEIUnit* U, int32 N, int64 ByPlayer)
@@ -388,6 +395,7 @@ bool AEIPlayGameMode::HireUnit(AEIUnit* U, int32 N, int64 ByPlayer)
 	// A script's temporary control ends: the unit is a roster member now (session.gd _set_merc_control, in place).
 	if (U->bScriptControlled)
 	{
+		if (auto* Session = UEICoopSessionSubsystem::Get(this)) Session->ReleaseScriptControl(*U);
 		U->bScriptControlled = false;
 		U->bPlayerUnit = false;
 		if (UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(this)) Script->RemoveControlled(U);
@@ -505,35 +513,49 @@ bool AEIPlayGameMode::MercHomeHere(int32 N) const
 	return Map && Map->UnitSpawns.ContainsByPredicate([&Name](const FEIUnitSpawn& S) { return S.Name.Equals(Name, ESearchCase::IgnoreCase); });
 }
 
-bool AEIPlayGameMode::TakeUnderControl(AEIUnit* U)
+bool AEIPlayGameMode::TakeUnderControl(AEIUnit* U, int64 ByPlayer)
 {
-	if (!U || U->bPlayerUnit)
+	if (!U || (U->bPlayerUnit && !U->bScriptControlled)) return false;
+	auto* Session = UEICoopSessionSubsystem::Get(this);
+	if (ByPlayer > 0 && (!Session || !Session->OwnerPresent(ByPlayer))) return false;
+	if (U->bScriptControlled)
 	{
-		return false;
+		// Transfer an existing escort without reconfiguring its AI or
+		// touching its orders, side or membership in the script group.
+		if (ByPlayer < 0 || !Session || FMath::Max<int64>(0, Session->FollowerOwnerOf(U)) == ByPlayer) return false;
+		Session->ReleaseScriptControl(*U);
 	}
-	U->bPlayerUnit = true;
-	U->bScriptControlled = true;
-	U->SetSide(0);
-	if (AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController()))
+	else
 	{
-		AI->ScriptStop();
-		AI->Logics.Reset();
-		AI->Configure(0, -1.0f, U->GetActorLocation(), nullptr);
-		AI->SetMotivations(0, 0, true);
+		U->bPlayerUnit = true;
+		U->bScriptControlled = true;
+		U->SetSide(0);
+		if (AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController()))
+		{
+			AI->ScriptStop();
+			AI->Logics.Reset();
+			AI->Configure(0, -1.0f, U->GetActorLocation(), nullptr);
+			AI->SetMotivations(0, 0, true);
+		}
+		if (UEIHostilitySubsystem* Net = UEIHostilitySubsystem::Get(this))
+		{
+			Net->JoinParty(U);
+		}
+		if (UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(this))
+		{
+			Script->AddControlled(U);
+		}
+		++UnitsTakenUnderControl;
 	}
-	if (UEIHostilitySubsystem* Net = UEIHostilitySubsystem::Get(this))
+	if (ByPlayer > 0)
 	{
-		Net->JoinParty(U);
+		Session->AssignFollower(*U, ByPlayer);
 	}
-	if (UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(this))
+	else if (!Session || Session->FollowerCommanderOf(U) <= 0)
 	{
-		Script->AddControlled(U);
+		if (AEIPlayerController* PC = Cast<AEIPlayerController>(GetWorld()->GetFirstPlayerController()))
+			PC->AddMember(U);
 	}
-	if (AEIPlayerController* PC = Cast<AEIPlayerController>(GetWorld()->GetFirstPlayerController()))
-	{
-		PC->AddMember(U);
-	}
-	++UnitsTakenUnderControl;
 	return true;
 }
 
@@ -543,6 +565,7 @@ bool AEIPlayGameMode::ReleaseFromControl(AEIUnit* U)
 	{
 		return false;
 	}
+	if (auto* Session = UEICoopSessionSubsystem::Get(this)) Session->ReleaseScriptControl(*U);
 	U->bScriptControlled = false;
 	U->bPlayerUnit = false;
 	if (AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController()))
@@ -566,9 +589,9 @@ bool AEIPlayGameMode::ReleaseFromControl(AEIUnit* U)
 	return true;
 }
 
-bool AEIPlayGameMode::AddMob(const FString& File, ei::Mob& Out, TArray<AEIUnit*>& NewUnits)
+bool AEIPlayGameMode::AddMob(const FString& File, ei::Mob& Out, TArray<AEIUnit*>& NewUnits, EEIMobLoad LoadMode)
 {
-	const int32 First = Map ? EIWorldPresentation::AddMob(*Map, File, Out) : INDEX_NONE;  // with the torch fire
+	const int32 First = Map ? EIWorldPresentation::AddMob(*Map, File, Out, LoadMode) : INDEX_NONE;  // with the torch fire
 	if (First == INDEX_NONE)
 	{
 		return false;
@@ -596,11 +619,51 @@ bool AEIPlayGameMode::GodModeOn(const UObject* WorldContext)
 	return Mode && Mode->GodMode != 0;
 }
 
+uint8 AEIPlayGameMode::GodModeLevelFor(const AEIUnit& Unit)
+{
+	if (!Unit.bPlayerUnit) return 0;
+	if (const auto* Session = UEICoopSessionSubsystem::Get(&Unit))
+	{
+		const int64 Guest = Session->GuestOwnerOf(&Unit);
+		const int64 Player = Guest > 0 ? Guest : Session->FollowerOwnerOf(&Unit);
+		if (Player > 0) return Session->GuestGodMode(Player);
+	}
+	const auto* Mode = Unit.GetWorld() ? Unit.GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
+	return Mode ? uint8(Mode->GodMode) : 0;
+}
+
 bool AEIPlayGameMode::GodModeFor(const AEIUnit& Unit)
 {
-	if (!Unit.bPlayerUnit || !GodModeOn(&Unit)) return false;
-	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(&Unit);
-	return !Session || (Session->GuestOwnerOf(&Unit) <= 0 && Session->FollowerOwnerOf(&Unit) <= 0);
+	return GodModeLevelFor(Unit) != 0;
+}
+
+// EI-Rebuild CreateUnits with a null player. The party record supplies
+// equipment and player motivation, but the actor has no seat or roster slot.
+AEIUnit* AEIPlayGameMode::SpawnScriptUnit(const FEIUnitSpawn& Record)
+{
+	const auto* Db = UEIGameDataSubsystem::Db(this);
+	if (!Db) return nullptr;
+	const auto Prototype = ei::play::unitStats(*Db, TCHAR_TO_UTF8(*Record.Prototype));
+	if (!Prototype.found || Prototype.figure.empty()) return nullptr;
+	FEIUnitSpawn Spawn = Record;
+	if (Spawn.Template.IsEmpty())
+	{
+		Spawn.Template = UTF8_TO_TCHAR(Prototype.figure.c_str());
+		Spawn.Complexion = FVector(Prototype.complexion.x, Prototype.complexion.y, Prototype.complexion.z);
+	}
+	Spawn.bHasWeapons = true;
+	for (const auto& Weapon : {Prototype.weapon, Prototype.secondWeapon})
+		if (!Weapon.empty() && ei::lower(Weapon) != "none") Spawn.Weapons.Add(UTF8_TO_TCHAR(Weapon.c_str()));
+	AEIUnit* U = SpawnUnit(Spawn, false);
+	if (U)
+	{
+		U->bDetachedNpc = U->bLuaServerUnit = true;
+		U->Stats.Armour.Init(0.f, 7);
+		U->TakeSpawnKit();
+		U->RefreshLoad();
+		if (auto* AI = Cast<AEIUnitAI>(U->GetController())) AI->SetMotivations(0, 0, true);
+	}
+	return U;
 }
 
 void AEIPlayGameMode::RemoveUnit(AEIUnit* U)

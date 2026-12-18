@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICoopSessionCharacter.h"
+#include "EISavedEffects.h"
 #include "EIFormats_coopcharacter.h"
 #include "EIGameData.h"
 #include "EIMapActor.h"
@@ -7,6 +8,7 @@
 #include "EISaveGame.h"
 #include "EIUnit.h"
 #include "EIUnitView.h"
+#include "EICharacterView.h"
 #include "EIFormats.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -91,6 +93,75 @@ bool FEICoopCharacterFactoryTest::RunTest(const FString& Parameters) {
     Mode->ApplyRecord(Unit,R);Unit->RefreshLoad();
     TestTrue(TEXT("actual deployed guest knows healing"),Unit->Spells==R.Spells);
     TestTrue(TEXT("training applied to actual native unit"),Unit->Skills==R.Skills&&Unit->TrainedPerks==R.TrainedPerks);
+    // CL-743: a guest reads the captured character, while the host sees the native unit.
+    {
+        FEISavedUnit Captured;
+        EICharacterView::CaptureRecord(*Unit,Captured);
+        const auto HostView=EICharacterView::FromNative(Unit);
+        const auto GuestView=EICharacterView::FromRecord(Unit,Captured,1,1);
+        ei::play::Training Actual,HostStart,GuestStart;
+        TestTrue(TEXT("reset preview matches the deployed preset on both seats"),
+            Unit->StartingTraining(Actual)&&HostView.StartingTraining(Unit,HostStart)&&GuestView.StartingTraining(Unit,GuestStart)
+            &&Actual.skills==HostStart.skills&&Actual.skills==GuestStart.skills
+            &&Actual.perks==HostStart.perks&&Actual.perks==GuestStart.perks);
+    }
+    {
+        // CL-971: a guest's camp worked the attributes out of the training again, without what a script changed on the
+        // host's unit: other rows and another carrying limit, and a spell the host taught was refused.
+        const FEIUnitStats Trained=Unit->Stats;const auto NoSkills=Unit->ScriptSchoolSkills;
+        Unit->Stats.Str+=7;Unit->Stats.Dex-=5;Unit->Stats.Intel+=11;Unit->Stats.Actions+=3;Unit->Stats.MaxLoad*=2;
+        Unit->Stats.ToHit+=9;Unit->Stats.Parry-=2;Unit->Stats.DamageMax+=4;Unit->ScriptSchoolSkills={5,0,12};
+        FEISavedUnit Document;
+        EICharacterView::CaptureRecord(*Unit,Document);
+        const auto Host=EICharacterView::FromNative(Unit),Guest=EICharacterView::FromRecord(Unit,Document,1,1);
+        const auto Read=[](const FEICharacterView& V){return TArray<float>{V.Stats.Str,V.Stats.Dex,V.Stats.Intel,V.Stats.Actions,V.Stats.Load,
+            V.Stats.MaxLoad,V.Stats.MaxHP,V.Stats.MaxMana,V.Stats.ToHit,V.Stats.Parry,V.Stats.DamageMin,V.Stats.DamageMax,
+            V.SchoolSkills[0],V.SchoolSkills[1],V.SchoolSkills[2]};};
+        const auto A=Read(Host),B=Read(Guest);
+        for(int32 I=0;I<A.Num();++I)TestEqual(FString::Printf(TEXT("camp number %d is the host's on a guest"),I),B[I],A[I]);
+        TestEqual(TEXT("the scripted intelligence"),Guest.Stats.Intel,Trained.Intel+11);
+        TestTrue(TEXT("knowledge and damage types"),Host.Stats.Knowledge==Guest.Stats.Knowledge&&Host.Stats.DamageTypes==Guest.Stats.DamageTypes);
+        Unit->Stats=Trained;Unit->ScriptSchoolSkills=NoSkills;
+    }
+    {
+        // CL-973: a load gave the host's hero its magic effects back and a guest's hero none.
+        ei::spells::Buff Strong;
+        Strong.ticks = 500;Strong.hpMul = 1.5f;
+        const float Plain=Unit->Stats.MaxHP;
+        Unit->Buffs["strength"]=Strong;Unit->RefreshBuffs();
+        const float Raised=Unit->Stats.MaxHP;
+        FEISavedUnit Saved,Back;
+        EICoopSessionCharacter::Snapshot(*Unit,Saved);
+        Unit->Buffs.clear();Unit->RefreshBuffs();
+        EICoopSessionCharacter::RestoreBody(*Unit,Saved,Back);
+        TestTrue(TEXT("the loaded guest hero keeps its effect"),Unit->Buffs.count("strength")==1&&Back.Effects.Num()==1);
+        TestTrue(TEXT("with its maximum health"),Raised>Plain&&FMath::IsNearlyEqual(Unit->Stats.MaxHP,Raised,.01f));
+        EISavedEffects::Drop(Saved);
+        Unit->Buffs.clear();Unit->RefreshBuffs();
+        EICoopSessionCharacter::RestoreBody(*Unit,Saved,Back);
+        TestTrue(TEXT("a trip's record brings none"),Unit->Buffs.empty()&&FMath::IsNearlyEqual(Unit->Stats.MaxHP,Plain,.01f));
+        // A script's share of the maximum belongs to its cast, which a load does not resume for a guest's hero.
+        Saved.MaxHPBeforeScript=Saved.MaxHP;Saved.MaxHP+=20.f;
+        FEISavedUnit Carried;EICoopSessionCharacter::Snapshot(*Unit,Carried);
+        EISavedEffects::Carry(Saved,Carried);
+        TestTrue(TEXT("a scripted maximum never becomes the hero's own (PAR-4dc5180)"),FMath::IsNearlyEqual(Carried.MaxHP,Plain,.01f)&&Carried.MaxHPBeforeScript<=0.f);
+        // CL-975: a deployed record keeps the clerk's receipt, as a loaded one.
+        const FString Receipt=TEXT("a|hero|str,dex,science|science"),Kept=Unit->CampChoice;
+        FEISavedUnit Clerk;EICoopSessionCharacter::Snapshot(*Unit,Clerk);Clerk.CampChoice=Receipt;
+        EIUnitView::ApplyCharacterRecord(*Unit,Clerk,false);
+        const FString Deployed=Unit->CampChoice;
+        Unit->CampChoice.Reset();Unit->RestoreState(Clerk);
+        TestTrue(TEXT("the clerk's receipt is kept on both ways"),!Deployed.IsEmpty()&&Deployed==Unit->CampChoice);
+        Unit->CampChoice=Kept;
+        // CL-974: a departure's written respawn is the living hero's.
+        Unit->Kill();
+        FEISavedUnit Written;EICoopSessionCharacter::Snapshot(*Unit,Written);
+        EICoopSessionCharacter::ProjectFullRespawn(*Unit,0.f,Written);
+        Unit->Respawn();
+        FEISavedUnit Lived;EICoopSessionCharacter::Snapshot(*Unit,Lived);
+        TestTrue(TEXT("the same pools"),FMath::IsNearlyEqual(Written.HP,Lived.HP,.01f)&&Written.MaxHP==Lived.MaxHP&&Written.Mana==Lived.Mana&&Written.MaxMana==Lived.MaxMana);
+        TestTrue(TEXT("the same parts"),Written.PartStates==Lived.PartStates&&Written.PartFractions==Lived.PartFractions&&!Written.bDead&&!Lived.bDead);
+    }
     // CL-592: the preset is the hero's reset baseline. A point trained above it comes back by "Reset skills" with its
     // cost (before: the reset went to the NPC row's skills, raising them and charging experience).
     TestTrue(TEXT("the preset's skills are the record's starting skills"),R.StartingSkills==R.Skills&&Unit->StartingSkills==R.Skills);
@@ -130,6 +201,31 @@ bool FEICoopCharacterFactoryTest::RunTest(const FString& Parameters) {
     TestTrue(TEXT("invalid class has no silent host fallback"),!EICoopSessionCharacter::BuildNew(*Data,TEXT("Human Mercenary Wizard"),Name,Sentinel,Error));
     TestEqual(TEXT("invalid class keeps prior output"),Sentinel.MobName,FString(TEXT("sentinel")));
     TestTrue(TEXT("original data context preserved"),Data->CampaignRoot()==PriorRoot&&Data->CampaignId()==PriorCampaign&&Data->Game().db.get()==PriorDb);
+    {
+        // CL-988: a guest hero whose scripted effect resumes keeps its wounds against the raised maximum; without the
+        // cast the raise stays out (PAR-4dc5180).
+        FEISavedUnit Plain,Raised,Back;
+        EICoopSessionCharacter::Snapshot(*Unit,Plain);
+        Raised=Plain;Raised.MaxHPBeforeScript=Plain.MaxHP;Raised.MaxHP=Plain.MaxHP*2.f;
+        for(float& Part:Raised.PartFractions)Part=.95f;
+        EICoopSessionCharacter::RestoreBody(*Unit,Raised,Back);
+        TestTrue(TEXT("no cast: the hero's own maximum"),FMath::IsNearlyEqual(Unit->Stats.MaxHP,Plain.MaxHP,.1f));
+        const float Share=Unit->HP/Unit->Stats.MaxHP;
+        TestTrue(TEXT("a wounded hero"),Share>.1f&&Share<.95f);
+        EICoopSessionCharacter::RestoreBody(*Unit,Raised,Back,true);
+        TestEqual(TEXT("with its cast: the raised maximum"),Unit->Stats.MaxHP,Raised.MaxHP,.1f);
+        TestEqual(TEXT("and the same wounds"),Unit->HP/Unit->Stats.MaxHP,Share,.01f);
+    }
+    {
+        // CL-990: the deployed body made new weapon instances, so a saved free-aim shot lost its launch weapon's spell.
+        const FGuid Launched=Unit->RememberHeldWeapon();
+        FEISavedUnit Armed,Back;
+        EICoopSessionCharacter::Snapshot(*Unit,Armed);
+        Unit->WeaponInstances.Reset();Unit->WeaponCellInstances.Reset();Unit->EnsureWeaponCellInstances();
+        TestTrue(TEXT("a fresh body has weapon instances of its own"),Launched.IsValid()&&!Unit->WeaponInstances.Contains(Launched));
+        EICoopSessionCharacter::RestoreBody(*Unit,Armed,Back);
+        TestTrue(TEXT("the loaded guest hero holds the weapon it shot with"),Unit->RememberHeldWeapon()==Launched&&Back.WeaponInstances==Armed.WeaponInstances);
+    }
     Unit->Destroy();Mode->Destroy();return true;
 }
 #endif

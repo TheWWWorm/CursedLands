@@ -11,6 +11,10 @@
 
 #include "EISpells.h"
 #include "EIUnitView.h"
+#include "EISpellScriptCue.h"
+#include "EIUnrealConvert.h"
+#include "EIFormats_archives.h"
+#include "Dom/JsonObject.h"
 
 #include "Components/AudioComponent.h"
 #include "EIAudioSubsystem.h"
@@ -28,6 +32,83 @@ void UEISpellSubsystem::PlaySpellSound(const FString& Path, const FVector& Where
 	{
 		SoundLog.Add(Path);
 	}
+}
+
+void UEISpellSubsystem::PresentCastSound(const FString& Clip, int32 Part, const FVector& Origin, const FVector& Params,
+	const FVector& Velocity, int32 Handle)
+{
+	const bool bLoop = EISpellScriptCue::IsLoop(Part);
+	if (bLoop)
+	{
+		if (Handle <= 0 || Handle > 16777215) return;
+		const int32 Index = SoundMovers.IndexOfByPredicate([Handle](const FSoundMover& M){ return M.CastHandle == Handle; });
+		if (Part == EISpellScriptCue::LoopVelocity)
+		{
+			if (Index != INDEX_NONE) SoundMovers[Index].Step = Origin;
+			return;
+		}
+		if (Index != INDEX_NONE)
+		{
+			if (auto* Active = SoundMovers[Index].Loop.Get()) Active->Stop();
+			SoundMovers.RemoveAtSwap(Index);
+		}
+		if (Part == EISpellScriptCue::DropLoop) return;
+	}
+	if (!Clip.EndsWith(TEXT(".wav")) || !ei::archives::safePath(TCHAR_TO_UTF8(*Clip)) ||
+		!(Params.X >= 0 && Params.Y > 0 && Params.X <= Params.Y && Params.Y <= 10000)) return;
+	const FString Path = Clip.Replace(TEXT("/"), TEXT("\\"));
+	if (Part == EISpellScriptCue::Sound)
+	{
+		PlaySpellSound(Path,Origin,float(Params.X),float(Params.Y));
+	}
+	else
+	{
+		FSoundMover M;
+		M.bLine = true;
+		M.Pos = Origin;
+		M.Step = Velocity;
+		M.CastHandle = bLoop ? Handle : 0;
+		const float Seconds = UEIAudioSubsystem::SfxSeconds(this,Path);
+		if (Seconds <= 0) return;
+		if (Part == EISpellScriptCue::MissileLoop)
+		{
+			// A resolved clip also has a trajectory when the audio device is disabled.
+			M.bScriptMissile = true;
+			M.Loop = UEIAudioSubsystem::SpellLoop(this, Path, Origin, float(Params.X), float(Params.Y));
+			SoundMovers.Add(M);
+			++CuesPresented;
+			return;
+		}
+		M.Ticks = FMath::Max(1,FMath::CeilToInt(Seconds/ei::play::LogicTick));
+		if (!UEIAudioSubsystem::SpellSound(this,Path,Origin,float(Params.X),float(Params.Y),&M.Loop)) return;
+		if (!bLoop) ++MovingSounds;
+		else if (Params.Z > 0) ++LoopOpeners;
+		else ++LoopClips;
+		SoundMovers.Add(M);
+	}
+	++CuesPresented;
+}
+
+void UEISpellSubsystem::CastSoundFields(FJsonObject& J) const
+{
+	int32 Count = 0, MissileLoops = 0;
+	for (const auto& M : SoundMovers)
+	{
+		if (!M.CastHandle) continue;
+		if (M.bScriptMissile)
+		{
+			++MissileLoops;
+			J.SetNumberField(TEXT("missileLoopTravel"), M.TravelCm);
+			continue;
+		}
+		++Count;
+		J.SetNumberField(TEXT("loopZ"),M.Pos.Z);
+	}
+	J.SetNumberField(TEXT("castLoops"),Count);
+	J.SetNumberField(TEXT("missileLoops"),MissileLoops);
+	J.SetNumberField(TEXT("loopOpeners"),LoopOpeners);
+	J.SetNumberField(TEXT("loopClips"),LoopClips);
+	J.SetNumberField(TEXT("movingSounds"),MovingSounds);
 }
 
 void UEISpellSubsystem::CastSound(AActor* Caster, const ei::spells::Spell& P, AActor* Target, const FVector& At)
@@ -135,12 +216,28 @@ void UEISpellSubsystem::SoundLaterTick(float DeltaTime)
 	}
 }
 
+void UEISpellSubsystem::MoveScriptMissile(int32 Handle, const FVector& Position)
+{
+	if (!Handle) return;
+	if (FSpellLight* Light = FindSpellLight(-Handle))
+		Light->Pos = EIUnreal::ToEI(Position);
+	for (auto& M : SoundMovers)
+	{
+		if (!M.bScriptMissile || M.CastHandle != Handle) continue;
+		M.TravelCm += float(FVector::Dist(M.Pos, Position));
+		M.Pos = Position;
+		if (auto* Active = M.Loop.Get()) Active->SetWorldLocation(Position);
+		break;
+	}
+}
+
 void UEISpellSubsystem::SoundMoverTick()
 {
 	const ei::spells::GroundFn NoGround = [](float, float) { return -1.0e9f; };
 	for (int32 I = SoundMovers.Num() - 1; I >= 0; --I)
 	{
 		FSoundMover& M = SoundMovers[I];
+		if (M.bScriptMissile) continue;  // moved and stopped by the flight
 		bool bDone = false;
 		if (M.bLine)
 		{

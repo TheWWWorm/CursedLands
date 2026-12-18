@@ -151,7 +151,7 @@ bool AEICampaignViewController::FieldPadCandidates(const FVector& GroundDir, TAr
 	FVector From = FVector::ZeroVector;
 	TArray<FEISeatPadUnit> Units;
 	UWorld* World = GetWorld();
-	if (!Leader || !World || !SeatPadUnits(Leader, From, Units)) return false;
+	if (!Leader || !World || !FieldPadUnits(Leader, From, Units)) return false;
 	From.Z = 0.0;
 	ei::pad::TargetContext C;
 	C.village = SeatVillage();
@@ -241,7 +241,7 @@ void AEICampaignViewController::FieldPadTargetChosen(bool bKept)
 	// keeps the target; a new one (none too) away from the examined unit ends the examination (UnitPanel.examine).
 	if (bKept) return;
 	FEISeatPadMark T;
-	const uint64 Target = SeatPadTargetShown(T) ? T.Unit : 0;
+	const uint64 Target = FieldPadTargetShown(T) ? T.Unit : 0;
 	if (const uint64 Examined = SeatExaminedUnit(); Examined && Examined != Target) SeatEndExamination();
 }
 
@@ -251,7 +251,7 @@ void AEICampaignViewController::FieldPadExamine()
 	// unit targeted ends the examination; the examined one again turns the unit panel to its next view; another is
 	// examined. Both with the click.
 	FEISeatPadMark T;
-	if (!SeatPadTargetShown(T) || !T.Unit)
+	if (!FieldPadTargetShown(T) || !T.Unit)
 	{
 		SeatEndExamination();
 		return;
@@ -269,7 +269,7 @@ void AEICampaignViewController::FieldExamineTarget()
 	// pad_field.gd _ring_pick "examine" (pad_field.gd:1343-1345) on every seat: the unit panel examines the soft target;
 	// an object or nothing ends the examination.
 	FEISeatPadMark T;
-	if (SeatPadTargetShown(T) && T.Unit) SeatExamineUnit(T.Unit, T.Body);
+	if (FieldPadTargetShown(T) && T.Unit) SeatExamineUnit(T.Unit, T.Body);
 	else SeatEndExamination();
 }
 
@@ -280,7 +280,7 @@ bool AEICampaignViewController::FieldPadMarker(FVector& Feet, FVector& Head, FSt
 	// the ring, its cursor and shown name.
 	Cursor = 0;
 	FEISeatPadMark T;
-	if (!SeatPadTargetShown(T)) return false;
+	if (!FieldPadTargetShown(T)) return false;
 	if (T.Unit)
 	{
 		Feet = T.Feet;
@@ -310,7 +310,7 @@ bool AEICampaignViewController::FieldPadMarker(FVector& Feet, FVector& Head, FSt
 bool AEICampaignViewController::FieldPadMarksUnit() const
 {
 	FEISeatPadMark T;
-	return SeatPadTargetShown(T) && T.Unit != 0;
+	return FieldPadTargetShown(T) && T.Unit != 0;
 }
 
 void AEICampaignViewController::FieldPadForced(bool bAlt, const FVector& GroundDir)
@@ -322,7 +322,7 @@ void AEICampaignViewController::FieldPadForced(bool bAlt, const FVector& GroundD
 	// forced move. The seat gives the decided order (SeatPadForcedOn).
 	if (SeatSelectedCount() == 0) return;
 	FEISeatPadMark T;
-	const bool bUnit = SeatPadTargetShown(T) && T.Unit;
+	const bool bUnit = FieldPadTargetShown(T) && T.Unit;
 	const bool bOn = bUnit && (T.bAlive || bAlt);
 	FieldPadForcedUnit = bOn ? T.Unit : 0;
 	FieldPadForcedGround = bOn ? FVector::ZeroVector : SeatPadAhead(GroundDir);
@@ -361,7 +361,7 @@ void AEICampaignViewController::FieldRingClick(ei::controls::Click& Out, FString
 	Out.lever = SeatRingHasLever();
 	Title.Reset();
 	FEISeatRingUnit U;
-	if (SeatRingUnit(U))
+	if (FieldRingUnit(U))
 	{
 		Out.unit = true;
 		Out.alive = U.bAlive;
@@ -375,40 +375,59 @@ void AEICampaignViewController::FieldRingClick(ei::controls::Click& Out, FString
 	bHeroLeads = SeatRingLeaderIsHero();
 }
 
-bool AEIPlayerController::SeatPadUnits(uint64 Leader, FVector& LeaderAt, TArray<FEISeatPadUnit>& Out) const
+AEIUnit* AEIPlayerController::UnitByKey(uint64 Key)
 {
-	// The host's part of the shared _candidates (CL-429): its units shown on the field (PadTargetShown) and its own
-	// answers about them. The host orders its leader through the unit's AI: a body without one leads no pad (the
-	// authority's own check, as before).
-	AEIUnit* Me = DirectLeader();
-	if (!Me || uint64(Me->GetUniqueID()) != Leader || !Cast<AEIUnitAI>(Me->GetController())) return false;
-	LeaderAt = Me->GetActorLocation();
-	const UEIBriefingSubsystem* Talk = UEIBriefingSubsystem::Get(this);
-	const bool bVillage = SeatVillage();
-	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
-	{
-		AEIUnit* O = *It;
-		// The leader itself too: the shared candidates score it apart (leaderTargetScore, CL-439); skipping it here
-		// left that branch unreached, so a picked friendly spell never offered the leader.
-		if (O != Me && !PadTargetShown(O)) continue;
-		FEISeatPadUnit P;
-		P.Unit = uint64(O->GetUniqueID());
-		P.Body = O;
-		P.At = O->GetActorLocation();
-		P.bAlive = O->IsAlive();
-		// pad_field.gd _candidates: world.is_enemy(u, o) against the leader on every seat (CL-423); a guest reads the
-		// same rule from the authority's view for its leader (PartyHostileTo).
-		P.bEnemy = P.bAlive && FieldEnemyOf(Me, O);
-		P.bTalkable = P.bAlive && bVillage && Talk && Talk->CanTalkTo(O);
-		P.bMine = CommandsUnit(O);
-		P.bPlayerUnit = O->bPlayerUnit;
-		P.bSelected = Selected.Contains(O);
-		P.bLootable = !P.bAlive && O->IsLootable() && FieldMayLoot(O->LmpBodyOwner);
-		P.bRevivable = !P.bAlive && ReviveTarget(O) != nullptr;
-		Out.Add(P);
-	}
+	// The host's seat key of a unit (its object index, GetUniqueID) back to the unit (CL-995).
+	const FUObjectItem* Item = Key ? GUObjectArray.IndexToObject(int32(Key)) : nullptr;
+	UObject* Object = Item ? static_cast<UObject*>(Item->GetObject()) : nullptr;
+	return ::IsValid(Object) ? Cast<AEIUnit>(Object) : nullptr;
+}
+
+uint64 AEIPlayerController::KeyOf(const AEIUnit* Unit)
+{
+	return Unit ? uint64(Unit->GetUniqueID()) : 0;
+}
+
+bool AEIPlayerController::ReadUnit(AEIUnit* Unit, FEISeatUnit& Out) const
+{
+	// The host's read of one of its units (CL-995): the authority's one reading for its own player (UnitFacts, as its
+	// click and every guest's view ask it), drawn on its field (PadTargetShown), its selection and Game.revive_target.
+	if (!Unit) return false;
+	EICoopCommand::UnitFacts(this, *Unit, SeatLocalPlayer(), Out);
+	Out.Unit = KeyOf(Unit);
+	Out.bShown = PadTargetShown(Unit);
+	Out.bSelected = Selected.Contains(Unit);
+	Out.bRevive = ReviveTarget(Unit) != nullptr;
 	return true;
 }
+
+void AEIPlayerController::SeatUnits(TArray<uint64>& Out) const
+{
+	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It) Out.Add(KeyOf(*It));
+}
+
+bool AEIPlayerController::SeatUnit(uint64 Unit, FEISeatUnit& Out) const
+{
+	return ReadUnit(UnitByKey(Unit), Out);
+}
+
+bool AEIPlayerController::SeatHostileTo(uint64 Against, uint64 Unit) const
+{
+	return FieldEnemyOf(UnitByKey(Against), UnitByKey(Unit));
+}
+
+bool AEIPlayerController::SeatLeads(uint64 Leader) const
+{
+	// The host orders its pad leader through the unit's AI: a body without one leads no pad (the authority's own check).
+	const AEIUnit* Me = DirectLeader();
+	return Me && KeyOf(Me) == Leader && Cast<AEIUnitAI>(Me->GetController());
+}
+
+uint64 AEIPlayerController::SeatFirstSelected() const
+{
+	return KeyOf(FirstSelected());
+}
+
 
 bool AEIPlayerController::SeatPadPendingTargetOk(const FEISeatPadUnit& Unit) const
 {
@@ -532,21 +551,12 @@ void AEIPlayerController::SeatPadForcedOn(bool bAlt, uint64 Unit, AActor* Body, 
 	ForcedClick(bAlt ? ei::controls::Forced::Alt : ei::controls::Forced::Ctrl, On, false);
 }
 
-bool AEIPlayerController::SeatPadTargetShown(FEISeatPadMark& Out) const
+uint64 AEIPlayerController::SeatPadTargetKey(const AEILever*& Lever) const
 {
-	// The host's part of the seats' shared marker and examination (CL-339): its soft target's unit or object.
-	if (AEIUnit* U = PadTarget.Unit.Get())
-	{
-		Out.Unit = uint64(U->GetUniqueID());
-		Out.Body = U;
-		Out.Feet = U->FeetLocation();
-		Out.bAlive = U->IsAlive();
-		Out.Name = U->DisplayName;
-		return true;
-	}
-	Out.Lever = PadTarget.Lever.Get();
-	return Out.Lever != nullptr;
+	Lever = PadTarget.Lever.Get();
+	return KeyOf(PadTarget.Unit.Get());
 }
+
 
 uint64 AEIPlayerController::SeatExaminedUnit() const
 {
@@ -715,22 +725,11 @@ void AEIPlayerController::PadRingEntries(TArray<FString>& Labels, TArray<FString
 	PadWheelPreselect = EIGamepadRing::Build(Target, bHeroLeads, PadLastAim, Title, Labels, Commands, Indices, Info);
 }
 
-bool AEIPlayerController::SeatRingUnit(FEISeatRingUnit& Out) const
+uint64 AEIPlayerController::SeatRingTargetKey() const
 {
-	// The host's part of the seats' ring facts (CL-446): its click facts for its leader (UnitClick) and its revive rule.
-	AEIUnit* U = PadRingTarget.Unit.Get();
-	if (!U) return false;
-	AEIUnit* Me = DirectLeader();
-	const auto Click = EICoopCommand::UnitClick(this, U, Me, 0);
-	Out.Name = U->DisplayName;
-	Out.bAlive = Click.alive;
-	Out.bOwn = Click.own;
-	Out.bHostile = Click.hostile;
-	Out.bTalkable = Click.talkable;
-	Out.bLootable = Click.lootable;
-	Out.bRevivable = !Click.alive && ReviveTarget(U) != nullptr;
-	return true;
+	return KeyOf(PadRingTarget.Unit.Get());
 }
+
 
 // The host's parts of the seats' shared RingPick (EIFieldSeat.cpp).
 void AEIPlayerController::SeatRingAim(int32 Part)
@@ -807,21 +806,6 @@ FString EIGamepadRing::Verb(const ei::controls::Click& T, bool Follow, bool Scie
 FString AEIPlayerController::PadVerb(int32* Cursor) const
 {
 	return FieldPadVerb(Cursor);  // the shared verb (EIFieldSeat.cpp), also the guest's
-}
-
-FEISeatClick AEIPlayerController::SeatPadClick() const
-{
-	FEISeatClick T;
-	T.bLever = PadTarget.Lever.IsValid();
-	if (AEIUnit* U = PadTarget.Unit.Get())
-	{
-		T.bUnit = true;
-		T.bAlive = U->IsAlive();
-		T.bRevivable = !T.bAlive && ReviveTarget(U);
-		// pad_field.gd _verb: world.is_enemy(leader(), u), a guest's from its view for its leader (CL-423).
-		T.bHostile = T.bAlive && FieldEnemyOf(DirectLeader(), U);
-	}
-	return T;
 }
 
 bool AEIPlayerController::SeatPadHasTarget() const
@@ -1051,7 +1035,7 @@ void AEICampaignViewController::FieldPadWorldLabels(TArray<FEIPadWorldLabel>& Ou
 	// A body to loot or revive; a living unit of no party, or one to talk to (the own party's faces and the selection
 	// show the rest), red when hostile to the pad's leader (CL-423).
 	TArray<FEISeatLabelUnit> Units;
-	SeatLabelUnits(FieldDirectLeader(), Units);
+	FieldLabelUnits(FieldDirectLeader(), Units);
 	const int64 Me = SeatLocalPlayer();
 	const bool bNames = FieldPlayerNamesShown();
 	for (const FEISeatLabelUnit& U : Units)
@@ -1103,35 +1087,6 @@ void AEIPlayerController::SeatLabelEyes(TArray<FEISeatLabelEye>& Out) const
 	for (const auto& Member : PartyUnits())
 		if (const AEIUnit* M = Member.Get(); M && M->IsAlive() && CommandsUnit(M))
 			Out.Add({M->GetActorLocation(), EIGamepadRing::WorldLabelSightCm(*M)});
-}
-
-void AEIPlayerController::SeatLabelUnits(uint64 Leader, TArray<FEISeatLabelUnit>& Out) const
-{
-	// The host's part of the seats' world labels (CL-458): its units drawn on the field (PadTargetShown) and its own
-	// answers about them: world_labels.gd's w.is_enemy(lead, u) for the pad's leader (CL-423), Briefings.pending_for,
-	// Session.lootable and Game.revive_target.
-	const AEIUnit* Lead = Cast<AEIUnit>(SeatDirectBody(Leader));
-	const auto* Talk = UEIBriefingSubsystem::Get(this);
-	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
-	{
-		AEIUnit* U = *It;
-		if (!PadTargetShown(U)) continue;
-		FEISeatLabelUnit L;
-		L.Feet = U->FeetLocation();
-		L.Name = U->DisplayName;
-		L.bAlive = U->IsAlive();
-		L.bParty = U->bPlayerUnit;
-		// Its player (CL-471): a guest's hero or companion is that guest's; the host's party the host's (0).
-		const auto* Session = UEICoopSessionSubsystem::Get(this);
-		int64 UnitPlayer = Session ? Session->GuestOwnerOf(U) : -1;
-		if (UnitPlayer <= 0 && Session) UnitPlayer = Session->FollowerOwnerOf(U);
-		L.Owner = UnitPlayer > 0 ? UnitPlayer : U->bPlayerUnit ? 0 : -1;
-		L.bHostile = L.bAlive && FieldEnemyOf(Lead, U);
-		L.bTalkable = L.bAlive && Talk && Talk->CanTalkTo(U);
-		L.bLootable = !L.bAlive && U->IsLootable() && FieldMayLoot(U->LmpBodyOwner);
-		L.bRevivable = !L.bAlive && ReviveTarget(U) != nullptr;
-		Out.Add(L);
-	}
 }
 
 bool AEIPlayerController::SeatLabelFog() const

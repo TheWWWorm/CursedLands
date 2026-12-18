@@ -54,6 +54,55 @@ AActor* AEICampaignViewController::FieldDirectBody() const
 	return Leader ? SeatDirectBody(Leader) : nullptr;
 }
 
+ei::direct::ControlFrame AEICampaignViewController::FieldDirectStep(ei::direct::ControlInput Input, float& Heading, float& Tilt, bool& bWaitNeutral) const
+{
+	Input.steerable = SeatDirectSteers() && !FieldDirectPaused();
+	const auto Frame = ei::direct::interpret(Input, Heading, Tilt, bWaitNeutral);
+	Heading = Frame.heading;
+	Tilt = Frame.tilt;
+	return Frame;
+}
+
+bool AEICampaignViewController::FieldDirectAims() const
+{
+	// A shown cursor (Tab's pointer, the aim wheel) points at the screen: neither the aim nor the facing follows it.
+	return !FieldDirectCursor();
+}
+
+void AEICampaignViewController::FieldDirectLegs(const ei::direct::ControlFrame& Frame, bool bSprint, float DeltaSeconds)
+{
+	// CL-976: the walk of a direct view on every seat: steer, with one start per walk (FieldSteerStart, CL-502), or
+	// stop and face the view. A stopped clock holds the facing on the authority (FaceDirectHeading, CL-554).
+	if (Frame.moving)
+	{
+		if (SeatDirectSteer(Frame, bSprint, DeltaSeconds)) FieldSteerStart(SeatDirectHeld());
+		return;
+	}
+	SeatStopDirectMove();
+	if (!SeatDirectPointer()) SeatDirectFace();
+}
+
+bool AEIPlayerController::SeatDirectSteer(const ei::direct::ControlFrame& Frame, bool bSprint, float DeltaSeconds)
+{
+	AEIUnit* Leader = DirectUnit.Get();
+	AEIUnitAI* AI = Leader ? Cast<AEIUnitAI>(Leader->GetController()) : nullptr;
+	if (AI) return Leader->ApplyDirectSteering(*AI, this, FVector(Frame.x, Frame.y, 0.0), bSprint, DirectHeading, DeltaSeconds);
+	StopDirectMove();
+	return false;
+}
+
+void AEIPlayerController::SeatDirectFace()
+{
+	AEIUnitAI* AI = DirectUnit.IsValid() ? Cast<AEIUnitAI>(DirectUnit->GetController()) : nullptr;
+	if (AI) AI->FaceDirectHeading(DirectHeading);
+}
+
+bool AEIPlayerController::SeatDirectSteers() const
+{
+	const AEIUnit* Leader = DirectUnit.Get();
+	return Leader && Leader->DirectSteeringScale() > 0;
+}
+
 bool AEICampaignViewController::FieldDirectPaused() const
 {
 	// The field's pause over a direct view, one rule on every seat (CL-451, CL-452): the seat's paused clock
@@ -469,6 +518,16 @@ bool AEIPlayerController::TickDirectView(float DeltaTime)
 	if (DirectMode == 1 && !bCycle && !DirectUnit.IsValid()) { CancelDirectInput(); return false; }
 	// direct_control.gd _process's u := leader() with its body: every seat's (FieldDirectBody, CL-437).
 	AEIUnit* Leader = Cast<AEIUnit>(FieldDirectBody());
+	// switch_view / cycle_view, every seat's (FieldChooseView: can_switch, CL-452, and _set_view_mode's save, CL-464);
+	// the wants go through unsaved. Before the cover, as on a guest: a view set in Options over a held one had been lost.
+	const int32 Chosen = bCycle ? FieldChooseView(DirectMode, bPadViewChosenNow ? PadView : -1, bTacticalKey) : 0;
+	if (Chosen || bWantsView)
+	{
+		const int32 From = DirectMode;
+		DirectMode = Chosen ? Chosen : PadView;
+		if (UEICampaignSubsystem* Campaign = UEICampaignSubsystem::Get(this)) Campaign->LocalViewMode = DirectMode;
+		FieldDirectViewChange(From, DirectMode);  // every seat's (CL-498)
+	}
 	// The topic picker needs the mouse but does not take over the camera; neither does anything else usable() refuses
 	// (a screen or panel over the field, the objectives, a talk, a film, the loading cover, an Esc load): direct_control.gd
 	// keeps the view while it has its leader (on and u) and gives up only the control (CL-437), one rule on every seat
@@ -480,16 +539,6 @@ bool AEIPlayerController::TickDirectView(float DeltaTime)
 		FieldCoverDirect();
 		SyncDirectContext(false);  // the host's Enhanced Input mapping gives the screen its tactical keys (a guest polls)
 		return true;
-	}
-	// switch_view / cycle_view, every seat's (FieldChooseView: can_switch, CL-452, and _set_view_mode's save, CL-464);
-	// the wants go through unsaved.
-	const int32 Chosen = bCycle ? FieldChooseView(DirectMode, bPadViewChosenNow ? PadView : -1, bTacticalKey) : 0;
-	if (Chosen || bWantsView)
-	{
-		const int32 From = DirectMode;
-		DirectMode = Chosen ? Chosen : PadView;
-		if (UEICampaignSubsystem* Campaign = UEICampaignSubsystem::Get(this)) Campaign->LocalViewMode = DirectMode;
-		FieldDirectViewChange(From, DirectMode);  // every seat's (CL-498)
 	}
 	SyncDirectContext(DirectMode != 1 && bUsable && !bDirectPointer);
 	if (DirectMode == 1 || !bUsable)
@@ -509,25 +558,20 @@ bool AEIPlayerController::TickDirectView(float DeltaTime)
 		FieldDirectTake(Cam, Leader, uint64(Leader->GetUniqueID()));
 		Cam->SetTurnInput(0.0f);
 	}
-	const bool bPadPointerToggle=std::exchange(bPadTogglePointer,false);
- if (DirectJustPressed(TEXT("direct_pointer")) || bPadPointerToggle)
-		FieldDirectTogglePointer();  // every seat's (CL-499)
+	FieldDirectPointerTick();
 	// DirectControl.usable(true): the aimed-strike wheel frees the pointer; the legs keep walking (every seat's
 	// FieldDirectCursor, CL-433).
 	bShowMouseCursor = FieldDirectCursor();
 	SetDirectMouseLook(!bShowMouseCursor);
-	// The aim follows the view while a strike may land; FieldDirectStrike drops a buffered one otherwise (CL-359).
-	AEIUnitAI* DirectAI = !bDirectPointer && !bAimWheelOpen && !Leader->bScriptBlocked && PendingSpell.IsEmpty()
-		? Cast<AEIUnitAI>(Leader->GetController()) : nullptr;
+	// The aim follows the view on every seat (FieldDirectAims); FieldDirectStrike drops a buffered strike (CL-359).
+	AEIUnitAI* DirectAI = FieldDirectAims() ? Cast<AEIUnitAI>(Leader->GetController()) : nullptr;
 	if (DirectAI)
 	{
         const auto View = EIDirectAim::ReadCameraView(*this, EIDirectAim::Muzzle(Leader));
         DirectAI->UpdateDirectAim(View.Offset, View.Direction);
 	}
-    auto Input = EIDirectInput::Sample(*this, DirectKeys, PadMoveInput, DirectMode, bDirectPointer, bAimWheelOpen);
-    Input.steerable = Leader->DirectSteeringScale() > 0;
-    const auto Frame = ei::direct::interpret(Input, DirectHeading, DirectTilt, bDirectWaitNeutral);
-    DirectHeading = Frame.heading; DirectTilt = Frame.tilt;
+    const auto Frame = FieldDirectStep(EIDirectInput::Sample(*this, DirectKeys, PadMoveInput, DirectMode, bDirectPointer, bAimWheelOpen),
+        DirectHeading, DirectTilt, bDirectWaitNeutral);
 	// handle_input's keys under `usable() and not pointer` on every seat (FieldDirectControlAllowed, CL-453;
 	// direct_control.gd:363): the interact key, the quests and the posture; the open aim wheel takes them (CL-436).
 	const bool bDirectKeys = FieldDirectControlAllowed();
@@ -547,23 +591,7 @@ bool AEIPlayerController::TickDirectView(float DeltaTime)
 	AEIUnit* Viewed = Cast<AEIUnit>(FieldDirectViewTarget(Leader));
 	if (!Viewed) Viewed = Leader;
 	Cam->SetDirectTarget(Viewed, DirectMode, DirectHeading, DirectTilt);
-	// The paused field keeps the view and its look (Q-56); the hero's legs and facing wait for the clock (CL-554).
-	const bool bHeld = FieldDirectPaused();
-	const bool bSteer = Frame.moving && !bHeld;
-	AEIUnitAI* AI = Cast<AEIUnitAI>(Leader->GetController());
-	if (bSteer && AI)
-	{
-		if (Leader->ApplyDirectSteering(*AI, this, FVector(Frame.x, Frame.y, 0.0),
-			DirectHeld(TEXT("direct_sprint")), DirectHeading, DeltaTime))
-		{
-			FieldSteerStart(uint64(Leader->GetUniqueID()));  // every seat's steer start (CL-502)
-		}
-	}
-	else
-	{
-		StopDirectMove();
-		if (!bDirectPointer && AI && !bHeld) AI->FaceDirectHeading(DirectHeading);
-	}
+	FieldDirectLegs(Frame, DirectHeld(TEXT("direct_sprint")), DeltaTime);
 	return true;
 }
 

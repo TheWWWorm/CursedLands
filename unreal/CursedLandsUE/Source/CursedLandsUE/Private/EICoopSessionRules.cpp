@@ -17,6 +17,7 @@
 #include "EIText.h"
 #include "EITextKeyed.h"
 #include "EIUnit.h"
+#include "EIMods.h"
 #include "EIUnitView.h"
 #include "EIFigureComponent.h"
 #include "EICamp.h"
@@ -122,6 +123,12 @@ void UEICoopSessionSubsystem::BroadcastChat(int32 Seat, const FString& Name, con
 		if (Peer->Admitted && !Peer->Closing)
 			if (auto* PC = Peer->Controller.Get()) PC->ClientSessionChat(Seat, Name, Text);
 }
+void UEICoopSessionSubsystem::ScriptSay(const FString& Text)
+{
+	// Only a live network authority announces mission text. Solo missions stay silent.
+	if (!Authority) return;
+	BroadcastChat(ScriptSender, FString(), Text);
+}
 void UEICoopSessionSubsystem::HostSay(const FString& Text)
 {
 	// Every sender's seat and name from one source (ONE-chat): SeatOfOwner and OwnerLabelOf, a guest's too.
@@ -146,11 +153,15 @@ int32 UEICoopSessionSubsystem::SeatOfOwner(int64 Owner) const
 }
 bool UEICoopSessionSubsystem::HasSeat(int32 Seat) const
 {
-	if (Seat == 0) return true;
-	if (!Authority || Seat < 0) return false;
+	return OwnerOfSeat(Seat) >= 0;
+}
+int64 UEICoopSessionSubsystem::OwnerOfSeat(int32 Seat) const
+{
+	if (Seat == 0) return 0;
+	if (!Authority || Seat < 0) return -1;
 	for (const auto& P : Authority->HostProjection.players())
-		if (int32(P.seat.value) == Seat) return true;
-	return false;
+		if (int32(P.seat.value) == Seat) return P.owner.value;
+	return -1;
 }
 void UEICoopSessionSubsystem::AnnouncePlayer(const FString& Name, ei::netmenu::PlayerNotice Notice)
 {
@@ -208,6 +219,15 @@ bool UEICoopSessionSubsystem::IsBanned(const FString& Address) const
 	int32 Colon = INDEX_NONE;
 	if (Ip.FindLastChar(TEXT(':'), Colon) && !Ip.Contains(TEXT("["))) Ip = Ip.Left(Colon);
 	return Authority->BannedAddresses.Contains(Ip);
+}
+FEIQuickFacts UEICoopSessionSubsystem::QuickFacts(const UObject* Context, int64 Owner)
+{
+	const auto* Session = Get(Context);
+	FEIQuickFacts Facts;
+	Facts.Permissions = Session && Owner > 0 ? Session->PermissionMask(Owner) : int32(ei::netmenu::PermAll);
+	Facts.bLmp = EILmp::Active(Context);
+	Facts.bSplit = Session && !Session->AwayAtBase().IsEmpty();
+	return Facts;
 }
 int32 UEICoopSessionSubsystem::PermissionMask(int64 Owner) const
 {
@@ -308,7 +328,7 @@ TArray<int64> UEICoopSessionSubsystem::ConnectedGuestOwners() const
         if (Peer && Peer->Admitted && !Peer->Closing && Peer->Owner.value > 0) Out.AddUnique(Peer->Owner.value);
     return Out;
 }
-void UEICoopSessionSubsystem::AwardNetworkExperience(const AEIPlayGameMode& Mode, float Amount, bool bSharedReward, int64 Recipient)
+void UEICoopSessionSubsystem::AwardNetworkExperience(const AEIPlayGameMode& Mode, float Amount, bool bSharedReward, int64 Recipient, const char* Source)
 {
 	const UWorld* World = Mode.GetWorld();
 	if (!GameplayReady() || Authority->World.Get() != World || Authority->Gameplay->Mode.Get() != &Mode) return;
@@ -340,9 +360,11 @@ void UEICoopSessionSubsystem::AwardNetworkExperience(const AEIPlayGameMode& Mode
 	if (Option == 1)
 	{
 		// XpRules._full: connected protagonists count even while dead.
+		TArray<AEIUnit*> All;
 		for (AEIUnit* Unit : HostParty)
-			if (Unit->MercNumber < 0 || Unit->SharesExperience()) Unit->GainExperience(Amount);
-		for (const auto& Guest : Guests) Guest.Value->GainExperience(Amount);
+			if (Unit->MercNumber < 0 || Unit->SharesExperience()) All.Add(Unit);
+		for (const auto& Guest : Guests) All.Add(Guest.Value);
+		for (AEIUnit* Unit : All) Unit->AwardShare(Amount, Amount, All.Num(), Source);
 		return;
 	}
 
@@ -363,7 +385,7 @@ void UEICoopSessionSubsystem::AwardNetworkExperience(const AEIPlayGameMode& Mode
 		if (HostHeroes.Num() == 1) Weigh(HostHeroes[0]);
 		for (const auto& Guest : Guests) Weigh(Guest.Value);
 		const std::vector<float> Shares = ei::progression::networkShares(Amount, Weights);
-		for (int32 I = 0; I < Heroes.Num(); ++I) Heroes[I]->GainExperience(Shares[I]);
+		for (int32 I = 0; I < Heroes.Num(); ++I) Heroes[I]->AwardShare(Shares[I], Amount, Heroes.Num(), Source);
 		return;
 	}
 
@@ -385,7 +407,7 @@ void UEICoopSessionSubsystem::AwardNetworkExperience(const AEIPlayGameMode& Mode
 		for (TActorIterator<AEIUnit> It(World); It; ++It)
 			if ((It->bPet || (Owner > 0 && It->MercNumber >= 1 && It->bPlayerUnit)) && Follows(*It) && It->SharesExperience())
 				Members.AddUnique(*It);
-		for (AEIUnit* Unit : Members) Unit->GainExperience(ei::play::partyShareFor(Amount, Members.Num(), Option, Unit == Lead));
+		for (AEIUnit* Unit : Members) Unit->AwardShare(ei::play::partyShareFor(Amount, Members.Num(), Option, Unit == Lead), Amount, Members.Num(), Source);
 	};
 	if (Option == 2)
 	{
@@ -422,7 +444,19 @@ void UEICoopSessionSubsystem::ApplyMobScaling(AEIPlayGameMode& Mode)
 		if (!Unit || !Unit->IsAlive()) continue;
 		// MobScaling.apply: a party member (a tamed creature, a controlled unit too) is back at 1 (AUD-311c693).
 		if (Unit->bPlayerUnit) Unit->SetCoopScale(1.0f, 1.0f);
-		else Unit->SetCoopScale(Factors.health, Factors.damage);
+		else
+		{
+			float Health = Factors.health, Damage = Factors.damage;
+			if (EIMods::HasFormula("coop_health_multiplier") || EIMods::HasFormula("coop_damage_multiplier"))
+			{
+				const std::map<std::string, double> Input{{"player_count", double(Players)},
+					{"coop_scale", double(EIOptions::Get("coop_scale"))}, {"side", double(Unit->Side)}};
+				const auto Prototype = EIMods::ToUtf8(Unit->Prototype);
+				if (!EIMods::Formula(Unit, "coop_health_multiplier", Health, Input, nullptr, Prototype)
+					|| !EIMods::Formula(Unit, "coop_damage_multiplier", Damage, Input, nullptr, Prototype)) return;
+			}
+			Unit->SetCoopScale(Health, Damage);
+		}
 	}
 }
 // A hero's name tag is drawn over a living, shown body, but not over the body this seat looks out of in first person
@@ -478,7 +512,8 @@ bool UEICoopSessionSubsystem::RunGuestCommand(AEICoopSessionPlayerController* Co
 	int64 Owner = -1;
 	if (!Authority || !Authority->Gameplay || !ReadOwner(Controller, Owner) || Owner <= 0) return false;
 	auto* Mode = Authority->Gameplay->Mode.Get();
-	const bool bAllowed = Mode && (PermissionMask(Owner) & ei::netmenu::commandPermission(Command)) != 0;
+	const bool bAllowed = Mode && !AEICampaignViewController::FieldQuickRefusal(
+		ei::netmenu::commandPermission(Command) == ei::netmenu::PermSave, QuickFacts(Mode, Owner));
 	UE_LOG(LogTemp, Display, TEXT("Session guest command %u: %s"), unsigned(Command), bAllowed ? TEXT("allowed") : TEXT("refused"));
 	if (!bAllowed) return false;
 	switch (Command)
@@ -498,7 +533,7 @@ void AEICoopSessionPlayerController::ClientSessionChat_Implementation(int32 Seat
 {
 	auto* Frontend = UEICoopFrontend::Get(this);
 	if (!Frontend) return;
-	if (Seat < 0) Frontend->Notice(Text);  // a keyed line is shown in this seat's language (Notice: EIText::Shown)
+	if (Seat == -1) Frontend->Notice(Text);  // a keyed line is shown in this seat's language (Notice: EIText::Shown)
 	else Frontend->ChatReceived(Seat, Name, Text);
 }
 void AEICoopSessionPlayerController::SetupInputComponent()

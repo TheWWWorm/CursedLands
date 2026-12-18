@@ -30,7 +30,9 @@ PlayerOperand playerOperand(const std::string& builtin) {
 		{"EraseQuestItem", PlayerOperand::Statement}, {"PlayMusic", PlayerOperand::Statement},
 		{"LeaveToZone", PlayerOperand::Statement}, {"RedeployParty", PlayerOperand::Statement},
 		{"AddUnitToParty", PlayerOperand::Statement}, {"RemoveUnitFromParty", PlayerOperand::Statement},
-		{"CopyItems", PlayerOperand::Statement},
+		{"CopyItems", PlayerOperand::Statement}, {"CopyStats", PlayerOperand::Statement},
+		{"CreateParty", PlayerOperand::Statement}, {"SetCurrentParty", PlayerOperand::Statement},
+		{"CopyLoot", PlayerOperand::Statement}, {"AddLoot", PlayerOperand::Statement},
 		// queries: 0, null, an empty group
 		{"GetMoney", PlayerOperand::Number}, {"HaveItem", PlayerOperand::Number},
 		{"IsPlayerInDanger", PlayerOperand::Number}, {"GetMercsNumber", PlayerOperand::Number},
@@ -1035,6 +1037,8 @@ float randomValue(float maximum, uint32_t word, bool astral) {
 }
 
 int roundEven(float v) {
+	// Script numbers can be finite and still outside the signed handle range.
+	if (!(v >= -0x1p31f && v < 0x1p31f)) return INT32_MIN;
 	const double lo = std::floor(double(v));
 	const double part = double(v) - lo;
 	const int l = int(lo);
@@ -1952,9 +1956,10 @@ bool VM::inArea(int id, float x, float y) const {
 			if (s.a <= x && x <= s.c && s.b <= y && y <= s.d)
 				return true;
 		} else {
-			const double dx = double(x) - s.a, dy = double(y) - s.b;
+			// ScriptArea compares two float32 squares, strictly inside.
+			const float dx = x - s.a, dy = y - s.b;
 			const float r2 = s.c * s.c;
-			if (dx * dx + dy * dy < double(r2))
+			if (dx * dx + dy * dy < r2)
 				return true;
 		}
 	}
@@ -2231,16 +2236,52 @@ Value VM::call(const std::string& name, const std::vector<Node>& a, Instance& in
 	if (name == "IsLess") return b(num(arg(0)) < num(arg(1)));
 	if (name == "IsGreater") return b(num(arg(0)) > num(arg(1)));
 	if (name == "IsEqualString") return b(text(arg(0)) == text(arg(1)));
-	if (name == "Add") return Value::number(num(arg(0)) + num(arg(1)));
+	// Rebirth uses variadic arguments and rounds each intermediate result to float.
+	if (name == "Add" || name == "Mul" || name == "Max" || name == "Min") {
+		float result = num(arg(0));
+		for (size_t i = 1; i < v.size(); ++i) {
+			const float x = num(v[i]);
+			if (name == "Add") result += x;
+			else if (name == "Mul") result *= x;
+			else if (name == "Max" ? !(x < result) : !(x > result)) result = x;
+		}
+		return Value::number(result);
+	}
+	if (name == "And" || name == "Or") {
+		const bool all = name == "And";
+		for (const Value& x : v)
+			if ((std::trunc(num(x)) != 0.f) != all) return b(!all);
+		return b(all);
+	}
+	if (name == "Abs") return Value::number(num(arg(0)) < 0.f ? -num(arg(0)) : num(arg(0)));
+	if (name == "Round") {
+		const float x = num(arg(0));
+		return Value::number(x < 0.f ? std::ceil(x - .5f) : std::floor(x + .5f));
+	}
+	if (name == "Ceil") return Value::number(std::ceil(num(arg(0))));
+	if (name == "Floor") return Value::number(std::floor(num(arg(0))));
+	if (name == "Sin") return Value::number(std::sin(num(arg(0))));
+	if (name == "Cos") return Value::number(std::cos(num(arg(0))));
+	if (name == "Pow") return Value::number(std::pow(num(arg(0)), num(arg(1))));
 	if (name == "Sub") return Value::number(num(arg(0)) - num(arg(1)));
-	if (name == "Mul") return Value::number(num(arg(0)) * num(arg(1)));
 	if (name == "Div") return Value::number(num(arg(0)) / num(arg(1)));
+	if (name == "RandObj") {
+		const auto& group = arg(0).group;
+		return group.empty() ? Value() : Value::object(group[(host ? host->random() : 0u) % group.size()]);
+	}
+	if (name == "RandStr" && !v.empty()) return v[(host ? host->random() : 0u) % v.size()];
+	if (name == "Random" && v.size() > 1) {
+		const float lo = num(v[0]), hi = num(v[1]);
+		return Value::number(hi > lo ? lo + randomValue(hi - lo, host ? host->random() : 0u, false) : lo);
+	}
 	if (name == "Random") return Value::number(randomValue(num(arg(0)), host ? host->random() : 0u, host && host->astralCampaign()));
 	// ---- campaign variables
 	// AUD-ae71632: the store is the campaign's, shared by every seated player; a missing player's command is a no-op
 	// and its read 0, as the original's absent player record (GSSetVar(1, ...) in single player).
 	const auto gsPlayer = [&]() {
-		const int p = int(num(arg(0)));
+		const float player = num(arg(0));
+		if (!(player > -1.f && player < 2147483648.f)) return false;
+		const int p = int(player);
 		return host ? host->playerExists(p) : p == 0;
 	};
 	if ((name == "GSGetVar" || name == "GSSetVar" || name == "GSSetVarMax" || name == "GsSetVarMax" || name == "GSDelVar")
@@ -2351,20 +2392,21 @@ Value VM::call(const std::string& name, const std::vector<Node>& a, Instance& in
 			for (int64_t o : y) keep(o);
 		return Value::groupOf(out);
 	}
-	// ---- areas
+	// The same rounded key must reach direct calls and the generated
+	// QObjArea predicate (004ba010, 004b41e0 case 0xc5).
 	if (name == "AddRectToArea") {
-		areas[int(num(arg(0)))].push_back(Shape{false, num(arg(1)), num(arg(2)), num(arg(3)), num(arg(4))});
+		areas[roundEven(num(arg(0)))].push_back(Shape{false, num(arg(1)), num(arg(2)), num(arg(3)), num(arg(4))});
 		return Value();
 	}
 	if (name == "AddRoundToArea") {
-		areas[int(num(arg(0)))].push_back(Shape{true, num(arg(1)), num(arg(2)), num(arg(3)), 0});
+		areas[roundEven(num(arg(0)))].push_back(Shape{true, num(arg(1)), num(arg(2)), num(arg(3)), 0});
 		return Value();
 	}
 	if (name == "DeleteArea") {
-		areas.erase(int(num(arg(0))));
+		areas.erase(roundEven(num(arg(0))));
 		return Value();
 	}
-	if (name == "IsInArea") return b(inArea(int(num(arg(0))), num(arg(1)), num(arg(2))));
+	if (name == "IsInArea") return b(inArea(roundEven(num(arg(0))), num(arg(1)), num(arg(2))));
 	if (name == "RemakeTrapJoin" && prog.prisonGate && inst.name == GateWatch && text(arg(0)) == GateRegister) {
 		// A trigger's body runs on a copy. Its owner retains the seen roster
 		// across polls and saves, even while a member is absent.
@@ -2476,14 +2518,15 @@ Value VM::call(const std::string& name, const std::vector<Node>& a, Instance& in
 		return nullptr;
 	};
 	if (name == "QStart") {
+		// The original has one builder. Discard its unfinished objectives before
+		// changing names, or the next poll can activate them without QFinish.
+		if (RecordedQuest* q = recordingNow())
+			quests.erase(quests.begin() + std::ptrdiff_t(q - quests.data()));
 		questRecording = text(arg(0));
 		std::transform(questRecording.begin(), questRecording.end(), questRecording.begin(), [](unsigned char c) { return char(std::tolower(c)); });
 		questRetained.clear();
 		questAfter.clear();
-		if (RecordedQuest* q = recordingNow())
-			q->objs.clear();  // a fresh QStart clears the buffer
-		else
-			quests.push_back(RecordedQuest{questRecording});
+		quests.push_back(RecordedQuest{questRecording});
 		return Value();
 	}
 	if (name == "QFinish") {
@@ -2537,6 +2580,11 @@ Value VM::call(const std::string& name, const std::vector<Node>& a, Instance& in
 		if (operand == PlayerOperand::Group) return Value::groupOf({});
 		return Value();
 	}
+	// Recognized in both mission languages, with no delay (EI-Rebuild script_lua_api.inc).
+	if (name == "WaitEndAnimation" || name == "SetSunLight" || name == "StartAnimation" ||
+	    name == "SetSpellAggression" || name == "SetDirectionToObject" || name == "PlayFX" ||
+	    name == "SetCameraOrientation" || name == "SetCameraPosition" || name == "ShowCredits" ||
+	    name == "ShowBitmap") return Value();
 	// ---- the world
 	if (host) {
 		bool known = true;

@@ -100,6 +100,10 @@ EI_TEST_CASE(testAiOptions, "AI attack options, scores and choice") {
 	aiopts::UnitInfo scripted = info;
 	scripted.scripted = true;
 	CHECK(aiopts::options(db, scripted).a.size() == 1);
+	// GH-336: named characters take the original's weapon-only branch even for type 16.
+	spellOnly.scripted = true;
+	const aiopts::Options named = aiopts::options(db, spellOnly);
+	CHECK(named.a.size() == 1 && named.a[0].type == 0 && named.b.empty());
 	CHECK(aiopts::healingMax(20.4f, {}) == 20 && aiopts::healingMax(20.0f, {0.25f}) == 15);
 
 	// Scores: the caster at 0 (20 / 20), foe A 4 m away (lightning armour 3), foe B 5 m.
@@ -350,6 +354,9 @@ EI_TEST_CASE(testAiOptionsRefreshWeapon, "AI options refresh the weapon alone, a
 	CHECK(sameOptions(aiopts::refreshWeapon(db, so, spellOnly), aiopts::options(db, spellOnly)));
 	// A list built for another weapon type, or before the unit became scripted, is built again.
 	CHECK(sameOptions(aiopts::refreshWeapon(db, built, spellOnly), aiopts::options(db, spellOnly)));
+	spellOnly.scripted = true;
+	CHECK(sameOptions(aiopts::refreshWeapon(db, so, spellOnly), aiopts::options(db, spellOnly)));
+	spellOnly.scripted = false;
 	aiopts::UnitInfo scripted = info;
 	scripted.scripted = true;
 	CHECK(sameOptions(aiopts::refreshWeapon(db, built, scripted), aiopts::options(db, scripted)));

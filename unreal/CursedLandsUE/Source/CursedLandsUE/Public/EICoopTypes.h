@@ -150,6 +150,7 @@ struct FEICoopMotion
     UPROPERTY() float Rate = 1;
     UPROPERTY() FString EyeIdleClip;
     UPROPERTY() bool InActionClip = false;
+    UPROPERTY() bool Steers = true;  // AEIUnit::DirectSteeringScale lets a stick walk it (CL-976)
     // The host's frame clock (FApp::GetCurrentTime) at capture; 0 from a sender
     // that has none. The guest plays poses back by it (ei::coop::PoseTimeline).
     UPROPERTY() double HostTime = 0;

@@ -38,6 +38,40 @@ ei::TerrainMaterial material(uint32_t type, float wave, float selfIllum = 0.0f) 
 }
 }  // namespace
 
+EI_TEST_CASE(testWaterCoast, "water coastal wave fronts") {
+	using namespace ei::water;
+	ei::Terrain t = terrain(2);
+	t.sectorsX = 2;
+	t.heights.resize(65 * 33);
+	t.waterMat.assign(64 * 32, 1);
+	t.water.assign(64 * 32, 9.0f);
+	// The outermost edge drops to zero. Most cells are another liquid.
+	for (int i = 0; i < 128; ++i) {
+		t.waterMat[i] = 2;
+		t.water[i] = i % 64 == 0 ? 0.0f : 2.5f;
+	}
+	// The coast crosses the join of two sectors. Water gets deeper to
+	// the south, regardless of the grade of the beach.
+	for (float grade : {0.1f, 0.6f}) {
+		for (int i = 0; i < 65 * 33; ++i) t.heights[i] = 2.5f + grade * (13.25f - float(i / 65));
+		const Coast coast = buildCoast(t, 2);
+		for (int x : {0, 31, 32, 33, 64}) {
+			CHECK(near(coast.at(float(x), 13).x, -0.25f));
+			CHECK(near(coast.at(float(x), 17).x, 3.75f));
+			CHECK(near(coast.at(float(x), 17).y, Pi * 0.5f));
+		}
+	}
+	// An island has opposing fronts. No offshore breakers at the map rim.
+	t.heights.assign(65 * 33, 1.5f);
+	t.heights[16 * 65 + 32] = 3.5f;
+	const Coast island = buildCoast(t, 2);
+	CHECK(std::cos(island.at(28, 16).y) < -0.99f && std::cos(island.at(36, 16).y) > 0.99f);
+	CHECK(island.at(0, 16).x >= 15 && island.at(64, 16).x >= 15);
+	CHECK(buildCoast(t, 0).distance.empty());
+	t.heights.clear();
+	CHECK(buildCoast(t, 2).distance.empty());
+}
+
 EI_TEST_CASE(testWaterSurface, "water surface") {
 	using namespace ei::water;
 	// Lava by the liquid tile's ground type 13; materials >= 64 are ignored.
@@ -72,7 +106,8 @@ EI_TEST_CASE(testWaterSurface, "water surface") {
 	CHECK(vertexEmission(m) == 2.5f && vertexEmission(material(2, 0, 0.0f)) == 1.0f && vertexEmission(material(2, 0, -1.0f)) == 1.0f);
 	// Sea and surf profiles.
 	CHECK(seaMaterial("zone1", 2) && seaMaterial("zone7", 0) && seaMaterial("zone8", 4) && !seaMaterial("zone8", 5));
-	CHECK(surfMaterial("zone1", 2, false) && !surfMaterial("zone1", 2, true) && !surfMaterial("zone7", 0, false));
+	CHECK(surfMaterial("zone1", 2, false) && !surfMaterial("zone1", 2, true) && surfMaterial("zone7", 0, false));
+	CHECK(surfMaterial("zone8", 4, false) && !surfMaterial("zone8", 5, false) && !surfMaterial("zone8", 4, true));
 	// Ripple 0.25 + 0.65 wave in 0.25..1; surf 1; empty slots 0.35.
 	CHECK(near(rippleAmount(0, false), 0.25f) && near(rippleAmount(1, false), 0.9f) && near(rippleAmount(2, false), 1.0f));
 	CHECK(near(rippleAmount(0, true), 1.0f) && near(DefaultRipple, 0.35f) && near(rippleAmount(-1, false), 0.25f));

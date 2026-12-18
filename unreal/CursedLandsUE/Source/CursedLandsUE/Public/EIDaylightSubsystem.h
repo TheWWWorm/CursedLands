@@ -77,6 +77,9 @@ public:
     TWeakObjectPtr<class APostProcessVolume> GraphicsAOVolume;
 
 	virtual void Tick(float DeltaTime) override;
+	void SetBackgroundColor(float R, float G, float B);
+	FColor SceneFogColour() const;
+	FColor LastScriptFog = FColor::Transparent;
 	virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UEIDaylightSubsystem, STATGROUP_Tickables); }
 
 	// The hour now shown and the zone it was read for (smoke logs). A scripted clock can be negative (the original
@@ -163,6 +166,8 @@ private:
     bool StartImpl(const FString& MapName);
     TOptional<FEIDaylightScene> SceneOverride;
 	void Apply(float Hour);
+	bool bScriptFog = false;
+	void SetSceneFogColour(const std::array<float, 3>& Colour);
 	float CurrentHour() const;
 	ei::daylight::Lights Lights;
 	ei::daylight::Rgb NoonAmbient, CapturedAmbient;

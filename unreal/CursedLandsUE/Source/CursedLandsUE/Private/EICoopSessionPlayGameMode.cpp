@@ -173,17 +173,14 @@ void AEICoopSessionPlayGameMode::EndPlay(const EEndPlayReason::Type Reason)
 
 bool AEICoopSessionPlayGameMode::AllowsCampaignPersistence() const {
     // The first session gameplay slice has no durable ownership save schema.
-    // Lmp: "No saving"; the characters keep what they earn.
-    if(EILmp::Active(this))return false;
-    // GitHub #314 stage 2 (owner, Q-86): nothing is saved while a guest is away at the base on its own (autosaves
-    // skip, the menu's save is locked; QuickSave tells why).
-    if(auto* Session=UEICoopSessionSubsystem::Get(this);Session && !Session->AwayAtBase().IsEmpty())return false;
+    // Autosaves skip and the menu's save is locked by the rule of the quick keys (CL-994).
+    if(AEICampaignViewController::FieldQuickRefusal(true,UEICoopSessionSubsystem::QuickFacts(this,0)))return false;
     return !EICoopSessionIdentity::GameplayRequested() || EICoopSessionIdentity::MenuSession();
 }
 bool AEICoopSessionPlayGameMode::AllowsCampaignLoad() const {
     // Session._may_load: lmp.is_empty(). An LMP quest keeps its network characters; a campaign
     // load would end the quest for every player.
-    return !EILmp::Active(this);
+    return !AEICampaignViewController::FieldQuickRefusal(false,UEICoopSessionSubsystem::QuickFacts(this,0));
 }
 bool AEICoopSessionPlayGameMode::AllowsCampaignTravel() const {
     return !EICoopSessionIdentity::GameplayRequested() || EICoopSessionIdentity::MenuSession();

@@ -17,6 +17,75 @@ EI_TEST_CASE(testSampledGrassShadowReach, "responsive path tracing keeps midrang
 	CHECK(!sampledShadowChunk(19.0f * 19.0f, 12.0f, true, 2.0f));
 }
 
+EI_TEST_CASE(testGrassScrollLOD, "CL-989 scrolling grass keeps every blade root and tip when a square changes detail") {
+	using namespace ei::grass;
+	const auto near = meadowMesh(true), coarse = meadowMesh(false);
+	CHECK(coarse.indices.size() < near.indices.size());
+	for (int blade = 0; blade < Blades; ++blade) {
+		for (float t : {0.f, 1.f}) {
+			int matched = 0;
+			for (size_t i = 0; i < coarse.uv.size(); ++i) {
+				if (coarse.uv[i].x != blade || coarse.uv[i].y != t) continue;
+				const size_t j = (blade * BladeRows + int(t) * (BladeRows - 1)) * 2 + matched;
+				CHECK(coarse.positions[i].x == near.positions[j].x);
+				CHECK(coarse.positions[i].y == near.positions[j].y);
+				CHECK(coarse.positions[i].z == near.positions[j].z);
+				++matched;
+			}
+			CHECK(matched == 2);
+		}
+	}
+}
+
+EI_TEST_CASE(testGrassShadowFade, "CL-989 PT grass fades before entry, installation and retirement") {
+	using namespace ei::grass;
+	CHECK(pathShadowFade(14, 2) == 0);
+	CHECK(pathShadowFade(18, 2) == 0.5f);
+	CHECK(pathShadowFade(19, 2) < 1);
+	for (float threshold : {22.f, 24.f, 26.f}) {
+		CHECK(pathShadowFade(threshold, 2) == 1);
+		CHECK(pathShadowFade(threshold - 0.01f, 2) > 0.999f);
+	}
+	for (int step = 0; step < 300; ++step) {
+		const float d = step * 0.1f;
+		const float change = pathShadowFade(d + 0.1f, 2) - pathShadowFade(d, 2);
+		CHECK(change >= 0 && change < 0.019f);
+	}
+}
+
+EI_TEST_CASE(testGrassContactField, "CL-989 soft grass contact beyond the ray budget and across streamed LODs") {
+	using namespace ei::grass;
+	ContactField field;
+	field.init(256);
+	CHECK(field.side == 1024);
+	const auto pixel = [&](int x, int y, int c) { return field.pixels[4 * (y * field.side + x) + c]; };
+	// A far root 120 m from the origin distributes its weight evenly at a
+	// four-texel junction. Empty ground a texel further out is untouched.
+	const auto tile = field.clear(96, 48, 24, true);
+	field.stamp(tile, 100.0f, 66.0f, 2);
+	for (int x : {399, 400})
+		for (int y : {263, 264}) CHECK(pixel(x, y, 2) == 64);
+	CHECK(pixel(398, 264, 2) == 0);
+	// A near chunk can stream in over a still published far tile. Removing
+	// one bed (burn, scroll or replacement) must leave the other intact.
+	const auto chunk = field.clear(96, 64, 8, false);
+	field.stamp(chunk, 100.125f, 66.125f, 0);
+	field.stamp(tile, 100.125f, 66.125f, 1);
+	CHECK(pixel(400, 264, 0) == 255 && pixel(400, 264, 1) == 255 && pixel(400, 264, 2) == 64);
+	field.clear(96, 48, 24, true);
+	CHECK(pixel(400, 264, 0) == 255 && !pixel(400, 264, 1) && !pixel(400, 264, 2));
+	field.stamp(tile, 100.125f, 66.125f, 2);
+	field.clear(96, 64, 8, false);
+	CHECK(!pixel(400, 264, 0) && pixel(400, 264, 2) == 255);
+	// No writes across tile or map boundaries, even on an oversized parent.
+	const auto edge = field.clear(240, 240, 48, true);
+	CHECK(edge.w == 64 && edge.h == 64);
+	field.stamp(edge, 240, 240, 1);
+	CHECK(pixel(960, 960, 1) == 255 && pixel(959, 960, 1) == 0);
+	field.init(1024);
+	CHECK(field.side == 2048 && field.pixels.size() == 16 * 1024 * 1024);
+}
+
 namespace {
 using namespace ei;
 
@@ -270,6 +339,30 @@ EI_TEST_CASE(testGrassSceneryClearance, "grass scenery clearance") {
 }
 
 // The near field's build plan: nearest first while the focus is still, the chunks ahead first while it moves.
+EI_TEST_CASE(testGrassPan, "CL-989 full zoom W/S keeps the visible grass disk resident") {
+	using namespace ei::grass;
+	// Alternate a long capture frame (~7 m at full speed) and shorter
+	// frames. Jobs finish one frame after launch. Reverse without settling.
+	ei::Vec2 p{145.0f, 80.0f};
+	auto live = buildOrder(p, {}, 512, 512, StreamRange);
+	std::vector<std::pair<int, int>> jobs;
+	for (int frame = 0; frame < 48; ++frame) {
+		const float sign = frame < 24 ? 1.0f : -1.0f;
+		p.x += sign * (frame % 3 == 0 ? 6.5f : 0.3f);
+		live.insert(live.end(), jobs.begin(), jobs.end());
+		jobs.clear();
+		auto resident = [&](const auto& k) { return std::find(live.begin(), live.end(), k) != live.end(); };
+		auto retired = [&](const auto& k) { return reach(k.first, k.second, p) > StreamRange + 0.5f; };
+		live.erase(std::remove_if(live.begin(), live.end(), retired), live.end());
+		const auto visible = buildOrder(p, {}, 512, 512);
+		CHECK(std::all_of(visible.begin(), visible.end(), resident));
+		for (auto k : buildOrder(p, lead({sign * 70, 0}), 512, 512, StreamRange)) {
+			if (jobs.size() >= size_t(MaxJobs) || live.size() + jobs.size() >= size_t(MaxChunks)) break;
+			if (!resident(k)) jobs.push_back(k);
+		}
+	}
+}
+
 EI_TEST_CASE(testGrassBuildPlan, "grass build plan") {
 	using namespace ei::grass;
 	const ei::Vec2 focus{100.0f, 100.0f};
@@ -284,8 +377,8 @@ EI_TEST_CASE(testGrassBuildPlan, "grass build plan") {
 	CHECK(nearest);
 	// The lead: 0.75 s of travel, at most 12 m; none when still.
 	CHECK(near(lead({2.0f, 0.0f}).x, 1.5f) && near(lead({0.0f, 40.0f}).y, MaxLead) && near(lead({0.0f, 40.0f}).x, 0.0f) && lead({}).x == 0.0f);
-	// Moving east at 20 m/s: the same chunks, the focus's own still first, and of the chunks 28 m and more away
-	// (where the far grass hides, the band a scroll uncovers) those ahead come first.
+	// Moving east at 20 m/s: the same chunks, the focus's own still first, and of the chunks 20 m and more away
+	// (the blend band a scroll uncovers) those ahead come first.
 	const std::vector<std::pair<int, int>> moving = buildOrder(focus, lead({20.0f, 0.0f}), 0.0f, 0.0f);
 	auto sorted = [](std::vector<std::pair<int, int>> v) { std::sort(v.begin(), v.end()); return v; };
 	CHECK(sorted(moving) == sorted(still) && moving.front() == std::make_pair(12, 12));

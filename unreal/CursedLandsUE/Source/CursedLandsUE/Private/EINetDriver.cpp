@@ -48,6 +48,8 @@
 #include "EIPlayerController.h"
 #include "EIPlayerSwap.h"
 #include "EISaveGame.h"
+#include "EIMissile.h"
+#include "EISpells.h"
 #include "EISaveScreens.h"
 #include "EIScriptSubsystem.h"
 #include "EISideQuests.h"
@@ -227,6 +229,51 @@ struct FDriverHitches
 	}
 };
 FDriverHitches GHitches;
+// CL-347: how an Autochess seat's shown countdown runs, frame by frame, against real time.
+struct FDriverCountdown
+{
+	TWeakObjectPtr<UEICoopFrontend> Fe;
+	FDelegateHandle Handle;
+	std::string Stage;
+	double Begun = 0, First = 0, Last = 0, MovedAt = 0, Longest = 0, Until = 0;
+	int32 Frames = 0;
+	bool Read(double& Left) const
+	{
+		UWorld* World = Fe.IsValid() ? Fe->GetGameInstance()->GetWorld() : nullptr;
+		AEIArenaGameMode* Arena = World ? AEIArenaGameMode::Get(World) : nullptr;
+		if (!Arena || !Arena->Run() || !Arena->State() || Arena->Run()->stage != Stage) return false;
+		Left = Stage == "prepare" ? Arena->Run()->preparationLeft : double(Arena->State()->ResultLeft);
+		return true;
+	}
+	bool Begin(UEICoopFrontend* In, const FString& InStage)
+	{
+		End();
+		Fe = In;
+		Stage = TCHAR_TO_UTF8(*InStage);
+		if (!Read(First)) return false;
+		Begun = MovedAt = Until = FPlatformTime::Seconds();
+		Last = First;
+		Longest = 0;
+		Frames = 0;
+		Handle = FCoreDelegates::OnEndFrame.AddLambda([this]
+		{
+			double Left = 0;
+			if (!Read(Left)) return;
+			const double Now = FPlatformTime::Seconds();
+			++Frames;
+			Until = Now;
+			Longest = FMath::Max(Longest, Now - MovedAt);  // the time it has stood still
+			if (Left != Last) { Last = Left; MovedAt = Now; }
+		});
+		return true;
+	}
+	void End()
+	{
+		if (Handle.IsValid()) FCoreDelegates::OnEndFrame.Remove(Handle);
+		Handle.Reset();
+	}
+};
+FDriverCountdown GCountdown;
 AEIPlayGameMode* DriverPlay(UEICoopFrontend* Fe)
 {
 	UWorld* World = Fe->GetGameInstance()->GetWorld();
@@ -938,6 +985,12 @@ bool DefeatCommand(UEICoopFrontend* Fe, const FString& Stage, FJsonObject& Repor
 	if (!World) return false;
 	auto Row = MakeShared<FJsonObject>();
 	Row->SetNumberField(TEXT("seconds"), FPlatformTime::Seconds());
+	auto ReadNotice = [&](const TSharedPtr<SEIDeathNotice>& Notice)
+	{
+		if (!Notice || !Notice->IsUp()) return;
+		Row->SetStringField(TEXT("notice_title"), Notice->Title);
+		Row->SetStringField(TEXT("notice_text"), Notice->Message);
+	};
 	if (auto* Mode = DriverPlay(Fe))
 	{
 		auto* Session = UEICoopSessionSubsystem::Get(Mode);
@@ -957,6 +1010,7 @@ bool DefeatCommand(UEICoopFrontend* Fe, const FString& Stage, FJsonObject& Repor
 			Mode->GameOver(TEXT("game_over"), TEXT("game_over_msg"), true);
 
 		const auto Notice = FindHostDefeatNotice();
+		ReadNotice(Notice);
 		TArray<FBox2D> Targets;
 		if (Notice) Notice->PadTargets(Targets);
 		const bool bLoadVisible = Targets.IsValidIndex(SEIDeathNotice::Load)
@@ -992,6 +1046,7 @@ bool DefeatCommand(UEICoopFrontend* Fe, const FString& Stage, FJsonObject& Repor
 		const auto& View = PC->GuestRecord();
 		if (!PC->HasGameplayBaseline() || !View.bHero) return false;
 		const auto Notice = PC->GuestDeathNotice();
+		ReadNotice(Notice);
 		Row->SetBoolField(TEXT("panel"), Notice && Notice->IsUp());
 		Row->SetBoolField(TEXT("alive"), PC->GuestHeroAlive());
 		Row->SetBoolField(TEXT("revive"), View.bRevive);
@@ -1064,7 +1119,7 @@ bool LmpRevivalCommand(UEICoopFrontend* Fe, const FString& Stage, FJsonObject& R
 			Guest->AddBuff(Key, Weak);
 			Guest->Mana = 0.0f;
 			Row->SetBoolField(TEXT("weak"), Guest->Buffs.contains(Key));
-			if (Stage == TEXT("departure") && Guest->IsAlive()) Guest->Kill();
+			if (Stage == TEXT("departure") && Guest->IsAlive()) Guest->Kill(ei::anim::BlowSide::Front);
 		}
 		if (Stage == TEXT("hostclick"))
 		{
@@ -1116,6 +1171,53 @@ bool LmpRevivalCommand(UEICoopFrontend* Fe, const FString& Stage, FJsonObject& R
 }
 
 TWeakObjectPtr<AEIPlayGameMode> CheckpointBodyPreviousWorld;
+int32 CheckpointGuestShots = 0;  // the most arrows of the guest's hero seen in the air since the last load
+
+// CL-988, CL-990: the running spells and arrows whose caster is the guest's hero, in this world.
+void CheckpointGuestMagic(AEIPlayGameMode& Mode, const AEIUnit& Guest, int32& Walls, int32& Casts, int32& Shots)
+{
+	Walls = Casts = Shots = 0;
+	if (const auto* Spells = UEISpellSubsystem::Get(&Mode))
+	{
+		TArray<FEISavedSpell> Rows;
+		Spells->SaveRunning(Rows, [&Guest](const AEIUnit* U) { return U == &Guest ? 1 : INDEX_NONE; });
+		for (const FEISavedSpell& S : Rows) if (S.Caster == 1) ++(S.Kind == 0 ? Walls : S.Kind == 3 ? Casts : Shots);
+	}
+	Shots = 0;
+	TArray<FEISavedPhysicalShot> Flying;
+	AEIMissile::SaveRunning(Mode.GetWorld(), Flying, [&Guest](const AEIUnit* U)
+		{ return U == &Guest ? FEISavedMissileActorRef{EISavedMissileActorKind::Guest, INDEX_NONE, TEXT("live")} : FEISavedMissileActorRef{}; });
+	for (const FEISavedPhysicalShot& Shot : Flying) Shots += Shot.Source.Guest == TEXT("live");
+}
+
+// A wall far from everyone, a cast due on itself in ten minutes and an arrow into the sky, all the guest's hero's.
+void CheckpointCastGuestMagic(AEIPlayGameMode& Mode, AEIUnit& Guest)
+{
+	auto* Spells = UEISpellSubsystem::Get(&Mode);
+	if (!Spells) return;
+	FEISavedSpell Wall, Due;
+	Wall.Kind = 0;
+	Wall.Spell = TEXT("firewall");
+	Wall.Caster = Due.Caster = Due.Target = 1;
+	Wall.Point = Guest.GetActorLocation() + FVector(4000.0, 0.0, 0.0);
+	Wall.Dir = FVector2D(1.0, 0.0);
+	Wall.Counter = 40000;
+	Wall.Left = -1;
+	Due.Kind = 3;
+	Due.Spell = TEXT("healing");
+	Due.Point = Guest.GetActorLocation();
+	Due.Seconds = 600.0f;
+	Due.bNeedsTarget = true;
+	Spells->RestoreRunning({Wall, Due}, [&Guest](int32 Ref) { return Ref == 1 ? &Guest : nullptr; },
+		[](const FGuid&) -> AEIUnit* { return nullptr; }, true);
+	if (auto* Shot = Mode.GetWorld()->SpawnActor<AEIMissile>(Guest.GetActorLocation() + FVector(0.0, 0.0, 150.0), FRotator::ZeroRotator))
+	{
+		ei::direct::Shot Record;
+		Record.raw = 1.0f;
+		Record.types[2] = 1.0f;
+		Shot->LaunchDirect(&Guest, FVector::UpVector, Record, 10000.0f);
+	}
+}
 
 void FreezeCheckpointBodyRegen(AEIUnit& Body)
 {
@@ -1132,6 +1234,9 @@ bool CheckpointBodyHolds(UEICoopFrontend* Fe, const FString& Stage)
 		if (!Session || !Mode->IsLoadedFromSave() || CheckpointBodyPreviousWorld.Get() == Mode) return false;
 		const auto Heroes = Session->GuestHeroes();
 		if (Heroes.Num() != 1) return false;
+		int32 Walls, Casts, Shots;
+		CheckpointGuestMagic(*Mode, *Heroes[0], Walls, Casts, Shots);
+		CheckpointGuestShots = FMath::Max(CheckpointGuestShots, Shots);
 		// Observe a new body as soon as it appears. Ordinary field regeneration would change
 		// the wound while the guest is still installing its baseline.
 		FreezeCheckpointBodyRegen(*Heroes[0]);
@@ -1187,6 +1292,12 @@ bool CheckpointBodyArchive(const FString& Stage, FJsonObject& Row)
 	CheckpointBodyRecord(Row, Saved.Hero, Saved.Money);
 	CheckpointBodyArray(Row, TEXT("fractions"), Saved.Hero.PartFractions);
 	CheckpointBodyArray(Row, TEXT("states"), Saved.Hero.PartStates);
+	int32 Spells = 0, Shots = 0;
+	for (const FEISavedSpell& S : Save->RunningSpells) Spells += S.CasterParty == TEXT("guest:guest");
+	for (const FEISavedPhysicalShot& S : Save->PhysicalShots) Shots += S.Source.Guest == TEXT("guest:guest");
+	Row.SetNumberField(TEXT("guest_spells"), Spells);
+	Row.SetNumberField(TEXT("guest_shots"), Shots);
+	CheckpointGuestShots = 0;
 	return true;
 }
 
@@ -1219,6 +1330,7 @@ bool CheckpointBodyCommand(UEICoopFrontend* Fe, const FString& Stage, FJsonObjec
 			Guest.Mana = Guest.Stats.MaxMana * 0.25f;
 			Guest.ExperienceDebt = 7.0f;
 			*Money = 1234;
+			CheckpointCastGuestMagic(*Mode, Guest);
 		}
 		else if (Stage == TEXT("changed"))
 		{
@@ -1232,13 +1344,18 @@ bool CheckpointBodyCommand(UEICoopFrontend* Fe, const FString& Stage, FJsonObjec
 			Guest.Mana = 0.0f;
 			Guest.ExperienceDebt = 11.0f;
 			*Money = 2345;
-			Guest.Kill();
+			Guest.Kill(ei::anim::BlowSide::Front);
 		}
 		FEISavedUnit Body;
 		EICoopSessionCharacter::Snapshot(Guest, Body);
 		CheckpointBodyRecord(*Row, Body, *Money);
 		CheckpointBodyArray(*Row, TEXT("fractions"), Body.PartFractions);
 		CheckpointBodyArray(*Row, TEXT("states"), Body.PartStates);
+		int32 Walls, Casts, Shots;
+		CheckpointGuestMagic(*Mode, Guest, Walls, Casts, Shots);
+		Row->SetNumberField(TEXT("guest_walls"), Walls);
+		Row->SetNumberField(TEXT("guest_casts"), Casts);
+		Row->SetNumberField(TEXT("guest_shots"), FMath::Max(Shots, CheckpointGuestShots));
 		Row->SetBoolField(TEXT("game_over"), Mode->IsGameOver());
 		Row->SetBoolField(TEXT("loaded"), Mode->IsLoadedFromSave());
 		Row->SetBoolField(TEXT("revive"), UEIGameplaySettings::ReviveNow() == 1);
@@ -1263,6 +1380,7 @@ bool CheckpointBodyCommand(UEICoopFrontend* Fe, const FString& Stage, FJsonObjec
 		Row->SetBoolField(TEXT("replica_dead"), !View->alive);
 		Row->SetNumberField(TEXT("replica_hp"), View->health);
 		Row->SetNumberField(TEXT("replica_mana"), View->stamina);
+		if (const auto* Spells = UEISpellSubsystem::Get(World)) Row->SetNumberField(TEXT("shown_spells"), Spells->RunningFxReplayed);
 		Row->SetStringField(TEXT("epoch"), LexToString(Context.epoch));
 		Row->SetStringField(TEXT("zone"), PC->GameplayZone());
 		TArray<float> Fractions;
@@ -1464,8 +1582,10 @@ bool DriverQuestTopic(const UEILmpSubsystem& Lmp, const FString& Key, const FStr
 {
 	if (Ending == TEXT("trader"))
 	{
-		const std::string Trader = ei::lmp::traderVar(ei::lmp::baseIndex(Lmp.Cycle.base));
-		return !Trader.empty() && Key.Equals(UTF8_TO_TCHAR(Trader.c_str()), ESearchCase::IgnoreCase);
+		const auto Config = Lmp.ConfigFor(UTF8_TO_TCHAR(Lmp.Cycle.base.c_str()));
+		for (const auto& Trader : Config.traders)
+			if (Key.Equals(UTF8_TO_TCHAR(Trader.c_str()), ESearchCase::IgnoreCase)) return true;
+		return false;
 	}
 	if (!Key.EndsWith(Ending)) return false;
 	for (const std::string& Topic : Lmp.Cycle.topics)
@@ -1755,20 +1875,33 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 	// then it closes (GitHub #189: no map, only a map, or no screen at the base).
 	if (Cmd == TEXT("lmp_quests"))
 	{
-		if (!Mode) {Result = TEXT("no play mode");}
-		else if (Rest == TEXT("open")) Mode->OpenQuests();
+		// The same journal belongs to the local game mode or the guest controller.
+		auto* GuestPC = Mode ? nullptr : Cast<AEICoopSessionPlayerController>(Instance->GetFirstLocalPlayerController());
+		if (!Mode && !GuestPC) {Result = TEXT("no play mode");}
+		else if (Rest == TEXT("open"))
+		{
+			if (Mode) Mode->OpenQuests();
+			else GuestPC->GuestOpenQuests();
+		}
 		else
 		{
-			const TSharedPtr<SEIZoneObjectives> O = Mode->Objectives;
+			const TSharedPtr<SEIZoneObjectives> O = Mode ? Mode->Objectives : GuestPC->GuestObjectives();
 			const bool bUp = O.IsValid() && O->IsUp();
 			Report.SetBoolField(Rest + TEXT("_quests_up"), bUp);
 			Report.SetStringField(Rest + TEXT("_quests_zone"), bUp ? O->Zone : FString());
 			Report.SetStringField(Rest + TEXT("_quests_title"), bUp ? O->Title : FString());
 			Report.SetBoolField(Rest + TEXT("_quests_picture"), bUp && O->HasPicture());
 			Report.SetStringField(Rest + TEXT("_quests_rows"), bUp ? FString::Join(O->Quests, TEXT(",")) : FString());
-			Report.SetStringField(Rest + TEXT("_quests_log"), Mode->ObjectivesLog.Right(160));
+			if (Mode) Report.SetStringField(Rest + TEXT("_quests_log"), Mode->ObjectivesLog.Right(160));
 			if (bUp)
 			{
+				if (O->Quests.IsValidIndex(O->Sel))
+					if (auto* LocalScript = UEIScriptSubsystem::Get(Instance))
+					{
+						const auto& Doc = LocalScript->QuestDoc(TCHAR_TO_UTF8(*O->Quests[O->Sel]));
+						Report.SetStringField(Rest + TEXT("_quests_name"), UTF8_TO_TCHAR(Doc.title.c_str()));
+						Report.SetStringField(Rest + TEXT("_quests_body"), UTF8_TO_TCHAR(Doc.text.c_str()));
+					}
 				O->Close();
 				if (O->OnBack) O->OnBack();
 			}
@@ -1987,14 +2120,14 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 		int32 Killed = 0;
 		if (Mode)
 			for (AEIUnit* U : TArray<AEIUnit*>(Mode->Units))
-				if (U && !U->bPlayerUnit && U->IsAlive() && U->Side != 0) {U->Kill();++Killed;}
+				if (U && !U->bPlayerUnit && U->IsAlive() && U->Side != 0) {U->Kill(ei::anim::BlowSide::Front);++Killed;}
 		Report.SetNumberField(TEXT("killed_monsters"), Killed);
 		return true;
 	}
 	if (Cmd == TEXT("lmp_kill_hero"))
 	{
 		// A shortcut for dying: the toll at the next zone change is what is under test.
-		if (AEIUnit* Hero = Mode ? AEIPlayGameMode::MainHero(Mode) : nullptr) Hero->Kill();
+		if (AEIUnit* Hero = Mode ? AEIPlayGameMode::MainHero(Mode) : nullptr) Hero->Kill(ei::anim::BlowSide::Front);
 		return true;
 	}
 	if (Cmd == TEXT("lmphits"))
@@ -2016,6 +2149,7 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 		const auto Strike = [&Report](const TCHAR* Key, AEIUnit* Victim, AEIUnit* Source, bool bSpell)
 		{
 			const float Before = Victim->HP;
+			const auto BodyBefore = Victim->Body; // Each strike starts with the same limb health.
 			if (bSpell)
 			{
 				FEISpellDamageEvent Event;
@@ -2023,7 +2157,7 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 			}
 			else Victim->TakeDamage(5.0f, FDamageEvent(), Source ? Source->GetController() : nullptr, Source);
 			Report.SetNumberField(Key, double(Before - Victim->HP));
-			if (Victim->IsAlive()) Victim->HP = Before;
+			if (Victim->IsAlive()) { Victim->Body = BodyBefore; Victim->HP = Before; }
 		};
 		Strike(TEXT("lmphits_guest_by_host_blow"), Guest, Host, false);
 		Strike(TEXT("lmphits_guest_by_host_spell"), Guest, Host, true);
@@ -2037,7 +2171,7 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 	if (Cmd == TEXT("lmp_kill_guest"))
 	{
 		if (const auto* Session = Mode ? UEICoopSessionSubsystem::Get(Mode) : nullptr)
-			for (AEIUnit* Guest : Session->GuestHeroes()) if (Guest) Guest->Kill();
+			for (AEIUnit* Guest : Session->GuestHeroes()) if (Guest) Guest->Kill(ei::anim::BlowSide::Front);
 		return true;
 	}
 	if (Cmd == TEXT("chess_hover_probe"))
@@ -2248,6 +2382,33 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 		return true;
 	}
 	if (Cmd == TEXT("chess_hitch_begin")) {GHitches.Begin(Fe);return true;}
+	if (Cmd == TEXT("chess_countdown"))
+	{
+		// "chess_countdown prepare|result" begins; "chess_countdown end NAME" reports.
+		FString Name;
+		if (!Rest.Split(TEXT(" "), nullptr, &Name)) {if (!GCountdown.Begin(Fe, Rest)) Result = TEXT("not in that stage");return true;}
+		GCountdown.End();
+		Report.SetNumberField(Name + TEXT("_frames"), GCountdown.Frames);
+		Report.SetNumberField(Name + TEXT("_real"), GCountdown.Until - GCountdown.Begun);
+		Report.SetNumberField(Name + TEXT("_elapsed"), GCountdown.First - GCountdown.Last);
+		Report.SetNumberField(Name + TEXT("_stood"), GCountdown.Longest);
+		Report.SetNumberField(Name + TEXT("_left"), GCountdown.Last);
+		return true;
+	}
+	if (Cmd == TEXT("chess_bench"))
+	{
+		// CL-491: this player's standing creature back to its reserve, as a press on it and on a free reserve slot does.
+		auto* Arena = DriverArena(Fe);
+		if (!Arena || !Arena->Run()) {Result = TEXT("no run");return true;}
+		int32 Standing = 0, Free = INDEX_NONE;
+		for (const auto& E : Arena->Run()->army) if (E.deployed) {Standing = E.uid;break;}
+		const auto Slots = Arena->Run()->reserveSlots();
+		for (int32 I = int32(Slots.size()) - 1; I >= 0; --I) if (!Slots[size_t(I)]) Free = I;
+		if (!Standing || Free == INDEX_NONE) {Result = TEXT("no standing creature or no free slot");return true;}
+		Arena->Action(TEXT("select"), Standing);
+		Arena->Action(TEXT("reserve"), Free);
+		return true;
+	}
 	if (Cmd == TEXT("chess_hitch_mark")) {GHitches.Marks.Add({FPlatformTime::Seconds()-GHitches.Begun,Rest});return true;}
 	if (Cmd == TEXT("chess_hitch_report"))
 	{
@@ -2692,8 +2853,25 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 				Report.SetNumberField(Rest + TEXT("_boards_queued"), Arena->State()->BoardsQueued);
 			}
 			Report.SetNumberField(Rest + TEXT("_echo_replicas"), Arena->State()->OnlineEchoReplicas);
+			if (const auto* Magic = UEISpellSubsystem::Get(Arena)) Report.SetNumberField(Rest + TEXT("_lights_peak"), Magic->LightsPeak);  // CL-980
 			Report.SetNumberField(Rest + TEXT("_severed_shown"), Arena->State()->OnlineSeveredShown);
 			Report.SetNumberField(Rest + TEXT("_limbs_thrown"), AEISeveredLimb::Thrown);
+			{
+				// CL-970: each dead fighter's fall, by the key both seats know it by; the board is the room's seat.
+				const auto SeatOf = [&](int32 Board) { return Arena->OnlineGuest() && Arena->State()->OnlineSeats.IsValidIndex(Board) ? Arena->State()->OnlineSeats[Board] : Board; };
+				TArray<FString> Falls;
+				for (const auto& Pair : Arena->State()->Boards)
+					if (Pair.second)
+						for (const auto& A : Pair.second->Actors)
+							if (const AEIUnit* U = A->Unit.Get(); U && !U->IsAlive() && U->Figure)
+								Falls.Add(FString::Printf(TEXT("%d/%d/%lld=%s"), SeatOf(Pair.first), A->Placement.Core.team, (long long)(A->OnlineKey ? A->OnlineKey : A->Placement.Core.team == 0 ? A->Placement.Core.uid : A->Placement.EnemySlot), *U->Figure->CurrentClip()));
+				Falls.Sort();
+				Report.SetStringField(Rest + TEXT("_falls"), FString::Join(Falls, TEXT(",")));
+				Report.SetStringField(Rest + TEXT("_board_ends"), FString::Join(Arena->BoardEnds, TEXT(",")));  // CL-981
+				TArray<FString> Results;  // CL-982
+				for (int32 P = 0; League && P < ei::arena::PlayerCount; ++P) Results.Add(FString::FromInt(League->health(P)));
+				Report.SetStringField(Rest + TEXT("_health"), FString::Join(Results, TEXT(",")));
+			}
 			{
 				int32 Steps = 0, Prints = 0, Bloody = 0, Pools = 0, Splatters = 0;
 				for (TActorIterator<AEIGroundMarks> It(Arena->GetWorld()); It; ++It) {Steps += It->Steps;Prints += It->Footprints;Bloody += It->BloodyFootprints;Pools += It->Pools;Splatters += It->Splatters;}

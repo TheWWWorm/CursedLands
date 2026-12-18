@@ -213,7 +213,7 @@ else if (CharMode == 2)
 		D.Text(FVector4f(20, A.Y, 120, 15), PerkPair(A.Perk).Key, 0, NetText);
 		D.Text(FVector4f(20, A.Y, 110, 15), FString::FromInt(A.Value), 0, NetText, 2);
 		Target(FString(TEXT("help:")) + A.Perk, FVector4f(20, A.Y, 120, 15));
-		Pm(A.Y, A.Id, A.Value > ei::lmp::AttrMin, A.Value < ei::lmp::AttrMax && ei::lmp::pointsLeft(Draft) >= 1);
+		Pm(A.Y, A.Id, A.Value > Draft.attributes.minimum, A.Value < Draft.attributes.maximum && ei::lmp::pointsLeft(Draft) >= 1);
 	}
 	D.Text(FVector4f(20, 210, 160, 15), LmpLine("string lmp_points_left", TEXT("Balance")), 0, NetText);
 	D.Text(FVector4f(20, 210, 110, 15), FString::FromInt(ei::lmp::pointsLeft(Draft)), 0, NetText, 2);
@@ -238,7 +238,7 @@ else if (CharMode == 2)
 	Target(TEXT("char:turnleft"), FVector4f(300, 470, 30, 30));
 	Target(TEXT("char:turnright"), FVector4f(470, 470, 30, 30));
 	DrawCharFigure(400.0f, FVector4f(200, 100, 400, 400));
-	Icons(CharName.TrimStartAndEnd().IsEmpty() || ei::lmp::pointsLeft(Draft) != 0);
+	Icons(CharName.TrimStartAndEnd().IsEmpty() || !ei::lmp::validAttributes(Draft));
 	// _draw_help.
 	if (Hover.StartsWith(TEXT("help:points"))) CharHelp(LmpLine("string lmp_points_left", TEXT("Balance")), LmpDesc("string lmp_points_left_desc"));
 	else if (Hover.StartsWith(TEXT("help:tall"))) CharHelp(LmpLine("string lmp_pers_tall", TEXT("Height")), LmpDesc("string lmp_pers_tall_desc"));

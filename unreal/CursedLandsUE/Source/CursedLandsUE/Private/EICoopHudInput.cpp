@@ -18,6 +18,8 @@
 #include "EIMapActor.h"
 #include "EIOptions.h"
 #include "EIPlayerController.h"
+#include "EIUnitView.h"
+#include <algorithm>
 #include "EIGameData.h"
 #include "EIFormats_spells.h"
 #include "EIFigureComponent.h"
@@ -317,17 +319,46 @@ void AEICoopPlayerController::SeatCastClick(const FEIForcedTarget& On, const FVe
     if(HUDAimedClick(int64(On.Unit),false))return;
     if(!HUDCastAt(int64(On.Unit),Ground))CancelHUDTarget();
 }
-void AEICoopPlayerController::SeatClickFacts(uint64 Unit, AActor* Body, ei::controls::Click& C)
+void AEICoopPlayerController::SeatUnits(TArray<uint64>& Out) const
 {
-    // The facts this seat's rows give: the rest (talk, loot, hostility) are the authority's (ApplyClickOrder).
-    const auto Context = HUDContext();
-    const auto* View = Unit ? HUDView(int64(Unit)) : nullptr;
-    C.village = HUDVillage();
-    C.selection = !HUDSelection().selected().empty();
-    C.alive = View && View->alive;
-    // Its own unit, fallen too (the host's Commander): Shift toggles a fallen own unit in the selection.
-    C.own = View && View->party && Context.player >= 0 && View->identity.owner == Context.player;
+    for (const int64 Id : HUDSubjects()) Out.Add(uint64(Id));
 }
+
+bool AEICoopPlayerController::SeatUnit(uint64 Unit, FEISeatUnit& Out) const
+{
+    // CL-995: a record as this seat reads it: its shown body (a record this seat may inspect, drawn), its life and party,
+    // the player it names (the authority's ledger owner), its selection here and its loot trait.
+    auto* Self = const_cast<AEICoopPlayerController*>(this);
+    const auto* View = Unit ? Self->HUDView(int64(Unit)) : nullptr;
+    if (!View) return false;
+    const auto Context = HUDContext();
+    const auto& Chosen = HUDSelection().selected();
+    Out.Unit = Unit;
+    Out.Body = HUDSubject(int64(Unit));
+    Out.Feet = FVector(View->feet[0], View->feet[1], View->feet[2]);
+    Out.Name = EIUnitView::LocalizedName(*View, this);
+    Out.bShown = Out.Body && !Out.Body->IsHidden() && ei::unitview::canInspect(*View, Context.epoch);
+    Out.bAlive = View->alive;
+    Out.bParty = View->party;
+    Out.Player = int64(View->identity.owner);
+    Out.bSelected = std::find(Chosen.begin(), Chosen.end(), Unit) != Chosen.end();
+    Out.bLootTrait = (View->targetTraits & ei::unitview::trait(ei::unitview::TargetTrait::Lootable)) != 0;
+    Out.BodyOwner = View->bodyOwner;
+    return true;
+}
+
+uint64 AEICoopPlayerController::SeatFirstSelected() const
+{
+    const auto& Chosen = HUDSelection().selected();
+    return Chosen.empty() ? 0 : uint64(Chosen[0]);
+}
+
+uint64 AEICoopPlayerController::SeatUnitAtScreen(const FVector2D& At, uint64 Skip) const
+{
+    // The replica the authority shows at the point (HUDUnitAt: a row this seat may inspect; Skip never picked).
+    return uint64(HUDUnitAt(float(At.X), float(At.Y), int64(Skip)));
+}
+
 bool AEICoopPlayerController::SeatGroundMove(const FVector& To, bool bRun)
 {
     SubmitGroundOrder(To, bRun, ei::coop::Action::Move, HUDExitAim(To));

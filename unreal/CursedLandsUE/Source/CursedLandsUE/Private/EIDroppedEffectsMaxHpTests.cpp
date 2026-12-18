@@ -33,6 +33,20 @@ bool FEIDroppedEffectsMaxHpTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("and the effects are gone"), Row.Effects.Num(), 0);
 		EISavedEffects::Drop(Row);
 		TestTrue(TEXT("a second drop keeps the maximum"), FMath::IsNearlyEqual(Row.MaxHP, 200.0f, 0.01f));
+
+		// A scripted attribute changes the base before the stock multiplier.
+		Row.MaxHP = 375.f;
+		Row.MaxHPBeforeScript = 300.f;
+		Row.MaxMana = 15.f;
+		Row.MaxManaBeforeScript = 0.f;
+		Row.Effects.Add(Strength);
+		EISavedEffects::Drop(Row);
+		TestTrue(TEXT("both contributions leave together"), FMath::IsNearlyEqual(Row.MaxHP, 200.f, 0.01f));
+		TestEqual(TEXT("the saved script limit is consumed"), Row.MaxHPBeforeScript, 0.f);
+		TestEqual(TEXT("zero mana before a spell is a real limit"), Row.MaxMana, 0.f);
+		TestEqual(TEXT("the mana override is consumed"), Row.MaxManaBeforeScript, -1.f);
+		EISavedEffects::Drop(Row);
+		TestTrue(TEXT("no effect remains to apply twice"), FMath::IsNearlyEqual(Row.MaxHP, 200.f, 0.01f));
 	}
 
 	UGameInstance* GI = nullptr;

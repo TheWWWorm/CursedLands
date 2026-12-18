@@ -69,6 +69,9 @@ CURSEDLANDSUE_API FVector FeetOf(const AActor* Actor);
 // to a 10 cm speck at the map's zero height and missiles homed on the map's origin). Other actors: their colliding
 // bounds.
 CURSEDLANDSUE_API void BodyBox(const AActor* Actor, FVector& OutCentre, FVector& OutExtent);
+// ShowAllUnits is presentation only. Simulation and peer visibility keep their sight flags.
+CURSEDLANDSUE_API bool DrawAll(const AActor& Body);
+CURSEDLANDSUE_API void RefreshFogDrawing(UWorld* World);
 // GitHub #172's fog fade, one step for a unit and a guest's replica (ONE-fog-fade): Shown moves towards 0 while
 // fogged and 1 otherwise, the body hides when it has faded out, and the figure dithers by the larger of the spell
 // stealth and the fade.
@@ -79,6 +82,10 @@ CURSEDLANDSUE_API void SetFogVisibility(AActor& Body, UEIFigureComponent* Figure
 // One interpreter for loaded and live character records. Live updates invalidate
 // only affected domains; they do not repeat load-time equipment/training work.
 // The return value indicates character/menu content changed (not just live pools).
+// CL-975: a character's progress from its record, for a loaded unit (AEIUnit::RestoreState) and a deployed or watched
+// record alike. `bAuthority`: the record is the authority's, not a seat's view. The caller refits the limits: a load has
+// them saved, a deployment works them out (AEIUnit::RefitTraining).
+CURSEDLANDSUE_API void CarryCharacterFacts(AEIUnit& Unit, const FEISavedUnit& Record, bool bCharacter, bool bExperience, bool bAuthority);
 CURSEDLANDSUE_API bool ApplyCharacterRecord(AEIUnit& Unit, const FEISavedUnit& Record, bool Incremental);
 CURSEDLANDSUE_API ei::unitview::Name SavedName(const FEISavedUnit& Record);
 CURSEDLANDSUE_API void SetSavedName(FEISavedUnit& Record, const FString& Shown, const ei::unitview::Name& Name);

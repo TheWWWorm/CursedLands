@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EIAtomicFile.h"
+#include "EINativePath.h"
 #include "EISaveGame.h"
 #include "EISaveScreens.h"
 #include "EIText.h"
@@ -14,6 +15,44 @@
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "UnrealClient.h"
+
+// GH-331: OpenWrite puts a logical Saved path in Android's app files. The native rename must
+// address that same temporary file and destination, for both the artwork and its receipt.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIArtCacheNativePathTest, "CursedLands.Art.PreparationUsesAppStorage",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)
+bool FEIArtCacheNativePathTest::RunTest(const FString& Parameters)
+{
+	const FString Root = FPaths::ProjectSavedDir() / TEXT("Automation/ArtCache") / FGuid::NewGuid().ToString();
+	const FString Logical = Root / TEXT("SharperArt/v1");
+#if PLATFORM_ANDROID
+	// Exercise the real platform mapping on device.
+	const FString Disk = Logical;
+#else
+	// Stand in for the file layer's redirect on desktop. Nothing is written under Logical.
+	const FString Disk = Root / TEXT("app-files/SharperArt/v1");
+	EINativePathTestMapping() = [Logical, Disk](const FString& Path)
+	{
+		return FPaths::ConvertRelativePathToFull(Path.StartsWith(Logical + TEXT("/")) ? Disk + Path.RightChop(Logical.Len()) : Path);
+	};
+	ON_SCOPE_EXIT { EINativePathTestMapping() = nullptr; };
+#endif
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Root, false, true); };
+	if (!TestTrue(TEXT("isolated cache directory"), IFileManager::Get().MakeDirectory(*Disk, true))) return false;
+	for (const TCHAR* Leaf : {TEXT("texture.z"), TEXT("prepared-collection.txt")})
+	{
+		const FString Physical = Disk / Leaf;
+		const FString Target = Logical / Leaf;
+		const FString Temp = Physical + TEXT(".tmp");
+		const TArray<uint8> Fresh = {1, 0, 3, 255};
+		TestTrue(TEXT("previous version"), FFileHelper::SaveStringToFile(TEXT("old"), *Physical));
+		TestTrue(TEXT("file staged by the engine"), FFileHelper::SaveArrayToFile(Fresh, *Temp));
+		TestTrue(FString::Printf(TEXT("commit %s in app storage"), Leaf), EIAtomicFile::Replace(Target, Target + TEXT(".tmp")));
+		TArray<uint8> Actual;
+		TestTrue(TEXT("replacement has the staged bytes"), FFileHelper::LoadFileToArray(Actual, *Physical) && Actual == Fresh);
+		TestFalse(TEXT("temporary sibling was consumed"), IFileManager::Get().FileExists(*Temp));
+	}
+	return !HasAnyErrors();
+}
 
 // Audit 2026-11-10 P1 "An interrupted overwrite can destroy the previous save" and
 // "A failed Windows Arena save can remove the previous checkpoint": a replacement

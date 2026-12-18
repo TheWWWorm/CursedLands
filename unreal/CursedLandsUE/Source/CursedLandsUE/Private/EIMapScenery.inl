@@ -72,6 +72,25 @@ void AEIMapActor::UploadSceneryCover()
     Stats.Add(TEXT("scenery_cover_uploads"),Stats.FindRef(TEXT("scenery_cover_uploads"))+1);Stats.Add(TEXT("scenery_cover_texels"),Stats.FindRef(TEXT("scenery_cover_texels"))+Changed.size());
 }
 
+bool AEIMapActor::ScriptObjectBounds(int64 Nid, ei::Vec3& Local, ei::Vec3& Centre) const
+{
+    if (!Data) return false;
+    const auto& Scene = Data->Scenery;
+    const auto Found = Scene.Objects.find(Nid);
+    if (Found == Scene.Objects.end() || Found->second.bRemoved) return false;
+    Local = Found->second.Current;
+    ei::scenery::Bounds Bounds;
+    for (int32 Index : Found->second.Parts)
+    {
+        const auto& Part = Scene.Parts[size_t(Index)].Part;
+        if (!Part.fig) continue;
+        const auto Box = ei::sight::figBox(*Part.fig,Part.complexion);
+        if (Box.valid) ei::scenery::includePart(Bounds,Part.partOffset,Box.centre,Box.min,Box.max);
+    }
+    Centre = ei::scenery::centreOf(Bounds);
+    return true;
+}
+
 void AEIMapActor::RefreshSceneryCaches(int64 Nid)
 {
     auto Found=Data->Scenery.Objects.find(Nid);if(Found==Data->Scenery.Objects.end())return;const auto& Object=Found->second;

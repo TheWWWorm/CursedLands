@@ -4,6 +4,7 @@
 #include "EICoopMenuDriverInternal.h"
 #include "EIMods.h"
 #include "EIRayShadows.h"
+#include "EIViewTangents.h"
 
 namespace EICoopMenuDriver
 {
@@ -35,6 +36,45 @@ TArray<TSharedPtr<FJsonValue>> FeedbackRows(const TArray<TPair<int32, uint8>>& V
 		Rows.Add(MakeShared<FJsonValueObject>(Row));
 	}
 	return Rows;
+}
+
+void RecordProjection(APlayerController& PC, FJsonObject& Report, const FString& Tag)
+{
+	// CL-925. Read the cached view that actually reached the renderer. Compare
+	// the culling frustum with projection and picking through the local player.
+	FIntPoint Size = FIntPoint::ZeroValue;
+	PC.GetViewportSize(Size.X, Size.Y);
+	if (!PC.PlayerCameraManager || Size.X <= 0 || Size.Y <= 0) return;
+	const FMinimalViewInfo& View = PC.PlayerCameraManager->GetCameraCacheView();
+	auto Lens = MakeShared<FJsonObject>();
+	Lens->SetNumberField(TEXT("width"), Size.X);
+	Lens->SetNumberField(TEXT("height"), Size.Y);
+	Lens->SetNumberField(TEXT("aspect"), View.AspectRatio);
+	if (const auto* Target = PC.GetViewTarget()) Lens->SetStringField(TEXT("target"), Target->GetClass()->GetName());
+	double X, Y;
+	EIViewTangents::ForPlayer(&PC, View, X, Y);
+	Lens->SetNumberField(TEXT("player_x"), X);
+	Lens->SetNumberField(TEXT("player_y"), Y);
+	const auto CheckAxis = [&](const FString& Key, EAspectRatioAxisConstraint Axis)
+	{
+		EIViewTangents::For(View, Axis, Size, X, Y);
+		Lens->SetNumberField(Key + TEXT("_x"), X);
+		Lens->SetNumberField(Key + TEXT("_y"), Y);
+	};
+	CheckAxis(TEXT("vertical"), AspectRatio_MaintainYFOV);
+	CheckAxis(TEXT("horizontal"), AspectRatio_MaintainXFOV);
+	CheckAxis(TEXT("major"), AspectRatio_MajorAxisFOV);
+
+	const FVector Mark = View.Location + View.Rotation.RotateVector(FVector(1000, 200, 150));
+	FVector2D Pixel;
+	FVector Origin, Direction;
+	if (PC.ProjectWorldLocationToScreen(Mark, Pixel) && PC.DeprojectScreenPositionToWorld(Pixel.X, Pixel.Y, Origin, Direction))
+	{
+		Lens->SetNumberField(TEXT("pixel_x"), Pixel.X);
+		Lens->SetNumberField(TEXT("pixel_y"), Pixel.Y);
+		Lens->SetNumberField(TEXT("miss_cm"), FMath::PointDistToLine(Mark, Direction, Origin));
+	}
+	Report.SetObjectField(Tag + TEXT("_lens"), Lens);
 }
 
 TSharedPtr<FCoopMenuDriverState> GDriver;
@@ -328,6 +368,7 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 		const auto* Guest = Cast<AEICoopPlayerController>(Local);
 		D.Report->SetNumberField(Rest + TEXT("_yaw"), Local && Local->PlayerCameraManager ? Local->PlayerCameraManager->GetCameraRotation().Yaw : -999.0);
 		D.Report->SetNumberField(Rest + TEXT("_view"), Host ? Host->DirectViewMode() : Guest ? Guest->GuestDirectMode() : -1);
+		if (Local) RecordProjection(*Local, *D.Report, Rest);
 		D.Report->SetBoolField(Rest + TEXT("_paused"), World && World->IsPaused());
 		Step(D, Line, Result);
 		return;
@@ -340,6 +381,8 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 		const auto* Guest = Cast<AEICoopPlayerController>(Field);
 		D.Report->SetBoolField(Rest + TEXT("_wheel"), Field && Field->FieldAimWheelUp());
 		D.Report->SetNumberField(Rest + TEXT("_opens"), Field ? Field->AimWheelOpens : -1);
+		D.Report->SetBoolField(Rest + TEXT("_centred"), Field && Field->FieldAimWheelUp() && Field->bAimWheelDirect);
+		D.Report->SetNumberField(Rest + TEXT("_aim"), Field ? Field->FieldHeldAim() : -1);
 		D.Report->SetNumberField(Rest + TEXT("_selected"), Host ? Host->Selection().Num() : Guest ? int32(Guest->HUDSelection().selected().size()) : -1);
 		D.Report->SetBoolField(Rest + TEXT("_leader"), Field && Field->FieldDirectLeader() != 0);
 		D.Report->SetBoolField(Rest + TEXT("_may_open"), Field && Field->FieldAimWheelMayOpen());

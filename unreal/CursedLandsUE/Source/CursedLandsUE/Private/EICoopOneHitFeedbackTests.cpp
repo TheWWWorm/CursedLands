@@ -104,6 +104,9 @@ bool FEICoopOneHitFeedbackTest::RunTest(const FString& Parameters)
         TestEqual(FString::Printf(TEXT("%s: the arena replay makes no particles"), Seat.Name),
             EIHitFeedback::Present(*Seat.Body, Hit, *Seat.Numbers, nullptr, nullptr), 0);
         TestEqual(FString::Printf(TEXT("%s: none"), Seat.Name), Fx->Spawned, Quiet);
+        // CL-985: the flash is the figure's own, no particle: the arena guest's fighter lights up too.
+        TestTrue(FString::Printf(TEXT("%s: the arena replay lights the figure"), Seat.Name), Fig->LitBy(UEIFigureComponent::LitShock));
+        Fig->AdvanceFlash(1.0f);
         TestEqual(FString::Printf(TEXT("%s: its number's label flags"), Seat.Name), int32(Seat.Numbers->Last().Flags), 2);
 
         // CL-506: a body this seat cannot see (the host's fog, a guest's hidden replica) gets no number, spark or spray,

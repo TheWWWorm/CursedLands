@@ -37,11 +37,12 @@ bool Keep(const char* Name, int32 Value);
 // AEICampaignViewController::FieldMouseLock, FieldInputMode and FieldApplyMouse apply it, CL-386).
 // ✓: every value kept, applied and saved, with the changed key actions when given.
 void Preview(const ei::options::Values& Values);
-bool Commit(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys = nullptr);
+// A mode selected from a launch override can already be in the file.
+bool Commit(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys = nullptr, bool bDisplayModePicked = false);
 // Explicit normal PT selection; ordinary Commit must not claim a legacy profile.
-bool CommitPreset(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys = nullptr);
+bool CommitPreset(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys = nullptr, bool bDisplayModePicked = false);
 // A deliberate Screen > Lighting change may replace a saved Off preset.
-bool CommitLegacyLighting(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys = nullptr);
+bool CommitLegacyLighting(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys = nullptr, bool bDisplayModePicked = false);
 FString CommitError();
 // The volumes' gain (0..1) and the waves they scale.
 float Gain(ESound Sound);

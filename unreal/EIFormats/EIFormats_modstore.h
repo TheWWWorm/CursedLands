@@ -13,10 +13,13 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
 #include <vector>
+
+namespace ei::effectdata { struct Record; }
 
 namespace ei::modstore {
 using archives::Bytes;
@@ -177,6 +180,13 @@ struct Patch {
 };
 struct Mounted {
 	Msg error;
+	bool fourMixedShops = false;
+	// Source text by lower-case MOB file stem. The package owning the MOB selects its own sidecar.
+	std::map<std::string, std::string> missions;
+	// Lower-case effect stems and hook filenames. Never overlay executable source as loose data.
+	std::map<std::string, std::shared_ptr<const effectdata::Record>> effects;
+	std::map<std::string, std::string> effectScripts;
+	std::map<std::string, std::string> spellScripts;  // lower-case Res/spells filenames, including .lua
 	std::vector<std::string> order;
 	std::map<std::string, std::map<std::string, std::string>> overrides;  // archive -> lower-case entry -> file
 	std::map<std::string, std::set<std::string>> flipped;  // archive -> lower-case entries drawn upside down (CL-205)
@@ -191,6 +201,8 @@ struct Mounted {
 // ModStore limits for formula packages.
 constexpr uint64_t FormulaModuleBytes = 1048576, FormulaBundleBytes = 4194304;
 constexpr size_t FormulaPackages = 8;
+// Lua FileExists sees active logical names only. No path reaches the filesystem.
+bool hasModFile(const Mounted& mounted, const std::string& path);
 Mounted mount(const Catalog& catalog, const ProfileMods& profile, const std::string& campaign);
 // Binds a profile's option values to a mount: its capabilities and each formula package's options (AUD-13d9da4:
 // a switch to a profile with the same packages keeps the mount and takes the new profile's values).

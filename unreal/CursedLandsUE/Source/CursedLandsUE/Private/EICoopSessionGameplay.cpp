@@ -33,9 +33,20 @@
 #include "Misc/App.h"
 
 namespace {
-void GameplaySent(FEICoopSessionGameplayState::FPeer& Peer) {
-    if(Peer.LastSendFrame!=GFrameCounter){Peer.LastSendFrame=GFrameCounter;Peer.CallsThisFrame=0;}
-    ++Peer.CallsThisFrame;Peer.MaxCallsPerFrame=FMath::Max(Peer.MaxCallsPerFrame,Peer.CallsThisFrame);
+// CL-965: mirror PeerFence's two independent allowances in the probe counters.
+void GameplaySent(FEICoopSessionGameplayState::FPeer& Peer,int32 MotionAllowance=0) {
+    if(Peer.LastSendFrame!=GFrameCounter) {
+        Peer.LastSendFrame=GFrameCounter;
+        Peer.CallsThisFrame=Peer.MotionThisFrame=0;
+    }
+    if(MotionAllowance>0) {
+        ++Peer.MotionThisFrame;
+        Peer.MaxMotionPerFrame=FMath::Max(Peer.MaxMotionPerFrame,Peer.MotionThisFrame);
+        Peer.bMotionBudgetExceeded|=Peer.MotionThisFrame>MotionAllowance;
+    } else {
+        ++Peer.CallsThisFrame;
+        Peer.MaxCallsPerFrame=FMath::Max(Peer.MaxCallsPerFrame,Peer.CallsThisFrame);
+    }
 }
 FEICoopSessionAuthority::FPeer* GameplayPeer(FEICoopSessionAuthority& State,const AEICoopSessionPlayerController* Controller) {
     for(auto& Peer:State.Peers)if(Peer->Controller.Get()==Controller)return Peer.Get();return nullptr;
@@ -538,9 +549,8 @@ bool UEICoopSessionSubsystem::PrepareGameplayPeer(AEICoopSessionPlayerController
     if (Checkpoint)
     {
         // The fresh factory validated the actor and its deployment spot.
-        // Apply the host save's wounds and pools to that body. The guest
-        // checkpoint excludes timed buffs, so retain the rebuilt maxima.
-        EICoopSessionCharacter::RestoreBody(*Unit, *Checkpoint, Record);
+        // Apply the host save's wounds, pools and magic effects to that body.
+        EICoopSessionCharacter::RestoreBody(*Unit, *Checkpoint, Record, Mode->ScriptEffectWaits(Owner));
         A.CheckpointBodies.Remove(Owner);
     }
     // Factory success is the commit boundary. No grant, roster publication or
@@ -558,6 +568,10 @@ bool UEICoopSessionSubsystem::PrepareGameplayPeer(AEICoopSessionPlayerController
     // CL-234: the player's name keys its saved hero, a class hero on the campaign purse too.
     if (!bLmp) if (auto& G = A.Guests.FindOrAdd(Owner); G.Name.IsEmpty()) G.Name = Controller->SessionDisplayName();
     RefreshGameplayMetadata(Game,Entity,*Unit);Game.Peers.Add(Peer->Handle.value);
+    // Spells.restore_lasting for this hero: the host's stands at the load, a guest's only from here (its player
+    // connects, builds the map and chooses first). The same rows and the same function (CL-988).
+    Mode->ResumeWaitingSpells();
+    TakeSpellName(Owner);
     if ((bRestoreCheckpoint || bArrival) && !Unit->IsAlive()) HeroFell(*Mode, Unit);
 	if (auto* G = A.Guests.Find(Owner); G && G->bOwnPurse && !G->Joiner.active)
 	{
@@ -890,6 +904,8 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
             }
         }
         if(!Delivery->Ready || !Delivery->Activation.active() || !Delivery->Permit.ready(Authority->Epoch,uint64(Delivery->Header.Baseline),Authority->Revision))continue;
+        for(const auto& Resumed:Peer->ResumedSpells)PC->ClientGuestEvent(Resumed);
+        Peer->ResumedSpells.Reset();
         TArray<int64> Heroes;Game.OwnerEntity.GenerateValueArray(Heroes);Heroes.Sort();
         size_t ChunkBytes=ei::coop::MotionBudget::Header;
         bool ChunkFull=false;
@@ -921,6 +937,7 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
             Delivery->Chunk.Add(Pose);ChunkBytes=Total;
         };
         const auto SentMotion=[&] {
+            GameplaySent(*Delivery,MotionCalls);
             Delivery->SnapshotBytes.motionSent(ChunkBytes);
             auto& Counts=FEICoopCrowdProbe::Send();++Counts.Packets;Counts.Rows+=Delivery->Chunk.Num();Counts.Bytes+=int64(ChunkBytes);
             for(const auto& Row:Delivery->Chunk) {
@@ -953,7 +970,7 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
                 if(ChunkFull)--Delivery->HeroSweepCursor;
             }
             if(!Chunk.IsEmpty() && Peer->Delivery->reserveMotionCall(GFrameCounter,MotionCalls)) {
-                PC->ClientMotion(int64(Authority->Epoch),Game.Serial,Chunk);GameplaySent(*Delivery);Delivery->HeroSerial=Game.Serial;
+                PC->ClientMotion(int64(Authority->Epoch),Game.Serial,Chunk);Delivery->HeroSerial=Game.Serial;
                 SentMotion();
             }
         }
@@ -980,8 +997,7 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
                 PC->ClientGuestEvent(Feedback);GameplaySent(*Delivery);Delivery->LastHitFeedback=Through;
             }
         }
-        // Reliable metadata and unreliable poses share the same per-peer
-        // normal-RPC budget. Stable strings are refreshed only every .25s.
+        // Metadata uses a normal call. Stable strings are refreshed only every .25s.
         if(Lane==2) {
         TArray<FEICoopSessionView> Updates;
         for(const auto& Pair:Game.Metadata)if(Delivery->SentMetadata.Contains(Pair.Key) && Delivery->SentMetadata.FindRef(Pair.Key)<Pair.Value.Shape.Version) {
@@ -1064,7 +1080,7 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
                 if(Chunk.IsEmpty())return Consumed;
                 // Pose packets take the motion allowance, not the normal calls the reliable lanes share.
                 if(!Peer->Delivery->reserveMotionCall(GFrameCounter,MotionCalls)){++FEICoopCrowdProbe::Send().CallStalls;return 0;}
-                PC->ClientMotion(int64(Authority->Epoch),Game.Serial,Chunk);GameplaySent(*Delivery);
+                PC->ClientMotion(int64(Authority->Epoch),Game.Serial,Chunk);
                 SentMotion();return Consumed;
             },.1,8,MotionCalls,Game.EntityIds.Num());
         }

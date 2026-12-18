@@ -468,7 +468,24 @@ void SEIWikiPlanner::ImportText(const FString& Text) {
  *Model=*Parsed;++Imports;Status=WikiPlannerT("Build plan imported.");bLinkOpen=false;if(Link.IsValid())Link->SetText(FText::GetEmpty());Refresh(true);
 }
 // AUD-6bd9588: a plan too large for a link gets no link and says so, instead of copying an empty build.
-void SEIWikiPlanner::CopyLink(){if(!Model || !Link.IsValid())return;const FString Url=EIWikiPlanJson::Url(*Model,EIText::Language());if(Url.IsEmpty()){Status=WikiPlannerT("This build is too large to share as a link.");return;}FPlatformApplicationMisc::ClipboardCopy(*Url);++Exports;Status=WikiPlannerT("Build link copied.");}
+void SEIWikiPlanner::CopyLink()
+{
+    CopyLink([](const FString& Url) { FPlatformApplicationMisc::ClipboardCopy(*Url); });
+}
+
+void SEIWikiPlanner::CopyLink(TFunctionRef<void(const FString&)> Write)
+{
+    if (!Model || !Link.IsValid()) return;
+    const FString Url = EIWikiPlanJson::Url(*Model, EIText::Language());
+    if (Url.IsEmpty())
+    {
+        Status = WikiPlannerT("This build is too large to share as a link.");
+        return;
+    }
+    Write(Url);
+    ++Exports;
+    Status = WikiPlannerT("Build link copied.");
+}
 bool SEIWikiPlanner::EditingText()const{return (Query.IsValid()&&(Query->HasKeyboardFocus()||Query->HasFocusedDescendants()))||(Link.IsValid()&&(Link->HasKeyboardFocus()||Link->HasFocusedDescendants()));}
 void SEIWikiPlanner::FocusQuery(){if(Query.IsValid())FSlateApplication::Get().SetKeyboardFocus(Query,EFocusCause::SetDirectly);}
 void SEIWikiPlanner::Notify(const char* Key){Status=WikiPlannerT(Key);}

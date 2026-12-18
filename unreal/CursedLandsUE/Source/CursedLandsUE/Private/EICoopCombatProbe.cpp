@@ -256,20 +256,25 @@ void AEICoopGameMode::CombatProbeTick(float DeltaSeconds)
             WriteAuthorityResult(TEXT("paid replacement probe missed real scheduled interval"));
             return;
         }
-        S.PaidCost = S.PaidManaBefore - C->Mana;
+        // CL-940 / PAR-5f4ba87: starting the clip schedules a cost. Only
+        // ReleasePending spends it, even when a network Stop intervenes.
+        S.ScheduledCost = AI->LastCastCost;
+        S.PaidAtStart = S.PaidManaBefore - C->Mana;
         SendCombatStage(Peer, 5);
     }
     else if (S.CombatStage == 5 && S.Stops >= 4 && Spells->Heals == S.PaidHealsBefore + 1 &&
              T->HP > S.PaidHpBefore + .5f)
     {
         S.PaidHpDelta = T->HP - S.PaidHpBefore;
-        if (!S.PaidStoppedBeforeRelease || S.PaidCost <= 0 ||
-            FMath::Abs((S.PaidManaBefore - C->Mana) - S.PaidCost) > .01f || AI->CastsStarted != S.CombatCastsStart + 2)
+        S.PaidCost = S.PaidManaBefore - C->Mana;
+        if (!S.PaidStoppedBeforeRelease || S.PaidAtStart != 0 || S.PaidAtStop != 0 ||
+            S.ScheduledCost <= 0 || S.PaidCost <= 0 || FMath::Abs(S.PaidCost - S.ScheduledCost) > .01f ||
+            AI->CastsStarted != S.CombatCastsStart + 2)
         {
-            WriteAuthorityResult(TEXT("paid cast lost or repaid after network Stop"));
+            WriteAuthorityResult(TEXT("queued heal did not pay exactly once at release after network Stop"));
             return;
         }
-        C->Kill();
+        C->Kill(ei::anim::BlowSide::Front);
         if (C->IsAlive())
         {
             WriteAuthorityResult(TEXT("real death path failed"));
@@ -298,6 +303,9 @@ void AEICoopGameMode::AppendCombatResult(const TSharedRef<FJsonObject> &Json)
     Json->SetNumberField(TEXT("healing_delta"), S.HealHpDelta);
     Json->SetNumberField(TEXT("healing_travel_cm"), S.HealTravel);
     Json->SetNumberField(TEXT("ordinary_payment"), S.OrdinaryCost);
+    Json->SetNumberField(TEXT("scheduled_payment"), S.ScheduledCost);
+    Json->SetNumberField(TEXT("paid_payment_at_start"), S.PaidAtStart);
+    Json->SetNumberField(TEXT("paid_payment_before_release"), S.PaidAtStop);
     Json->SetNumberField(TEXT("paid_payment"), S.PaidCost);
     Json->SetNumberField(TEXT("paid_heal_delta"), S.PaidHpDelta);
     Json->SetBoolField(TEXT("starved_no_payment"), S.StarvedNoPay);

@@ -7,6 +7,7 @@
 #include "EICoopSessionGameMode.h"
 #include "EICoopState.h"
 #include "EIPlayGameMode.h"
+#include "EIShaderWarmup.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
 #include "EIMapActor.h"
@@ -19,7 +20,6 @@
 #include "EISpells.h"
 #include "EIPlayGameState.h"
 #include "EICoopReplica.h"
-#include "Components/CapsuleComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/LocalPlayer.h"
@@ -56,11 +56,11 @@ struct FSessionGameplayServerProbe {
     int32 Phase=0,LastRejected=0,HitsBefore=0,HealsBefore=0,ScriptBefore=0;
     int64 Target=0,Owned=0;
     float PhaseAge=0,AttackHP=0,HealHP=0,ManaBefore=0,Damage=0,Healing=0,Payment=0,Move=0;
-    FVector GuestStart,Stopped,DirectStart;
+    FVector GuestStart,Stopped,DirectStart,DirectDirection;
     float DirectMove=0;bool DirectControlled=false;
     FVector2D Goal;
     FString Spell;
-    bool Finished=false,ReadyWritten=false,Dead=false;
+    bool Finished=false,ReadyWritten=false,Dead=false,GrantedHealing=false;
     FTSTicker::FDelegateHandle Ticker;
     FDelegateHandle WorldTick;
     uint64 LastWorldFrame=MAX_uint64;
@@ -108,7 +108,7 @@ void FEICoopSessionGameplayProbe::Begin(UEICoopSessionSubsystem* Session) {
     auto World=Session->GetGameInstance()->GetWorld();if(!World || World->GetNetMode()!=NM_ListenServer)return;
     auto Probe=MakeShared<FSessionGameplayServerProbe>();SessionGameplayServerProbe=Probe;Probe->Session=Session;Probe->Output=Path;Probe->Deadline=FPlatformTime::Seconds()+110;
     FParse::Value(FCommandLine::Get(),TEXT("EICoopSessionGameplayReady="),Probe->Ready);
-    Probe->Json->SetStringField(TEXT("scope"),TEXT("actual_host_start_late_join_b0_owned_hud_four_commands;fixture_nav_relocation_health_death_host_target_ai_pause;no_full_mp"));
+    Probe->Json->SetStringField(TEXT("scope"),TEXT("actual_host_start_late_join_b0_owned_hud_four_commands;fixture_nav_relocation_health_death_host_calm_noticed_target_grant_healing;no_full_mp"));
     if(!EICoopSessionIdentity::GameplayRequested()){SessionGameplayServerFinish(*Probe,TEXT("probe_requires_explicit_gameplay_capability"));FPlatformMisc::RequestExitWithStatus(false,3);return;}
     TWeakPtr<FSessionGameplayServerProbe> Weak=Probe;
     Probe->WorldTick=FWorldDelegates::OnWorldPreActorTick.AddLambda([Weak](UWorld* TickWorld,ELevelTick,float) {
@@ -159,11 +159,23 @@ void FEICoopSessionGameplayProbe::Server(UEICoopSessionSubsystem& Session,AEIPla
     if(P->Phase==1) {
         bool Ready=false;for(const auto& Pair:Game.Peers)Ready|=Pair.Value.Ready;if(!Ready)return;
         if(Game.Entities.Num()!=49 || Mode.Party.Num()!=2 || Unit->Prototype!=TEXT("Human Mercenary Shaivar")){SessionGameplayServerFinish(*P,TEXT("probe_real_guest_record_mismatch"));return;}
+        // CL-963: a new Gipat mage starts with Fire Arrow alone (CL-591). Grant the test spell
+        // on the authority after admission. Let the ordinary metadata refresh reach the HUD.
+        const auto& Known=Game.Metadata.FindChecked(P->Owned).Shape.Spells;
+        if(!P->GrantedHealing) {
+            if(Unit->Spells.Num()!=1 || Unit->Spells[0]!=TEXT("arrow") || Known.Num()!=1 || Known[0].Code!=Unit->Spells[0]) {
+                SessionGameplayServerFinish(*P,TEXT("probe_unexpected_starting_spells"));return;
+            }
+            P->Json->SetStringField(TEXT("guest_start_spell"),Known[0].Code);
+            Unit->Spells.Add(TEXT("healing"));
+            P->GrantedHealing=true;P->PhaseAge=0;return;
+        }
+        if(Known.Num()==1 && P->PhaseAge<5)return;
         P->GuestStart=Unit->FeetLocation();FVector MoveAt;if(!SessionGameplayProbeSpot(Mode,*Unit,350,550,MoveAt)){SessionGameplayServerFinish(*P,TEXT("probe_move_nav_setup_failed"));return;}
         P->Goal=FVector2D(MoveAt.X/100,-MoveAt.Y/100);
-        for(const auto& Pair:Game.Entities)if(auto Target=Pair.Value.Get();Target && !Target->bPlayerUnit && Target->IsAlive() && Target->Prototype.Contains(TEXT("Boar"))){P->Target=Pair.Key;break;}
+        for(const auto& Pair:Game.Entities)if(auto Target=Pair.Value.Get();Target && !Target->bPlayerUnit && !Target->bScriptHidden && Target->IsAlive() && Target->Prototype.Contains(TEXT("Boar"))){P->Target=Pair.Key;break;}
         if(!P->Target){SessionGameplayServerFinish(*P,TEXT("probe_original_attack_target_missing"));return;}
-        for(const auto& Slot:Game.Metadata.FindChecked(P->Owned).Shape.Spells)if(Slot.Usable && Slot.Code.StartsWith(TEXT("healing")))P->Spell=Slot.Code;
+        for(const auto& Slot:Known)if(Slot.Usable && Slot.Code==TEXT("healing"))P->Spell=Slot.Code;
         if(P->Spell.IsEmpty()){SessionGameplayServerFinish(*P,TEXT("probe_real_guest_healing_missing"));return;}
         P->Json->SetStringField(TEXT("guest_prototype"),Unit->Prototype);P->Json->SetStringField(TEXT("guest_name"),Unit->DisplayName);P->Json->SetBoolField(TEXT("guest_record_saved_in_session"),Game.Entities.FindRef(Game.OwnerEntity.FindRef(9)).Get()==Unit);
         const bool ForeignBlocked=!Host->SelectHUD(P->Owned);P->Json->SetBoolField(TEXT("host_foreign_selection_blocked"),ForeignBlocked);
@@ -179,17 +191,28 @@ void FEICoopSessionGameplayProbe::Server(UEICoopSessionSubsystem& Session,AEIPla
     } else if(P->Phase==3) {
         if(Game.Applied[2]<2 || P->PhaseAge<.7)return;
         auto Target=Game.Entities.FindRef(P->Target).Get();FVector At;
-        if(!Target || !SessionGameplayProbeSpot(Mode,*Unit,300,600,At)){SessionGameplayServerFinish(*P,TEXT("probe_attack_nav_setup_failed"));return;}
-        if(auto TargetAI=Cast<AEIUnitAI>(Target->GetController())){TargetAI->ScriptStop();TargetAI->SetActorTickEnabled(false);}
-        Target->SetActorLocation(At+FVector(0,0,Target->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()+2),false,nullptr,ETeleportType::TeleportPhysics);
+        auto TargetAI=Target?Cast<AEIUnitAI>(Target->GetController()):nullptr;
+        if(!TargetAI || !SessionGameplayProbeSpot(Mode,*Unit,150,225,At)){SessionGameplayServerFinish(*P,TEXT("probe_attack_nav_setup_failed"));return;}
+        // Place the original boar on the logic grid like SetCPFast. The fixed-step simulation
+        // still walks it home with actor tick off, so stage a calm target the guest has seen.
+        Script->RelocateUnit(Target,float(At.X/100),float(-At.Y/100),0);
+        TargetAI->ScriptCalm(0,Target->GetActorLocation());
+        TargetAI->SetMotivations(4,0,false);
+        AI->RestoreNoticed(Target);
         Target->Stats.Armour.Init(0,7);Target->Stats.HealthRegen=Target->Stats.RegenHpPercent=0;Target->Stats.MaxHP=Target->HP=500;
         Target->Body.empty=true;P->AttackHP=Target->HP;P->HitsBefore=AI->Hits;
         Guest->ClientSessionGameplayProbeStage(3,P->Target,P->Goal,P->Spell);P->Phase=4;P->PhaseAge=0;
     } else if(P->Phase==4) {
         auto Target=Game.Entities.FindRef(P->Target).Get();if(!Target)return;
         P->Damage=FMath::Max(P->Damage,P->AttackHP-Target->HP);
-        if(P->Damage<=0 || AI->Hits<=P->HitsBefore)return;
-        Guest->ClientSessionGameplayProbeStage(4,P->Target,P->Goal,P->Spell);P->Phase=5;P->PhaseAge=0;
+        if(P->Damage<=0 || AI->Hits<=P->HitsBefore) {
+            P->Json->SetNumberField(TEXT("attack_distance_cm"),FVector::Dist2D(Target->FeetLocation(),Unit->FeetLocation()));
+            P->Json->SetBoolField(TEXT("attack_fogged"),Target->FoggedForPeers());
+            P->Json->SetNumberField(TEXT("attack_orders"),Game.Applied[3]);
+            P->Json->SetStringField(TEXT("attack_state"),AI->StateName());
+        } else {
+            Guest->ClientSessionGameplayProbeStage(4,P->Target,P->Goal,P->Spell);P->Phase=5;P->PhaseAge=0;
+        }
     } else if(P->Phase==5) {
         if(Game.Applied[2]<3 || P->PhaseAge<.5)return;
         if(!Hero->Body.empty) {ei::play::bodyDamage(Hero->Body,Hero->HP*.6f);Hero->HP=ei::play::bodyHp(Hero->Body);}else Hero->HP*=.4f;
@@ -198,17 +221,32 @@ void FEICoopSessionGameplayProbe::Server(UEICoopSessionSubsystem& Session,AEIPla
         Guest->ClientSessionGameplayProbeStage(5,Game.Host,FVector2D(Hero->FeetLocation().X/100,-Hero->FeetLocation().Y/100),P->Spell);P->Phase=6;P->PhaseAge=0;
     } else if(P->Phase==6) {
         P->Healing=FMath::Max(P->Healing,Hero->HP-P->HealHP);P->Payment=FMath::Max(P->Payment,P->ManaBefore-Unit->Mana);
-        if(P->Healing<=0 || P->Payment<=0 || Magic->Heals<=P->HealsBefore || AI->CastsStarted<1)return;
+        if(EIShaderWarmup::Active() || P->Healing<=0 || P->Payment<=0 || Magic->Heals<=P->HealsBefore || AI->CastsStarted<1)return;
         Guest->ClientSessionGameplayProbeStage(6,Game.Host,P->Goal,P->Spell);Host->InspectHUD(Game.Host);
         SessionGameplayProbeHUD(*Host,*P->Json,Hero->DisplayName);
         if(!GUsingNullRHI)FScreenshotRequest::RequestScreenshot(P->Output+TEXT(".hud.png"),true,false);
         P->Phase=7;P->PhaseAge=0;
     } else if(P->Phase==7) {
-        // Direct control (session.gd direct_control / direct_move): the guest steers its own unit ahead.
-        if(P->PhaseAge<2)return;P->DirectStart=Unit->FeetLocation();
-        Guest->ClientSessionGameplayProbeStage(7,Game.Host,P->Goal,P->Spell);P->Phase=70;P->PhaseAge=0;
+        // CL-966: the post-combat facing can lead straight into the boar or scenery.
+        // Reuse the walk we just observed. Settle the fixture before measuring any input.
+        if(P->PhaseAge<2)return;
+        Script->RelocateUnit(Unit,float(P->GuestStart.X/100),float(-P->GuestStart.Y/100),0);
+        P->Phase=69;P->PhaseAge=0;
+    } else if(P->Phase==69) {
+        if(P->PhaseAge<1)return;
+        P->DirectStart=Unit->FeetLocation();
+        const FVector Route=P->Stopped-P->DirectStart;
+        if(Route.Size2D()<200){SessionGameplayServerFinish(*P,TEXT("probe_direct_route_setup_failed"));return;}
+        P->DirectDirection=Route.GetSafeNormal2D();
+        Guest->ClientSessionGameplayProbeStage(7,Game.Host,FVector2D(P->DirectDirection.X,P->DirectDirection.Y),P->Spell);
+        P->Phase=70;P->PhaseAge=0;
     } else if(P->Phase==70) {
-        P->DirectControlled|=AI->bDirectControlled;P->DirectMove=FMath::Max(P->DirectMove,float(FVector::Dist2D(Unit->FeetLocation(),P->DirectStart)));
+        P->DirectControlled|=AI->bDirectControlled;
+        if(AI->bDirectControlled && Game.Applied[5]>0)
+            P->DirectMove=FMath::Max(P->DirectMove,float(FVector::DotProduct(Unit->FeetLocation()-P->DirectStart,P->DirectDirection)));
+        P->Json->SetBoolField(TEXT("direct_controlled"),P->DirectControlled);
+        P->Json->SetNumberField(TEXT("direct_move_intents"),Game.Applied[5]);
+        P->Json->SetNumberField(TEXT("direct_move_cm"),P->DirectMove);
         if(P->PhaseAge>20){SessionGameplayServerFinish(*P,TEXT("probe_direct_steer_never_moved"));return;}
         if(!P->DirectControlled || P->DirectMove<150 || Game.Applied[5]<2)return;
         Guest->ClientSessionGameplayProbeStage(8,Game.Host,P->Goal,P->Spell);P->Phase=71;P->PhaseAge=0;
@@ -216,7 +254,7 @@ void FEICoopSessionGameplayProbe::Server(UEICoopSessionSubsystem& Session,AEIPla
         // The release gives the unit back; the steer it no longer renews stops within 500 ms.
         if(P->PhaseAge>10){SessionGameplayServerFinish(*P,TEXT("probe_direct_release_failed"));return;}
         if(AI->bDirectControlled || Game.Applied[7]<1 || !Unit->DirectSteer.IsNearlyZero() || P->PhaseAge<1)return;
-        P->LastRejected=Game.Rejected;Unit->Kill();P->Dead=true;
+        P->LastRejected=Game.Rejected;Unit->Kill(ei::anim::BlowSide::Front);P->Dead=true;
         Guest->ClientSessionGameplayProbeStage(9,Game.Host,P->Goal,P->Spell);P->Phase=8;P->PhaseAge=0;
     } else if(P->Phase==8) {
         if(Game.Rejected<=P->LastRejected || P->PhaseAge<1)return;
@@ -229,6 +267,8 @@ void FEICoopSessionGameplayProbe::Server(UEICoopSessionSubsystem& Session,AEIPla
         P->Json->SetNumberField(TEXT("world_ticks"),P->WorldTicks);P->Json->SetNumberField(TEXT("max_world_ticks_per_frame"),P->MaxWorldTicksPerFrame);
         for(const auto& Pair:Game.Peers) {
             P->Json->SetNumberField(TEXT("max_normal_rpcs_per_peer_frame"),Pair.Value.MaxCallsPerFrame);P->Json->SetNumberField(TEXT("baseline_acks"),Pair.Value.Acknowledgements);
+            P->Json->SetNumberField(TEXT("max_motion_rpcs_per_peer_frame"),Pair.Value.MaxMotionPerFrame);
+            P->Json->SetBoolField(TEXT("motion_budget_exceeded"),Pair.Value.bMotionBudgetExceeded);
             P->Json->SetNumberField(TEXT("sent_motion_entities"),Pair.Value.SentMotionRows.Num());P->Json->SetNumberField(TEXT("sent_tail_rows"),Pair.Value.SentMotionRows.FindRef(49));
             P->Json->SetStringField(TEXT("transport_handle"),FString::Printf(TEXT("%llu"),Pair.Key));
         }
@@ -263,13 +303,16 @@ void FEICoopSessionGameplayProbe::Client(AEICoopSessionPlayerController& PC,floa
     if(!P.Prebaseline && PC.PendingGameplay.Owned>0 && !PC.HasGameplayBaseline()) {
         PC.ServerSessionGameplayIntent(++S.Outbound,PC.PendingGameplay.Epoch,PC.PendingGameplay.Zone,uint8(ei::coop::Action::Stop),PC.PendingGameplay.Owned,0,FString(),FVector2D::ZeroVector,-1,false,false, false, FVector::ZeroVector, FVector::ZeroVector);P.Prebaseline=true;
     }
-    if(PC.HasGameplayBaseline() && P.Phase>P.Sent) {
+    if(PC.HasGameplayBaseline() && P.Phase>P.Sent && !EIShaderWarmup::Active()) {
         bool Success=true;ei::coop::Command Command;Command.actor=uint64(S.Owned);
         const auto Available=PC.ReadView(S.Owned);
         const uint8 Needed=P.Phase==1?ei::unitview::bit(ei::unitview::Action::Move):P.Phase==3?ei::unitview::bit(ei::unitview::Action::Attack):P.Phase==5?ei::unitview::bit(ei::unitview::Action::Cast):0;
         const auto TargetView=(P.Phase==3 || P.Phase==5)?PC.ReadView(P.Target):nullptr;
         const bool TargetReady=(P.Phase!=3 && P.Phase!=5) || (TargetView && TargetView->alive && TargetView->visible);
-        if((Needed && (!Available || !(Available->enabledActions&Needed))) || !TargetReady) {
+        const bool ActionReady=!Needed || (Available && (Available->enabledActions&Needed));
+        if(!ActionReady || !TargetReady) {
+            Json->SetBoolField(TEXT("action_ready"),ActionReady);
+            Json->SetBoolField(TEXT("target_ready"),TargetReady);
             if(P.Age>90)PC.CloseGameplay(TEXT("probe_normal_command_never_became_available"));
         } else {
         if(P.Phase<6)Success=PC.SelectHUD(S.Owned) && PC.InspectHUD(S.Owned);
@@ -289,7 +332,7 @@ void FEICoopSessionGameplayProbe::Client(AEICoopSessionPlayerController& PC,floa
             if(!GUsingNullRHI){FScreenshotRequest::RequestScreenshot(Output+TEXT(".hud.png"),true,false);P.Capture=true;}
         } else if(P.Phase==7) {
             // Enter with neutral input, as a player changing control context.
-            // Hold forward only after the controller has applied the view.
+            // Hold the stick only after the controller has applied the view.
             Success&=PC.SelectHUD(S.Owned);PC.SetGuestDirectMode(2);PC.GuestDirectProbeAxis=FVector2D::ZeroVector;
         } else if(P.Phase==8) {
             PC.GuestDirectProbeAxis=FVector2D::ZeroVector;PC.SetGuestDirectMode(1);
@@ -300,8 +343,13 @@ void FEICoopSessionGameplayProbe::Client(AEICoopSessionPlayerController& PC,floa
         P.Sent=P.Phase;
         }
     }
-    if(P.Phase==7 && P.Sent==7 && PC.GuestDirectMode()==2)
-        PC.GuestDirectProbeAxis=FVector2D(0,1);
+    if(P.Phase==7 && P.Sent==7 && PC.GuestDirectMode()==2) {
+        // The probe supplies camera-relative stick input through the ordinary direct control path.
+        const FVector Forward=FRotator(0,PC.GuestDirect.Heading,0).Vector();
+        const FVector2D Ahead(Forward.X,Forward.Y),Right(-Forward.Y,Forward.X);
+        PC.GuestDirectProbeAxis=FVector2D(FVector2D::DotProduct(P.Goal,Right),FVector2D::DotProduct(P.Goal,Ahead));
+        Json->SetNumberField(TEXT("direct_steers_sent"),PC.GuestDirectSent[0]);
+    }
     auto Simulation=MakeShared<FJsonObject>();
     Simulation->SetNumberField(TEXT("max_units"),P.MaxUnits);Simulation->SetNumberField(TEXT("max_ai"),P.MaxAIs);
     Simulation->SetNumberField(TEXT("unit_frames"),P.UnitFrames);Simulation->SetNumberField(TEXT("ai_frames"),P.AIFrames);Simulation->SetNumberField(TEXT("auth_mode_frames"),P.AuthModeFrames);

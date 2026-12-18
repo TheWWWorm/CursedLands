@@ -18,6 +18,7 @@
 #include "EICoopFrontend.h"
 #include "Kismet/GameplayStatics.h"
 #include "EICoopGuest.h"
+#include "EICoopBroadcast.h"
 #include "EICoopDb.h"
 #include "EICoopSessionCharacter.h"
 #include "EICoopSessionGameplayState.h"
@@ -184,6 +185,14 @@ ei::coopguest::Toll CampaignRespawnToll(UEIGameDataSubsystem& Data, const AEIUni
 		Data.Game().aiValue("LMP", "Lost Money", 0.05f), Data.Game().aiValue("LMP", "Lost XP", 0.05f));
 }
 
+// CL-974: the toll out of that purse; the debt it adds.
+template <class M> float PayRespawnToll(UEIGameDataSubsystem& Data, const AEIUnit& Unit, M& Money)
+{
+	const auto Toll = CampaignRespawnToll(Data, Unit, Money);
+	Money -= Toll.money;
+	return Toll.debt;
+}
+
 bool IsQuestItem(const UObject* Context, const FString& Id) { return UEIGameDataSubsystem::IsQuestItem(Context, Id); }
 // CL-393: CampaignState's bag: the game state's, or the campaign's store while a guest's purse stands in it.
 const TMap<FString, int32>* CampaignBagOf(const FEICoopSessionAuthority& A)
@@ -266,9 +275,18 @@ void AdoptHostCheckpoint(FEICoopSessionAuthority& A, FEICoopSessionGuest& G, con
 void RestoreCheckpointHero(FEICoopSessionAuthority& A, int64 Owner, const FEISavedCoopGuest& Row)
 {
 	if (!Row.bHero) return;
-	A.CarriedHeroes.Add(Owner, Row.Hero);
+	// The body below brings the effects; the carried copy is the character alone.
+	EISavedEffects::Drop(A.CarriedHeroes.Add(Owner, Row.Hero));
 	A.ArrivingHeroes.Remove(Owner);
 	if (HasCheckpointBody(Row)) A.CheckpointBodies.Add(Owner, Row.Hero);
+}
+
+// Both kinds of guest use the same campaign script state. Restore it
+// by checkpoint identity, including when a different seat rejoins.
+void RestoreGuestScripts(FEICoopSessionAuthority& A, int64 Owner, const FEISavedCoopGuest& Row)
+{
+	A.Guests.FindOrAdd(Owner).GodMode = Row.GodMode;
+	for (const FGuid& C : Row.ScriptControls) A.ScriptControlOwners.Add(C, Owner);
 }
 
 void AdoptSaved(const UObject* Context, FEICoopSessionAuthority& A, FEICoopSessionGuest& G, int64 Owner, const FEISavedCoopGuest& Row)
@@ -334,10 +352,108 @@ int64 UEICoopSessionSubsystem::GuestOwnerOf(const AEIUnit* Unit) const
 	}
 	return -1;
 }
+
+const TCHAR* const UEICoopSessionSubsystem::SpellKeyPrefix = TEXT("guest:");
+static const FEICoopSessionGameplayState* SpellContext(const FEICoopSessionAuthority& A, const AEIPlayGameMode& Mode)
+{
+	if (A.Gameplay && A.Gameplay->Mode.Get() == &Mode) return A.Gameplay.Get();
+	for (const auto& Held : A.HeldGameplay)
+		if (Held.Value && Held.Value->Mode.Get() == &Mode) return Held.Value.Get();
+	return nullptr;
+}
+int64 UEICoopSessionSubsystem::SpellKeyOwner(const FString& Key) const
+{
+	FString Name = Key;
+	if (!Authority || !Name.RemoveFromStart(SpellKeyPrefix) || Name.IsEmpty()) return -1;
+	if (const int64* Writer = Authority->SpellNames.Find(Name)) return *Writer;
+	// GH-316: the entry's holder, whatever it is called now. An entry nobody took up is not a namesake's.
+	if (const int64* Holder = Authority->HeroHolders.Find(Name)) return *Holder;
+	if (Authority->SavedGuests.Contains(Name)) return -1;
+	for (const auto& Pair : Authority->Guests) if (GuestKey(Pair.Value.Name) == Name) return Pair.Key;
+	return -1;
+}
+FString UEICoopSessionSubsystem::SpellKeyOf(int64 Owner) const
+{
+	const auto* Guest = Authority ? Authority->Guests.Find(Owner) : nullptr;
+	const FString Name = Guest ? GuestKey(Guest->Name) : FString();
+	return Name.IsEmpty() ? FString() : SpellKeyPrefix + Name;
+}
+int64 UEICoopSessionSubsystem::SpellOwnerOf(const AEIPlayGameMode& Mode, const AEIUnit* Unit) const
+{
+	const auto* Game = Unit && Authority ? SpellContext(*Authority, Mode) : nullptr;
+	if (!Game) return -1;
+	for (const auto& Pair : Game->OwnerEntity)
+	{
+		if (Pair.Key <= 0 || Game->Entities.FindRef(Pair.Value).Get() != Unit) continue;
+		// A story role's unit is not the hero its save row keeps (SaveGuestCheckpoints: NormalHero).
+		const auto* Guest = Authority->Guests.Find(Pair.Key);
+		return Guest && Guest->RoleParty.IsEmpty() && !SpellKeyOf(Pair.Key).IsEmpty() ? Pair.Key : -1;
+	}
+	return -1;
+}
+AEIUnit* UEICoopSessionSubsystem::SpellHeroOf(const AEIPlayGameMode& Mode, int64 Owner) const
+{
+	const auto* Game = Owner > 0 && Authority ? SpellContext(*Authority, Mode) : nullptr;
+	AEIUnit* Hero = Game ? Game->Entities.FindRef(Game->OwnerEntity.FindRef(Owner)).Get() : nullptr;
+	return SpellOwnerOf(Mode, Hero) == Owner ? Hero : nullptr;
+}
+bool UEICoopSessionSubsystem::SpellHeroComes(const AEIPlayGameMode& Mode, const FString& Key) const
+{
+	if (!Authority) return false;
+	const int64 Player = SpellKeyOwner(Key);
+	FString Name = Key;
+	if (Player <= 0 && (!Name.RemoveFromStart(SpellKeyPrefix) || !Authority->SavedGuests.Contains(Name))) return false;
+	const auto* Game = SpellContext(*Authority, Mode);
+	for (const int64 Owner : ConnectedGuestOwners())
+	{
+		if (Player > 0 && Owner != Player) continue;
+		// In a story role its own hero is parked: its walls go on without it, as a host hero's that left the party.
+		const auto* Guest = Authority->Guests.Find(Owner);
+		if (Guest && !Guest->RoleParty.IsEmpty()) continue;
+		if (!Game) return true;  // the world is being restored: nobody is placed in it yet
+		// PrepareGameplayPeer's rule of who plays where (LmpTravel.peers_here).
+		const std::string Zone = TCHAR_TO_UTF8(*(Game->HeldZone.IsEmpty() ? Mode.CurrentZone.ToLower() : Game->HeldZone));
+		if (Authority->LmpOwners.has(Owner) ? Authority->LmpOwners.zoneOf(Owner) != Zone : !Game->HeldZone.IsEmpty()) continue;
+		if (!Game->Entities.FindRef(Game->OwnerEntity.FindRef(Owner)).IsValid()) return true;
+	}
+	return false;
+}
+bool UEICoopSessionSubsystem::SpellKeyReplaced(const FString& Key) const
+{
+	FString Name = Key;
+	if (!Authority || !Name.RemoveFromStart(SpellKeyPrefix) || !Authority->SavedGuests.Contains(Name)
+		|| Authority->HeroHolders.Contains(Name) || Authority->SpellNames.Contains(Name)) return false;
+	for (const auto& Pair : Authority->Guests) if (GuestKey(Pair.Value.Name) == Name) return true;
+	return false;
+}
+void UEICoopSessionSubsystem::TakeSpellName(int64 Owner)
+{
+	FString Name = SpellKeyOf(Owner);
+	if (Name.RemoveFromStart(SpellKeyPrefix)) Authority->SpellNames.Add(Name, Owner);
+}
+void UEICoopSessionSubsystem::ShowResumedSpells(const UWorld* World, const TArray<FEISavedSpell>& Rows, const TArray<const AEIUnit*>& Units)
+{
+	if (!Authority || !World || Authority->World.Get() != World) return;
+	const FEICoopGuestEvent Event = EICoopBroadcast::RunningSpells(Rows, Authority->Epoch,
+		[this, &Units](int32 R) { return Units.IsValidIndex(R) ? EntityOf(Units[R]) : int64(0); });
+	if (Event.Names.IsEmpty()) return;
+	for (const auto& Peer : Authority->Peers)
+		if (Peer && Peer->Admitted && !Peer->Closing && Peer->StoryEpoch == Authority->Epoch) Peer->ResumedSpells.Add(Event);
+}
+void UEICoopSessionSubsystem::ResumeWaitingSpells()
+{
+	if (!Authority) return;
+	TArray<TWeakObjectPtr<AEIPlayGameMode>> Modes;
+	if (Authority->Gameplay) Modes.AddUnique(Authority->Gameplay->Mode);
+	for (const auto& Held : Authority->HeldGameplay) if (Held.Value) Modes.AddUnique(Held.Value->Mode);
+	for (const auto& Weak : Modes)
+		if (auto* Mode = Weak.Get(); Mode && Mode->GetWorld() && !Mode->GetWorld()->bIsTearingDown) Mode->ResumeWaitingSpells();
+}
 int64 UEICoopSessionSubsystem::FollowerOwnerOf(const AEIUnit* Unit) const
 {
 	if (!Unit || !Authority) return -1;
-	const int64* Owner = Unit->MercNumber >= 1 ? Authority->MercOwners.Find(Unit->MercNumber)
+	const int64* Owner = Unit->bScriptControlled ? Authority->ScriptControlOwners.Find(Unit->ScriptControlId)
+		: Unit->MercNumber >= 1 ? Authority->MercOwners.Find(Unit->MercNumber)
 		: Unit->bPet && Unit->PetId.IsValid() ? Authority->PetOwners.Find(Unit->PetId) : nullptr;
 	return Owner && *Owner > 0 ? *Owner : -1;
 }
@@ -360,7 +476,12 @@ bool UEICoopSessionSubsystem::OwnerPresent(int64 Owner) const
 void UEICoopSessionSubsystem::AssignFollower(AEIUnit& Unit, int64 Owner)
 {
 	if (!Authority || Owner <= 0 || !EICoopSessionIdentity::MenuSession()) return;
-	if (Unit.MercNumber >= 1) Authority->MercOwners.Add(Unit.MercNumber, Owner);
+	if (Unit.bScriptControlled)
+	{
+		Unit.ScriptControlId = FGuid::NewGuid();
+		Authority->ScriptControlOwners.Add(Unit.ScriptControlId, Owner);
+	}
+	else if (Unit.MercNumber >= 1) Authority->MercOwners.Add(Unit.MercNumber, Owner);
 	else if (Unit.bPet && Unit.PetId.IsValid()) Authority->PetOwners.Add(Unit.PetId, Owner);
 	else return;
 	++Authority->FollowersAssigned;
@@ -368,6 +489,18 @@ void UEICoopSessionSubsystem::AssignFollower(AEIUnit& Unit, int64 Owner)
 	auto* HostPC = Cast<AEIPlayerController>(Authority->Host.Get());
 	if (!HostPC) HostPC = Cast<AEIPlayerController>(Unit.GetWorld()->GetFirstPlayerController());
 	if (HostPC) HostPC->RemoveMember(&Unit);
+}
+void UEICoopSessionSubsystem::ReleaseScriptControl(AEIUnit& Unit)
+{
+	if (!Unit.bScriptControlled) return;
+	if (Authority && Authority->ScriptControlOwners.Remove(Unit.ScriptControlId) && Authority->Gameplay)
+	{
+		// Stop accepting the former controller's orders immediately, even
+		// between two updates of the replicated entity list.
+		auto& Game = *Authority->Gameplay;
+		if (Game.Core) Game.Core->revoke(uint64(Game.EntityForUnit.FindRef(&Unit)));
+	}
+	Unit.ScriptControlId.Invalidate();
 }
 void UEICoopSessionSubsystem::ReleaseMerc(int32 N)
 {
@@ -387,6 +520,17 @@ TArray<int64> UEICoopSessionSubsystem::PresentGuestOwners() const
 	if (!Authority) return Out;
 	for (const auto& P : Authority->Peers) if (P && P->Admitted && !P->Closing && P->Owner.value > 0) Out.AddUnique(P->Owner.value);
 	return Out;
+}
+uint8 UEICoopSessionSubsystem::GuestGodMode(int64 Owner) const
+{
+	const auto* Guest = Authority && Owner > 0 ? Authority->Guests.Find(Owner) : nullptr;
+	return Guest ? Guest->GodMode : 0;
+}
+bool UEICoopSessionSubsystem::SetGuestGodMode(int64 Owner, uint8 Value)
+{
+	if (!Authority || Owner <= 0 || !OwnerPresent(Owner)) return false;
+	Authority->Guests.FindOrAdd(Owner).GodMode = Value;
+	return true;
 }
 float UEICoopSessionSubsystem::MercVar(int64 Owner, const std::string& Key, float Shared) const
 {
@@ -782,6 +926,21 @@ void PublishPanelDetails(FEICoopSessionAuthority& Authority, const FEICoopSessio
 }
 }
 
+void UEICoopSessionSubsystem::SendCurrentParty(int32 Seat)
+{
+	// The host already reads the live party. Force a fresh view for the addressed peer.
+	if (!Authority || Seat <= 0) return;
+	for (const auto& Peer : Authority->Peers)
+	{
+		if (SeatOfOwner(Peer->Owner.value) != Seat) continue;
+		const auto Before = Authority->ViewsSent;
+		PublishGuest(*Peer, true);
+		if (Authority->ViewsSent != Before)
+			UE_LOG(LogTemp, Display, TEXT("Lua refreshed party view for seat %d"), Seat);
+		return;
+	}
+}
+
 void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer, bool bForce)
 {
 	auto* PC = Peer.Controller.Get();
@@ -813,7 +972,7 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 		V.bRevive = UEIGameplaySettings::FieldReviveAllowed(Mode);
 		// The dials and the Esc menu: Session's clock and permissions.
 		V.bLmp = EILmp::Active(Mode);
-		V.bSplit = !AwayAtBase().IsEmpty();  // the host's own QuickSave refusal (PAR-7727972)
+		V.bSplit = QuickFacts(Mode, 0).bSplit;  // PAR-7727972
 		// CL-355: the host's own answers, not a copy of its rule: its clock gate for the pause (ClockAllowed: the
 		// shared-clock switch, a village, a film's hold), which a guest's request asks with the sector's place rule, and
 		// its shown dial.
@@ -902,7 +1061,7 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 		V.bHero=true;
 		const bool bAlive = Unit->IsAlive();
 		const int64 Entity = EntityOf(Unit);
-		V.LeverSkills.Add(Entity, Unit->Stats.StealValue);
+		V.LeverSkills.Add(Entity, Unit->ScienceValue());
 		if (V.bFog && bAlive) V.LabelSightCm.Add(Entity, EIGamepadRing::WorldLabelSightCm(*Unit));
 	}
 	// Camp.party_units(player): this player's living companions and pets, as records (their poses come with the motion).
@@ -916,7 +1075,7 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 		EICharacterView::CaptureRecord(*Follower,R);
 		V.Followers.Add(MoveTemp(R));
 		V.FollowerEntities.Add(Entity);
-		V.LeverSkills.Add(Entity, Follower->Stats.StealValue);
+		V.LeverSkills.Add(Entity, Follower->ScienceValue());
 		if (V.bFog) V.LabelSightCm.Add(Entity, EIGamepadRing::WorldLabelSightCm(*Follower));
 	}
 	V.bOwnPurse = G.bOwnPurse;
@@ -974,9 +1133,13 @@ void UEICoopSessionSubsystem::PublishGuest(FEICoopSessionAuthority::FPeer& Peer,
 			if (!U || !U->IsAlive()) continue;
 			const int64 Id = EntityOf(U);
 			if (!Id) continue;
-			if (Talk && !U->bPlayerUnit && !U->bScriptHidden && !UEIUnitFogSubsystem::FoggedForPlayer(U, Owner))
+			if (Talk && !U->bScriptHidden && !UEIUnitFogSubsystem::FoggedForPlayer(U, Owner))
 			{
-				if (Talk->CanTalkTo(U, Owner)) V.Talkable.Add(Id);
+				// CL-995: the authority's one reading of the unit for this player, as its own seat and UnitClick ask it.
+				// This list had left out every party unit, so a guest's own companion never showed its talk.
+				FEISeatUnit Facts;
+				EICoopCommand::UnitFacts(Mode, *U, Owner, Facts);
+				if (Facts.bTalks) V.Talkable.Add(Id);
 				// CL-363: the host's own hover rule (VillageName._process); fog above stays the peers' filter.
 				if (UEIBriefingSubsystem::VillagePersonaReady(U, Data)) V.VillagePersonas.Add(Id, U->ScriptId);
 			}
@@ -1540,6 +1703,8 @@ bool UEICoopSessionSubsystem::SanitizeBrought(FEICoopGuestBring& B, const FStrin
 	if (!Data || !Data->IsOpen() || !Data->Game().db) return false;
 	const ei::Database& Db = *Data->Game().db;
 	FEISavedUnit& H = B.Hero;
+	// Only the authority's own checkpoint can restore this session's party variables.
+	H.LuaPartyVars.Reset();
 	if (H.Prototype.IsEmpty() || H.Prototype.Len() > 64 || !Db.find("monster_prototypes", TCHAR_TO_UTF8(*H.Prototype))) H.Prototype = TEXT("Human Hero");
 	H.Experience = ei::coopguest::clampExperience(H.Experience);
 	H.TotalExperience = ei::coopguest::clampExperience(H.TotalExperience);
@@ -1550,12 +1715,17 @@ bool UEICoopSessionSubsystem::SanitizeBrought(FEICoopGuestBring& B, const FStrin
 	H.TrainingRefundCredit = FMath::IsFinite(H.TrainingRefundCredit) ? FMath::Clamp(H.TrainingRefundCredit, 0.0, 1.0e9) : 0.0;
 	// CL-592: a brought class hero's reset baseline is the class's own preset, recomputed (a lower one would refund
 	// experience the hero never spent); a hero without one resets to its npcs row.
+	H.StartingPerks.Reset();
 	if (H.StartingSkills.Num() != 0)
 	{
-		std::array<int, ei::play::SkillCount> Preset{};
+		FEISavedUnit Preset;
+		FString Error;
 		H.StartingSkills.Reset();
-		if (ei::coopcharacter::presetSkills(Db, TCHAR_TO_UTF8(*H.Prototype), Preset))
-			for (int V : Preset) H.StartingSkills.Add(V);
+		if (EICoopSessionCharacter::BuildNew(*Data, H.Prototype, PlayerName, Preset, Error))
+		{
+			H.StartingSkills = Preset.StartingSkills;
+			H.StartingPerks = Preset.StartingPerks;
+		}
 	}
 	const auto Filter = [&Db](const TArray<FString>& In, const char* Kind, int32 Limit)
 	{
@@ -1621,6 +1791,7 @@ void UEICoopSessionSubsystem::AdoptSavedClassHero(int64 Owner, const FString& Ke
 	const FEISavedCoopGuest* Saved = bBrought || Key.IsEmpty() || A.CarriedHeroes.Contains(Owner) ? nullptr : A.SavedGuests.Find(Key);
 	if (!Saved || !Saved->bCampaignPurse || !Saved->bHero) return;
 	RestoreCheckpointHero(A, Owner, *Saved);
+	RestoreGuestScripts(A, Owner, *Saved);
 	A.Guests.FindOrAdd(Owner).Name = PlayerName;
 	A.SavedGuests.Remove(Key);
 	A.HeroHolders.Add(Key, Owner);
@@ -1740,6 +1911,7 @@ void UEICoopSessionSubsystem::ApplyBring(FEICoopSessionAuthority::FPeer& Peer, i
 		// Its companions and pets are its own again (they were lent to the host while it was away).
 		for (const int32 N : Saved->Mercs) Authority->MercOwners.Add(N, Owner);
 		for (const FGuid& P : Saved->Pets) Authority->PetOwners.Add(P, Owner);
+		RestoreGuestScripts(*Authority, Owner, *Saved);
 		const int64* Seen = Peer.Brought->Applied.Find(Saved->Tally);
 		if (ei::coopguest::acknowledgedSource(Saved->Sequence, Seen != nullptr, Seen ? *Seen : -1))
 		{
@@ -2022,11 +2194,10 @@ void UEICoopSessionSubsystem::ProjectHostRespawn(const AEIUnit& Unit, UEISaveGam
 {
 	auto* Data = UEIGameDataSubsystem::Get(&Unit);
 	if (!Data || !Data->IsOpen() || !Snapshot.Party.IsValidIndex(PartyRow)) return;
-	const auto Toll = CampaignRespawnToll(*Data, Unit, Snapshot.Money);
-	Snapshot.Money -= Toll.money;
-	EICoopSessionCharacter::ProjectFullRespawn(Unit, Toll.debt, Snapshot.Party[PartyRow]);
+	const float Debt = PayRespawnToll(*Data, Unit, Snapshot.Money);
+	EICoopSessionCharacter::ProjectFullRespawn(Unit, Debt, Snapshot.Party[PartyRow]);
 	if (Snapshot.Units.IsValidIndex(Unit.SpawnIndex) && Snapshot.Units[Unit.SpawnIndex].bPresent)
-		EICoopSessionCharacter::ProjectFullRespawn(Unit, Toll.debt, Snapshot.Units[Unit.SpawnIndex]);
+		EICoopSessionCharacter::ProjectFullRespawn(Unit, Debt, Snapshot.Units[Unit.SpawnIndex]);
 }
 
 void UEICoopSessionSubsystem::RespawnHero(AEIPlayGameMode& Mode, AEIUnit& Unit, bool bPlaceBesideSurvivor)
@@ -2039,9 +2210,7 @@ void UEICoopSessionSubsystem::RespawnHero(AEIPlayGameMode& Mode, AEIUnit& Unit, 
 	if (!Data || !Data->IsOpen() || !GS) return;
 	const int64 Owner = GuestOwnerOf(&Unit);
 	FEICoopPurseScope Purse(this, Owner > 0 ? Owner : 0, false);
-	const auto Toll = CampaignRespawnToll(*Data, Unit, GS->Money);
-	GS->Money -= Toll.money;
-	Unit.ExperienceDebt += Toll.debt;
+	Unit.ExperienceDebt += PayRespawnToll(*Data, Unit, GS->Money);
 	if (bPlaceBesideSurvivor)
 	{
 		TArray<AEIUnit*> Others = GuestHeroes();
@@ -2070,7 +2239,7 @@ void UEICoopSessionSubsystem::ShowGameOverToGuests(const FString& TitleKey, cons
 		Event.Kind = EEICoopGuestEvent::GameOver;
 		Event.A = TitleKey;
 		Event.B = TextKey;
-		Event.bFlag = (PermissionMask(Peer->Owner.value) & ei::netmenu::PermLoad) != 0;
+		Event.bFlag = !AEICampaignViewController::FieldQuickRefusal(false, QuickFacts(Authority->World.Get(), Peer->Owner.value));
 		if (Peer->Admitted && !Peer->Closing) if (auto* PC = Peer->Controller.Get()) PC->ClientGuestEvent(Event);
 	}
 }
@@ -2216,6 +2385,7 @@ void UEICoopSessionSubsystem::SyncGuestRoles(AEIPlayGameMode& Mode)
 			G.Bag = KeptBag ? *KeptBag : bMove ? G.NormalBag : TMap<FString, int32>();
 		}
 		G.RoleParty = Want;
+		if (Want.IsEmpty()) Mode.ResumeWaitingSpells();  // its own hero stands here again
 		bChanged = true;
 		++A.RoleSwaps;
 		PublishGuest(*Peer, true);
@@ -2882,11 +3052,23 @@ void UEICoopSessionSubsystem::SaveGuestCheckpoints(UEISaveGame& Save) const
 		Row.Name = G.Name;
 		Row.Tally = G.Tally;
 		Row.Sequence = G.Sequence;
+		Row.GodMode = G.GodMode;
+		// Shared-purse guests can also command temporary escorts.
+		for (const auto& C : A.ScriptControlOwners) if (C.Value == Owner) Row.ScriptControls.Add(C.Key);
 		// GuestRoles.personal: the player's own hero and purse, not a role it plays.
+		// The live body keeps its magic effects, as the host's hero does in this save (CL-973; campaign_state.gd
+		// body_state of every player's hero). A hero that has left its zone has none (CL-155).
+		const bool bOwnBody = G.RoleParty.IsEmpty() && Unit;
 		if (!G.RoleParty.IsEmpty()) {Row.Hero = G.NormalHero;Row.bHero = true;}
 		else if (Unit) {EICoopSessionCharacter::Snapshot(*Unit, Row.Hero);Row.bHero = true;}
 		else if (Carried) {Row.Hero = *Carried;Row.bHero = true;}
-		EISavedEffects::Drop(Row.Hero);
+		if (!bOwnBody) EISavedEffects::Drop(Row.Hero);
+		// A loaded hero this save finds before its player has it back.
+		if (const auto* Waiting = !bOwnBody && G.RoleParty.IsEmpty() && Carried ? A.CheckpointBodies.Find(Owner) : nullptr)
+		{
+			EISavedEffects::Carry(*Waiting, Row.Hero);
+			if (A.Gameplay && A.Gameplay->Mode.IsValid() && A.Gameplay->Mode->ScriptEffectWaits(Owner)) EISavedEffects::CarryScripted(*Waiting, Row.Hero);
+		}
 		if (bClassHero) {Row.bCampaignPurse = true;continue;}
 		const bool bLive = G.RoleParty.IsEmpty() && A.ActivePurse == Owner && GS;
 		Row.Money = !G.RoleParty.IsEmpty() ? G.NormalMoney : bLive ? GS->Money : G.Money;
@@ -2923,11 +3105,14 @@ void UEICoopSessionSubsystem::RestoreGuestCheckpoints(const UEISaveGame& Save)
 	A.SavedGuests.Reset();
 	SavedHeroRowsOf(Save, A.SavedHeroRows);
 	A.HeroHolders.Reset();
+	A.SpellNames.Reset();
 	A.CheckpointBodies.Reset();
 	A.CheckpointZone = Save.bRedeploy ? FString() : Save.Zone;
 	A.bGuestLoad = true;
 	A.MercOwners.Reset();  // the save's own followers' players follow
 	A.PetOwners.Reset();
+	A.ScriptControlOwners.Reset();
+	for (auto& Pair : A.Guests) Pair.Value.GodMode = 0;
 	for (const FEISavedCoopGuest& Row : Save.CoopGuests)
 	{
 		if (Row.Key.IsEmpty()) continue;
@@ -2943,11 +3128,12 @@ void UEICoopSessionSubsystem::RestoreGuestCheckpoints(const UEISaveGame& Save)
 			// story role keeps its unit; a player the save does not know keeps what it has.
 			if (Guest.RoleParty.IsEmpty()) A.CarriedHeroes.Remove(Pair.Key), A.ArrivingHeroes.Remove(Pair.Key);
 			if (bOwn == Row.bCampaignPurse) continue;
+			RestoreGuestScripts(A, Pair.Key, Row);
 			if (Row.bCampaignPurse)
 			{
 				// An explicit load replaces travel progress. A temporary story role parks the normal hero.
 				if (Guest.RoleParty.IsEmpty()) RestoreCheckpointHero(A, Pair.Key, Row);
-				else if (Row.bHero) Guest.NormalHero = Row.Hero;
+				else if (Row.bHero) EISavedEffects::Drop(Guest.NormalHero = Row.Hero);
 			}
 			else
 			{

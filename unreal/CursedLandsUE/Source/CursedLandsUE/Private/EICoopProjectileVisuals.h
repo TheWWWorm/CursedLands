@@ -39,4 +39,9 @@ private:
 };
 
 bool Decode(const FEICoopGuestEvent& Event, TArray<FPose>& Out);
+
+// The authority's missiles in flight as this seat shows them: a co-op guest's and an online autochess guest's (CL-984).
+using FShown = TMap<int64, TWeakObjectPtr<AEIMissile>>;
+void Show(UWorld& World, const TArray<FPose>& Poses, FShown& Shown);
+void Clear(FShown& Shown);
 }

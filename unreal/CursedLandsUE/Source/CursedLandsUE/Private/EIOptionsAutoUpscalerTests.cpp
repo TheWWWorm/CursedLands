@@ -5,6 +5,7 @@
 // testOptionsAutoUpscalerNotPersisted covers the rule; this runs the game's own Commit and file write, also in a
 // package.
 #include "EIDlss.h"
+#include "EIFormats_fsr.h"
 #include "EIOptions.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
@@ -57,6 +58,54 @@ bool FEIOptionsAutoUpscalerTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("no FSR row comes with it"), Saved.Contains(TEXT("fsr_upscaling=")));
 	TestFalse(TEXT("the pick is still not a written choice"), EIOptions::IsSet("rtx_upscaling"));
 	TestEqual(TEXT("the pick still runs"), EIOptions::Get("rtx_upscaling"), Pick);
+	return !HasAnyErrors();
+}
+
+// CL-718: a player who chose only FSR's quality lost it at the next start: a save left the row out unless the FSR version
+// was chosen too, and the automatic FSR 4 pick then took the quality of the window's height.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIOptionsExplicitQualityTest, "CursedLands.Options.ExplicitFsrQualityIsKept",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+
+bool FEIOptionsExplicitQualityTest::RunTest(const FString& Parameters)
+{
+	// The rule of what a save writes, whatever this profile holds.
+	const ei::options::Values Row = ei::options::persisted({{"rtx_upscaling", 0}, {"fsr_upscaling", 2}, {"fsr_quality", 2}}, {"fsr_quality"});
+	TestTrue(TEXT("a chosen quality is saved without a chosen version (before: dropped)"), Row.count("fsr_quality") == 1 && Row.at("fsr_quality") == 2);
+	TestTrue(TEXT("and brings no automatic provider with it"), Row.count("rtx_upscaling") == 0 && Row.count("fsr_upscaling") == 0);
+
+	// The next start on a card that runs FSR 4: ApplyAutoUpscaler's call.
+	ei::fsr::Facts Fsr4;
+	Fsr4.engine = Fsr4.api = Fsr4.sr3 = Fsr4.sr4 = true;
+	const ei::fsr::AutoUpscale Pick = ei::fsr::autoUpscale(false, Fsr4, false, 1440, 2);
+	TestEqual(TEXT("FSR 4 is picked"), Pick.fsr, 2);
+	TestEqual(TEXT("with the chosen quality (before: 1, the height's)"), Pick.fsrQuality, 2);
+	TestEqual(TEXT("without a choice, the height's quality (control)"), ei::fsr::autoUpscale(false, Fsr4, false, 1440).fsrQuality, 1);
+
+	// The game's own Commit and file.
+	if (EIOptions::IsSet("rtx_upscaling") || EIOptions::IsSet("fsr_upscaling"))
+	{
+		AddWarning(TEXT("this profile already holds an upscaler choice: the options file is not checked"));
+		return !HasAnyErrors();
+	}
+	FString FileBefore;
+	const bool bHadFile = FFileHelper::LoadFileToString(FileBefore, *EIOptions::Path());
+	const int32 QualityBefore = EIOptions::Get("fsr_quality");
+	ON_SCOPE_EXIT
+	{
+		EIOptions::Set("fsr_quality", QualityBefore);
+		if (bHadFile) FFileHelper::SaveStringToFile(FileBefore, *EIOptions::Path(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		else IFileManager::Get().Delete(*EIOptions::Path());
+	};
+	if (QualityBefore == 2 && !TestTrue(TEXT("another quality in force first"), EIOptions::Set("fsr_quality", 1))) return false;
+	ei::options::Values Draft = EIOptions::Values();
+	Draft["fsr_quality"] = 2;
+	if (!TestTrue(TEXT("the quality saves"), EIOptions::Commit(Draft))) return false;
+	TestTrue(TEXT("it is the player's choice"), EIOptions::IsSet("fsr_quality"));
+	FString Saved;
+	if (!TestTrue(TEXT("the options file is written"), FFileHelper::LoadFileToString(Saved, *EIOptions::Path()))) return false;
+	TestTrue(TEXT("with the quality"), Saved.Contains(TEXT("fsr_quality=2")));
+	TestFalse(TEXT("without an FSR version"), Saved.Contains(TEXT("fsr_upscaling=")));
+	TestFalse(TEXT("and without a DLSS row"), Saved.Contains(TEXT("rtx_upscaling=")));
 	return !HasAnyErrors();
 }
 #endif

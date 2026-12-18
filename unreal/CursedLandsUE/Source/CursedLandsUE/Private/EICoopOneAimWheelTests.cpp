@@ -14,10 +14,10 @@
 // (OpenGuestAimWheel). The guest's kept a direct view's mouse look captured under the wheel, warped a pointer the pad
 // had placed, and let that warp count as mouse use (the pad lost the device). Both seats now open through
 // FieldOpenAimWheel (pad_field.gd open_keyboard_aim, one function on every peer). Each seat here opens its wheel through
-// its own SeatOpenAimWheel, the primitive the shared FieldAimWheelTick calls on Alt, with mouse look held and the pad
+// the shared opening that FieldAimWheelTick calls on Alt, with mouse look held and the pad
 // owning the device: mouse look lets go, the warp is no mouse use, and a placed pointer is not warped.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneAimWheelTest, "CursedLands.Coop.Architecture.OneAimWheel",
-    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+    EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 bool FEICoopOneAimWheelTest::RunTest(const FString& Parameters)
 {
     UGameInstance* GI = nullptr;
@@ -72,12 +72,32 @@ bool FEICoopOneAimWheelTest::RunTest(const FString& Parameters)
         Close();
         PC.PlacedCursor.Reset();
     };
-    Check(TEXT("host"), *Host, [Host] { Host->SeatOpenAimWheel(false); }, [Host] { Host->SeatCloseAimWheel(); },
+    Check(TEXT("host"), *Host, [Host] { Host->FieldOpenAimWheel(false); }, [Host] { Host->SeatCloseAimWheel(); },
         Host->bDirectCaptured, Host->DeviceInput);
-    Check(TEXT("guest"), *Guest, [Guest] { Guest->SeatOpenAimWheel(false); }, [Guest] { Guest->SeatCloseAimWheel(); },
+    Check(TEXT("guest"), *Guest, [Guest] { Guest->FieldOpenAimWheel(false); }, [Guest] { Guest->SeatCloseAimWheel(); },
         Guest->GuestDirect.MouseCaptured, Guest->GuestEnemyBarInput);
     // A network game never pauses for the wheel: the guest seat holds no pause.
     TestFalse(TEXT("the guest's wheel holds no pause"), Guest->GetWorld()->IsPaused());
+    // CL-949. A direct view remains chosen while its driven body changes. A remap belongs to the view.
+    Host->DirectMode = 2;
+    Guest->GuestDirect.Mode = 2;
+    Guest->GuestDirect.Entity = 0;
+    Host->DirectKeys.Add(TEXT("direct_aim"), {EKeys::G});
+    Guest->GuestDirect.Keys.Add(TEXT("direct_aim"), {EKeys::G});
+    TArray<FKey> HostKeys, GuestKeys;
+    TestTrue(TEXT("host reads the direct binding without a driven body"), Host->FieldDirectAimKeys(HostKeys));
+    TestTrue(TEXT("guest reads the direct binding without a driven body"), Guest->FieldDirectAimKeys(GuestKeys));
+    TestTrue(TEXT("both seats read the remap"), HostKeys == TArray<FKey>{EKeys::G} && GuestKeys == HostKeys);
+    for (bool bPointer : {false, true})
+    {
+        Host->bDirectPointer = Guest->GuestDirect.Pointer = bPointer;
+        for (AEICampaignViewController* Seat : TArray<AEICampaignViewController*>{Host, Guest})
+        {
+            Seat->FieldOpenAimWheel(true);
+            TestEqual(TEXT("only the direct view without a pointer centres the wheel"), Seat->bAimWheelDirect, !bPointer);
+            Seat->FieldCloseAimWheel();
+        }
+    }
     return true;
 }
 #endif

@@ -2,6 +2,7 @@
 // parts of unit.gd, following the native kernels where both exist. See
 // EIFormats_nav.h and unreal/handoff/records/nav-port.md.
 #include "EIFormats_nav.h"
+#include "EIFormats_activity.h"
 #include "EIFormats_sight.h"
 
 #include <algorithm>
@@ -2492,7 +2493,14 @@ int64_t navBucketKey(Vec2 p) {
 }
 }  // namespace
 void Grid::rebucket(int u) {
-	const int64_t key = navBucketKey(units_[size_t(u)].pos);
+	auto& row = units_[size_t(u)];
+	const auto sector = activity::cellOf(float(row.pos.x), float(row.pos.y));
+	if (!row.sectorEntry || row.sectorX != sector.first || row.sectorY != sector.second) {
+		row.sectorX = sector.first;
+		row.sectorY = sector.second;
+		row.sectorEntry = ++sectorSequence_;
+	}
+	const int64_t key = navBucketKey(row.pos);
 	if (unitBucket_[size_t(u)] == key) return;
 	unbucket(u);
 	unitBucket_[size_t(u)] = key;

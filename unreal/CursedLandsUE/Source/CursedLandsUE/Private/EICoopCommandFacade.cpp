@@ -28,18 +28,35 @@ int64_t Commander(const AEIUnit* Unit)
     return Guest > 0 ? Guest : FMath::Max<int64>(0, Session->FollowerCommanderOf(Unit));
 }
 
+void UnitFacts(const UObject* Context, const AEIUnit& Unit, int64_t Player, FEISeatUnit& Out)
+{
+    Out.Body = const_cast<AEIUnit*>(&Unit);
+    Out.Feet = Unit.FeetLocation();
+    Out.Name = Unit.DisplayName;
+    Out.bAlive = Unit.IsAlive();
+    Out.bParty = Unit.bPlayerUnit;
+    Out.Player = Commander(&Unit);
+    const auto* Talk = UEIBriefingSubsystem::Get(Context);
+    Out.bTalks = Talk && Talk->CanTalkTo(&Unit, Player);  // a village's, and a companion's for the player who hired it
+    Out.bTalkReady = !Unit.bPlayerUnit && UEIBriefingSubsystem::VillageTalkReady(&Unit);  // GH-274
+    Out.bLootTrait = Unit.IsLootable();
+    Out.BodyOwner = Unit.LmpBodyOwner;
+}
+
 ei::controls::Click UnitClick(const UObject* Context, const AEIUnit* Clicked, const AEIUnit* First, int64_t Owner)
 {
     ei::controls::Click C;
     C.village = UEIBriefingSubsystem::IsVillage(Context);
     C.selection = First != nullptr;
     C.unit = Clicked != nullptr;
-    C.alive = Clicked && Clicked->IsAlive();
-    C.own = Commander(Clicked) == Owner;
-    const auto* Talk = UEIBriefingSubsystem::Get(Context);
-    C.talkable = C.alive && C.village && Talk && Talk->CanTalkTo(Clicked, Owner);
-    C.talkReady = C.alive && C.village && !Clicked->bPlayerUnit && UEIBriefingSubsystem::VillageTalkReady(Clicked);  // GH-274
-    C.lootable = Clicked && Clicked->IsLootable() && UEILmpSubsystem::MayLoot(Context, Clicked, First);
+    if (!Clicked) return C;
+    FEISeatUnit U;
+    UnitFacts(Context, *Clicked, Owner, U);
+    C.alive = U.bAlive;
+    C.own = U.Player == Owner;
+    C.talkable = C.alive && C.village && U.bTalks;
+    C.talkReady = C.alive && C.village && U.bTalkReady;
+    C.lootable = U.bLootTrait && UEILmpSubsystem::MayLoot(Context, Clicked, First);
     // world.is_enemy(selected[0], u) (game.gd order_on): the cursor's rule (CL-422) for the host's own click and the
     // authority's for every guest's, First the first of the selection the order goes to (CL-428).
     C.hostile = C.alive && AEICampaignViewController::FieldEnemyOf(First, Clicked);

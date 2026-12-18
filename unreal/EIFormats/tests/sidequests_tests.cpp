@@ -5,6 +5,45 @@
 
 using namespace ei;
 
+EI_TEST_CASE(testQuestCodePage, "CL-741: a Russian quest on Western data keeps its title and briefings") {
+	// Windows-1251 "Гоблины в развалинах", with an ASCII objective marker.
+	const Bytes raw = {0xc3,0xee,0xe1,0xeb,0xe8,0xed,0xfb,' ',0xe2,' ',0xf0,0xe0,0xe7,0xe2,0xe0,0xeb,0xe8,0xed,0xe0,0xf5,
+		'\n','#','s','u','b','o','b','j','1'};
+	for (int edition : {1250, 1251, 1252}) {
+		const int page = sidequests::questCodePage(raw, edition);
+		CHECK(page == 1251);
+		CHECK(play::parseQuestDoc(text::toUtf8(raw, page)).title == "Гоблины в развалинах");
+		CHECK(text::toUtf8({0xc4,0xe0}, page) == "Да");
+	}
+	CHECK(sidequests::questCodePage({}, 1252) == 1252);
+	CHECK(sidequests::questCodePage({0xc4,0xe0}, 1252) == 1252);
+	CHECK(sidequests::questCodePage({'G','r',0xfc,0xdf,'e',' ','a','u','s',' ','K',0xf6,'l','n'}, 1252) == 1252);
+	CHECK(sidequests::questCodePage({'Z','a',0xbf,0xf3,0xb3,0xe6,' ','g',0xea,0x9c,'l',0xb9}, 1250) == 1250);
+	CHECK(sidequests::questCodePage({'A','S','C','I','I'}, 1251) == 1251);
+}
+
+EI_TEST_CASE(testJournalRenamedMap, "CL-740: a renamed quest terrain retains its unique campaign minimap") {
+	auto campaign = daylight::parseCampaign(
+		"#zone gz1g gipat game\n#res\nzone1 zone1\n#maps\n8 6\nzone1map zone1quest\n"
+		"#zone elsewhere ingos game\n#maps\n8 6\nzone1map zone1quest\n"
+		"#zone village gipat brief\n#maps\n8 6\nzone1map zone1quest\n");
+	const auto network = daylight::parseCampaign(
+		"#zone z1q1 gipat game\n#res\nzone3 zone3-LMP\n#maps\n8 6\nZone1Map zone1questM\n");
+	CHECK(network.zone("z1q1") != nullptr);
+	auto quest = *network.zone("z1q1");
+	CHECK(sidequests::journalMapZone(campaign, quest) == "gz1g");
+	quest.sectorsY = 7;
+	CHECK(sidequests::journalMapZone(campaign, quest).empty());
+	quest.sectorsY = 6;
+	quest.minimap.clear();
+	CHECK(sidequests::journalMapZone(campaign, quest).empty());
+	quest.minimap = "zone1map";
+	auto duplicate = campaign.zones.front();
+	duplicate.id = "ambiguous";
+	campaign.zones.push_back(duplicate);
+	CHECK(sidequests::journalMapZone(campaign, quest).empty());
+}
+
 EI_TEST_CASE(testSideQuests, "side quest offers and rewards") {
 	reg::File r;
 	r["Briefing Complete"]["Exp"].numbers = {350.0};

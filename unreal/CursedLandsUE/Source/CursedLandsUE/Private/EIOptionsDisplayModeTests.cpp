@@ -13,7 +13,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/ScopeExit.h"
 
-namespace EIOptions { extern int32 DisplayModeApplies; }
+namespace EIOptions { extern TFunction<void(int32)> ApplyWindowForTest; }
 
 namespace
 {
@@ -45,8 +45,8 @@ bool FEIOptionsDisplayModeTest::RunTest(const FString& Parameters)
 {
 	if (!FSlateApplication::IsInitialized())
 	{
-		AddWarning(TEXT("no Slate here: the options screen is not built"));
-		return true;
+		AddError(TEXT("the options test requires Slate"));
+		return false;
 	}
 	UGameInstance* GI = FindDisplayModeTestGameInstance();
 	if (!TestNotNull(TEXT("game instance"), GI)) return false;
@@ -63,6 +63,9 @@ bool FEIOptionsDisplayModeTest::RunTest(const FString& Parameters)
 		GEngine->DestroyWorldContext(World);
 	};
 
+	// Observe the requested modes without replacing the real test client window or saving its UE settings.
+	TArray<int32> Requests;
+	TGuardValue<TFunction<void(int32)>> WindowGuard(EIOptions::ApplyWindowForTest, [&Requests](int32 Mode) { Requests.Add(Mode); });
 	const ei::options::Values OptionsBefore = EIOptions::Values();
 	FString FileBefore;
 	const bool bHadFile = FFileHelper::LoadFileToString(FileBefore, *EIOptions::Path());
@@ -87,14 +90,13 @@ bool FEIOptionsDisplayModeTest::RunTest(const FString& Parameters)
 		if (!TestTrue(TEXT("the options screen opens"), Panel->IsUp())) return false;
 		TestEqual(TEXT("the screen starts at the window's mode"), Panel->Values["display_mode"], WindowMode);
 
-		const int32 DisplayAppliesBefore = EIOptions::DisplayModeApplies;
 		const int32 NewShowFps = Panel->Values["show_fps"] ? 0 : 1;
 		Panel->SetValue(TEXT("show_fps"), NewShowFps);
 		Panel->Accept();
 
 		TestEqual(TEXT("the unrelated option is saved"), EIOptions::Get("show_fps"), NewShowFps);
 		TestEqual(TEXT("the stored display mode is unchanged"), EIOptions::Get("display_mode"), StoredMode);
-		TestEqual(TEXT("the window is left at its mode"), EIOptions::DisplayModeApplies, DisplayAppliesBefore);
+		TestEqual(TEXT("the window is left at its mode"), Requests.Num(), 0);
 
 		FString SavedFile;
 		TestTrue(TEXT("the options file is written"), FFileHelper::LoadFileToString(SavedFile, *EIOptions::Path()));
@@ -104,21 +106,55 @@ bool FEIOptionsDisplayModeTest::RunTest(const FString& Parameters)
 			SavedFile.Contains(FString::Printf(TEXT("display_mode=%d"), WindowMode)));
 	}
 
-	// 2. Pick the stored display mode from the screen: it is saved and applied to the window.
+	// A stale frame generation setting can be turned off even on hardware that cannot enable it.
+	if (!TestTrue(TEXT("seed the old frame setting"), EIOptions::Keep("rtx_frame_generation", 1))) return false;
+	{
+		TSharedRef<SEIOptions> Panel = OpenDisplayModeTestOptions(World);
+		ON_SCOPE_EXIT { if (Panel->IsUp()) Panel->Close(); };
+		TestEqual(TEXT("generation was enabled"), Panel->Values["rtx_frame_generation"], 1);
+		Panel->SetValue(TEXT("frame_generation"), ei::options::merged::NoFrames);
+		Panel->Accept();
+		TestEqual(TEXT("generation switched off"), EIOptions::Get("rtx_frame_generation"), 0);
+		TestEqual(TEXT("the launch override remains"), EIOptions::ActualWindowMode(), WindowMode);
+		TestEqual(TEXT("the saved mode stays"), EIOptions::Get("display_mode"), StoredMode);
+		TestEqual(TEXT("frame generation alone does not force the preference"), Requests.Num(), 0);
+	}
+
+	// Selecting the stored mode together with a frame change should make exactly one window request.
+	if (!TestTrue(TEXT("restore generation for a combined change"), EIOptions::Keep("rtx_frame_generation", 1))) return false;
 	{
 		TSharedRef<SEIOptions> Panel = OpenDisplayModeTestOptions(World);
 		ON_SCOPE_EXIT { if (Panel->IsUp()) Panel->Close(); };
 		if (!TestTrue(TEXT("the options screen opens"), Panel->IsUp())) return false;
 		TestEqual(TEXT("the screen starts at the window's mode"), Panel->Values["display_mode"], WindowMode);
 
-		const int32 DisplayAppliesBefore = EIOptions::DisplayModeApplies;
+		Panel->SetValue(TEXT("frame_generation"), ei::options::merged::NoFrames);
 		Panel->SetValue(TEXT("display_mode"), StoredMode);
 		TestEqual(TEXT("the row holds the picked mode"), Panel->Values["display_mode"], StoredMode);
 		TestTrue(TEXT("the row changed from the window's mode"), Panel->Snapshot["display_mode"] != StoredMode);
 		Panel->Accept();
 
 		TestEqual(TEXT("the picked display mode is stored"), EIOptions::Get("display_mode"), StoredMode);
-		TestEqual(TEXT("the window takes the picked display mode"), EIOptions::DisplayModeApplies, DisplayAppliesBefore + 1);
+		TestEqual(TEXT("the combined change saves generation"), EIOptions::Get("rtx_frame_generation"), 0);
+		if (TestEqual(TEXT("one window adjustment"), Requests.Num(), 1))
+			TestEqual(TEXT("the window gets the picked mode"), Requests[0], StoredMode);
+	}
+	Requests.Reset();
+	{
+		TSharedRef<SEIOptions> Panel = OpenDisplayModeTestOptions(World);
+		ON_SCOPE_EXIT { if (Panel->IsUp()) Panel->Close(); };
+		Panel->SetValue(TEXT("display_mode"), StoredMode);
+		Panel->Accept();
+		if (TestEqual(TEXT("selecting just the stored mode still applies it"), Requests.Num(), 1))
+			TestEqual(TEXT("the selected mode"), Requests[0], StoredMode);
+	}
+	if (WindowMode == 0)
+	{
+		Requests.Reset();
+		TestTrue(TEXT("store exclusive fullscreen"), EIOptions::Keep("display_mode", 1));
+		TestTrue(TEXT("seed generation for live edit"), EIOptions::Keep("rtx_frame_generation", 1));
+		TestTrue(TEXT("live toggle"), EIOptions::Set("rtx_frame_generation", 0));
+		TestEqual(TEXT("a live edit respects the windowed override too"), Requests.Num(), 0);
 	}
 	return !HasAnyErrors();
 }

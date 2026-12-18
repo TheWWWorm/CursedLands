@@ -11,6 +11,7 @@
 // stationary spell lights (StationaryLight).
 
 #include "EISpells.h"
+#include "EIUnitFog.h"
 #include "EIUnitView.h"
 #include "EIObjectActivity.h"
 #include "EITraps.h"
@@ -208,6 +209,7 @@ void UEISpellSubsystem::ClairvoyanceSeen(TFunctionRef<bool(const AEIUnit*)> bPla
 	UWorld* World = GetWorld();
 	TArray<FVector> Circles;
 	ClairvoyanceAreas(bPlayersCaster, Circles);
+	if (const auto* Fog = UEIUnitFogSubsystem::Get(this)) Fog->RevealedTo(bPlayersCaster, Out);
 	if (!World) return;
 	for (const FVector& A : Circles)
 	{

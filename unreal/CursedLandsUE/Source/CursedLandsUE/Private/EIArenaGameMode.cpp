@@ -57,7 +57,7 @@ void ArenaRetireActors(AEIArenaGameMode* Mode,FEIArenaBoard& Board){
     TArray<AEIUnit*> Retiring;for(auto& A:Board.Actors)if(auto U=A->Unit.Get())Retiring.Add(U);
     if(auto Spells=UEISpellSubsystem::Get(Mode)){Spells->StopArenaCasters(Retiring);Spells->RemoveArenaBoardLights(Board.Player);}  // AUD-ad8baee: and its lights
     for(auto U:Retiring){Mode->State()->Membership.Remove(U);Mode->Units.Remove(U);if(auto C=U->GetController())C->Destroy();U->Destroy();}
-    Board.Actors.clear();Board.World.actors.clear();Board.PreparationMoves.Reset();Board.Time=0;Board.LastDamageAt=0;Board.Damage={0,0};Board.bFinished=false;
+    Board.Actors.clear();Board.World.actors.clear();Board.PreparationMoves.Reset();Board.Time=0;Board.LastDamageAt=0;Board.Damage={0,0};Board.bFinished=false;Board.bOnlineEndSent=false;
     ++Board.FxGeneration;if(!Board.FxGeneration)++Board.FxGeneration;Board.bFxRetiring=false;
 }
 FString ArenaRootPreference(){return FPaths::ChangeExtension(EIOptions::Path(),TEXT(""))+TEXT("-ArenaAstralFolder.txt");}
@@ -225,7 +225,7 @@ void AEIArenaGameMode::BuildBoard(int32 Player,bool Opponents,const AEIMapActor*
     auto& B=*Pointer;if(!Run()){ArenaRetireActors(this,B);return;}if(B.Wave!=Run()->wave){ArenaRetireActors(this,B);B.Wave=Run()->wave;}ReconcileBoard(B,Opponents);
     auto League=Arena->Mode==0?nullptr:static_cast<ei::arena::Tournament*>(Run());auto& Company=League?League->company(Player):*Run();Company.deploymentCheck=[this,Player](ei::arena::Point P){return PlacementError(Player,0,P).IsEmpty();};
 }
-void AEIArenaGameMode::StartRound(bool Expired){if(!Run()||Run()->stage!="prepare")return;Arena->DamageByPlayer.Reset();OnlineRoundStarting();/* CL-491: every start, as the online one */Run()->arrangeForStart();auto Error=Run()->startBattle(Expired);if(!Error.empty()){Arena->Message=EIArenaText::T(Error);RefreshScreen();return;}std::vector<int> Players{0};if(Arena->Mode)Players=static_cast<ei::arena::Tournament*>(Run())->alivePlayers();/* Q-49 (owner 2026-11-29: decide; decided here): a board that did not load gets one rebuild; a board still
+void AEIArenaGameMode::StartRound(bool Expired){if(!Run()||Run()->stage!="prepare")return;OnlineRoundStarting();/* CL-491: every start, as the online one */Run()->arrangeForStart();auto Error=Run()->startBattle(Expired);if(!Error.empty()){Arena->Message=EIArenaText::T(Error);RefreshScreen();return;}std::vector<int> Players{0};if(Arena->Mode)Players=static_cast<ei::arena::Tournament*>(Run())->alivePlayers();/* Q-49 (owner 2026-11-29: decide; decided here): a board that did not load gets one rebuild; a board still
        missing, or one that could not make every fighter of its formations, does not count this round (no damage, no
        win, no life lost, Expedition replays the wave) instead of leaving the fight running for ever (AUD-2186b44)
        or letting the missing side decide it (AUD-71666e5). */
@@ -237,12 +237,26 @@ void AEIArenaGameMode::StartRound(bool Expired){if(!Run()||Run()->stage!="prepar
         // arena_match.gd _spawn: every fighter stands on the board's NavGrid from the start, so one that has not moved yet
         // still blocks the others' routes (CL-186).
         if(auto Grid=UEIGridNav::Get(this);Grid&&Grid->AppliesTo(U))Grid->AddUnit(U);}}SaveRun();RoundFightBegins();RefreshScreen();}
-void AEIArenaGameMode::FinishBoard(FEIArenaBoard& B,int32 Winner){if(B.bFinished)return;B.bFinished=true;B.bFighting=false;B.FxFinishRemaining=1.5;if(auto FX=AEIParticles::Find(this))FX->FinishArenaOwner(FEIArenaFxOwner(GetWorld(),B.Map.Get(),B.FxGeneration,B.Player));if(B.Effects)B.Effects->stop();TArray<AEIUnit*> BoardUnits;std::array<int,2> Survivors{};for(auto& A:B.Actors){if(auto U=A->Unit.Get()){BoardUnits.Add(U);U->Buffs.erase("arena_berserker");U->GetCharacterMovement()->StopMovementImmediately();if(auto AI=Cast<AEIUnitAI>(U->GetController())){AI->ScriptStop();AI->SetActorTickEnabled(false);}U->SetActorTickEnabled(false);
-        /* CL-580: arena_pve_match.gd _stop_locomotion ends every living fighter's action with _set_action("idle"); before,
-           the unit stopped ticking with its run (or strike) clip still looping on the figure until the board was retired. */
-        if(U->IsAlive())U->ForgetClipForCheck();if(U->IsAlive())Survivors[U->Side==1?0:1]+=ei::arena::playerDamage(A->Placement.Core.family,A->Placement.Core.rank,A->Placement.Core.family<0&&A->Placement.Core.id=="willowispm1");}}if(auto Spells=UEISpellSubsystem::Get(this))Spells->StopArenaCasters(BoardUnits);
+void AEIArenaGameMode::FinishBoard(FEIArenaBoard& B,int32 Winner){if(B.bFinished)return;B.bFinished=true;B.bFighting=false;if(B.Effects)B.Effects->stop();TArray<AEIUnit*> BoardUnits;std::array<int,2> Survivors{};for(auto& A:B.Actors){if(auto U=A->Unit.Get()){BoardUnits.Add(U);U->Buffs.erase("arena_berserker");U->GetCharacterMovement()->StopMovementImmediately();if(auto AI=Cast<AEIUnitAI>(U->GetController())){AI->ScriptStop();AI->SetActorTickEnabled(false);}U->SetActorTickEnabled(false);
+        if(U->IsAlive())Survivors[U->Side==1?0:1]+=ei::arena::playerDamage(A->Placement.Core.family,A->Placement.Core.rank,A->Placement.Core.family<0&&A->Placement.Core.id=="willowispm1");}}if(auto Spells=UEISpellSubsystem::Get(this))Spells->StopArenaCasters(BoardUnits);
     /* CL-476: each board's result by role (home 0 = the board's owner, visitor 1), for tallies of who wins. */{int32 Visitor=-2;if(Arena->Mode&&Run())for(const auto& Pair:static_cast<ei::arena::Tournament*>(Run())->pairings){if(Pair.a==B.Player)Visitor=Pair.ghost?-1:Pair.b;else if(Pair.b==B.Player)Visitor=Pair.a;}UE_LOG(LogTemp,Display,TEXT("EIArenaBoardResult round=%d board=%d visitor=%d winner=%d time=%.1f survivors=%d,%d"),Run()?Run()->wave:-1,B.Player,Visitor,Winner,B.Time,Survivors[0],Survivors[1]);}
-    if(B.Player==0){Run()->resolve(Winner,B.Time,B.Damage,Survivors);if(Run()->stage=="won"||Run()->stage=="lost")UGameplayStatics::SetGlobalTimeDilation(this,1);/* AUD-b310cb4 */if(Arena->Mode==0){ei::arena::Value Profile;if(!EIArenaProfile::Settled(*Run(),&Profile)){Arena->Message=EIArenaText::T(TEXT("Could not write saves. Check free storage."));Profile=EIArenaProfile::Read();}Arena->UnlockedChallenge=int32(Profile.get("challenge").integer());}}else if(Arena->Mode)static_cast<ei::arena::Tournament*>(Run())->recordBoard(B.Player,Winner,Survivors);++Arena->RoundFinishes;Arena->ResultLeft=4;SaveRun();PresentBoardEnd(B.Player,Winner);RefreshScreen();
+    if(B.Player==0){Run()->resolve(Winner,B.Time,B.Damage,Survivors);if(Run()->stage=="won"||Run()->stage=="lost")UGameplayStatics::SetGlobalTimeDilation(this,1);/* AUD-b310cb4 */if(Arena->Mode==0){ei::arena::Value Profile;if(!EIArenaProfile::Settled(*Run(),&Profile)){Arena->Message=EIArenaText::T(TEXT("Could not write saves. Check free storage."));Profile=EIArenaProfile::Read();}Arena->UnlockedChallenge=int32(Profile.get("challenge").integer());}}else if(Arena->Mode)static_cast<ei::arena::Tournament*>(Run())->recordBoard(B.Player,Winner,Survivors);++Arena->RoundFinishes;Arena->ResultLeft=4;SaveRun();Arena->OnlineDirty=true;EndBoard(B,Winner);RefreshScreen();
+}
+void AEIArenaGameMode::EndBoard(FEIArenaBoard& B,int32 Winner)
+{
+    B.FxFinishRemaining=1.5;
+    if(auto FX=AEIParticles::Find(this))FX->FinishArenaOwner(FEIArenaFxOwner(GetWorld(),B.Map.Get(),B.FxGeneration,B.Player));
+    // CL-580: arena_pve_match.gd _stop_locomotion ends every living fighter's action with _set_action("idle"); before,
+    // the unit stopped ticking with its run (or strike) clip still looping on the figure until the board was retired.
+    for(auto& A:B.Actors)if(auto U=A->Unit.Get();U&&U->IsAlive())U->ForgetClipForCheck();
+    PresentBoardEnd(B.Player,Winner);
+}
+void AEIArenaGameMode::DrainFinishedBoards(float DeltaSeconds)
+{
+    for(auto& Pair:Arena->Boards)if(Pair.second&&Pair.second->FxFinishRemaining>0){
+        auto& B=*Pair.second;B.FxFinishRemaining=FMath::Max(0.0,B.FxFinishRemaining-double(DeltaSeconds));
+        if(B.FxFinishRemaining<=0){if(auto FX=AEIParticles::Find(this))FX->RetireArenaOwner(FEIArenaFxOwner(GetWorld(),B.Map.Get(),B.FxGeneration,B.Player));OnlineDropReplays(B);}
+    }
 }
 bool AEIArenaGameMode::SaveRun(){if(!Run()||Arena->bLanding||OnlineSession()||Arena->bOnlineRun)return false;FString Error;bool Saved=EIArenaSave::Write(Arena->Mode,*Run(),Error);if(Saved)++Arena->Saves;else Arena->Message=EIArenaText::T(*Error);return Saved;}
 void AEIArenaGameMode::OpenArenaOptions()
@@ -260,14 +274,11 @@ void AEIArenaGameMode::OpenArenaOptions()
 }
 void AEIArenaGameMode::Tick(float DeltaSeconds){AGameModeBase::Tick(DeltaSeconds);if(!Arena||Arena->bRetiring)return;EIWiki::Tick(GetWorld());/* AUD-4ee5a66: the wiki key's route, as the menu's and the campaign's */const float Frame=float(FApp::GetDeltaTime());Arena->FpsShown=Arena->FpsShown<=0?1.f/FMath::Max(Frame,.0001f):FMath::Lerp(Arena->FpsShown,1.f/FMath::Max(Frame,.0001f),FMath::Min(1.f,Frame*4));UpdateCamera();UpdateGhost();UpdateDeployGuide();double Now=FPlatformTime::Seconds();float Real=float(FMath::Min(.25,Now-Arena->LastReal));Arena->LastReal=Now;if(!Arena->PendingBoards.IsEmpty()&&(Arena->PendingBoardLeft-=Real)<=0.f){Arena->PendingBoardLeft=.25f;const int32 Next=Arena->PendingBoards[0];if(Run()&&Arena->Mode&&static_cast<ei::arena::Tournament*>(Run())->health(Next)<=0)Arena->PendingBoards.Remove(Next);else{{TGuardValue<bool> Queued(Arena->bBuildingQueued,true);BuildBoard(Next,false);}Arena->PendingBoards.Remove(Next);if(auto I=Arena->Boards.find(Next);I!=Arena->Boards.end()&&I->second){const bool Shown=Arena->bOverview||Next==Arena->Watched;if(auto MapActor=I->second->Map.Get())MapActor->SetActorHiddenInGame(!Shown);for(auto& A:I->second->Actors)if(auto U=A->Unit.Get())if(U->Figure)U->Figure->SetHiddenInGame(!Shown,true);}}}ArenaCorpseFalls(*Arena,DeltaSeconds);/* CL-586: every seat's fallen Horrors */
     /* PAR-529d868: the shown battle settles beside its corpse falls (arena_pve_match.gd), on every seat; its end shows the dock. */
-    if(Arena->SettleLeft>0&&(OnlineSession()||(!Arena->bPaused&&!Arena->bMenu))&&(Arena->SettleLeft=FMath::Max(0.0,Arena->SettleLeft-double(DeltaSeconds)))<=0)RefreshScreen();if(OnlineGuest()){OnlineGuestTick(Real);SmokeTick();return;}if(Run()&&!Arena->bLanding&&(OnlineSession()||(!Arena->bPaused&&!Arena->bMenu))){
+    if(Arena->SettleLeft>0&&(OnlineSession()||(!Arena->bPaused&&!Arena->bMenu))&&(Arena->SettleLeft=FMath::Max(0.0,Arena->SettleLeft-double(DeltaSeconds)))<=0)RefreshScreen();if(OnlineGuest()){DrainFinishedBoards(DeltaSeconds);OnlineGuestTick(Real);SmokeTick();return;}if(Run()&&!Arena->bLanding&&(OnlineSession()||(!Arena->bPaused&&!Arena->bMenu))){
     // Each resolved board drains presentation on simulation time, even while
     // other boards still fight. Pause/Menu already gate this block above;
     // the separate result countdown below remains on real time.
-    for(auto& Pair:Arena->Boards)if(Pair.second&&Pair.second->FxFinishRemaining>0){
-        auto& B=*Pair.second;B.FxFinishRemaining=FMath::Max(0.0,B.FxFinishRemaining-double(DeltaSeconds));
-        if(B.FxFinishRemaining<=0)if(auto FX=AEIParticles::Find(this))FX->RetireArenaOwner(FEIArenaFxOwner(GetWorld(),B.Map.Get(),B.FxGeneration,B.Player));
-    }
+    DrainFinishedBoards(DeltaSeconds);
     if(Run()->stage=="prepare"){AdvancePreparation(Real);if(Arena->Mode){auto Changed=static_cast<ei::arena::Tournament*>(Run())->advanceBots(Real);for(int Player:Changed)BuildBoard(Player,false);}if(Run()->elapseStage(Real,Arena->ResultLeft)||OnlineEveryoneReady())StartRound(true);}
     else if(Run()->stage=="fight"){std::vector<std::pair<FEIArenaBoard*,int>> Finished;for(auto& Pair:Arena->Boards){if(!Pair.second)continue;auto& B=*Pair.second;if(!B.bFighting||B.bFinished)continue;B.Time+=DeltaSeconds;SyncBoard(B);if(B.Effects)B.Effects->tick();std::array<int,2> Count{};for(auto& A:B.Actors)if(auto U=A->Unit.Get();U&&U->IsAlive()&&!ei::play::dyingHp(U->HP))++Count[U->Side==1?0:1];if(!Count[0]||!Count[1]||B.Time>=90||B.Time-B.LastDamageAt>=10)Finished.push_back({&B,Count[0]>0&&Count[1]==0?0:Count[1]>0&&Count[0]==0?1:-1});}for(auto Pair:Finished)FinishBoard(*Pair.first,Pair.second);}
     else if(Run()->stage=="result"&&(OnlineSession()||Arena->bOnlineRun||Arena->SettleLeft<=0)/* arena_pve_screen.gd: an offline result clock waits for the settle; a room's runs on */){if(Run()->elapseStage(Real,Arena->ResultLeft)){Run()->advance();OnlineRoundSettled();UGameplayStatics::SetGlobalTimeDilation(this,1);BuildBoards();SaveRun();RefreshScreen();}}

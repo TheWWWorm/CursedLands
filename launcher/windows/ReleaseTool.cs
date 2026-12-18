@@ -69,7 +69,7 @@ namespace CursedLands.Launcher
         }
         private static void Pack(string source, string launcherBuild, string output, string gameVersion, string privateKey)
         {
-            const string launcherVersion = "1.0.0";
+            const string launcherVersion = "1.0.1";
             Data.Version(gameVersion);
             source = Path.GetFullPath(source); output = Path.GetFullPath(output); launcherBuild = Path.GetFullPath(launcherBuild);
             privateKey = Path.GetFullPath(privateKey);

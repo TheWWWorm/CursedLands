@@ -109,6 +109,28 @@ EI_TEST_CASE(coopGameplayReceiptBound,"Deferred receipt coalesces exact reasons 
     ei::coopgame::Receipt overflow;CHECK(overflow.append(1,INT32_MAX,nullptr,0));CHECK(!overflow.append(2,1,nullptr,0));CHECK(overflow.acknowledged==1 && overflow.applied==INT32_MAX);
 }
 
+EI_TEST_CASE(coopGameplayRevokeEscort,"Releasing an escort rejects subsequent orders without revoking the guest hero") {
+    using namespace ei::coop;
+    Manifest manifest{4,"campaign","content","gameplay"};
+    Authority core(manifest);
+    CHECK(core.admit(42,9,manifest));
+    CHECK(core.begin_world(2,"gz1g",{0,0,100,100}));
+    core.grant(49,9);
+    core.grant(50,9);
+    core.allow_world_commands();
+    CHECK(core.baseline_ready(42,2));
+    int mutations=0;
+    auto can=[](Player,const Command&){return true;};
+    auto execute=[&](Player,const Command&){++mutations;};
+    CHECK(core.receive(42,{1,2,"gz1g",{Action::Stop,49}},can,execute).applied==1);
+    core.revoke(49);
+    Player owner=0;
+    CHECK(!core.owner(49,owner));
+    CHECK(core.receive(42,{2,2,"gz1g",{Action::Move,49,25,25,true}},can,execute).applied==0);
+    CHECK(core.receive(42,{3,2,"gz1g",{Action::Stop,50}},can,execute).applied==1);
+    CHECK(mutations==2);
+}
+
 EI_TEST_CASE(coopGameplayReceiptRevokesAuthority,"Overflow immediately revokes actual authority before the next queued valid Move") {
     using namespace ei::coop;Manifest manifest{4,"campaign","content","gameplay"};Authority core(manifest);
     CHECK(core.admit(42,9,manifest));CHECK(core.begin_world(2,"gz1g",{0,0,100,100}));core.grant(49,9);core.allow_world_commands();CHECK(core.baseline_ready(42,2));

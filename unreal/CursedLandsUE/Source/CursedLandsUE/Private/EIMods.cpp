@@ -3,12 +3,14 @@
 #include "EICoopBroadcast.h"
 #include "EILmp.h"
 #include "EIPlayGameMode.h"
+#include "EIUnit.h"
 #include "EIPlayGameState.h"
 #include "EICampaignViewController.h"
 #include "GameFramework/PlayerController.h"
 #include "Engine/World.h"
 
 #include "EIFormats.h"
+#include "EIFormats_training.h"
 #include "EIGameData.h"
 #include "EIModDriver.h"
 #include "EIBriefings.h"
@@ -50,6 +52,10 @@ struct FModsState
 	// Session.mod_script_failed and the hooks' invocation count (this process).
 	bool bFormulaStopped = false;
 	int32 FormulaCalls = 0;
+	uint64 Revision = 1;
+	// Only pure, hot lookups. The key contains every argument and the mode. Mounts and option changes clear it.
+	using FLookup = std::tuple<std::string, std::string, std::string, float, std::map<std::string, double>>;
+	std::map<FLookup, float> FormulaCache;
 };
 FModsState& ModsState()
 {
@@ -180,11 +186,15 @@ ModsNs::Msg PatchDatabase(const ModsNs::Mounted& Mounted, ei::Database& Db, bool
 	return {};
 }
 
+static void RefreshSkillLimit();
 void Mount(const FString& Campaign, ei::GameData& Game)
 {
+	ei::training::setSkillLimit(100);
 	EIModDriver::Start();  // a test's script, whichever mode opened the game first
 	++MountRevisionValue();
 	FModsState& S = ModsState();
+	S.FormulaCache.clear();
+	++S.Revision;
 	S.Campaign = Campaign;
 	S.MountedProfile = ModsActiveProfile(Campaign);
 	S.StartupError.Reset();
@@ -228,6 +238,7 @@ void Mount(const FString& Campaign, ei::GameData& Game)
 	for (const std::string& Name : ModsNs::overlaidArchives())
 		if (ei::ResArchive* Target = GameArchive(Game, Name)) Overlay(Name.c_str(), *Target);
 	MountLoose(S.Current, Game, true);
+	RefreshSkillLimit();
 }
 
 namespace
@@ -308,9 +319,12 @@ void FollowProfile()
 {
 	FModsState& S = ModsState();
 	if (S.Campaign.IsEmpty() || NeedsRestart()) return;
+	S.FormulaCache.clear();
+	++S.Revision;
 	S.MountedProfile = ModsActiveProfile(S.Campaign);
 	if (const ModsNs::Msg Problem = ModsNs::bindValues(S.Current, Store().catalog(), Settings().of(ToUtf8(S.MountedProfile)).values))
 		UE_LOG(LogTemp, Warning, TEXT("MOD_OPTIONS_REFUSED: %s"), *Text(Problem));
+	RefreshSkillLimit();
 }
 
 FString WithoutDataRoot(const FString& CommandLine)
@@ -730,9 +744,12 @@ bool ApplyRunValues(const std::map<std::string, double>& Values, UWorld* World, 
 		return false;
 	}
 	FModsState& S = ModsState();
+	S.FormulaCache.clear();
+	++S.Revision;
 	S.RunValues = ModsNs::runValues(Definitions, ModsBaseValues(), Values);
 	S.bRunValues = true;
 	ModsNs::bindValues(S.Current, Store().catalog(), S.RunValues);
+	RefreshSkillLimit();
 	return true;
 }
 
@@ -748,21 +765,13 @@ bool HasFormula(const char* Hook)
 	return false;
 }
 
+uint64 FormulaRevision() { return ModsState().Revision; }
 bool FormulaStopped() { return ModsState().bFormulaStopped; }
 void ClearFormulaStop() { ModsState().bFormulaStopped = false; }
 int32 FormulaCalls() { return ModsState().FormulaCalls; }
 
-bool Formula(const UObject* Context, const char* Hook, float& Value, const std::map<std::string, double>& Numbers, const char* Source)
+static ei::modlua::OptionOverrides FormulaOverrides(const FModsState& S)
 {
-	FModsState& S = ModsState();
-	UWorld* World = Context ? Context->GetWorld() : nullptr;
-	// ModFormula.transform: nothing mounted, or not the host, keeps the value.
-	if (S.Current.formulas.empty() || !World || World->GetNetMode() == NM_Client) return true;
-	if (S.bFormulaStopped) return false;
-	if (!HasFormula(Hook)) return true;
-	ei::modjson::Value Input = ei::modjson::Value::makeObject();
-	for (const auto& [Key, Number] : Numbers) Input.object[Key] = ei::modjson::Value::makeNumber(Number);
-	if (Source) Input.object["source"] = ei::modjson::Value::makeString(Source);
 	// A loaded save's own option values (session.mod_config), as Capability: passed beside the mounted bundles, which
 	// are not copied (AUD-e382fbb).
 	ei::modlua::OptionOverrides Saved;
@@ -775,9 +784,74 @@ bool Formula(const UObject* Context, const char* Hook, float& Value, const std::
 			if (Run != S.RunValues.end()) Saved[Def.modId][Def.id] = Run->second;
 		}
 	}
+	return Saved;
+}
+
+static void RefreshSkillLimit()
+{
+	auto& S = ModsState();
+	ei::training::setSkillLimit(100);
+	if (!HasFormula("max_skill_level")) return;
+	const auto Saved = FormulaOverrides(S);
+	const auto Result = ei::modlua::transform(S.Current.formulas, "max_skill_level", 100, {},
+		ToUtf8(S.Campaign), "configuration", &Saved);
+	if (!Result.ok)
+	{
+		StopFormulas(nullptr, ToF(Result.error));
+		S.StartupError = EIText::T(TEXT("A formula mod could not start. See the game log for details."));
+		return;
+	}
+	ei::training::setSkillLimit(int(Result.value));
+}
+
+bool TableFormula(const UObject* Context, const char* Hook, ei::modlua::Value& Value, ei::modlua::Value Input,
+	const char* Mode, const ei::modlua::Validate& Validate)
+{
+	// Deterministic configuration for creation screens and the authority, including before a world exists.
+	if (!HasFormula(Hook)) return true;
+	FModsState& S = ModsState();
+	if (S.bFormulaStopped) return false;
+	const auto Saved = FormulaOverrides(S);
+	auto Result = ei::modlua::transformData(S.Current.formulas, Hook, Value, MoveTemp(Input), ToUtf8(S.Campaign), Mode, Validate, &Saved);
+	S.FormulaCalls += Result.invocations;
+	if (!Result.ok)
+	{
+		StopFormulas(Context, ToF(Result.error));
+		return false;
+	}
+	Value = MoveTemp(Result.value);
+	return true;
+}
+
+bool Formula(const UObject* Context, const char* Hook, float& Value, const std::map<std::string, double>& Numbers, const char* Source, const std::string& Prototype, const std::map<std::string, std::string>& Strings)
+{
+	FModsState& S = ModsState();
+	UWorld* World = Context ? Context->GetWorld() : nullptr;
+	// ModFormula.transform: nothing mounted, or not the host, keeps the value.
+	if (S.Current.formulas.empty() || !World || World->GetNetMode() == NM_Client) return true;
+	if (S.bFormulaStopped) return false;
+	if (!HasFormula(Hook)) return true;
+	ei::modjson::Value Input = ei::modjson::Value::makeObject();
+	for (const auto& [Key, Number] : Numbers) Input.object[Key] = ei::modjson::Value::makeNumber(Number);
+	if (Source) Input.object["source"] = ei::modjson::Value::makeString(Source);
+	for (const auto& [Key, TextValue] : Strings) Input.object[Key] = ei::modjson::Value::makeString(TextValue);
+	if (!Prototype.empty()) Input.object["prototype"] = ei::modjson::Value::makeString(Prototype);
 	const UGameInstance* Instance = World->GetGameInstance();
 	const UEILmpSubsystem* Lmp = Instance ? Instance->GetSubsystem<UEILmpSubsystem>() : nullptr;
 	const char* Mode = Lmp && Lmp->Active() ? "original_multiplayer" : World->GetNetMode() != NM_Standalone ? "campaign_coop" : "single_player";
+	const bool bCache = Strings.empty() && !Source && (FCStringAnsi::Strcmp(Hook, "unit_actions") == 0 || FCStringAnsi::Strncmp(Hook, "coop_", 5) == 0
+		|| FCStringAnsi::Strcmp(Hook, "armor_minimum_fraction") == 0);
+	FModsState::FLookup Lookup;
+	if (bCache)
+	{
+		Lookup = std::make_tuple(Hook, Mode, Prototype, Value, Numbers);
+		if (const auto Found = S.FormulaCache.find(Lookup); Found != S.FormulaCache.end())
+		{
+			Value = Found->second;
+			return true;
+		}
+	}
+	const auto Saved = FormulaOverrides(S);
 	const ei::modlua::Transform Result = ei::modlua::transform(S.Current.formulas, Hook, double(Value), MoveTemp(Input), ToUtf8(S.Campaign), Mode,
 		Saved.empty() ? nullptr : &Saved);
 	S.FormulaCalls += Result.invocations;
@@ -787,7 +861,52 @@ bool Formula(const UObject* Context, const char* Hook, float& Value, const std::
 		return false;
 	}
 	Value = float(Result.value);
+	if (bCache)
+	{
+		if (S.FormulaCache.size() >= 4096) S.FormulaCache.clear();
+		S.FormulaCache.emplace(MoveTemp(Lookup), Value);
+	}
 	return true;
+}
+
+void CompanionExperience(const UObject* Context, const char* Source, int32 OnlyMerc)
+{
+	if (!HasFormula("companion_experience") || FormulaStopped()) return;
+	UWorld* World = Context ? Context->GetWorld() : nullptr;
+	if (!World || World->GetNetMode() != NM_Standalone || EILmp::Active(Context)) return;
+	const auto* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+	const AEIUnit* Hero = AEIPlayGameMode::MainHero(Context);
+	if (!Mode || !Hero) return;
+
+	TArray<TPair<AEIUnit*, float>> Totals;
+	for (AEIUnit* Unit : Mode->Party)
+	{
+		if (!Unit || Unit == Hero || Unit->MercNumber < 0 || Unit->bPet
+			|| (OnlyMerc >= 0 && OnlyMerc != Unit->MercNumber)) continue;
+		float Total = Unit->TotalExperience;
+		if (!Formula(Unit, "companion_experience", Total,
+			{{"hero_total", Hero->TotalExperience}, {"hero_intelligence", Hero->Stats.Intel},
+			 {"intelligence", Unit->Stats.Intel}, {"available", Unit->Experience}},
+			Source, ToUtf8(Unit->Prototype))) return;
+		if (Total != Unit->TotalExperience) Totals.Emplace(Unit, Total);
+	}
+	for (const auto& Pair : Totals)
+	{
+		AEIUnit* Unit = Pair.Key;
+		// Preserve already spent points, including a deficit for a stronger hire.
+		Unit->Experience += Pair.Value - Unit->TotalExperience;
+		Unit->Stats.TotalExperience = Unit->TotalExperience = Pair.Value;
+		if (Unit->IsAlive()) Unit->RefreshExperiencePools();
+	}
+}
+
+float ExperienceShare(const UObject* Context, const std::string& Prototype, bool bPlayer, bool bCompanion,
+	float Share, float Total, int32 Count, const char* Source)
+{
+	if (HasFormula("experience_share") && !Formula(Context, "experience_share", Share,
+		{{"total", Total}, {"recipient_count", double(Count)}, {"is_player", double(bPlayer)},
+		 {"is_companion", double(bCompanion)}, {"is_hero", double(bPlayer && !bCompanion)}}, Source, Prototype)) return 0;
+	return Share;
 }
 
 void StopFormulas(const UObject* Context, const FString& Diagnostic)
@@ -837,20 +956,27 @@ FString SavedError(const FString& Config)
 void RestoreRun(const FString& Config)
 {
 	FModsState& S = ModsState();
+	S.FormulaCache.clear();
+	++S.Revision;
 	std::map<std::string, double> Values;
 	if (Config.IsEmpty() || ModsNs::savedError(ToUtf8(Config), ModsCurrentConfig(), ModsNs::optionDefinitions(Store().catalog(), S.Current.order, "en"), &Values))
 	{
 		S.bRunValues = false;
+		RefreshSkillLimit();
 		return;
 	}
 	S.RunValues = MoveTemp(Values);
 	S.bRunValues = true;
 	S.bFormulaStopped = false;  // a valid save loads into a running formula run again
+	RefreshSkillLimit();
 }
 
 void EndRun()
 {
+	ModsState().FormulaCache.clear();
+	++ModsState().Revision;
 	ModsState().bRunValues = false;
+	RefreshSkillLimit();
 }
 
 void KeepSaveError(const FString& Message) { ModsState().SaveError = Message; }

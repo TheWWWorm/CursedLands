@@ -24,8 +24,8 @@ class Clearance;
 namespace grass {
 constexpr float Chunk = 8.0f;       // metres per streamed chunk (CHUNK)
 constexpr float Spacing = 0.30f;    // jittered grid step (SPACING)
-constexpr float Range = 36.0f;      // grass fades out from 28 to 36 m (RANGE)
-constexpr float FadeStart = 28.0f;
+constexpr float Range = 36.0f;      // grass fades out from 20 to 36 m (RANGE)
+constexpr float FadeStart = 20.0f;
 constexpr float NearRange = 18.0f;  // the detailed blades within it (NEAR_RANGE)
 constexpr float PathShadowRange = 24.0f;  // outer extent of Godot's traced grass shadows
 
@@ -33,13 +33,38 @@ inline bool sampledShadowChunk(float distanceSquared, float range, bool wasVisib
     const float threshold = range + (wasVisible ? hysteresis : -hysteresis);
     return distanceSquared < threshold * threshold;
 }
+
+// CL-989. Applied to each traced root separately. The streaming budget
+// includes the chunk diagonal so a whole tile never disappears mid-fade.
+inline float pathShadowFade(float metres, float hysteresis) {
+    const float remaining = PathShadowRange - hysteresis - metres;
+    if (remaining <= 0) return 1;
+    if (remaining >= Chunk) return 0;
+    const float t = remaining / Chunk;
+    return 1 - t * t * (3 - 2 * t);
+}
+// CL-989. One map-space contact field shared by all lighting modes. R holds
+// near tufts, G the fine patches, B patches that survive the 96 m fade.
+// The two beds coexist during the 28..36 m handoff. Replacing a streamed
+// square must not clear the other bed underneath it.
+struct ContactField {
+    struct Rect { int x, y, w, h; };
+    int side = 0, density = 0;
+    std::vector<uint8_t> pixels;
+    void init(int extent);
+    Rect clear(int x, int y, int metres, bool far);
+    void stamp(Rect area, float x, float y, int channel);
+};
+
 constexpr int Blades = 14, BladeRows = 8;
 constexpr int MaxChunks = 128;
 // scenery_clear: the full leaf envelope round a root (SCENERY_RADIUS, plus the interaction's PUSH while it is on) and
 // its segment from 0.025 m under to 0.88 m over the ground (SCENERY_HEIGHT).
 constexpr float SceneryRadius = 0.56f, SceneryHeight = 0.88f, SceneryUnder = 0.025f;
 // MAX_GRASS_JOBS: chunks placed by workers at once.
-constexpr int MaxJobs = 4;
+// At full zoom W/S can uncover a complete 11-chunk row in one long frame.
+constexpr int MaxJobs = 12;
+constexpr float StreamRange = Range + Chunk;
 
 // terrain_details.gd _camera_focus, in EI space (z up): a shoulder view keeps its bed round the eye, an elevated one
 // follows the ground under the sight line, with a bounded horizon limit. `ray` is the unit view direction.
@@ -58,6 +83,9 @@ struct BladeMesh {
 	std::vector<uint32_t> indices;
 };
 BladeMesh bladeMesh(bool detailed = true);
+// Preserve blade identities at the visual LOD boundary. The sparse six-blade
+// mesh remains available separately for the invisible traced silhouette.
+BladeMesh meadowMesh(bool detailed);
 
 // surface_sample: the land triangle under (x, y) in the sector meshes.
 struct Surface {
@@ -123,10 +151,10 @@ bool onLip(const Field& field, Vec3 root);
 std::vector<int> atlases(const Terrain& terrain);
 
 // _stream: the chunks to have, in build order. Inside the map (width x height metres; 0 for no bound) with their
-// square within Range of the focus. Nearest first by the gap to the focus; a moving focus also ranks a chunk by its gap
+// square within radius of the focus. Nearest first by the gap to the focus; a moving focus also ranks a chunk by its gap
 // to where the focus is heading (focus + lead), so the chunks ahead of the view come before those beside and behind it.
 // With no lead this is nearest first.
-std::vector<std::pair<int, int>> buildOrder(Vec2 focus, Vec2 lead, float width, float height);
+std::vector<std::pair<int, int>> buildOrder(Vec2 focus, Vec2 lead, float width, float height, float radius = Range);
 // The lead of a focus moving at `velocity` m/s: LeadSeconds of travel, at most MaxLead metres.
 constexpr float LeadSeconds = 0.75f, MaxLead = 12.0f;
 Vec2 lead(Vec2 velocity);

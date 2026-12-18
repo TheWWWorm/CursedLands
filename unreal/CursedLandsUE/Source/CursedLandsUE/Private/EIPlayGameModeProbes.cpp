@@ -605,6 +605,55 @@ void AEIPlayGameMode::SmokeTick(float DeltaSeconds)
 			SmokeCameraDistance = -1.0f;
 		}
 	}
+	// CL-989: exercise the player controller and spring arm at full zoom.
+	if (FParse::Param(FCommandLine::Get(), TEXT("EIGrassKeys")) && Elapsed >= 12.f)
+	{
+		static TWeakObjectPtr<AEIPlayGameMode> OwnerMode;
+		static int32 Step = 0, Shot = 0;
+		static float Next = 0;
+		static uint32 LastFrame = 0;
+		APlayerController* Controller = GetWorld()->GetFirstPlayerController();
+		auto* Rig = Controller ? Cast<AEICameraPawn>(Controller->GetPawn()) : nullptr;
+		if (Rig && LastFrame != GFrameNumber)
+		{
+			LastFrame = GFrameNumber;
+			if (OwnerMode.Get() != this)
+			{
+				OwnerMode = this;
+				Rig->Follow(nullptr);
+				Rig->Focus(FVector(14500, -8000, Map->HeightAtEI(145, 80) * 100.0));
+				Rig->SetYaw(0);
+				Rig->SetDistance(7200);
+				Next = Elapsed + 4.f;
+				Step = Shot = 0;
+			}
+			const double X = Rig->GetActorLocation().X / 100;
+			if (Step == 0 && Elapsed >= Next)
+			{
+				Controller->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W, IE_Pressed, 1));
+				Step = 1;
+			}
+			else if (Step == 1 && X > 234)
+			{
+				Controller->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::W, IE_Released, 0));
+				Controller->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::S, IE_Pressed, 1));
+				Step = 2;
+			}
+			else if (Step == 2 && X < 146)
+			{
+				Controller->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::S, IE_Released, 0));
+				Step = 3;
+			}
+			if (Step && Step < 3 && Elapsed >= Next && Shot < 72)
+			{
+				UE_LOG(LogTemp, Display, TEXT("GrassKeys %d %d %.3f %s %s"), Shot, Step, X,
+					*Rig->Camera->GetComponentLocation().ToString(), *Rig->Camera->GetComponentRotation().ToString());
+				RequestPlaySmokeScreenshot(FPaths::GetPath(PlayLog) / FString::Printf(TEXT("keys%d.png"), Shot++), false, false);
+				Next = Elapsed + 0.045f;
+			}
+		}
+	}
+
 	TickNpcCameraSmoke(Elapsed);
 	// -EIPlayFocusWildlife: the camera follows the first ambient animal once one is shown.
 	if (!bWildlifeFocused && Elapsed >= 1.0f && FParse::Param(FCommandLine::Get(), TEXT("EIPlayFocusWildlife")))

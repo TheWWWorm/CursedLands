@@ -1010,12 +1010,12 @@ SkillsView skillsView(training::Perks& perks, const play::Training& t, float exp
 		l.code = l.target = play::SkillList[k];
 		l.level = t.skills[size_t(k)];
 		l.cost = training::skillCost(t, k);
-		l.plate = l.level < 100;
+		l.plate = l.cost > 0;
 		l.affordable = double(exp) >= double(l.cost);
-		if (atCamp && l.level < 100 && l.affordable) l.command = "train";
+		if (atCamp && l.plate && l.affordable) l.command = "train";
 		l.removable = atCamp && l.level > 0;
 		l.refund = training::rankValue(perks, t, false, l.code);
-		l.minus = l.level == 100 && l.removable;
+		l.minus = !l.plate && l.removable;
 		v.lines.push_back(l);
 	}
 	// Known abilities: each family once, at its highest rank, in learning order.

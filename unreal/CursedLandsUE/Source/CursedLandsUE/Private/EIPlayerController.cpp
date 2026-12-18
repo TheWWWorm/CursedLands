@@ -619,18 +619,9 @@ void AEIPlayerController::SeatPadFeedback(TArray<TPair<uint64, bool>>& Out, uint
 	Level = L ? FMath::Max(0, L->Level()) : 0;  // as the view row carries it to a guest (EIUnitView)
 }
 
-bool AEIPlayerController::SeatTutorialCovered() const
+bool AEIPlayerController::SeatWorldReady() const
 {
-	// The host's own covering screens: the loading cover and its menus (SeatMenusOver).
-	if (const auto* Loading = UEILoadingScreen::Get(this); Loading && Loading->BlocksGameplayInput()) return true;
-	return SeatMenusOver();
-}
-
-bool AEIPlayerController::SeatMenusOver() const
-{
-	// The host's menus with a frozen frame over the field: the Esc menu and its screens, the quests screen, the route map.
-	const AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
-	return Mode && (Mode->IsEscMenuOpen() || Mode->IsObjectivesOpen() || (Mode->TravelMap && Mode->TravelMap->IsOpen()));
+	return true;  // the authority's world is this one
 }
 
 AActor* AEIPlayerController::SeatBirdHero() const
@@ -1072,12 +1063,6 @@ void AEIPlayerController::SeatSelectFace(uint64 Unit, AActor* Body)
 	if (AEIUnit* U = Cast<AEIUnit>(Body)) SelectOnly(U);
 }
 
-bool AEIPlayerController::SeatEscMenuBlocked() const
-{
-	const AEIPlayGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
-	return !Mode || Mode->GameOverBlocksField() || !Mode->EndingStage.IsEmpty();
-}
-
 bool AEIPlayerController::SeatHasPendingChoice() const
 {
 	return !PendingSpell.IsEmpty() || !PendingBelt.IsEmpty();
@@ -1317,9 +1302,9 @@ void AEIPlayerController::SeatEscNotPorted()
 	if (AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>()) ++Mode->EscNotPorted;
 }
 
-void AEIPlayerController::SeatQuick(bool bSave)
+void AEIPlayerController::SeatQuick(bool bSave, bool bLatest)
 {
-	if (AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>()) bSave ? Mode->QuickSave() : Mode->QuickLoad();
+	if (AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>()) bSave ? Mode->QuickSave() : bLatest ? Mode->LoadLatest() : Mode->QuickLoad();
 }
 
 void AEIPlayerController::SeatToggleCamp()

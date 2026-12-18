@@ -113,7 +113,7 @@ inline float spendStartingBudget(play::Training& t,float budget,const std::array
     for(;;) {
         int best=-1;double bestScore=0;
         for(int i=0;i<play::SkillCount;++i) {
-            if(shape[size_t(i)]<=0||t.skills[size_t(i)]>=100) continue;
+            if(shape[size_t(i)]<=0||t.skills[size_t(i)]>=training::skillLimit()) continue;
             const int cost=training::skillCost(t,i);
             if(float(cost)>left) continue;
             const double score=(spent[size_t(i)]+cost)/double(shape[size_t(i)]);
@@ -134,8 +134,8 @@ inline bool presetSkills(const Database& db,const std::string& prototype,std::ar
     out=t.skills;
     return true;
 }
-inline bool applyStartingPreset(Draft& d,float budget) {
-    const StartingGear* g=startingGear(d.prototype);
+inline bool applyStartingPreset(Draft& d,float budget,const StartingGear* custom=nullptr) {
+    const StartingGear* g=custom?custom:startingGear(d.prototype);
     if(!g||!std::isfinite(budget)||budget<0) return false;
     const std::array<int,play::SkillCount> shape=d.training.skills;
     d.armors=g->armors;d.weapons=g->weapons;d.spells=g->spells;d.quick.clear();

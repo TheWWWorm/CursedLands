@@ -567,7 +567,7 @@ void AEIPlayGameMode::WriteSmokeReport(UNavigationSystemV1* Nav)
 				if (const AEIUnit* T = NoiseTarget.Get())
 				{
 					J->SetStringField(TEXT("noise_target"), T->DisplayName);
-					J->SetNumberField(TEXT("noise_target_hearing"), T->Stats.Hearing);
+					J->SetNumberField(TEXT("noise_target_hearing"), T->HearingRange());
 					if (const AEIUnitAI* AI = Cast<AEIUnitAI>(T->GetController()))
 					{
 						J->SetNumberField(TEXT("noise_target_moves"), AI->SuspicionMoves);

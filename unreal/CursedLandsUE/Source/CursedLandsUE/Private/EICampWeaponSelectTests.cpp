@@ -6,6 +6,7 @@
 #include "EICampScreen.h"
 #include "EIFormats.h"
 #include "EIFormats_camp.h"
+#include "EIFormats_shops.h"
 #include "EIGameData.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayGameState.h"
@@ -113,6 +114,29 @@ bool FEICampWeaponSelectTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("the copy in hand stays (before: it was taken)"), Hero->Weapons[0], Blade);
 	TestEqual(TEXT("with its own wear"), Hero->WeaponWear[0], Full * 0.5f, 0.01f);
 	TestEqual(TEXT("the pressed copy is in the bag"), GS->Bag.FindRef(Other), 1);
+
+	// GPA-spells-5: a piece with spent charge comes off like any other, and the charge stays on it both ways.
+	// Before, the cell's entry was looked up plain, so a discharged piece stayed on; and the bag's copy came back full.
+	const std::string ChargedId = "unique sword.steel|weak{it}";
+	const float FullCharge = ei::shops::charge(Db, ChargedId);
+	if (!TestTrue(TEXT("an enchanted blade with a charge"), FullCharge > 0.0f)) return false;
+	const std::string SpentId = ei::shops::withCharge(Db, ChargedId, FullCharge * 0.25f);
+	const auto ChargeOf = [&Db](const FString& Item) { return ei::shops::charge(Db, TCHAR_TO_UTF8(*Item)); };
+	GS->Bag.Reset();
+	Hero->Weapons = {TEXT("sword.iron"), UTF8_TO_TCHAR(SpentId.c_str())};
+	Hero->WeaponWear = {0.0f, 2.0f};
+	Hero->EnsureWeaponCellInstances();
+	Hero->RefreshEquipment();
+	const FString SpentCell = UTF8_TO_TCHAR(ei::camp::withWear(SpentId, 2.0f).c_str());
+	Camp->Press(SpentCell, TEXT("worn"));
+	if (!TestTrue(FString::Printf(TEXT("the discharged blade comes off (before: it stuck): %s"), *Camp->LastPress),
+		Hero->Weapons.Num() == 1 && GS->Bag.Num() == 1)) return false;
+	const FString InBag = GS->Bag.CreateConstIterator().Key();
+	TestEqual(TEXT("the bag's copy keeps the spent charge"), ChargeOf(InBag), FullCharge * 0.25f, 0.01f);
+	TestEqual(TEXT("and its wear"), ei::camp::wearOf(TCHAR_TO_UTF8(*InBag)), 2.0f, 0.01f);
+	Camp->Press(InBag, TEXT("bag"));
+	if (!TestTrue(TEXT("it goes on again: ") + Camp->LastPress, Hero->Weapons.Num() == 2 && GS->Bag.IsEmpty())) return false;
+	TestEqual(TEXT("still with a quarter of its charge (before: full again)"), ChargeOf(Hero->Weapons.Last()), FullCharge * 0.25f, 0.01f);
 	return !HasAnyErrors();
 }
 #endif

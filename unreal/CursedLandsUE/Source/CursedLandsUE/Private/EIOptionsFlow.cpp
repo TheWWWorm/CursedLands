@@ -413,14 +413,27 @@ TArray<FKey> AEIPlayerController::DirectBinding(const FString& Action)
     return Bound;
 }
 
+TArray<FKey> AEICampaignViewController::FieldAimPartKeys(int32 Part)
+{
+	// Game.held_aim's AIM_ORDER. The host caches these at ApplyKeyBindings. A guest reads them live.
+	static const TCHAR* const AimNames[] = {TEXT("cs_head"), TEXT("cs_body"), TEXT("cs_lhand"), TEXT("cs_rhand"), TEXT("cs_lleg"), TEXT("cs_rleg")};
+	return Part >= 0 && Part < int32(UE_ARRAY_COUNT(AimNames)) ? AEIPlayerController::OptionKeysNow(AimNames[Part]) : TArray<FKey>();
+}
+
+void AEICampaignViewController::FieldBuildDirectBindings(TMap<FString, TArray<FKey>>& Keys)
+{
+	Keys.Reset();
+	for (const auto& Action : ei::options::actions())
+	{
+		if (Action.group != ei::options::DirectKeysGroup) continue;
+		const FString Name = UTF8_TO_TCHAR(Action.name);
+		Keys.Add(Name, AEIPlayerController::DirectBinding(Name));
+	}
+}
+
 void AEIPlayerController::ApplyKeyBindings()
 {
-	// The polled keys (Game.held_aim's AIM_ORDER, the zoom keys).
-	static const TCHAR* const AimNames[6] = {TEXT("cs_head"), TEXT("cs_body"), TEXT("cs_lhand"), TEXT("cs_rhand"), TEXT("cs_lleg"), TEXT("cs_rleg")};
-	for (int32 I = 0; I < 6; ++I)
-	{
-		AimKeys[I] = OptionKeysNow(AimNames[I]);
-	}
+	for (int32 I = 0; I < int32(UE_ARRAY_COUNT(AimKeys)); ++I) AimKeys[I] = FieldAimPartKeys(I);
 	ZoomInKeys = OptionKeysNow(TEXT("camera_zoom_in"));
 	ZoomOutKeys = OptionKeysNow(TEXT("camera_zoom_out"));
 	if (!Context)
@@ -474,17 +487,12 @@ void AEIPlayerController::ApplyKeyBindings()
 		Context->MapKey(P.Value->Action, P.Key).Modifiers = P.Value->Modifiers;
 	}
 	++KeyBindingsApplied;
-	DirectKeys.Reset();
+	FieldBuildDirectBindings(DirectKeys);
 	if (DirectContext) DirectContext->UnmapAll();
-	for (const ei::options::Action& A : ei::options::actions())
+	if (DirectContext && DirectBlockAction)
 	{
-		if (A.group != ei::options::DirectKeysGroup) continue;
-		const FString Name = UTF8_TO_TCHAR(A.name);
-		const TArray<FKey>& Bound = DirectKeys.Add(Name, DirectBinding(Name));
-		if (DirectContext && DirectBlockAction)
-		{
-			for (const FKey& K : Bound) DirectContext->MapKey(DirectBlockAction, K);
-		}
+		for (const auto& Binding : DirectKeys)
+			for (const FKey& K : Binding.Value) DirectContext->MapKey(DirectBlockAction, K);
 	}
 	ApplyControlMode();
 	FieldApplyMouse();  // GameData.apply_mouse_mode, as a guest's ApplyGuestKeyBindings (CL-386)

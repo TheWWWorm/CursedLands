@@ -1,5 +1,7 @@
 // EN / RU / DE of the port-extra surfaces, the remake's RemakeText where it has them.
 	{TEXT("Camera style"), TEXT("Тип камеры"), TEXT("Kamerastil")},
+	{TEXT("Yes"), TEXT("Да"), TEXT("Ja")},
+	{TEXT("No"), TEXT("Нет"), TEXT("Nein")},
 	// A moved Godot quick or auto save with no game text to name it (PAR-9a45d29).
 	{TEXT("QUICK SAVE"), TEXT("БЫСТРОЕ СОХРАНЕНИЕ"), TEXT("SCHNELLSPEICHERN")},
 	{TEXT("Autosave (when entering)"), TEXT("Автосохранение (при входе)"), TEXT("Autospeichern (beim Betreten)")},

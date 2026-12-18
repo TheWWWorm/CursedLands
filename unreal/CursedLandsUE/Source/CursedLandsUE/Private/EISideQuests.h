@@ -27,8 +27,8 @@ std::vector<ei::sidequests::Quest> ReadAll(const ei::GameData& Game);
 // Quest archive id -> campaign zone of its map, excluding multiplayer-only maps.
 const std::map<std::string, std::string>& CampaignZones(const UObject* Context);
 // The campaign zone an .mq archive's ground (its #res .mpr) belongs to, also in LMP: an LMP quest map has no zone
-// text of its own, so the quest screen titles it with its ground's (GitHub #189). Empty when none.
-FString GroundZone(const UObject* Context, const FString& Archive);
+// text of its own, so the quest screen titles it with its ground's (GitHub #189), including renamed terrain.
+FString GroundZone(const UObject* Context, const ei::daylight::Zone& Zone);
 const ei::sidequests::Quest* Find(const UObject* Context, const FString& Id);
 // A quest's own experience and money, as its objectives show them and an LMP completion pays them (PAR-2939828):
 // the quests database row when there is one, else the quest map's quest.reg [quest]. 0 when neither knows it.

@@ -20,11 +20,6 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Misc/App.h"
 
-namespace
-{
-const TCHAR* const GuestAimNames[6] = {TEXT("cs_head"), TEXT("cs_body"), TEXT("cs_lhand"), TEXT("cs_rhand"), TEXT("cs_lleg"), TEXT("cs_rleg")};
-}
-
 int32 AEICoopSessionPlayerController::GuestHeldAim() const
 {
 	return FieldHeldAim();
@@ -38,14 +33,7 @@ void AEICoopSessionPlayerController::GuestAimKeyPressed(int32 I)
 // The guest's aim primitives (FieldHeldAim, FieldAimWheelTick, EIFieldSeat.cpp).
 TArray<FKey> AEICoopSessionPlayerController::SeatAimKeys(int32 I) const
 {
-	return I >= 0 && I < 6 ? AEIPlayerController::OptionKeysNow(GuestAimNames[I]) : TArray<FKey>();
-}
-
-bool AEICoopSessionPlayerController::SeatDirectAimKeys(TArray<FKey>& Keys) const
-{
-	if (!GuestDirect.Entity || GuestDirect.Mode <= 1) return false;
-	if (const TArray<FKey>* Bound = GuestDirect.Keys.Find(TEXT("direct_aim"))) Keys = *Bound;
-	return true;
+	return FieldAimPartKeys(I);
 }
 
 bool AEICoopSessionPlayerController::SeatHasPendingChoice() const

@@ -119,7 +119,7 @@ bool AEICampaignViewController::FieldEnsureEscMenu()
 	(*S.Menu)->Locked = [Self](const FString& Action)
 	{
 		const AEICampaignViewController* Seat = Self.Get();
-		return Seat && (Action == TEXT("save") || Action == TEXT("load")) && !Seat->SeatEscCampaignAllows(Action == TEXT("save"));
+		return Seat && (Action == TEXT("save") || Action == TEXT("load")) && !Seat->FieldEscCampaignAllows(Action == TEXT("save"));
 	};
 	SeatEscBuilt();
 	return true;
@@ -268,13 +268,6 @@ bool AEIPlayerController::SeatEscSlots(FEIEscSeatSlots& Out)
 	if (!Mode) return false;
 	Out = EIEscSlotsOf(*Mode);
 	return true;
-}
-
-bool AEIPlayerController::SeatEscCampaignAllows(bool bSave) const
-{
-	// Issue 142: the authority's game mode names what its game refuses (AEICoopSessionPlayGameMode in a session).
-	const AEIPlayGameMode* M = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
-	return !M || (bSave ? M->AllowsCampaignPersistence() : M->AllowsCampaignLoad());
 }
 
 void AEIPlayerController::SeatEscPressed(const FString& Action)

@@ -244,8 +244,8 @@ void SEIZoneObjectives::Fill(const FString& Id)
 	std::string ZoneKey = Game.text("zone " + std::string(TCHAR_TO_UTF8(*Zone)));
 	// An LMP quest map has no text of its own: its ground's campaign zone's (z3q1 on zone3Obr: gz3g, the Foothills),
 	// not its id (GitHub #189).
-	if (ZoneKey.empty())
-		if (const FString Ground = EISideQuests::GroundZone(W, Zone); !Ground.IsEmpty()) ZoneKey = Game.text("zone " + EIUnreal::Utf8(Ground));
+	if (ZoneKey.empty() && Z)
+		if (const FString Ground = EISideQuests::GroundZone(W, *Z); !Ground.IsEmpty()) ZoneKey = Game.text("zone " + EIUnreal::Utf8(Ground));
 	FString(UTF8_TO_TCHAR(ZoneKey.c_str())).ParseIntoArray(ZoneText, TEXT("\n"), false);
 	Title = ZoneText.IsEmpty() || ZoneText[0].TrimStartAndEnd().IsEmpty() ? Zone : ZoneText[0].TrimStartAndEnd();
 	FString Paragraph;

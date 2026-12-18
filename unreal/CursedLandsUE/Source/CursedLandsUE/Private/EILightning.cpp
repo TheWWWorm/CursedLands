@@ -101,6 +101,13 @@ int32 AEILightning::Add(const ei::Vec3& A, const ei::Vec3& B, double Param, floa
 	return NextId++;
 }
 
+void AEILightning::SetCastBolt(int32 Handle, int32 Id)
+{
+	int32 Old;
+	if (CastBolts.RemoveAndCopyValue(Handle, Old)) Remove(Old);
+	if (Id && Has(Id)) CastBolts.Add(Handle, Id);
+}
+
 void AEILightning::Remove(int32 Id)
 {
 	SpellBolts.Remove(Id);

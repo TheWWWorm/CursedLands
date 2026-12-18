@@ -474,6 +474,12 @@ UEIGridNav::FRow* UEIGridNav::RowOfHandle(int32 Handle) const
 	return Found ? *Found : nullptr;
 }
 
+uint64 UEIGridNav::SectorEntry(const AEIUnit* Unit) const
+{
+	const FRow* Row = ByUnit.FindRef(Unit);
+	return Grid && Row && Row->Handle >= 0 ? Grid->unit(Row->Handle).sectorEntry : 0;
+}
+
 UEIGridNav::FRow* UEIGridNav::RowOf(const AEIUnit* Unit)
 {
 	FRow** Found = ByUnit.Find(Unit);

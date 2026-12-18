@@ -283,6 +283,33 @@ bool FEICoopHudPlayerTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("Auto returns to tactical when the guest uses its keyboard"), PC->GuestDirectMode(), 1);
     auto* Camera = PC->HUDCameraPawn();
     if (!TestNotNull(TEXT("local field camera"), Camera)) return false;
+    // AUD-e309a92: with Camera follow off a guest's follow is one centring on the place its subject stood at. Before, it
+    // was asked for again on every tick, so the view went on after the moving subject.
+    {
+        const int32 SavedFollow = EIOptions::Get("cam_follow"), SavedStyle = EIOptions::Get("camera_style");
+        const FVector Stood = Other->GetActorLocation();
+        ON_SCOPE_EXIT
+        {
+            EIOptions::Set("cam_follow", SavedFollow);
+            EIOptions::Set("camera_style", SavedStyle);
+            Other->SetActorLocation(Stood);
+            PC->StopFollowHUD();
+            PC->TickHUD(0.f);
+        };
+        EIOptions::Set("cam_follow", 0);
+        EIOptions::Set("camera_style", 1);
+        if (!TestFalse(TEXT("the field takes this seat's camera"), PC->HUDFieldBlocked())) return false;
+        TestTrue(TEXT("the other hero is followed"), PC->FollowHUD(20));
+        PC->TickHUD(0.f);
+        TestTrue(TEXT("the camera centres once"), Camera->IsCentring() && !Camera->IsFollowing());
+        TestTrue(TEXT("on where the hero stood"), Camera->CentringGoal().Equals(Stood, 1.0));
+        Other->SetActorLocation(Stood + FVector(500, 0, 0));
+        PC->TickHUD(0.f);
+        TestTrue(TEXT("the hero walked on: the goal stays (before: it moved along every tick)"), Camera->CentringGoal().Equals(Stood, 1.0));
+        TestTrue(TEXT("a second request"), PC->FollowHUD(20));
+        PC->TickHUD(0.f);
+        TestTrue(TEXT("centres on where it stands now"), Camera->CentringGoal().Equals(Stood + FVector(500, 0, 0), 1.0));
+    }
     const int32 SavedZoom = EIOptions::Get("cam_zoom_speed");
     ON_SCOPE_EXIT { EIOptions::Set("cam_zoom_speed", SavedZoom); };
     EIOptions::Set("cam_zoom_speed", 75);

@@ -40,6 +40,40 @@
 #include "EICoopHudState.h"
 #include "EIHUD.h"
 #include "EICameraPawn.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogEICoopProbeCamera, Log, All);
+
+namespace
+{
+// CL-939. In the legacy probe both seats follow their own party member
+// with one lens and offset. The initial baseline can precede the body.
+void ProbeCamera(AEICoopPlayerController& PC, TObjectPtr<ACameraActor>& Camera, TOptional<FVector> Feet = {})
+{
+    if (PC.HUDCameraPawn()) return;
+    if (!Camera)
+    {
+        Camera = PC.GetWorld()->SpawnActor<ACameraActor>();
+        if (!Camera) return;
+        Camera->GetCameraComponent()->SetFieldOfView(55);
+    }
+    // A late spectator transition can replace the baseline view. Keep it
+    // on the followed unit until the HUD takes control.
+    if (PC.GetViewTarget() != Camera.Get()) PC.SetViewTarget(Camera);
+    if (!Feet.IsSet()) return;
+
+    const FVector At = Feet.GetValue();
+    Camera->SetActorLocation(At + FVector(-1200, -1400, 1800));
+    Camera->SetActorRotation((At - Camera->GetActorLocation()).Rotation());
+    if (UE_LOG_ACTIVE(LogEICoopProbeCamera, Verbose))
+    {
+        const FVector Offset = Camera->GetActorLocation() - At;
+        UE_LOG(LogEICoopProbeCamera, Verbose, TEXT("probe view %d %.2f %.2f %.2f %.2f %.6f"),
+            int32(PC.GetViewTarget() == Camera.Get()), Camera->GetCameraComponent()->FieldOfView,
+            Offset.X, Offset.Y, Offset.Z, FVector::DotProduct(Camera->GetActorForwardVector(), -Offset.GetSafeNormal()));
+    }
+}
+}
+
 AEICoopPlayerController::AEICoopPlayerController()
 {
     PrimaryActorTick.bCanEverTick = true;
@@ -89,7 +123,10 @@ void AEICoopPlayerController::BeginPlay()
 void AEICoopPlayerController::Tick(float DeltaSeconds)
 {
     Super::Tick(DeltaSeconds);
-    if (IsLocalController()) TickHUD(DeltaSeconds);
+    // CL-939. Exercise the legacy fallback for a full probe on both seats.
+    // Normally the HUD takes over as soon as its selection is available.
+    const bool bProbeCamera = IsLegacyCoopLane() && FParse::Param(FCommandLine::Get(), TEXT("EICoopProbeCamera"));
+    if (IsLocalController() && !bProbeCamera) TickHUD(DeltaSeconds);
     if (CoopClient->Baseline && CoopClient->OwnedMotionFrames)
         if (const auto Replica=Replicas.FindRef(CoopClient->Owned))
         {
@@ -101,19 +138,10 @@ void AEICoopPlayerController::Tick(float DeltaSeconds)
     if(!IsLegacyCoopLane())return;
     if (GetNetMode() != NM_Client)
     {
-        if (!HUDCamera && IsLocalController() && FParse::Param(FCommandLine::Get(), TEXT("EICoopCombatProbe")))
+        if (IsLocalController() && (bProbeCamera || FParse::Param(FCommandLine::Get(), TEXT("EICoopCombatProbe"))))
             if (auto Mode = GetWorld()->GetAuthGameMode<AEICoopGameMode>(); Mode && !Mode->Party.IsEmpty())
-            {
-                if (!ReplicaCamera)
-                {
-                    ReplicaCamera = GetWorld()->SpawnActor<ACameraActor>();
-                    ReplicaCamera->GetCameraComponent()->FieldOfView = 55;
-                    SetViewTarget(ReplicaCamera);
-                }
-                const FVector At = Mode->Party[0]->FeetLocation();
-                ReplicaCamera->SetActorLocation(At + FVector(-1200, -1400, 1800));
-                ReplicaCamera->SetActorRotation((At - ReplicaCamera->GetActorLocation()).Rotation());
-            }
+                // Authority resolves the local subject from the party.
+                ProbeCamera(*this, ReplicaCamera, Mode->Party[0]->FeetLocation());
         return;
     }
     TickReplicaClient(DeltaSeconds);
@@ -169,12 +197,9 @@ void AEICoopPlayerController::TickReplicaClient(float DeltaSeconds)
         FJsonSerializer::Serialize(Progress, TJsonWriterFactory<>::Create(&Text));
         FFileHelper::SaveStringToFile(Text, *(S.Result + TEXT(".progress.json")), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
     }
-    if (auto Own = Replicas.FindRef(S.Owned); Own && ReplicaCamera && !HUDCamera)
-    {
-        FVector At = Own->GetActorLocation();
-        ReplicaCamera->SetActorLocation(At + FVector(-1200, -1400, 1800));
-        ReplicaCamera->SetActorRotation((At - ReplicaCamera->GetActorLocation()).Rotation());
-    }
+    // The guest resolves the same subject from the received owner id.
+    if (auto Own = Replicas.FindRef(S.Owned); Own && ReplicaCamera)
+        ProbeCamera(*this, ReplicaCamera, Own->GetActorLocation());
 }
 void AEICoopPlayerController::ServerHello_Implementation(const FEICoopManifest &Manifest)
 {
@@ -224,14 +249,13 @@ void AEICoopPlayerController::ClientBaseline_Implementation(const FEICoopManifes
         if (!ReplicaMap) { S.Error = TEXT("replica map spawn failed"); return; }
         FString Error;
         if (!ReplicaMap->LoadMap(UEIGameDataSubsystem::DefaultRoot(), TEXT("zone1"), TEXT("zone1"), false, false,
-                                 Error))
+                                 Error) || !EIWorldPresentation::CampaignMapReady(*ReplicaMap, Error))
         {
             S.Error = Error;
             return;
         }
-        ReplicaCamera = GetWorld()->SpawnActor<ACameraActor>();
-        ReplicaCamera->GetCameraComponent()->FieldOfView = 55;
-        SetViewTarget(ReplicaCamera);
+        // Install the view before the guest renderer starts, as soon as the baseline arrives.
+        ProbeCamera(*this, ReplicaCamera);
         EIWorldPresentation::ActivateCampaignRenderer(*GetWorld(), RenderMode);
     }
     if (!InstallViewActors(Epoch, Serial, LocalPlayer, OwnedEntity, HostEntity, Units))

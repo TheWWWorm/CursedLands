@@ -2814,6 +2814,10 @@ static void testQuestReregistration() {
 	// restart_same_quest: the second QStart's objectives replace the abandoned recording (before: appended to it).
 	auto q = run("\tQStart( \"m1\" )\n\tQObjKillUnit( \"GetObject(5)\" )\n\tQStart( \"m1\" )\n\tQObjArea( 3 )\n\tQFinish( )");
 	CHECK(q.size() == 1 && q[0].objs.size() == 1 && q[0].objs[0].kind == "QObjArea" && q[0].defined);
+	// Changing the name also replaces the unfinished recording, never an already compiled chain.
+	q = run("\tQStart( \"kept\" )\n\tQObjArea( 1 )\n\tQFinish( )\n\tQStart( \"old\" )\n\tQObjArea( 2 )\n"
+		"\tQStart( \"new\" )\n\tQObjArea( 3 )\n\tQFinish( )");
+	CHECK(q.size() == 2 && q[0].id == "kept" && q[0].defined && q[1].id == "new" && q[1].defined);
 	// second_registration_same_quest: a fresh registration after QFinish compiles its own chain (before: none).
 	q = run("\tQStart( \"m2\" )\n\tQObjArea( 1 )\n\tQFinish( )\n\tQStart( \"m2\" )\n\tQObjArea( 2 )\n\tQFinish( )");
 	CHECK(q.size() == 2 && q[0].objs.size() == 1 && q[1].objs.size() == 1 && q[1].objs[0].arg != q[0].objs[0].arg && q[1].defined);
@@ -2838,6 +2842,8 @@ static void testScript() {
 	CHECK(script::nameId("merc1") == 1000059184);
 	CHECK(script::nameId("OrcC") == 1000012327);
 	CHECK(script::roundEven(2.5f) == 2 && script::roundEven(3.5f) == 4 && script::roundEven(2.51f) == 3 && script::roundEven(-0.5f) == 0);
+	CHECK(script::roundEven(0x1p31f) == INT32_MIN && script::roundEven(-0x1p32f) == INT32_MIN);
+	CHECK(script::roundEven(2147483520.0f) == 2147483520);
 	CHECK(near(script::randomValue(10, 0x80000000u), 5));
 	const char* text = R"(// a comment
 GlobalVars ( gGuards : group, gBoss : object, gN : float )
@@ -2914,6 +2920,29 @@ WorldScript
 		CHECK(vm.vars["q.side"] == 3);
 		CHECK(side.vars.empty());
 		CHECK(host.changed.back() == "q.side");
+	}
+	{
+		// 004ba010, 004b41e0 case 0xc5. Generated quest conditions
+		// read these same handles even outside the Lua call frame.
+		Program areaProgram = Program::parse(R"(
+WorldScript
+(
+	AddRectToArea( 1.5, 1, 2, 3, 4 )
+	AddRoundToArea( 2.5, 0, 0, 1 )
+	AddRoundToArea( 3.75, 4, 5, 1 )
+	DeleteArea( 3.5 )
+	GSSetVar( 0, "q.inside", IsInArea(1.75, 3, 4) )
+)
+)");
+		CHECK(areaProgram.errors.empty());
+		ScriptHost areaHost;
+		VM area(areaProgram, &areaHost);
+		area.start();
+		area.tick(script::Poll);
+		CHECK(area.vars["q.inside"] == 1 && area.areas.size() == 1);
+		CHECK(area.inArea(2, 3, 4) && area.inArea(2, 0, 0));
+		CHECK(!area.inArea(2, .28f, .96f) && area.inArea(2, .28f, .95f));
+		CHECK(!area.inArea(4, 4, 5));
 	}
 	CHECK(vm.inArea(1, 10, 10) && vm.inArea(1, 0, 5) && !vm.inArea(1, 10.01f, 5));
 	CHECK(vm.inArea(2, 21.9f, 20) && !vm.inArea(2, 22, 20) && !vm.inArea(3, 0, 0));

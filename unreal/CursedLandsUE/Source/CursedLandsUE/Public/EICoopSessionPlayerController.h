@@ -36,10 +36,9 @@ public:
     int64 LastGuestOrder() const {return GuestSequence;}
     // PadField for a guest (pad_field.gd takes_input: a zone, no screen): the buttons and the sticks.
     bool GuestPadDirect() const { return FieldDirectView(); }  // direct_control.gd active(), the host's DirectSelected (CL-361)
-    bool GuestPadPointer() const { return GuestPadDirect() ? GuestDirectPointer() : bGuestPadPointer; }
     void GamepadFieldStep(const UEIGamepadSubsystem& Pad, bool bSteer, float Dt);
     void GamepadStopSteering() override;
-    bool bGuestPadPointer = false, bGuestPadSteering = false;
+    bool bGuestPadSteering = false;
     ei::pad::WalkGesture<int64> PadWalk;
     int32 GuestPadMoves = 0;
     // PadField's soft target, ring and wheel pages for the guest (EICoopGuestPadWheel.cpp).
@@ -123,8 +122,7 @@ public:
     virtual void SeatUseBelt(int32 Slot, bool bNow) override;
     virtual bool SeatPanelsReady() const override;
     virtual bool SeatVillage() const override;
-    virtual bool SeatTutorialCovered() const override;
-    virtual bool SeatMenusOver() const override;
+    virtual bool SeatWorldReady() const override;
     virtual void SeatOwnUnitStates(TArray<TPair<uint64, bool>>& Out) const override;
     virtual bool SeatLeaveBoxMayShow() const override;
     virtual class SEIMessageBox* SeatLeaveBox() override;
@@ -135,9 +133,8 @@ public:
     virtual void SeatSelectOnlySaid(uint64 Unit) override;
     virtual bool SeatUnitFeet(uint64 Unit, FVector& Out) const override;
     virtual void SeatClearPadTarget() override { GuestPadTarget = FGuestPadTarget(); }
-    virtual bool SeatQuickAllowed(bool bSave) const override;
+    virtual FEIQuickFacts SeatQuickFacts() const override;
     virtual void SeatCloseEsc() override { GuestCloseMenu(); }
-    virtual void SeatQuickLatest(bool bSave) override { GuestQuick(bSave, true); }
     virtual void SeatEscCovered(bool bCovered) override;
     virtual class SEIMessageBox* SeatEscBox() override;
     virtual void SeatQuitConfirmed() override;
@@ -146,7 +143,6 @@ public:
     // flow. A network game's menu never stops the shared world (GameHUD._open_menu: not multiplayer_game), and a
     // guest never manages the game, so it has no Save / Load screen to build or keep over the signpost.
     virtual bool SeatEscSlots(struct FEIEscSeatSlots& Out) override;
-    virtual bool SeatEscCampaignAllows(bool bSave) const override { return !GuestState.bLmp; }
     virtual void SeatEscPressed(const FString& Action) override;
     virtual void SeatEscPause(bool bOn) override {}
     virtual void SeatEscBuilt() override {}
@@ -156,8 +152,6 @@ public:
     virtual bool SeatChoiceArmed() const override;
     virtual bool SeatPendingFriendly() const override;
     virtual bool SeatSelfCastOk() const override;
-    virtual FEISeatHintTarget SeatDirectHintTarget() const override;
-    virtual FEISeatClick SeatPadClick() const override;
     // The guest seat's direct control primitives (CL-358, CL-359; EICoopGuestKeys.cpp).
     virtual bool SeatDirectDriving() const override { return GuestDirect.Entity != 0; }
     virtual bool SeatDirectWaitNeutral() const override { return GuestDirect.WaitNeutral; }
@@ -170,7 +164,6 @@ public:
     virtual bool SeatDirectHostile(AActor* Body) override;
     virtual AActor* SeatDirectMelee(const EIUnitView::Presentation& Source, const FVector& Direction) override;
     virtual bool SeatDirectLeaderHeld() override;
-    virtual bool SeatInteractUnitAt(const FVector2D& At, uint64 Skip, FEISeatInteractUnit& Out) const override;
     virtual void SeatShownLoot(TArray<FEISeatInteractUnit>& Out) const override;
     virtual bool SeatDirectInteractStop() override;
     virtual bool SeatInteractUnit(uint64 Unit, AActor* Body) override;
@@ -190,16 +183,13 @@ public:
     virtual bool SeatLeverSkill(uint64 Unit, float& Out) const override;
     virtual void SeatLeverQuestIds(TArray<int32>& Out) const override;
     virtual void SeatOpenQuests() override;
-    virtual void SeatQuick(bool bSave) override;
+    virtual void SeatQuick(bool bSave, bool bLatest) override;
     virtual void SeatToggleCamp() override;
     virtual bool SeatHasPendingChoice() const override;
-    // FieldCancelPress's guest primitive (CL-334): its route map holds its menu (the host's travel map takes the key in
-    // its own widget). CL-151: the co-op defeat notice is not modal.
-    virtual bool SeatEscMenuBlocked() const override;
     virtual void SeatCancelPendingChoice() override;
     virtual bool SeatExamining() const override;
     virtual void SeatEndExamination() override;
-    virtual bool SeatPadTargetShown(FEISeatPadMark& Out) const override;
+    virtual uint64 SeatPadTargetKey(const AEILever*& Lever) const override;
     virtual uint64 SeatExaminedUnit() const override;
     virtual void SeatExamineUnit(uint64 Unit, AActor* Body) override;
     virtual bool SeatPadCastPick(const FVector* Point) override;
@@ -220,7 +210,7 @@ public:
     virtual bool SeatPadTargetAt(float X, float Y) override;
     virtual FVector SeatPadAhead(const FVector& GroundDir) override { return GuestPadAhead(GroundDir); }
     virtual void SeatRingTakeTarget(const FVector& Ground) override { GuestRingTarget = GuestPadTarget; GuestRingGround = Ground; }
-    virtual bool SeatRingUnit(FEISeatRingUnit& Out) const override;
+    virtual uint64 SeatRingTargetKey() const override;
     virtual bool SeatRingHasLever() const override { return GuestRingTarget.Lever.IsValid(); }
     // The guest's parts of the seats' pad pages and world labels (CL-457, CL-458); transport: its bag and camp arrive
     // with the host's records, its seat is always a network game's, its fog and open exits are the authority's.
@@ -230,7 +220,6 @@ public:
     virtual bool SeatNetworkGame() const override { return true; }
     virtual int64 SeatLocalPlayer() const override { return int64(HUDContext().player); }  // CL-471
     virtual void SeatLabelEyes(TArray<FEISeatLabelEye>& Out) const override;
-    virtual void SeatLabelUnits(uint64 Leader, TArray<FEISeatLabelUnit>& Out) const override;
     virtual bool SeatLabelFog() const override { return GuestState.bFog; }
     virtual bool SeatLabelExitOpen(int32 Exit) const override { return GuestState.OpenExits.Contains(Exit); }
     // The host's answer for this guest (GuestLeadsExit): in a multiplayer map its open exits, in the campaign only
@@ -411,7 +400,6 @@ public:
     virtual bool SeatObjectivesUp() const override;
     virtual bool SeatNoticeUp() const override;
     virtual bool SeatMapUp() const override;
-    void GuestQuick(bool bSave, bool bLatest = false);
     void GuestOpenQuests();
     // TravelMap.open_objectives on a peer that is not the leader: a region's objectives without travel.
     void GuestTravelObjectives(const FString& Zone);
@@ -424,10 +412,7 @@ public:
     bool GuestBeltInPlace() const;
     TSharedPtr<class SEIOptions> GuestOptions() const {return GuestOptionsPanel;}
     TSharedPtr<class SEIZoneObjectives> GuestObjectives() const {return GuestObjectiveScreen;}
-    int32 GuestBeltAims=0,GuestQuickSent=0,GuestQuickRefused=0,GuestTravelObjectivesOpened=0;
-    FString LastQuickRefusal;  // the English line of the last refused quick save or load (PAR-7727972, tests)
-    // The English refusal of a quick save or load on this guest seat, or null when it goes to the host (PAR-7727972).
-    const TCHAR* GuestQuickRefusal(bool bSave) const;
+    int32 GuestBeltAims=0,GuestQuickSent=0,GuestTravelObjectivesOpened=0;
     int32 GuestAcks=0,GuestAcksRefused=0;  // game.gd "ack" said here, and the ones refused (EICoopGuestAcks.cpp)
     virtual void CancelHUDTarget() override;
     virtual void HUDSpellPicked() override;
@@ -440,21 +425,19 @@ public:
     virtual void SeatChoosePadTarget(int32 Index, double HeldUntil) override;
     TArray<FGuestPadTarget> GuestPadCycleTargets;  // the list SeatPadTargets gave
     virtual void SeatPadMenu() override {GuestOpenMenu();}
-    virtual void SeatPadTogglePointer() override;
     virtual int32 SeatPadViewMode() const override {return GuestDirectMode();}
     virtual void SeatPadView(int32 Mode) override {SetGuestDirectMode(Mode);}
     virtual void SeatUpdatePadTarget(const FVector& GroundDir) override {UpdateGuestPadTarget(GroundDir);}
-    virtual bool SeatPadUnits(uint64 Leader, FVector& LeaderAt, TArray<FEISeatPadUnit>& Out) const override;
+    // CL-995: the authority's answers for this player in its view (talk, revive) over the base's read, and hostility.
+    virtual bool SeatUnit(uint64 Unit, FEISeatUnit& Out) const override;
+    virtual bool SeatHostileTo(uint64 Against, uint64 Unit) const override;
     virtual bool SeatPadPendingTargetOk(const FEISeatPadUnit& Unit) const override;
     virtual void SeatPadStopSteering() override {GamepadStopSteering();}
     virtual void SeatCancelDirectInput() override {CancelGuestDirectInput();}
-    virtual bool SeatPadPointerOn() const override { return GuestPadPointer(); }
     virtual void SeatPadPointerClick() override;
     virtual TArray<FKey> SeatAimKeys(int32 I) const override;
     virtual bool SeatAimWheelShown() const override {return bAimWheelOpen;}
     virtual bool SeatFieldOpen() const override;
-    virtual bool SeatDirectAimKeys(TArray<FKey>& Keys) const override;
-    virtual void SeatOpenAimWheel(bool bDirectView) override {FieldOpenAimWheel(bDirectView && !GuestDirect.Pointer);}
     virtual bool SeatAimWheelPointer(float& X, float& Y) const override {return HUDPointer(X, Y);}
     virtual void SeatReleaseMouseLook() override;
     virtual bool SeatAimKeysBlocked() const override {return bAimWheelOpen || HUDFieldBlocked();}
@@ -475,7 +458,6 @@ public:
 protected:
     virtual bool IsLegacyCoopLane() const override {return false;}
     // FieldOrderOn's session primitives (CL-338; transport: the order on a unit and the lever go to the authority).
-    virtual void SeatClickFacts(uint64 Unit, AActor* Body, ei::controls::Click& C) override;
     virtual class AEILever* SeatPointerLever() override;
     virtual bool SeatClickOrder(uint64 Unit, AActor* Body, bool bAdd, bool bDouble, const FVector* Ground, class AEILever* Lever) override;
     virtual bool SeatUseLever(class AEILever& Lever, bool bRun) override;
@@ -538,7 +520,7 @@ private:
     friend class FEICoopOneScreenListTest;  // CL-329
     friend class FEICoopOneClickRefusedTest;  // CL-465
 #endif
-    UPROPERTY(Transient) TMap<int64,TObjectPtr<AEIMissile>> ProjectileVisuals;
+    TMap<int64,TWeakObjectPtr<AEIMissile>> ProjectileVisuals;  // the level holds them
     int64 ProjectileVisualBaseline=0,ProjectileVisualRevision=0;
     void ApplyProjectileVisuals(const FEICoopGuestEvent& Event);
     void ResetProjectileVisuals();

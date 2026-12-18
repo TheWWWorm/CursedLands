@@ -314,7 +314,7 @@ void UEISpellSubsystem::ProgressSmoke(float DeltaTime)
 			S.StageAt = S.Clock;
 			break;
 		}
-		Comp->Kill();
+		Comp->Kill(ei::anim::BlowSide::Front);
 		S.Num(TEXT("progress_limits_roster_after"), Camp->Roster().Num());
 		S.Num(TEXT("progress_limits_heroes_after"), Camp->Heroes().Num());
 		S.Say(TEXT("progress_dead_caster_shares"), Comp->SharesExperience() ? TEXT("yes") : TEXT("no"));
@@ -450,7 +450,7 @@ void UEISpellSubsystem::ProgressSmoke(float DeltaTime)
 			}
 			Hero->Stats.StealValue = Skill;
 			S.Say(TEXT("progress_robbed_looted"), T->bLooted ? TEXT("yes") : TEXT("no"));
-			T->Kill();
+			T->Kill(ei::anim::BlowSide::Front);
 			S.Say(TEXT("progress_robbed_lootable"), T->IsLootable() ? TEXT("yes") : TEXT("no"));
 			const int32 Got = GS->CorpsesLooted, Items = GS->ItemsLooted;
 			GS->TakeLoot(Hero, T);
@@ -506,7 +506,7 @@ void UEISpellSubsystem::ProgressSmoke(float DeltaTime)
 	case 13:
 		if (AEIUnit* T = S.Foe.Get())
 		{
-			T->Kill();  // the target's death ends it
+			T->Kill(ei::anim::BlowSide::Front);  // the target's death ends it
 		}
 		After(0.5f);
 		break;

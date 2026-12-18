@@ -1,4 +1,5 @@
 #include "EICoopSessionSubsystem.h"
+#include "EISavedEffects.h"
 #include "EICoopZoneAhead.h"
 #include "EILmp.h"
 #include "EICoopSessionState.h"
@@ -143,6 +144,9 @@ void UEICoopSessionSubsystem::CarryGuestHeroes(AEIPlayGameMode& Mode)
     // An orphan, whose player is away, is not: it pays nothing and travels as it lies (CL-36).
     const auto Game=Authority?Authority->Gameplay:nullptr;
     if(!Game)return;
+    // The zone is left for the players not here yet, too: their effects stay in it (CL-155).
+    for(auto& Row:Authority->SavedGuests)EISavedEffects::Drop(Row.Value.Hero);
+    for(auto& Row:Authority->CheckpointBodies)EISavedEffects::Drop(Row.Value);
     // A whole-session move gathers the parties of the zones held beside this world (AUD-039769e): their heroes
     // travel as the others' do (the held zones go with the move, TravelWorld).
     for(const auto& Held:Authority->HeldGameplay)if(Held.Value && Held.Value->Mode.IsValid()) {

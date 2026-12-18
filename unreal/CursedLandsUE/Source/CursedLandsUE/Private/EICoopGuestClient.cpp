@@ -126,6 +126,7 @@ FEICoopGuestScenery CaptureScenery(const AEIMapActor& Map, int64 Epoch, int64 Ba
 	{
 		S.QuestMob = Map.SideQuest();
 		S.AddedMobs = Map.AddedMobs;
+		S.AddedMobModes = Map.AddedMobModes;
 		for (const auto& L : Map.AllLevers())
 			if (const AEILever* Lever = L.Value.Get())
 			{
@@ -182,17 +183,24 @@ bool ApplyScenery(AEIMapActor& Map, const FEICoopGuestScenery& S, bool bFresh, b
 	if (S.LeverRevision >= 0)
 	{
 		// The host's AddMob: the files' torches and their fire (ONE-torch-fire).
-		const auto Add = [&Map](const FString& File)
+		const auto Add = [&Map](const FString& File, EEIMobLoad LoadMode)
 		{
 			ei::Mob Added;
-			EIWorldPresentation::AddMob(Map, File, Added);  // INDEX_NONE for one added before
+			EIWorldPresentation::AddMob(Map, File, Added, LoadMode);
 		};
 		if (!S.QuestMob.IsEmpty() && !bQuestMobApplied)
 		{
-			Add(S.QuestMob.ToLower() + TEXT(".mob"));
+			Add(S.QuestMob.ToLower() + TEXT(".mob"), EEIMobLoad::Once);
 			bQuestMobApplied = true;
 		}
-		for (const FString& File : S.AddedMobs) Add(File);
+		// Replicated lists are cumulative. A repeat is a new row, never a repeated packet.
+		for (int32 I = Map.ReceivedMobCount; I < S.AddedMobs.Num(); ++I)
+		{
+			EEIMobLoad LoadMode;
+			if (!EIReadMobLoad(S.AddedMobModes, S.AddedMobs.Num(), I, LoadMode)) return false;
+			Add(S.AddedMobs[I], LoadMode);
+			++Map.ReceivedMobCount;
+		}
 	}
 	// 2. Moved and removed objects (SetCP, RemoveObjectFromServer), as a load restores them; only what differs
 	//    from what this map already shows, so a lift's step rebuilds the lift alone.
@@ -741,11 +749,17 @@ bool RestoreOpeningZone(UEISaveGame& Save, bool* Applied)
 		!FMath::IsFinite(Scene->WorldHour) || Scene->WorldHour < 0.0f || Scene->WorldHour >= 24.0f)
 		return false;
 	TSet<FString> Added;
-	for (FString& Mob : Scene->AddedMobs)
+	for (int32 I = 0; I < Scene->AddedMobs.Num(); ++I)
 	{
+		FString& Mob = Scene->AddedMobs[I];
 		const FString Name = CoopOpeningAsset(Mob, TEXT(".mob"));
-		if (Name.IsEmpty() || Added.Contains(Name)) return false;
-		Added.Add(Name);
+		EEIMobLoad LoadMode;
+		if (Name.IsEmpty() || !EIReadMobLoad(Scene->AddedMobModes, Scene->AddedMobs.Num(), I, LoadMode)) return false;
+		if (LoadMode == EEIMobLoad::Once)
+		{
+			if (Added.Contains(Name)) return false;
+			Added.Add(Name);
+		}
 		Mob = Name + TEXT(".mob");
 	}
 	if (!ProjectCoopOpeningActors(*Scene, Save)) return false;
@@ -759,6 +773,7 @@ bool RestoreOpeningZone(UEISaveGame& Save, bool* Applied)
 	Save.Mob = SceneMob;
 	Save.Diplomacy = MoveTemp(Scene->Diplomacy);
 	Save.AddedMobs = MoveTemp(Scene->AddedMobs);
+	Save.AddedMobModes = MoveTemp(Scene->AddedMobModes);
 	Save.Units = MoveTemp(Scene->Units);
 	Save.DetachedUnits = MoveTemp(Scene->DetachedUnits);
 	Save.WaterLevels = MoveTemp(Scene->WaterLevels);
@@ -1065,13 +1080,6 @@ void AEICoopSessionPlayerController::SendGuestOrder(FEICoopGuestOrder& Order)
 	Order.Sequence = ++GuestSequence;
 	ServerGuestOrder(Order);
 }
-void AEICoopSessionPlayerController::SeatClickFacts(uint64 Unit, AActor* Body, ei::controls::Click& C)
-{
-    AEICoopPlayerController::SeatClickFacts(Unit, Body, C);
-    // Game.revive_target through the rule every seat runs (CL-330), on this seat's rows.
-    const auto* View = Unit ? HUDView(int64(Unit)) : nullptr;
-    C.revivable = View && !View->alive && GuestCanRevive(*View);
-}
 AEILever* AEICoopSessionPlayerController::SeatPointerLever()
 {
     float X = 0.0f, Y = 0.0f;
@@ -1189,7 +1197,7 @@ void AEICoopSessionPlayerController::ApplyGuestScenery(const TArray<uint8>& Payl
     // Complete refreshes can repeat either section. Do not rebuild unchanged
     // scenery, but validate all of it above before advancing either revision.
     if (S.LeverRevision == SceneryLeverRevision) {
-        S.LeverRevision = -1; S.Levers.Reset(); S.AddedMobs.Reset(); S.QuestMob.Reset();
+        S.LeverRevision = -1; S.Levers.Reset(); S.AddedMobs.Reset(); S.AddedMobModes.Reset(); S.QuestMob.Reset();
     }
     if (S.ObjectRevision == SceneryObjectRevision) { S.ObjectRevision = -1; S.Objects.Reset(); }
     if (S.LeverRevision < 0 && S.ObjectRevision < 0) return;

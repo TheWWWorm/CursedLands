@@ -386,7 +386,13 @@ void UEILoadingScreen::OpenModeLevel(UObject* WorldContext, const FString& Optio
 {
 	UWorld* World = WorldContext ? WorldContext->GetWorld() : nullptr;
 	if (!World) return;
-	if (UEILoadingScreen* Loading = Get(WorldContext)) Loading->Prepare(FString(), FString(), ei::loading::Kind::NewZone);
+	if (UEILoadingScreen* Loading = Get(WorldContext))
+	{
+		// CL-817: this switch has no zone to identify later. Show the default
+		// progress picture now, including while OpenLevel blocks the game thread.
+		if (Loading->IsUp()) Loading->Remove();
+		Loading->Begin(FString(), FString(), ei::loading::Kind::NewZone);
+	}
 	UGameplayStatics::OpenLevel(World, FName(*World->GetOutermost()->GetName()), true, Options);
 }
 
@@ -863,7 +869,7 @@ void UEILoadingScreen::Fields(FJsonObject& J) const
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
-// CL-184: Autochess <-> menu switches reload the level; the black cover is up from the click and goes once the new
+// CL-184: Autochess <-> menu switches reload the level; the loading picture appears on click and goes once the new
 // world's first frames settle, instead of the last frame frozen on screen through the load.
 namespace
 {

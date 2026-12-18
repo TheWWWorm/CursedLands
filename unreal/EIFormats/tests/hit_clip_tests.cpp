@@ -60,3 +60,44 @@ EI_TEST_CASE(testHumanHitClip, "a human's hit clip follows its posture and motio
 	uint32_t s = 0;
 	CHECK(pick(female, anim::humanHitCode(anim::ST_ATTACK, true, false, sword), s).empty());
 }
+
+// CL-969: the death rows of unhuma.adb, unmodr.adb-like front/behind creatures and unmogo2.adb, which has no plain row.
+EI_TEST_CASE(testDeathClipSide, "a death clip follows the posture and the side of the blow") {
+	using anim::BlowSide;
+	// 0x5518f0: the larger part decides, a tie goes to the sides; nothing to the right is the left.
+	CHECK(anim::blowSide(1.0f, 0.5f) == BlowSide::Front && anim::blowSide(-1.0f, 0.5f) == BlowSide::Behind);
+	CHECK(anim::blowSide(0.5f, 1.0f) == BlowSide::Right && anim::blowSide(0.5f, -1.0f) == BlowSide::Left);
+	CHECK(anim::blowSide(1.0f, 1.0f) == BlowSide::Right && anim::blowSide(0.0f, 0.0f) == BlowSide::Left);
+	auto row = [](const char* n, uint32_t state, uint32_t mod, uint32_t weapons) {
+		anim::AdbClip c;
+		c.name = n;
+		c.code = weapons | state | anim::AC_DEATH | mod * anim::MOD_1;
+		c.weight = 100;
+		return c;
+	};
+	const std::vector<anim::AdbClip> male = {row("udeath01", anim::ST_ATTACK, 25, 0x7f), row("udeath02", 0, 25, 0x7f),
+		row("udeath04", 0, 26, 0x7f), row("udeath06", 0, 27, 0x7f), row("udeath08", 0, 28, 0x7f), row("udeath09", anim::ST_WARRY, 24, 0x7f),
+		row("udeath14", anim::ST_ATTACK, 24, 0x7f), row("udeath15", 0, 24, 0x7f), row("udeath17", anim::ST_ATTACK, 9, 0x7f),
+		row("udeath20", anim::ST_LIE, 24, 0), row("udeath27", anim::ST_REST, 24, 0)};
+	const uint32_t sword = 0x2;
+	auto human = [&](uint32_t state, BlowSide side, uint32_t roll) { return pick(male, anim::deathCode(state, true, side, sword), roll); };
+	for (uint32_t roll = 0; roll < 12; ++roll) {
+		for (uint32_t standing : {anim::ST_NEUTRAL, anim::ST_ATTACK}) {
+			CHECK(human(standing, BlowSide::Behind, roll) == "udeath02" && human(standing, BlowSide::Front, roll) == "udeath04");
+			CHECK(human(standing, BlowSide::Right, roll) == "udeath06" && human(standing, BlowSide::Left, roll) == "udeath08");
+			CHECK(human(standing, BlowSide::None, roll) == "udeath15");
+		}
+		CHECK(human(anim::ST_WARRY, BlowSide::Front, roll) == "udeath09" && human(anim::ST_LIE, BlowSide::Right, roll) == "udeath20");
+		CHECK(human(anim::ST_REST, BlowSide::Behind, roll) == "udeath27");
+	}
+	// A creature: front or behind only, and without that row the plain one (the second query).
+	const std::vector<anim::AdbClip> wolf = {row("udeath01", anim::ST_ATTACK, 24, 0), row("udeath02", anim::ST_ATTACK, 25, 0)};
+	auto beast = [&](BlowSide side) {
+		uint32_t roll = 0;
+		const uint32_t code = anim::deathCode(anim::ST_NEUTRAL, false, side, 0);
+		const std::string first = pick(wolf, code, roll);
+		return first.empty() ? pick(wolf, anim::sidelessDeath(code), roll) : first;
+	};
+	CHECK(beast(BlowSide::Behind) == "udeath02" && beast(BlowSide::Front) == "udeath01");
+	CHECK(beast(BlowSide::Left) == "udeath01" && beast(BlowSide::None) == "udeath01");
+}

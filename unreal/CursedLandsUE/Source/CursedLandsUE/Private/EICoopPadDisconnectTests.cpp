@@ -11,6 +11,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerState.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -45,6 +46,9 @@ bool FEICoopPadDisconnectNoticeTest::RunTest(const FString& Parameters)
             : static_cast<AEICampaignViewController*>(World->SpawnActor<AEICoopSessionPlayerController>());
         if (!TestTrue(*Say(TEXT("the seat is the world's player")), PC && World->GetFirstPlayerController() == PC)) return false;
         TestEqual(*Say(TEXT("only the host's world has the mode")), World->GetAuthGameMode<AEIPlayGameMode>() != nullptr, bHost);
+        // A pause is held in the pauser's player state, as in play.
+        PC->PlayerState = World->SpawnActor<APlayerState>();
+        if (!TestTrue(*Say(TEXT("a running clock")), PC->PlayerState && !World->IsPaused())) return false;
         UEIGamepadSubsystem* Pad = UEIGamepadSubsystem::Get(World);
         if (!TestNotNull(*Say(TEXT("the seat's pad")), Pad)) return false;
         const auto Count = [&] { int32 N = 0; for (const FEIMessage& M : GS->Messages) N += M.Text == Line ? 1 : 0; return N; };
@@ -61,9 +65,26 @@ bool FEICoopPadDisconnectNoticeTest::RunTest(const FString& Parameters)
         Pad->State.driving = true;
         Unplug(true);
         TestEqual(*Say(TEXT("not when a pad connects")), Pad->DisconnectNotices, 0);
+        TestFalse(*Say(TEXT("and the clock runs on")), World->IsPaused());
         Unplug(false);
         TestEqual(*Say(TEXT("the driving pad's loss is told")), Pad->DisconnectNotices, 1);
         TestEqual(*Say(TEXT("in the seat's own log, once")), Count(), 1);
+        // GAP-c634a41: the loss pauses the single-player game; a guest's seat has no clock of its own to pause.
+        TestEqual(*Say(TEXT("the loss pauses only the campaign's own game")), World->IsPaused(), bHost);
+        // Lost again while the player's own pause stands: told, and still paused (the clock's key would lift the pause).
+        Unplug(false);
+        TestEqual(*Say(TEXT("a second loss is told too")), Pad->DisconnectNotices, 2);
+        TestEqual(*Say(TEXT("and leaves the player's pause alone")), World->IsPaused(), bHost);
+        if (!bHost) return true;
+        // AUD-28a3b7b: lost while only an open wheel's own pause stands. The pause stays when the wheel goes (before: the
+        // clock's key lifted it, as it would the player's, and the game ran on without a pad).
+        PC->SetPause(false);
+        if (!TestTrue(TEXT("host: the wheel pauses a running game"), !World->IsPaused() && PC->SetPause(true) && World->IsPaused())) return false;
+        Pad->bWheelPaused = true;
+        Unplug(false);
+        TestEqual(TEXT("host: the loss is told"), Pad->DisconnectNotices, 3);
+        TestTrue(TEXT("host: the loss keeps the game paused"), World->IsPaused());
+        TestFalse(TEXT("host: and the wheel's close no longer lifts it"), Pad->bWheelPaused);
         return true;
     };
     return Seat(true) && Seat(false);

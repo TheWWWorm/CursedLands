@@ -7,6 +7,8 @@
 //   report <what> [args]           quit
 //   (report formula <hook> <value> [source], report partyxp <amount> <source>, report briefingxp: formula mods)
 #include "EIModDriver.h"
+#include "EIUnitPanelDetails.h"
+#include "EIFormats_tame.h"
 #include "EIGameSetup.h"
 #include "EIPlayerNameDialog.h"
 #include "EIOptions.h"
@@ -14,7 +16,10 @@
 #include "EIPTPresets.h"
 #include "EIDlssFG.h"
 #include "GameFramework/PlayerController.h"
+#include "Camera/PlayerCameraManager.h"
 #include "EIScriptSubsystem.h"
+#include "EISpells.h"
+#include "EITraps.h"
 
 #include "EIBriefings.h"
 #include "EIAudioSubsystem.h"
@@ -29,9 +34,14 @@
 #include "EIMods.h"
 #include "EICredits.h"
 #include "EILightning.h"
+#include "EISpellScriptCue.h"
 #include "EILmp.h"
 #include "EIMovieSubsystem.h"
 #include "EIParticles.h"
+#include "EIRainSnow.h"
+#include "EIDaylightSubsystem.h"
+#include "EIEquipmentView.h"
+#include "EIFormats_particle_data.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
 #include "EIFigureComponent.h"
@@ -42,9 +52,18 @@
 #include "Components/StaticMeshComponent.h"
 #include "EIRulesProfiles.h"
 #include "EISaveGame.h"
+#include "EICamp.h"
+#include "EIPlayGameState.h"
+#include "EIFormats_shops.h"
+#include "EIFormats_camp.h"
 #include "EISaveScreens.h"
 #include "EIText.h"
 #include "EIUnit.h"
+#include "EICharacterView.h"
+#include "EIHostilitySubsystem.h"
+#include "EIGridNav.h"
+#include "EIArenaHooks.h"
+#include "EICoopSessionCharacter.h"
 #include "EIUnitAI.h"
 #include "EIUnrealConvert.h"
 #include "ActiveSound.h"
@@ -487,6 +506,719 @@ void ModDriverReport(FModDriverState& D, const FString& What)
 		Row->SetBoolField(TEXT("formula_stopped"), EIMods::FormulaStopped());
 		R->SetObjectField(Rest.IsEmpty() ? TEXT("mods") : *Rest, Row);
 	}
+	else if (Word == TEXT("modrules") && Data && Data->IsOpen())
+	{
+		const auto Row = MakeShared<FJsonObject>();
+		UEIHostilitySubsystem::SetFieldSpeed(World, 1);
+		Row->SetNumberField(TEXT("fast"), UGameplayStatics::GetGlobalTimeDilation(World));
+		UEIHostilitySubsystem::SetFieldSpeed(World, 0);
+		Row->SetNumberField(TEXT("normal"), UGameplayStatics::GetGlobalTimeDilation(World));
+		if (const auto* Script = UEIScriptSubsystem::Get(World))
+			if (auto* Hero = Script->Hero())
+			{
+				Row->SetNumberField(TEXT("actions"), Hero->Actions());
+				Row->SetNumberField(TEXT("armor"), EIArenaHooks::ArmorMinimum(Hero, 0.f));
+			}
+		Row->SetNumberField(TEXT("limit"), ei::training::skillLimit());
+		const auto Classes = EICoopSessionCharacter::Classes(Data);
+		Row->SetNumberField(TEXT("classes"), Classes.Num());
+		FEISavedUnit Record;
+		FString Error;
+		if (!Classes.IsEmpty() && EICoopSessionCharacter::BuildNew(*Data, Classes[0].Key, TEXT("Test"), Record, Error))
+		{
+			Row->SetStringField(TEXT("class"), Record.Prototype);
+			Row->SetNumberField(TEXT("budget"), Record.TotalExperience);
+			Row->SetStringField(TEXT("weapons"), FString::Join(Record.Weapons, TEXT(",")));
+			Row->SetStringField(TEXT("quick"), FString::Join(Record.QuickItems, TEXT(",")));
+			const auto View = EICharacterView::FromRecord(World, Record, 1, 1);
+			ei::play::Training Start;
+			if (View.StartingTraining(World, Start))
+			{
+				Row->SetNumberField(TEXT("melee"), Start.skills[0]);
+				Row->SetNumberField(TEXT("archery"), Start.skills[1]);
+				Row->SetBoolField(TEXT("perk"), Start.perks == std::vector<std::string>{"health1"});
+			}
+		}
+		Row->SetStringField(TEXT("error"), Error);
+		R->SetObjectField(TEXT("modrules"), Row);
+	}
+	else if (Word == TEXT("scriptspell") && World)
+	{
+		auto* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+		auto* Script = UEIScriptSubsystem::Get(World);
+		auto* Spells = UEISpellSubsystem::Get(World);
+		auto* Hero = Mode ? AEIPlayGameMode::MainHero(Mode) : nullptr;
+		if (!Script || !Spells || !Hero) return;
+		auto Row = MakeShared<FJsonObject>();
+		if (const AEIParticles* Particles = AEIParticles::Find(World))
+		{
+			for (const auto& Pair : Particles->DataQuads) Row->SetNumberField(Pair.Key, Pair.Value);
+			Row->SetNumberField(TEXT("peakHitParticles"), Particles->PeakCastParticles.FindRef(TEXT("chainsparkhit")));
+			Row->SetNumberField(TEXT("peakShockParticles"), Particles->PeakCastParticles.FindRef(TEXT("chainsparkshock")));
+			Row->SetNumberField(TEXT("liveSpellSources"), Particles->OwnedParticles(true));
+			Row->SetNumberField(TEXT("flightDistance"), Particles->FlightDistance);
+			Row->SetNumberField(TEXT("ownedParticles"), Particles->OwnedParticles());
+			Row->SetNumberField(TEXT("attachedCasts"), Particles->AttachedCasts);
+			Row->SetNumberField(TEXT("hookCalls"), Particles->HookCalls);
+			Row->SetNumberField(TEXT("hookErrors"), Particles->HookErrors);
+			if (const auto* Aura = Particles->DataByName("showcase_aura"))
+			{
+				const auto& State = Aura->data;
+				Row->SetNumberField(TEXT("auraRate"), State.rate);
+				if (const auto* ModeInput = State.record->FindInput("mode"))
+					Row->SetNumberField(TEXT("auraMode"), State.inputs[ModeInput->slot]);
+				Row->SetNumberField(TEXT("auraSpeed"), Aura->motion.x);
+				if (const auto* Charge = State.record->FindInput("charge"))
+					Row->SetNumberField(TEXT("auraCharge"), State.inputs[Charge->slot]);
+				for (const auto& V : State.record->vars)
+					if (V.name == "pulses") Row->SetNumberField(TEXT("auraPulses"), State.vars[V.slot]);
+			}
+			if (const auto* Spiral = Particles->DataByName("showcase_hooks"))
+			{
+				const auto& State = Spiral->data;
+				if (State.stage >= 0) Row->SetStringField(TEXT("hookStage"), EIMods::ToF(State.record->stages[State.stage].name));
+			}
+		}
+		int32 LightningSounds = 0, SpeedEnds = 0;
+		for (const FString& Path : Spells->SoundLog)
+		{
+			if (Path == TEXT("magic\\lightning\\start.wav")) ++LightningSounds;
+			if (Path == TEXT("magic\\Speed\\end.wav")) ++SpeedEnds;
+		}
+		if (Rest == TEXT("training"))
+		{
+			// Project the active hero without moving the live party out of the spell test.
+			FEISavedUnit Record;
+			Hero->SaveState(Record);
+			Row->SetNumberField(TEXT("activeMax"), Record.MaxHP);
+			AEIPlayGameMode::ArrivalPartyRecord(Record);
+			Row->SetNumberField(TEXT("arrivalMax"), Record.MaxHP);
+			EICoopSessionCharacter::ProjectFullRespawn(*Hero, 0.f, Record);
+			Row->SetNumberField(TEXT("respawnMax"), Record.MaxHP);
+		}
+		Row->SetNumberField(TEXT("speedEnds"), SpeedEnds);
+		FString StatProbe;
+		FParse::Value(FCommandLine::Get(), TEXT("EIStatProbe="), StatProbe);
+		if (StatProbe == TEXT("schools"))
+		{
+			// Hold the training inputs fixed for this query only. Do not write
+			// the fixture spells or skill levels into the campaign save.
+			TGuardValue<TArray<FString>> Kit(Hero->Spells, TArray<FString>{TEXT("lightning"), TEXT("invisibility"), TEXT("healing")});
+			TGuardValue<TArray<FString>> Perks(Hero->TrainedPerks, TArray<FString>{});
+			TGuardValue<TArray<int32>> Skills(Hero->Skills, TArray<int32>{0,0,0,100,100,100});
+			TGuardValue<float> Intel(Hero->Stats.Intel, 25.f);
+			TGuardValue<float> ManaCap(Hero->Stats.MaxMana, 1000.f);
+			for (const FString& Code : Hero->Spells)
+			{
+				Row->SetBoolField(Code, Hero->CanUseSpell(Code));
+				for (const auto& Need : Hero->SpellNeeds(Code))
+				{
+					const FString School = UTF8_TO_TCHAR(Need.skill.c_str());
+					Row->SetNumberField(School.IsEmpty() ? FString(TEXT("staminaNeed")) : School, Need.have);
+				}
+			}
+		}
+		if (StatProbe == TEXT("ratings"))
+		{
+			// Compare the same underlying ratings, varying only the held item.
+			TGuardValue<float> Hit(Hero->Stats.ToHit, 17.f);
+			TGuardValue<float> Parry(Hero->Stats.Parry, 20.f);
+			TGuardValue<int32> Natural(Hero->Stats.WeaponTypeId, 8);
+			TGuardValue<int32> Held(Hero->Stats.HeldWeaponType, 2);
+			Row->SetNumberField(TEXT("meleeHit"), Hero->AttackRating(-1));
+			Row->SetNumberField(TEXT("meleeParry"), Hero->DefenceRating(-1));
+			Hero->Stats.HeldWeaponType = 5;
+			Row->SetNumberField(TEXT("bowHit"), Hero->AttackRating(-1));
+			Row->SetNumberField(TEXT("bowParry"), Hero->DefenceRating(-1));
+			Hero->Stats.HeldWeaponType = -1;
+			Row->SetNumberField(TEXT("bareHit"), Hero->AttackRating(-1));
+			Row->SetNumberField(TEXT("bareParry"), Hero->DefenceRating(-1));
+		}
+		if (StatProbe == TEXT("pools"))
+		{
+			FEISavedUnit Record;
+			Hero->SaveState(Record);
+			Row->SetNumberField(TEXT("heroMax"), Record.MaxHP);
+			Row->SetNumberField(TEXT("heroHp"), Hero->HP);
+			Row->SetNumberField(TEXT("manaMax"), Record.MaxMana);
+			AEIPlayGameMode::ArrivalPartyRecord(Record);
+			Row->SetNumberField(TEXT("arrivalMax"), Record.MaxHP);
+			Row->SetNumberField(TEXT("arrivalMana"), Record.MaxMana);
+			EICoopSessionCharacter::ProjectFullRespawn(*Hero, 0.f, Record);
+			Row->SetNumberField(TEXT("respawnMax"), Record.MaxHP);
+			Row->SetNumberField(TEXT("respawnMana"), Record.MaxMana);
+		}
+		if (StatProbe == TEXT("might"))
+		{
+			Row->SetNumberField(TEXT("heroMax"), Hero->Stats.MaxHP);
+		}
+		if (StatProbe == TEXT("attributes"))
+		{
+			Row->SetNumberField(TEXT("dex"), Hero->Stats.Dex);
+			Row->SetNumberField(TEXT("intel"), Hero->Stats.Intel);
+			Row->SetNumberField(TEXT("rate"), Hero->Stats.Actions);
+			Row->SetNumberField(TEXT("science"), Hero->ScienceValue());
+			Row->SetNumberField(TEXT("taming"), Hero->TamingValue());
+			Row->SetNumberField(TEXT("manaMax"), Hero->Stats.MaxMana);
+			Row->SetNumberField(TEXT("curve"), ei::play::experiencePool(Hero->TotalExperience, Hero->Stats.Dex, Hero->Stats.ManaPerk, true));
+			FEISavedUnit Record;
+			Hero->SaveState(Record);
+			AEIPlayGameMode::ArrivalPartyRecord(Record);
+			Row->SetNumberField(TEXT("arrivalMana"), Record.MaxMana);
+			TGuardValue<int32> Held(Hero->Stats.HeldWeaponType, 2);
+			Row->SetNumberField(TEXT("hit"), Hero->AttackRating(-1));
+			Row->SetNumberField(TEXT("parry"), Hero->DefenceRating(-1));
+		}
+		if (StatProbe == TEXT("regen"))
+		{
+			// Sample the hero's actual effects with fixed pools, perks and no AI.
+			// The separate body avoids adding a healing pulse to the save.
+			const FTransform At(FVector(1000., -1000., 100.));
+			auto* TestUnit = World->SpawnActorDeferred<AEIUnit>(AEIUnit::StaticClass(), At, nullptr, nullptr,
+				ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+			if (!TestUnit) return;
+			TestUnit->AutoPossessAI = EAutoPossessAI::Disabled;
+			TestUnit->FinishSpawning(At);
+			TestUnit->Body.empty = true;
+			auto& Stats = TestUnit->Stats;
+			Stats.MaxHP = 100.f;
+			Stats.MaxMana = 80.f;
+			Stats.HealthRegen = 0.01f;
+			Stats.ManaRegen = 0.025f;
+			Stats.RegenHpPercent = 50;
+			Stats.RegenManaPercent = 25;
+			TestUnit->HP = 10.f;
+			TestUnit->Mana = 0.f;
+			TestUnit->CopyScriptStatsForProbe(*Hero);
+			TestUnit->RefreshScriptStats();
+			TestUnit->RegenPulse(ei::play::RegenSeconds);
+			Row->SetNumberField(TEXT("pulseHp"), TestUnit->HP - 10.f);
+			Row->SetNumberField(TEXT("pulseMana"), TestUnit->Mana);
+			ei::spells::Buff Bonus;
+			Bonus.ticks = 100;
+			Bonus.regenMul = 2.f;
+			TestUnit->AddBuff("regeneration", Bonus);
+			TestUnit->HP = 10.f;
+			TestUnit->RegenPulse(ei::play::RegenSeconds);
+			Row->SetNumberField(TEXT("pulseStock"), TestUnit->HP - 10.f);
+			TestUnit->Destroy();
+		}
+		Row->SetNumberField(TEXT("worldLights"), Script->LightsNow());
+		Row->SetNumberField(TEXT("worldSources"), Script->ParticleSourcesNow());
+		Row->SetNumberField(TEXT("lightningSounds"), LightningSounds);
+		Row->SetNumberField(TEXT("soundsFound"), Spells->SoundsFound);
+		Row->SetNumberField(TEXT("bolts"), Spells->FxBolts);
+		EIReportCastLights(World, *Row);
+		Spells->CastSoundFields(*Row);
+		Row->SetNumberField(TEXT("visionCells"),Spells->VisionFogCells);
+		Row->SetNumberField(TEXT("visionCount"),Spells->VisionFogsOpen());
+		Row->SetStringField(TEXT("castColor"), Spells->LastCastLight);
+		if (const auto* Arcs = AEILightning::Get(World)) Row->SetNumberField(TEXT("ownedBolts"), Arcs->OwnedBoltCount());
+		const auto* Voices = UEIAudioSubsystem::Get(World);
+		if (Voices) Row->SetNumberField(TEXT("cantTeleport"),Voices->AcksByCode.FindRef(ei::acks::CANT_TELEPORT));
+		if (const auto* Nav = UEIGridNav::Get(World))
+			if (const auto* Grid = Nav->View())
+			{
+				Row->SetBoolField(TEXT("wallCell"),Grid->spellAreaAt(Grid->indexOf({138,232})));
+				Row->SetBoolField(TEXT("discCell"),Grid->spellAreaAt(Grid->indexOf({144,232})));
+			}
+		Row->SetBoolField(TEXT("loaded"),Mode->IsLoadedFromSave());
+		for (TActorIterator<AEIUnit> It(World); It; ++It)
+		{
+			if (It->ScriptId == 4010 || It->ScriptId == 4011)
+				Row->SetBoolField(FString::Printf(TEXT("hidden%lld"),It->ScriptId),It->bFogged);
+			if (It->ScriptId < 4001 || It->ScriptId > 4003) continue;
+			if (It->ScriptId == 4001 && (Rest == TEXT("spark") || Rest == TEXT("ember")))
+			{
+				const auto* Net = UEIHostilitySubsystem::Get(World);
+				const int32 Before = Net ? Net->NoisesMade : 0;
+				const int32 PreviousAcks = Voices ? Voices->AcksRequested : 0;
+				const bool bFilter = StatProbe == TEXT("filter") && Rest == TEXT("spark");
+				Spells->CastUnit(Hero,bFilter ? FString(TEXT("spark{fe}")) : Rest,*It,It->LogicLocation());
+				if (Voices) Row->SetNumberField(TEXT("castAcks"),Voices->AcksRequested-PreviousAcks);
+				if (Net) Row->SetNumberField(TEXT("castNoises"),Net->NoisesMade-Before);
+			}
+			const auto Suffix = FString::FromInt(int32(It->ScriptId));
+			if (const auto* AI = Cast<AEIUnitAI>(It->GetController()))
+				Row->SetNumberField(TEXT("suspicion")+Suffix,AI->SuspicionLevel());
+			Row->SetNumberField(TEXT("hp")+Suffix,It->HP);
+			Row->SetNumberField(TEXT("str")+Suffix,It->Stats.Str);
+			Row->SetNumberField(TEXT("actions")+Suffix,It->Stats.Actions + It->ScriptHaste);
+			if (It->ScriptId == 4001 && !StatProbe.IsEmpty())
+			{
+				Row->SetBoolField(TEXT("stunned"), It->IsStunned());
+				Row->SetBoolField(TEXT("noCast"), It->CannotCast());
+				Row->SetBoolField(TEXT("timeHeld"), It->Figure && It->Figure->TimeHeld());
+				Row->SetNumberField(TEXT("walkSpeed"), It->WalkSpeed);
+				Row->SetNumberField(TEXT("runSpeed"), It->RunSpeed);
+				Row->SetNumberField(TEXT("gridSpeed"), It->GridMoveBase(true));
+				Row->SetNumberField(TEXT("panelSpeed"), EIBuildPanelDetails(**It, false).Attributes.Speed);
+				Row->SetNumberField(TEXT("naturalHit"), It->AttackRating(-1));
+				Row->SetNumberField(TEXT("naturalParry"), It->DefenceRating(-1));
+				if (StatProbe == TEXT("pools"))
+				{
+					Row->SetNumberField(TEXT("fixedMax"), It->Stats.MaxHP);
+					Row->SetNumberField(TEXT("fixedMana"), It->Stats.MaxMana);
+				}
+				if (StatProbe == TEXT("might"))
+				{
+					Row->SetNumberField(TEXT("fixedMax"), It->Stats.MaxHP);
+					TGuardValue<float> Min(It->Stats.DamageMin, 4.f);
+					TGuardValue<float> Max(It->Stats.DamageMax, 8.f);
+					float Low, High;
+					TArray<float> Types;
+					It->ShownDamageRange(Low, High, Types);
+					Row->SetNumberField(TEXT("low"), Low);
+					Row->SetNumberField(TEXT("high"), High);
+				}
+				if (StatProbe == TEXT("attributes"))
+				{
+					Row->SetNumberField(TEXT("fixedDex"), It->Stats.Dex);
+					Row->SetNumberField(TEXT("fixedIntel"), It->Stats.Intel);
+					Row->SetNumberField(TEXT("fixedActions"), It->Stats.Actions);
+					Row->SetNumberField(TEXT("fixedScience"), It->ScienceValue());
+					Row->SetNumberField(TEXT("fixedTaming"), It->TamingValue());
+				}
+				if (StatProbe == TEXT("skills"))
+				{
+					const float Science = It->ScienceValue();
+					const float Taming = It->TamingValue();
+					Row->SetNumberField(TEXT("science"), Science);
+					Row->SetNumberField(TEXT("taming"), Taming);
+					Row->SetBoolField(TEXT("steal"), ei::play::stealWorks(Science, It->Stats.StealValue + 2.f));
+					Row->SetBoolField(TEXT("tame"), ei::spells::tameSucceeds(0, It->Stats.TameSkills - 4.f, Taming, false));
+					const int32 Base = int32(It->Stats.StealValue);
+					Row->SetBoolField(TEXT("lever"), ei::play::leverScienceOk({1,0,Base+2}, Science, {}));
+					Row->SetBoolField(TEXT("nextLever"), ei::play::leverScienceOk({1,0,Base+3}, Science, {}));
+				}
+				Row->SetNumberField(TEXT("visible"), It->SightDetect());
+				Row->SetNumberField(TEXT("loud"), It->HearingDetect());
+				Row->SetNumberField(TEXT("close"), It->LifeDetect());
+				Row->SetNumberField(TEXT("odor"), It->Smell(true));
+				Row->SetNumberField(TEXT("smell"), It->Smell(false));
+				Row->SetNumberField(TEXT("sight"), It->SightCm());
+				Row->SetNumberField(TEXT("day"), It->NightSight());
+				Row->SetNumberField(TEXT("near"), It->LifeSense());
+				Row->SetNumberField(TEXT("hearing"), It->HearingRange());
+				Row->SetNumberField(TEXT("sightFactor"), It->SightFactor());
+				Row->SetNumberField(TEXT("panelSight"), EIBuildPanelDetails(**It, false).Attributes.Sight);
+				if (const auto* AI = Cast<AEIUnitAI>(It->GetController()))
+					Row->SetNumberField(TEXT("aiRadius"), AI->SightRadius());
+				if (It->Figure)
+				{
+					const FVector Built = It->Figure->BuiltComplexion();
+					Row->SetNumberField(TEXT("figureX"), Built.X);
+					Row->SetNumberField(TEXT("figureY"), Built.Y);
+					Row->SetNumberField(TEXT("figureZ"), Built.Z);
+				}
+			}
+			Row->SetNumberField(TEXT("buffActions")+Suffix,ei::spells::buffActionsAdd(It->Buffs));
+			if (const auto* Shown = It->BuffShown.Find(TEXT("speed")))
+				Row->SetNumberField(TEXT("speedPower")+Suffix,Shown->Value);
+		}
+		if (Rest == TEXT("charge")) Spells->CastStartFx(Hero,TEXT("spark"),1.f);
+		for (const char* Key : {"chain_spark.strikes","chain_spark.strike1","chain_spark.strike2","chain_spark.strike3",
+			"ember_brand.burns","ember_brand.lost","ember_brand.ended","q.showcase.showcase_golem"})
+			Row->SetNumberField(UTF8_TO_TCHAR(Key),Script->Var(Key));
+		if (Rest == TEXT("save")) Row->SetBoolField(TEXT("saved"),Mode->SaveToSlot(TEXT("mission_probe"),TEXT("probe"),nullptr));
+		R->SetObjectField(What,Row);
+	}
+	else if (Word == TEXT("mission") && World)
+	{
+		auto* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+		auto* Script = UEIScriptSubsystem::Get(World);
+		if (!Mode || !Script) return;
+		auto Row = MakeShared<FJsonObject>();
+		Row->SetBoolField(TEXT("loaded"), Mode->IsLoadedFromSave());
+		Row->SetNumberField(TEXT("start"), Script->Var("lua.start"));
+		Row->SetNumberField(TEXT("finish"), Script->Var("lua.finish"));
+		if (Rest == TEXT("filters") && !Mode->Party.IsEmpty())
+		{
+			if (auto* Spells = UEISpellSubsystem::Get(World))
+			{
+				AEIUnit* Hero = Mode->Party[0].Get();
+				Spells->CastUnit(Hero, TEXT("spark"), Hero, Hero->LogicLocation());
+				Spells->CastUnit(Hero, TEXT("spark{fe}"), Hero, Hero->LogicLocation());
+			}
+		}
+		if (Rest == TEXT("before-event") || Rest == TEXT("ending"))
+		{
+			Row->SetBoolField(TEXT("defeat"), Mode->IsGameOver());
+			Row->SetBoolField(TEXT("scripted"), Mode->bGameOverScripted);
+			Row->SetBoolField(TEXT("paused"), World->IsPaused());
+			Row->SetBoolField(TEXT("end_box"), Mode->IsEndOfGameUp());
+			Row->SetStringField(TEXT("title"), Mode->GameOverTitle);
+			Row->SetStringField(TEXT("text"), Mode->GameOverText);
+		}
+		if (Rest == TEXT("sound") || Rest == TEXT("loops"))
+		{
+			Row->SetNumberField(TEXT("loopCount"), Script->FxSounds.Num());
+			Row->SetStringField(TEXT("autoSound"), Script->FxSounds.FindRef(-3));
+			Row->SetStringField(TEXT("namedSound"), Script->FxSounds.FindRef(10));
+		}
+		if (Rest == TEXT("fx") || Rest == TEXT("after"))
+		{
+			TArray<FEISavedScriptFxCommand> Commands;
+			Script->WorldFxRecords(Commands);
+			TArray<int32> Bolts, Sources;
+			for (const auto& C : Commands)
+			{
+				if (C.Name == TEXT("CreateLuaLightning") || C.Name == TEXT("CreateLightning")) Bolts.Add(C.Id);
+				if (C.Name == TEXT("CreateParticleSource")) Sources.Add(C.Id);
+			}
+			Bolts.Sort();
+			Sources.Sort();
+			const auto Format = [](int32 Id) { return FString::FromInt(Id); };
+			Row->SetStringField(TEXT("boltIds"), FString::JoinBy(Bolts, TEXT(" "), Format));
+			Row->SetStringField(TEXT("sourceIds"), FString::JoinBy(Sources, TEXT(" "), Format));
+			Row->SetNumberField(TEXT("boltsNow"), Script->BoltsNow());
+		}
+		if (Rest == TEXT("armor-grant") && !Mode->Party.IsEmpty())
+		{
+			const auto* Npc = Script->FindScriptUnit(699);
+			const auto* Db = UEIGameDataSubsystem::Db(World);
+			if (Npc && Db)
+			{
+				int32 Helms = 0;
+				for (const FString& Item : Npc->Armors)
+					if (ei::camp::armorType(*Db, TCHAR_TO_UTF8(*Item)) == 0)
+					{
+						++Helms;
+						Row->SetStringField(TEXT("helm"), Item);
+					}
+				Row->SetNumberField(TEXT("helm_count"), Helms);
+				Row->SetBoolField(TEXT("plate"), Npc->Armors.Contains(TEXT("uniquegipathadagan plate.steel")));
+				Row->SetBoolField(TEXT("hero_helm"), Mode->Party[0]->Armors.Contains(TEXT("uniquegipathadagan helm.iron")));
+			}
+		}
+		if (Rest.StartsWith(TEXT("weapon-")) && !Mode->Party.IsEmpty())
+		{
+			const auto* Hero = Mode->Party[0].Get();
+			Row->SetNumberField(TEXT("cells"), Hero->WeaponCells().Num());
+			Row->SetNumberField(TEXT("active"), Hero->WeaponActiveCell());
+			Row->SetBoolField(TEXT("instances"), EIEquipmentView::ValidInstances(Hero->Weapons.Num(),
+				Hero->WeaponInstances, Hero->WeaponCellInstances));
+			if (!Hero->Weapons.IsEmpty()) Row->SetStringField(TEXT("hero_hand"), Hero->Weapons[0]);
+			const auto* Npc = Script->FindScriptUnit(699);
+			const auto* Db = UEIGameDataSubsystem::Db(World);
+			if (Npc && Db)
+			{
+				if (!Npc->Weapons.IsEmpty()) Row->SetStringField(TEXT("npc_hand"), Npc->Weapons[0]);
+				const auto Base = ei::play::unitStats(*Db, TCHAR_TO_UTF8(*Npc->Prototype));
+				Row->SetNumberField(TEXT("npc_min"), Npc->Stats.DamageMin);
+				Row->SetNumberField(TEXT("npc_max"), Npc->Stats.DamageMax);
+				Row->SetNumberField(TEXT("npc_attack"), Npc->Stats.ToHit);
+				Row->SetNumberField(TEXT("npc_parry"), Npc->Stats.Parry);
+				float Low = 0.f, High = 0.f, Types[7];
+				const auto* Weapon = Db->find("weapons", "unique sword");
+				Row->SetBoolField(TEXT("npc_override"), Weapon &&
+					ei::play::heldItemDamage(*Db, "unique sword.steel", Low, High, Types) &&
+					Low == Npc->Stats.DamageMin && High == Npc->Stats.DamageMax &&
+					Npc->Stats.ToHit == Base.toHit + ei::Database::number(*Weapon, "attack", 0) &&
+					Npc->Stats.Parry == Base.parry + ei::Database::number(*Weapon, "defence", 0));
+			}
+		}
+		if (Rest == TEXT("background"))
+		{
+			if (auto* Daylight = UEIDaylightSubsystem::Get(World))
+			{
+				const auto& C = Daylight->FogColor;
+				Row->SetStringField(TEXT("fog_script"), Daylight->LastScriptFog.ToHex());
+				Row->SetStringField(TEXT("fog_live"), Daylight->SceneFogColour().ToHex());
+				Row->SetStringField(TEXT("fog_zone"), FLinearColor(C[0], C[1], C[2]).ToFColor(false).ToHex());
+			}
+		}
+		if (Rest == TEXT("parties") || Rest == TEXT("recreated")) Mode->PartyFields(*Row);
+		if (Rest == TEXT("loot"))
+		{
+			if (const auto* GS = World->GetGameState<AEIPlayGameState>())
+				Row->SetNumberField(TEXT("letters"), GS->Bag.FindRef(TEXT("letter2orcs00")));
+			Row->SetBoolField(TEXT("removed"), Script->HasTomb(699) && !Script->FindScriptUnit(699));
+		}
+		if (Rest == TEXT("spoken"))
+		{
+			TArray<FString> Messages;
+			if (const auto* GS = World->GetGameState<AEIPlayGameState>())
+				for (const FEIMessage& Message : GS->Messages) Messages.Add(Message.Text);
+			Row->SetStringField(TEXT("messages"), FString::Join(Messages, TEXT("\n")));
+		}
+		if (Rest.StartsWith(TEXT("camera-")))
+		{
+			const auto* PC = World->GetFirstPlayerController();
+			if (PC && PC->PlayerCameraManager)
+			{
+				const FVector Location = PC->PlayerCameraManager->GetCameraLocation();
+				Row->SetNumberField(TEXT("x"), Location.X);
+				Row->SetNumberField(TEXT("y"), Location.Y);
+				Row->SetNumberField(TEXT("z"), Location.Z);
+				Row->SetNumberField(TEXT("down"), PC->PlayerCameraManager->GetCameraRotation().Vector().Z);
+			}
+		}
+		if (Rest == TEXT("held") || Rest == TEXT("continued"))
+			Row->SetBoolField(TEXT("paused"), World->IsPaused());
+		if (Rest.StartsWith(TEXT("weather-")))
+		{
+			if (const AEIMapActor* Terrain = AEIMapActor::Find(World))
+			{
+				Row->SetNumberField(TEXT("wave_force"), Terrain->Waves.force);
+				Row->SetNumberField(TEXT("wave_x"), Terrain->Waves.gradX);
+				Row->SetNumberField(TEXT("wave_y"), Terrain->Waves.gradY);
+			}
+			if (const AEIRainSnow* Rain = AEIRainSnow::Find(World))
+			{
+				Row->SetNumberField(TEXT("state"), Rain->State());
+				Row->SetNumberField(TEXT("shown"), Rain->Shown());
+				Row->SetNumberField(TEXT("fade"), Rain->ChangeFade);
+				Row->SetNumberField(TEXT("density"), Rain->Density);
+				Row->SetNumberField(TEXT("drift_x"), Rain->DrawnWind.R);
+				Row->SetNumberField(TEXT("drift_y"), Rain->DrawnWind.G);
+				Row->SetNumberField(TEXT("drift_z"), Rain->DrawnWind.B);
+				Row->SetNumberField(TEXT("delay"), Rain->WeatherDelay());
+			}
+		}
+		if (Rest == TEXT("slots"))
+		{
+			if (const AEIUnit* Hero = Script->Hero())
+				Row->SetStringField(TEXT("hero"), FString::Join(Hero->Spells, TEXT("|")));
+			for (const AEIUnit* U : Mode->Units)
+				if (U && U->ScriptId == int64(Script->Var("lua.recipient")))
+					Row->SetStringField(TEXT("npc"), FString::Join(U->HasTraining() ? U->Spells : U->Stats.ProtoSpells, TEXT("|")));
+		}
+		if (Rest == TEXT("modes") || Rest == TEXT("guard") || Rest == TEXT("sentry") || Rest == TEXT("idle"))
+		{
+			if (const AEIUnit* Hero = Script->Hero())
+			{
+				if (auto* AI = Cast<AEIUnitAI>(Hero->GetController()))
+				{
+					float Radius, Stay;
+					FVector Home;
+					TArray<FEIPatrolPoint> Route;
+					AI->CalmParams(Radius, Home, Stay, Route);
+					const auto& M = AI->Motivations();
+					Row->SetNumberField(TEXT("model"), AI->CalmModel());
+					Row->SetNumberField(TEXT("radius"), Radius);
+					Row->SetNumberField(TEXT("stay"), Stay);
+					Row->SetBoolField(TEXT("modes"), M.fight && M.revenge && M.suspicion && M.corpse && M.fear == 1);
+					Row->SetBoolField(TEXT("alerts"), M.fight && !M.revenge && M.suspicion && M.corpse && !M.player && M.fear == 0);
+					Row->SetBoolField(TEXT("cleared"), !M.fight && !M.revenge && !M.suspicion && !M.corpse && !M.player && M.fear < 0);
+					if (Rest == TEXT("sentry"))
+					{
+						Row->SetNumberField(TEXT("returned"), Script->Var("probe.returned"));
+						Script->SetVar("probe.idle", 1.f);
+					}
+				}
+			}
+		}
+		if (Rest == TEXT("patrol") || Rest == TEXT("modes"))
+		{
+			for (const AEIUnit* U : Mode->Units)
+			{
+				if (!U || U->ScriptId != int64(Script->Var("lua.patroller"))) continue;
+				const auto* AI = Cast<AEIUnitAI>(U->GetController());
+				if (!AI) continue;
+				TArray<FEIPatrolPoint> Route;
+				float Radius, Stay;
+				FVector Home;
+				AI->CalmParams(Radius, Home, Stay, Route);
+				Row->SetNumberField(TEXT("points"), Route.Num());
+				if (Rest == TEXT("modes"))
+				{
+					FEISavedUnit Saved;
+					AI->SavePatrol(Saved);
+					Row->SetNumberField(TEXT("cursor"), Saved.PatrolPoint);
+				}
+				Row->SetNumberField(TEXT("remaining"), AI->GlanceLeftForCheck());
+				if (Route.IsEmpty()) continue;
+				const auto& Looks = Route.Last().Glances;
+				Row->SetNumberField(TEXT("looks"), Looks.Num());
+				if (Looks.IsEmpty()) continue;
+				Row->SetNumberField(TEXT("yaw"), Looks[0].Yaw);
+				Row->SetNumberField(TEXT("rate"), Looks[0].TurnRate);
+				Row->SetNumberField(TEXT("hold"), Looks[0].Hold);
+			}
+		}
+		if (Rest == TEXT("trainingkit") && !Mode->Party.IsEmpty())
+		{
+			Mode->Party[0]->TrainedPerks = {TEXT("sword1"), TEXT("sword2")};
+			Script->SetVar("lua.resume", 1.f);
+		}
+		if (Rest == TEXT("training") && !Mode->Party.IsEmpty())
+		{
+			const auto& Skills = Mode->Party[0]->Skills;
+			for (int32 I = 0; I < ei::play::SkillCount && Skills.IsValidIndex(I); ++I)
+			{
+				const std::string Key = ei::play::SkillList[I];
+				Row->SetNumberField(UTF8_TO_TCHAR(Key.c_str()), Script->Var("probe." + Key));
+				Row->SetNumberField(FString(TEXT("unit_")) + UTF8_TO_TCHAR(Key.c_str()), Skills[I]);
+			}
+		}
+		if (Rest == TEXT("experiencekit") && !Mode->Party.IsEmpty())
+		{
+			Mode->Party[0]->ExperienceDebt = 13.25f;
+			Script->SetVar("lua.resume", 1.f);
+		}
+		if (Rest == TEXT("experience") && !Mode->Party.IsEmpty())
+		{
+			const AEIUnit* Hero = Mode->Party[0].Get();
+			Row->SetNumberField(TEXT("total"), Hero->TotalExperience);
+			Row->SetNumberField(TEXT("unspent"), Hero->Experience);
+			Row->SetNumberField(TEXT("debt"), Hero->ExperienceDebt);
+			for (const char* Key : {"max", "spent", "penalty", "real"})
+				Row->SetNumberField(UTF8_TO_TCHAR(Key), Script->Var(std::string("probe.") + Key));
+		}
+		if (Rest == TEXT("armorkit") && !Mode->Party.IsEmpty())
+		{
+			AEIUnit* Hero = Mode->Party[0].Get();
+			Hero->Stats.Worn.SetNum(4);
+			for (auto& Group : Hero->Stats.Worn) Group.Layers.Init(0.f, 21);
+			Hero->Stats.Worn[1].Layers[0] = 2.25f;
+			Hero->Stats.Worn[1].Layers[7] = 3.5f;
+			Hero->Stats.Worn[1].Layers[14] = 4.f;
+			Hero->Stats.Armour.Init(0.f, 7);
+			Hero->Stats.Armour[0] = 2.f;
+			for (int32 I = 0; I < 6; ++I)
+			{
+				Hero->Body.parts[I].type = I < 2 ? I : I < 4 ? 2 : 3;
+				Hero->Body.parts[I].state = 3;
+			}
+			Script->SetVar("lua.resume", 1.f);
+		}
+		if ((Rest == TEXT("water") || Rest == TEXT("settled")) && Mode->Map)
+		{
+			const auto* Change = Script->WaterLevels.Find(4);
+			Row->SetNumberField(TEXT("left"), Change ? Change->X : -1);
+			Row->SetNumberField(TEXT("step"), Change ? Change->Z : 0);
+			Row->SetNumberField(TEXT("level"), Mode->Map->WaterOffset(4));
+			Row->SetNumberField(TEXT("other"), Mode->Map->WaterOffset(5));
+		}
+		if (Rest == TEXT("trap") || Rest == TEXT("armed"))
+		{
+			if (auto* Traps = UEITrapSubsystem::Get(World))
+			{
+				if (const auto* Trap = Traps->Find(1324))
+					Row->SetBoolField(TEXT("active"), Trap->active);
+				Row->SetBoolField(TEXT("fired"), Traps->CastLog.ContainsByPredicate(
+					[](const FString& Entry) { return Entry.StartsWith(TEXT("1324 lightning")); }));
+			}
+		}
+		if (Rest == TEXT("shore") && Mode->Map && !Mode->Party.IsEmpty())
+		{
+			const FVector Start = Mode->Party[0]->LogicLocation();
+			Row->SetNumberField(TEXT("ground"), Mode->Map->HeightAtEI(float(Start.X / 100), float(-Start.Y / 100)));
+			const auto* Nav = UEIGridNav::Get(World);
+			if (const auto* Grid = Nav ? Nav->View() : nullptr)
+			{
+				for (int32 I = 0; I < int32(Grid->depth().size()); ++I)
+				{
+					if (Grid->depth()[I] <= 0 || Grid->liquidType()[I] == 255) continue;
+					const auto P = ei::nav::centerOf(Grid->cellAt(I));
+					const float Bed = Mode->Map->HeightAtEI(P.x, P.y);
+					const float Liquid = Mode->Map->WaterLevelAtEI(P.x, P.y);
+					if (Liquid <= Bed + 0.1f) continue;
+					Script->SetVar("probe.wx", P.x);
+					Script->SetVar("probe.wy", P.y);
+					Row->SetNumberField(TEXT("liquid"), Liquid);
+					Row->SetNumberField(TEXT("bed"), Bed);
+					break;
+				}
+			}
+			Script->SetVar("lua.resume", 1.f);
+		}
+		if (Rest == TEXT("surface"))
+		{
+			Row->SetNumberField(TEXT("dry"), Script->Var("probe.dry"));
+			Row->SetNumberField(TEXT("wet"), Script->Var("probe.wet"));
+		}
+		if (Rest == TEXT("stats") && !Mode->Party.IsEmpty())
+		{
+			const AEIUnit* Hero = Mode->Party[0].Get();
+			const auto& Stats = Hero->Stats;
+			Row->SetNumberField(TEXT("unit_strength"),Stats.Str);
+			Row->SetNumberField(TEXT("unit_dex"),Stats.Dex);
+			Row->SetNumberField(TEXT("unit_intel"),Stats.Intel);
+			Row->SetNumberField(TEXT("unit_rate"),Hero->Actions());
+			Row->SetNumberField(TEXT("unit_base"),10.f + Stats.Dex*0.2f);
+			Row->SetNumberField(TEXT("unit_weight"),Stats.Load);
+			Row->SetNumberField(TEXT("unit_capacity"),Stats.MaxLoad);
+			for (const char* Key : {"strength","dex","intel","rate","base","weight","capacity"})
+				Row->SetNumberField(UTF8_TO_TCHAR(Key),Script->Var(std::string("probe.")+Key));
+		}
+		if (Rest == TEXT("save")) Row->SetBoolField(TEXT("saved"), Mode->SaveToSlot(TEXT("mission_probe"), TEXT("probe"), nullptr));
+		if (Rest == TEXT("resume")) Script->SetVar("lua.resume", 1.f);
+		R->SetObjectField(What, Row);
+	}
+	else if (Word == TEXT("shoprules") && World)
+	{
+		auto* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+		auto* Camp = UEICampSubsystem::Get(World);
+		auto* GS = World->GetGameState<AEIPlayGameState>();
+		if (!Mode || !Camp || !GS) return;
+		const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+		Row->SetBoolField(TEXT("loaded"), Mode->IsLoadedFromSave());
+		Row->SetNumberField(TEXT("before"), GS->Shops.Num());
+		const auto Edition = Camp->ShopEdition();
+		for (int32 Id = 1; Id <= 5; ++Id)
+		{
+			if (!Camp->PrepareShop(Id)) continue;
+			const FString Key = FString::FromInt(Id);
+			Row->SetBoolField(Key + TEXT("_items"), ei::shops::sellsItems(Id, Edition));
+			Row->SetBoolField(Key + TEXT("_spells"), ei::shops::sellsSpells(Id, Edition));
+			Row->SetNumberField(Key + TEXT("_buy"), ei::shops::coef(Id, Edition)[ei::shops::Buy]);
+			Row->SetNumberField(Key + TEXT("_goods"), GS->Shops.FindChecked(Id).Goods.Num());
+		}
+		if (Rest == TEXT("save")) Row->SetBoolField(TEXT("saved"), Mode->SaveToSlot(TEXT("shop_probe"), TEXT("probe"), nullptr));
+		R->SetObjectField(TEXT("shoprules"), Row);
+	}
+	else if (Word == TEXT("mercxp") && World)
+	{
+		auto* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+		auto* Script = UEIScriptSubsystem::Get(World);
+		auto* Hero = AEIPlayGameMode::MainHero(World);
+		const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+		auto Record = [&Row, Mode](const FString& Key, const AEIUnit* U)
+		{
+			if (!U) return;
+			Row->SetNumberField(Key + TEXT("_party"), Mode->Party.Num());
+			Row->SetNumberField(Key + TEXT("_total"), U->TotalExperience);
+			Row->SetNumberField(Key + TEXT("_available"), U->Experience);
+			Row->SetNumberField(Key + TEXT("_intel"), U->Stats.Intel);
+		};
+		TArray<int32> Mercs;
+		if (Mode && Script && Hero)
+		{
+			for (const AEIUnit* U : Mode->Units)
+			{
+				if (!U || U->bPlayerUnit || U->MercNumber >= 0 || !U->MobName.StartsWith(TEXT("merc"), ESearchCase::IgnoreCase)) continue;
+				Mercs.AddUnique(FCString::Atoi(*U->MobName.Mid(4)));
+			}
+			Record(TEXT("start"), Hero);
+			Script->GivePartyExperience(300.f, "quest");
+			Record(TEXT("solo"), Hero);
+			if (Mercs.Num() >= 2 && Mode->HireMerc(Mercs[0]))
+			{
+				Record(TEXT("first"), Mode->PartyMerc(Mercs[0]));
+				Script->GivePartyExperience(300.f, "side");
+				Record(TEXT("pair"), Hero);
+				Record(TEXT("paid"), Mode->PartyMerc(Mercs[0]));
+				Mode->DismissMerc(Mercs[0], true);
+				if (Mode->HireMerc(Mercs[1]))
+				{
+					Record(TEXT("replacement"), Mode->PartyMerc(Mercs[1]));
+					Script->GivePartyExperience(300.f, "quest");
+					Record(TEXT("away"), Hero);
+					if (Mode->HireMerc(Mercs[0]))
+					{
+						Record(TEXT("rehired"), Mode->PartyMerc(Mercs[0]));
+						Script->GivePartyExperience(300.f, "talk");
+						Record(TEXT("three"), Hero);
+						Record(TEXT("final"), Mode->PartyMerc(Mercs[0]));
+						Record(TEXT("other"), Mode->PartyMerc(Mercs[1]));
+					}
+				}
+			}
+		}
+		R->SetObjectField(TEXT("mercxp"), Row);
+	}
 	else if (Word == TEXT("partyxp") && World)
 	{
 		// "partyxp <amount> <source>": XpRules.give through the script's party award; the
@@ -746,6 +1478,36 @@ void ModDriverReport(FModDriverState& D, const FString& What)
 			Rows.Add(MakeShared<FJsonValueObject>(Row));
 		}
 		R->SetArrayField(Rest.IsEmpty() ? TEXT("units") : *Rest, Rows);
+	}
+	else if (Word == TEXT("figure") && Data && Data->IsOpen() && Data->Game().figures)
+	{
+		const auto Model = ei::fig::loadModel(*Data->Game().figures, EIMods::ToUtf8(Rest));
+		int64 Vertices = 0, Triangles = 0;
+		for (const auto& Part : Model.parts)
+		{
+			if (!Part.hasFig) continue;
+			const auto Mesh = ei::fig::build(Part.fig, {});
+			Vertices += Mesh.positions.size();
+			Triangles += Mesh.indices.size() / 3;
+		}
+		const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+		Row->SetNumberField(TEXT("vertices"), double(Vertices));
+		Row->SetNumberField(TEXT("triangles"), double(Triangles));
+		R->SetObjectField(TEXT("figure ") + Rest, Row);
+	}
+	else if (Word == TEXT("clips") && Data && Data->IsOpen() && Data->Game().figures)
+	{
+		const auto Archive = ei::anim::anmArchive(*Data->Game().figures, EIMods::ToUtf8(Rest));
+		const TSharedRef<FJsonObject> Clips = MakeShared<FJsonObject>();
+		for (const auto& Name : ei::anim::clipNamesIn(Archive.get()))
+		{
+			const auto Clip = ei::anim::loadClipIn(Archive.get(), Name);
+			const TSharedRef<FJsonObject> Row = MakeShared<FJsonObject>();
+			Row->SetNumberField(TEXT("tracks"), double(Clip.tracks.size()));
+			Row->SetNumberField(TEXT("seconds"), Clip.length);
+			Clips->SetObjectField(EIMods::ToF(Name), Row);
+		}
+		R->SetObjectField(TEXT("clips ") + Rest, Clips);
 	}
 	else if (Word == TEXT("archive") && Data && Data->IsOpen())
 	{

@@ -34,6 +34,41 @@
 #include "EIGamepadSubsystem.h"
 #include "Widgets/SLeafWidget.h"
 
+std::array<float, 7> EIUnitArmor(const AEIUnit& Unit, int32 Slot, bool bNamed, int32 Level)
+{
+	std::array<float, 7> Natural{};
+	for (int32 T = 0; T < 7; ++T)
+	{
+		Natural[size_t(T)] = Unit.Protection(T);
+	}
+	std::array<std::array<float, 7>, 4> Worn{};
+	for (int32 G = 0; G < 4 && G < Unit.Stats.Worn.Num(); ++G)
+	{
+		const TArray<float>& GroupLayers = Unit.Stats.Worn[G].Layers;
+		for (int32 I = 0; I + 6 < GroupLayers.Num(); I += 7)
+		{
+			for (int32 T = 0; T < 7; ++T)
+			{
+				Worn[size_t(G)][size_t(T)] += GroupLayers[I + T];
+			}
+		}
+	}
+	int Types6[6] = {};
+	bool Counts[6] = {};
+	for (int32 I = 0; I < 6 && I < int32(Unit.Body.parts.size()); ++I)
+	{
+		Types6[I] = Unit.Body.parts[size_t(I)].type;
+		Counts[I] = Unit.Body.parts[size_t(I)].state > 1;
+	}
+	if (Slot >= 0)
+	{
+		if (Slot >= 6 || Types6[Slot] < 0 || Types6[Slot] >= 4) return {};
+		return Worn[size_t(Types6[Slot])];
+	}
+	return ei::hud::panelArmor(Natural, bNamed,
+		ei::play::difficulty(Level, ei::play::DifficultyKey::Absorption, false, false), Types6, Counts, Worn);
+}
+
 namespace
 {
 // UnitPanel.TEXT / LOST and PART_TEXT by part type (head, torso, arm, leg).
@@ -57,9 +92,9 @@ FEICoopPanelAttributes BuildPanelAttributes(const AEIUnit& Unit, bool bParty)
 		Race = Unit.Stance == 2 ? (Unit.Stats.bStanceSpeeds ? Unit.Stats.RaceCrawl : Walk)
 			: Unit.Stance == 1 ? (Unit.Stats.bStanceSpeeds ? Unit.Stats.RaceSneak : Walk) : Unit.bGaitRun ? Run : Walk;  // AUD-e355c89
 	}
-	Out.Speed = ei::hud::panelSpeed(Race, Unit.Stats.TuningMove, Unit.LegFactor()) * 7.5f;
+	Out.Speed = ei::hud::panelSpeed(Race, Unit.MovementFactor(), 1.f) * 7.5f;
 	Out.Locomotion = Unit.Stats.Locomotion;
-	Out.Sight = FMath::RoundToInt(Unit.Stats.Sight / 100.0f * Unit.SightFactor());
+	Out.Sight = FMath::RoundToInt(Unit.SightCm() / 100.0f * Unit.SightFactor());
 	const int32 Level = EIDifficultyLevel();
 	Out.Attack = Unit.AttackRating(Level);
 	Out.Defence = Unit.DefenceRating(Level);
@@ -85,34 +120,7 @@ FEICoopPanelAttributes BuildPanelAttributes(const AEIUnit& Unit, bool bParty)
 	if (bParty && Unit.IsPartyHero())
 		if (const UEICoopFrontend* Coop = UEICoopFrontend::Get(&Unit); Coop && Coop->InGame()) Out.Experience = int32(Unit.Experience);
 
-	// Natural armour and the named unit's worn layers averaged over intact parts.
-	const bool bNamed = ei::play::namedUnit(Unit.ScriptId, Unit.bPlayerUnit);
-	std::array<float, 7> Natural{};
-	for (int32 T = 0; T < 7 && T < Unit.Stats.Armour.Num(); ++T)
-	{
-		Natural[size_t(T)] = Unit.Stats.Armour[T];
-	}
-	std::array<std::array<float, 7>, 4> Worn{};
-	for (int32 G = 0; G < 4 && G < Unit.Stats.Worn.Num(); ++G)
-	{
-		const TArray<float>& GroupLayers = Unit.Stats.Worn[G].Layers;
-		for (int32 I = 0; I + 6 < GroupLayers.Num(); I += 7)
-		{
-			for (int32 T = 0; T < 7; ++T)
-			{
-				Worn[size_t(G)][size_t(T)] += GroupLayers[I + T];
-			}
-		}
-	}
-	int Types6[6] = {};
-	bool Counts[6] = {};
-	for (int32 I = 0; I < 6 && I < int32(Unit.Body.parts.size()); ++I)
-	{
-		Types6[I] = Unit.Body.parts[size_t(I)].type;
-		Counts[I] = Unit.Body.parts[size_t(I)].state > 1;
-	}
-	const std::array<float, 7> Armor = ei::hud::panelArmor(Natural, bNamed,
-		ei::play::difficulty(Level, ei::play::DifficultyKey::Absorption, false, false), Types6, Counts, Worn);
+	const auto Armor = EIUnitArmor(Unit, -1, ei::play::namedUnit(Unit.ScriptId, Unit.bPlayerUnit), Level);
 	Out.Armour = int32(Armor[6]);
 	std::vector<int> Above, Below;
 	ei::hud::panelArmorLists(Armor, Above, Below);

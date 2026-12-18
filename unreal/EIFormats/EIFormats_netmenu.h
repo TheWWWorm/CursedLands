@@ -2,6 +2,7 @@
 // The Multiplayer screen's and the co-op session's rules (ui/network_panel.gd,
 // game/lan_discovery.gd, game/internet_directory.gd, game/mob_scaling.gd,
 // game/coop_permissions.gd, ui/chat_overlay.gd, game/net_status.gd). No engine.
+#include "EIFormats_coopcharacter.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -17,7 +18,7 @@ constexpr int GamePort=27015,LanPort=27016,MaxPlayers=6,NameMax=24,BookMax=12,Ad
 constexpr int LanEveryMs=500,LanForgetMs=3000,NoPing=9999;
 // NetStatus.PROTOCOL's role. Unreal's wire differs from Godot's ENet RPCs, so a
 // listed game of the other engine must show "another protocol" and not connect.
-constexpr int Protocol=1043;  // 2.2.1: complete effect ledgers through each seat's fog and early effects kept, shared arrivals wait for every player. 1042, 2.2.0: matching gameplay mods and their transfer, and a guest's own trip to the base. 1041, 2.1.0: a guest's hero choice when joining a loaded game and each network-game player's own fog. 1040, 2.0.0: the stable release keeps the previews apart. 1039, experimental.14: one shared path for the panel, strips, trades, copies and talk names (CL-494 to CL-524), chat lines of 200 characters (AUD-49e999b)
+constexpr int Protocol=1045;  // a pose says whether a stick may walk its unit (CL-976). 1044: a guest's character data carries the host unit's current values (CL-971). 1043, 2.2.1: complete effect ledgers through each seat's fog and early effects kept, shared arrivals wait for every player. 1042, 2.2.0: matching gameplay mods and their transfer, and a guest's own trip to the base. 1041, 2.1.0: a guest's hero choice when joining a loaded game and each network-game player's own fog. 1040, 2.0.0: the stable release keeps the previews apart. 1039, experimental.14: one shared path for the panel, strips, trades, copies and talk names (CL-494 to CL-524), chat lines of 200 characters (AUD-49e999b)
 enum class Page:uint8_t {Modes,HostCoop,JoinCoop,HostLmp,JoinLmp,HostChess,JoinChess};
 inline bool hostPage(Page p){return p==Page::HostCoop||p==Page::HostLmp||p==Page::HostChess;}
 inline bool joinPage(Page p){return p==Page::JoinCoop||p==Page::JoinLmp||p==Page::JoinChess;}
@@ -211,10 +212,12 @@ public:
     }
     void forget(int64_t now){for(auto it=games_.begin();it!=games_.end();)it=now-it->second.seen>LanForgetMs?games_.erase(it):std::next(it);}
     void clear(){games_.clear();}
-    std::vector<Game> list(int column=0,bool descending=false) const {
+    std::vector<Game> list(int column=0,bool descending=false,const std::vector<std::string>& bases={"bz1mpg","bz2mpg","bz3mpg","bz4mpg"}) const {
         std::vector<Game> out;for(const auto& p:games_)out.push_back(p.second);
         // NetworkPanel._sort_before: name / players / base number / ping.
-        auto base=[](const Game& g){return g.mode=="lmp"?(g.base=="bz1mpg"?0:g.base=="bz2mpg"?1:g.base=="bz3mpg"?2:g.base=="bz4mpg"?3:4):4;};
+        auto base=[&](const Game& g){
+            return g.mode=="lmp" ? int(std::find(bases.begin(),bases.end(),g.base)-bases.begin()) : int(bases.size());
+        };
         std::sort(out.begin(),out.end(),[&](const Game& a,const Game& b) {
             int order=0;
             if(column==0)order=a.name.compare(b.name);
@@ -342,9 +345,8 @@ inline std::array<float,3> colour(int seat) {
 }
 // Session.COOP_CLASSES.
 inline const std::vector<std::string>& coopClasses() {
-    static const std::vector<std::string> classes{"Human Mercenary Warrior","Human Mercenary Thief","Human Mercenary Bodyguard",
-        "Human Mercenary Shaivar","Human Mercenary Kania Archer","Human Mercenary Kania Thief",
-        "Human Mercenary Kania Paladin","Human Mercenary Hadagan Warrior","Human Mercenary Hadagan Thief","Human Mercenary Hadagan Rogue"};
+    const auto& stock = coopcharacter::classes();
+    static const std::vector<std::string> classes(stock.begin(),stock.end());
     return classes;
 }
 // NetworkPanel.open: hero = maxi(0, Session.coop_classes().find(GameData.hero_class)). The saved class is a

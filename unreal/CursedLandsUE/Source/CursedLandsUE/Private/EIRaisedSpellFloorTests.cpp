@@ -1,5 +1,10 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EIAudioSubsystem.h"
+#include "EICoopSessionSubsystem.h"
+#include "EICoopSessionState.h"
+#include "EICoopSessionGameplayState.h"
+#include "EISaveGame.h"
+#include "Kismet/GameplayStatics.h"
 #include "EICoopCommandFacade.h"
 #include "EIPlayerController.h"
 #include "EIFormats_audio.h"
@@ -696,5 +701,211 @@ bool FEIRangedSightOverTerrainTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("a target in the open can be shot"), AI->AttackSightClear(Open));
 	TestFalse(TEXT("a target behind the raised floor cannot (before: shot anyway)"), AI->AttackSightClear(Hidden));
 	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopGuestSpellsSurviveLoadTest, "CursedLands.Coop.Session.GuestSpellsSurviveLoad",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEICoopGuestSpellsSurviveLoadTest::RunTest(const FString& Parameters)
+{
+    // CL-988: the host's hero and a guest's each have a cast due on themselves and a missile on its way to them. A
+    // load gives both back, the guest's with its body; before, the guest's were saved as nobody's and dropped.
+    FRaisedSpellWorld Before, After;
+    if (!TestTrue(TEXT("the saved and the loaded world"), Before.Init(false) && After.Init(false))) return false;
+    auto* Session = UEICoopSessionSubsystem::Get(Before.World);
+    auto* Was = Before.World->GetAuthGameMode<AEIPlayGameMode>();
+    auto* Now = After.World->GetAuthGameMode<AEIPlayGameMode>();
+    if (!TestTrue(TEXT("no live session"), Session && !Session->Authority && Was && Now)) return false;
+    Session->Authority = MakeShared<FEICoopSessionAuthority>();
+    ON_SCOPE_EXIT { Session->Authority.Reset(); };
+    auto& A = *Session->Authority;
+    A.Guests.Add(1).Name = TEXT("Zoe");
+    auto Peer = MakeUnique<FEICoopSessionAuthority::FPeer>();
+    Peer->Owner = ei::cooprost::Owner{1};
+    Peer->Admitted = true;
+    A.Peers.Add(MoveTemp(Peer));
+    const auto Enter = [&](AEIPlayGameMode* Mode) { A.Gameplay = MakeShared<FEICoopSessionGameplayState>(); A.Gameplay->Mode = Mode; };
+    const auto Deploy = [&](AEIUnit* Hero) { A.Gameplay->Entities.Add(2, Hero); A.Gameplay->EntityForUnit.Add(Hero, 2); A.Gameplay->OwnerEntity.Add(1, 2); };
+    const auto Hero = [](FRaisedSpellWorld& W, const TCHAR* Name, double X)
+    {
+        AEIUnit* U = W.Unit(Name, At(X, 20, 200));
+        if (U) { U->bPlayerUnit = true; U->MobName = Name; }
+        return U;
+    };
+    const auto Begin = [&](AEIUnit* U)
+    {
+        Before.Spells->CastAfter(U, TEXT("healing"), U, U->GetActorLocation(), 5.0f, true);
+        auto& M = Before.Spells->Missiles.AddDefaulted_GetRef();
+        M.Target = U;
+        M.Spell = TEXT("arrow");
+        M.Pos = U->GetActorLocation() - FVector(1000.0, 0.0, 0.0);
+    };
+    const auto Load = [](FRaisedSpellWorld& W, AEIPlayGameMode* Mode, const UEISaveGame& Save)  // RestoreSnapshot's call
+    {
+        W.Spells->RestoreRunning(Mode->SpellRowsForParty(Save.RunningSpells), [Mode](int32 Ref) { return Mode->UnitOfRef(Ref); },
+            [](const FGuid&) -> AEIUnit* { return nullptr; });
+    };
+    const auto Holds = [&](const AEIUnit* U)
+    {
+        return After.Spells->Pending.ContainsByPredicate([U](const auto& P) { return P.Caster.Get() == U && P.Target.Get() == U; })
+            && After.Spells->Missiles.ContainsByPredicate([U](const auto& M) { return M.Target.Get() == U; });
+    };
+
+    Enter(Was);
+    AEIUnit* Host = Hero(Before, TEXT("Zak"), 20), *Guest = Hero(Before, TEXT("Zoe"), 24);
+    if (!TestTrue(TEXT("both heroes"), Host && Guest)) return false;
+    TGuardValue<TArray<TObjectPtr<AEIUnit>>> WasParty(Was->Party, {Host});
+    Deploy(Guest);
+    Begin(Host);
+    Begin(Guest);
+    auto* Save = NewObject<UEISaveGame>();
+    Was->SaveSpells(Save);
+    TArray<uint8> Bytes;
+    if (!TestTrue(TEXT("written"), UGameplayStatics::SaveGameToMemory(Save, Bytes))) return false;
+    auto* Loaded = Cast<UEISaveGame>(UGameplayStatics::LoadGameFromMemory(Bytes));
+    if (!TestTrue(TEXT("read"), Loaded && Loaded->RunningSpells.Num() == 4)) return false;
+    for (const TCHAR* Key : {TEXT("hero:zak"), TEXT("guest:zoe")})
+        TestTrue(FString::Printf(TEXT("%s is named by its cast and by the missile at it (before: the guest was nobody)"), Key),
+            Loaded->RunningSpells.ContainsByPredicate([Key](const FEISavedSpell& S) { return S.Kind == 3 && S.CasterParty == Key && S.TargetParty == Key; })
+            && Loaded->RunningSpells.ContainsByPredicate([Key](const FEISavedSpell& S) { return S.Kind == 2 && S.TargetParty == Key; }));
+    TestFalse(TEXT("the guest's seat number is not saved"),
+        Loaded->RunningSpells.ContainsByPredicate([](const FEISavedSpell& S) { return S.Caster <= AEIPlayGameMode::GuestSpellRef || S.Target <= AEIPlayGameMode::GuestSpellRef; }));
+
+    Enter(Now);
+    AEIUnit* HostNow = Hero(After, TEXT("Zak"), 20);
+    if (!TestNotNull(TEXT("the host's loaded hero"), HostNow)) return false;
+    TGuardValue<TArray<TObjectPtr<AEIUnit>>> NowParty(Now->Party, {HostNow});
+    Load(After, Now, *Loaded);
+    TestTrue(TEXT("the host's spells run on"), Holds(HostNow) && After.Spells->Pending.Num() == 1 && After.Spells->Missiles.Num() == 1);
+    TestEqual(TEXT("the guest's wait for its hero"), Now->WaitingSpells.Num(), 2);
+    auto* Again = NewObject<UEISaveGame>();
+    Now->SaveSpells(Again);
+    TestEqual(TEXT("a save before it is back keeps them"), Again->RunningSpells.Num(), 4);
+
+    AEIUnit* GuestNow = Hero(After, TEXT("Zoe"), 24);
+    if (!TestNotNull(TEXT("the guest's loaded hero"), GuestNow)) return false;
+    Deploy(GuestNow);
+    Now->ResumeWaitingSpells();
+    TestTrue(TEXT("the guest's hero has its spells as the host's has (before: none)"), Holds(GuestNow) && Now->WaitingSpells.IsEmpty());
+    TestTrue(TEXT("the host's are untouched"), Holds(HostNow));
+    Now->ResumeWaitingSpells();
+    Again = NewObject<UEISaveGame>();
+    Now->SaveSpells(Again);
+    TestTrue(TEXT("each once, also in the next save"), After.Spells->Pending.Num() == 2 && After.Spells->Missiles.Num() == 2 && Again->RunningSpells.Num() == 4);
+
+    // The player is not here: its wall burns on ownerless, its cast waits.
+    Enter(Now);
+    A.Peers.Reset();
+    FEISavedSpell Wall, Due;
+    Wall.Kind = 0;
+    Due.Kind = 3;
+    Wall.CasterParty = Due.CasterParty = TEXT("guest:zoe");
+    const TArray<FEISavedSpell> Run = Now->SpellRowsForParty({Wall, Due});
+    TestTrue(TEXT("the wall runs without its caster"), Run.Num() == 1 && Run[0].Kind == 0 && Run[0].Caster == -1);
+    TestTrue(TEXT("the cast waits"), Now->WaitingSpells.Num() == 1 && Now->WaitingSpells[0].Kind == 3);
+    FEISavedSpell Old;  // a save from before the keys
+    Old.Kind = 3;
+    TestEqual(TEXT("an older save's nameless row never waits"), Now->SpellRowsForParty({Old}).Num(), 1);
+    TestEqual(TEXT("nor joins the held ones"), Now->WaitingSpells.Num(), 1);
+
+    // A game started from the save: the player is here, and nobody has taken up the saved hero yet (before: the wall
+    // went on ownerless the moment the zone loaded, and its caster never got it back).
+    const auto Join = [&](int64 Owner)
+    {
+        auto P = MakeUnique<FEICoopSessionAuthority::FPeer>();
+        P->Owner = ei::cooprost::Owner{Owner};
+        P->Admitted = true;
+        P->StoryEpoch = A.Epoch;
+        A.Peers.Add(MoveTemp(P));
+    };
+    const auto Restore = [&]()
+    {
+        Enter(Now);
+        Now->WaitingSpells.Reset();
+        return Now->SpellRowsForParty({Wall, Due}).Num();
+    };
+    A.Guests.Reset();
+    A.SavedGuests.Add(TEXT("zoe")).Key = TEXT("zoe");
+    Join(1);
+    TestEqual(TEXT("an untaken hero's spells wait while its player may still choose it"), Restore(), 0);
+    A.World = After.World;
+    Wall.Spell = TEXT("firewall");
+    Wall.Left = 100;
+    Wall.Point = At(30, 30, 200);
+    Restore();
+    A.SavedGuests.Reset();
+    A.HeroHolders.Add(TEXT("zoe"), 1);
+    A.Guests.Add(1).Name = TEXT("Zoe");
+    Deploy(GuestNow);
+    const int32 Walls = After.Spells->Lastings.Num();
+    Now->ResumeWaitingSpells();
+    TestTrue(TEXT("and come back with their caster"), Now->WaitingSpells.IsEmpty() && After.Spells->Lastings.Num() == Walls + 1
+        && After.Spells->Lastings.Last().Caster.Get() == GuestNow);
+    TestTrue(TEXT("a guest already playing is shown the wall, once its baseline is up"),
+        A.Peers[0]->ResumedSpells.Num() == 1 && A.Peers[0]->ResumedSpells[0].Names.Contains(TEXT("firewall"))
+        && A.Peers[0]->ResumedSpells[0].Entities.Contains(2));
+
+    // The player leaves before its hero stands here.
+    Restore();
+    TestEqual(TEXT("both wait for a player on its way"), Now->WaitingSpells.Num(), 2);
+    A.Peers.Reset();
+    Session->ResumeWaitingSpells();
+    TestTrue(TEXT("the wall goes on without it, the cast waits"), Now->WaitingSpells.Num() == 1 && Now->WaitingSpells[0].Kind == 3);
+
+    // In a story role, or with its party in another zone, the player does not bring this hero here.
+    Join(1);
+    A.Guests[1].RoleParty = TEXT("role");
+    TestEqual(TEXT("a role's own hero is parked"), Restore(), 1);
+    A.Guests[1].RoleParty.Reset();
+    Enter(Now);
+    Now->WaitingSpells.Reset();
+    A.Gameplay->HeldZone = TEXT("zone2");
+    TestEqual(TEXT("its party is elsewhere"), Now->SpellRowsForParty({Wall, Due}).Num(), 1);
+
+    // Another hero of that name is played instead: what only the saved one's body could cast is not the new one's.
+    A.HeroHolders.Reset();
+    A.SavedGuests.Add(TEXT("zoe")).Key = TEXT("zoe");
+    Restore();
+    Deploy(GuestNow);
+    const int32 Casts = After.Spells->Pending.Num();
+    Now->ResumeWaitingSpells();
+    TestTrue(TEXT("the replaced hero's cast is gone"), Now->WaitingSpells.IsEmpty() && After.Spells->Pending.Num() == Casts);
+    TestTrue(TEXT("its wall burns without a caster"), !After.Spells->Lastings.Last().Caster.IsValid());
+
+    // CL-993: the new hero's own wall, in a zone it left and comes back to.
+    Session->TakeSpellName(1);
+    Enter(Now);
+    Now->WaitingSpells.Reset();
+    TestEqual(TEXT("the new hero's spells wait for it (before: they were nobody's)"), Now->SpellRowsForParty({Wall}).Num(), 0);
+    Deploy(GuestNow);
+    Now->ResumeWaitingSpells();
+    TestTrue(TEXT("and are its own again"), After.Spells->Lastings.Last().Caster.Get() == GuestNow);
+    A.HeroHolders.Add(TEXT("zoe"), 2);
+    TestEqual(TEXT("also while another player holds the saved hero of its name"), Session->SpellKeyOwner(TEXT("guest:zoe")), int64(1));
+    A.HeroHolders.Reset();
+
+    // CL-992: a script's cast by the guest's hero on the host's. The host's hero stands here first.
+    A.SavedGuests.Reset();
+    FEISavedSpell Cast, Effect;
+    Cast.Kind = 8;
+    Effect.Kind = 10;
+    Cast.LuaCast = Effect.LuaCast = 7;
+    Cast.CasterParty = Effect.CasterParty = TEXT("guest:zoe");
+    Effect.Target = -2;
+    Effect.TargetParty = TEXT("hero:zak");
+    Enter(Now);
+    Now->WaitingSpells.Reset();
+    TestEqual(TEXT("the cast waits for its caster (before: it ran on as nobody's)"), Now->SpellRowsForParty({Cast, Effect}).Num(), 0);
+    TestEqual(TEXT("with its effect"), Now->WaitingSpells.Num(), 2);
+    Deploy(GuestNow);
+    const TArray<FEISavedSpell> Both = Now->SpellRowsForParty(TArray<FEISavedSpell>(MoveTemp(Now->WaitingSpells)));
+    TestTrue(TEXT("and runs with it"), Both.Num() == 2 && Now->UnitOfRef(Both[0].Caster) == GuestNow && Now->UnitOfRef(Both[1].Target) == HostNow);
+    Enter(Now);
+    Now->WaitingSpells.Reset();
+    auto Left = MoveTemp(A.Peers);
+    A.Peers.Reset();
+    TestEqual(TEXT("without that player it runs on at once"), Now->SpellRowsForParty({Cast, Effect}).Num(), 2);
+    A.Peers = MoveTemp(Left);
+    return !HasAnyErrors();
 }
 #endif

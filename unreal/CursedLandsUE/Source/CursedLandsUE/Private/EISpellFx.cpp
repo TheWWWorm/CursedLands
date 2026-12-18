@@ -19,6 +19,9 @@
 // other codes (FxUnported) and the remake's torch halo billboards.
 
 #include "EISpells.h"
+#include "EISpellScriptCue.h"
+#include "Dom/JsonObject.h"
+#include "EIFormats_archives.h"
 #include "EIUnitView.h"
 #include "EICoopBroadcast.h"
 #include "EIGraphicsSettings.h"
@@ -76,7 +79,8 @@ void UEISpellSubsystem::ShowCastStart(AActor* Caster, const ei::spells::Spell& P
 		{TEXT("illusion"), 0x202b}, {TEXT("divination"), 0x202a}, {TEXT("enchantments"), 0x202d}, {TEXT("enchantment"), 0x202d},
 		{TEXT("healing"), 0x202e}, {TEXT("domination"), 0x202c}};
 	const int32* Found = Types.Find(School);
-	const int32 Type = Found ? *Found : 0x200b;
+	const int32 Look = P.proto ? AEIParticles::ScriptType(ei::Database::text(*P.proto,"cast_look")) : 0;
+	const int32 Type = Look ? Look : Found ? *Found : 0x200b;
 	// A replayed one (a load mid-cast) runs the ticks it had shown and counts that age.
 	if (Fx->SpawnOnOwn(Type, Caster, 1.0f, Life, FMath::Max(0, Age)))
 	{
@@ -113,9 +117,103 @@ void UEISpellSubsystem::SendCue(int32 Part, AEIUnit* Caster, const ei::spells::S
 	}
 }
 
+// The packaged probe measures registered components on either seat.
+void EIReportCastLights(UWorld* World, FJsonObject& Out)
+{
+	int32 Count = 0, MissileLights = 0;
+	if (AEIParticles* Fx = AEIParticles::Find(World))
+	{
+		TInlineComponentArray<UPointLightComponent*> Lights(Fx);
+		for (const auto* L : Lights)
+		{
+			if (!L->IsRegistered()) continue;
+			if (L->ComponentHasTag(TEXT("EIMissileLight")))
+			{
+				++MissileLights;
+				Out.SetNumberField(TEXT("missileRadius"), L->AttenuationRadius);
+				continue;
+			}
+			if (!L->ComponentHasTag(TEXT("EICastLight"))) continue;
+			++Count;
+			Out.SetNumberField(TEXT("castRadius"), L->AttenuationRadius);
+			Out.SetNumberField(TEXT("castZ"), L->GetComponentLocation().Z);
+		}
+	}
+	Out.SetNumberField(TEXT("castLights"), Count);
+	Out.SetNumberField(TEXT("missileLights"), MissileLights);
+}
+
 void UEISpellSubsystem::PresentCue(const FString& Spell, int32 Parts, const FVector& Origin, const FVector& CastPoint, const FVector& At,
 	const TArray<AActor*>& Bodies, AActor* Caster, AActor* Target, int32 CastTicks)
 {
+	if (EISpellScriptCue::IsLight(Parts))
+	{
+		if (CastTicks <= 0 || CastTicks > 16777215) return;
+		// Native lights use positive keys. Negative keys reserve the shared cast handle.
+		const int32 Key = -CastTicks;
+		if (Parts == EISpellScriptCue::LightVelocity)
+		{
+			SteerSpellLight(Key, EIUnreal::ToEI(Origin));
+			return;
+		}
+		RemoveSpellLight(Key);
+		if (Parts == EISpellScriptCue::DropLight) return;
+		const float Radius = FCString::Atof(*Spell);
+		if (!(Radius > 0 && Radius <= 10000)) return;
+		const ei::spells::SpellLight Color{float(CastPoint.X),float(CastPoint.Y),float(CastPoint.Z),Radius};
+		const bool bMissile = Parts == EISpellScriptCue::MissileLight;
+		const int32 Local = AddSpellLight(Color,Radius,EIUnreal::ToEI(Origin),EIUnreal::ToEI(At),1,-1,-1);
+		if (!bMissile) LastCastLight = LastLight;
+		if (FSpellLight* Created = FindSpellLight(Local))
+		{
+			Created->Key = Key;
+			Created->Kind = bMissile ? TEXT("missile") : TEXT("cast");
+			if (auto* L = Created->L.Get()) L->ComponentTags.Add(bMissile ? TEXT("EIMissileLight") : TEXT("EICastLight"));
+		}
+		return;
+	}
+	if (EISpellScriptCue::IsParticle(Parts))
+	{
+		// Script particle cues carry the world handle in the integer slot,
+		// and position/offset, size-alpha-param and per-tick velocity in the vectors.
+		if (CastTicks <= 0 || CastTicks > 16777215) return;
+		if (AEIParticles* Fx = AEIParticles::Find(this))
+		{
+			if (Parts == EISpellScriptCue::Drop) Fx->DropCastParticle(CastTicks);
+			else if (EISpellScriptCue::IsControl(Parts)) Fx->ControlCastParticle(CastTicks,Parts,Spell,Origin);
+			else Fx->CastParticle(Spell, CastTicks, Origin, CastPoint, At, Target, Parts);
+		}
+		return;
+	}
+	if (Parts == EISpellScriptCue::Sound || Parts == EISpellScriptCue::MovingSound || EISpellScriptCue::IsLoop(Parts))
+	{
+		PresentCastSound(Spell,Parts,Origin,CastPoint,At,CastTicks);
+		return;
+	}
+	if (Parts == EISpellScriptCue::DropBolt)
+	{
+		if (AEILightning* Bolts = AEILightning::Get(GetWorld())) Bolts->SetCastBolt(CastTicks, 0);
+		return;
+	}
+	if (Parts == EISpellScriptCue::Bolt)
+	{
+		if (CastTicks < 0 || CastTicks > 16777215) return;
+		if (FMath::Abs(CastPoint.X) > 1000 || CastPoint.Y < 0 || CastPoint.Y > 3600) return;
+		if (AEILightning* Bolts = AEILightning::Get(GetWorld()))
+		{
+			FVector A = Origin, B = At, Bone;
+			if (Caster && EIUnitView::BonePoint(Caster, 0, Bone)) A = Bone;
+			if (Target && EIUnitView::BonePoint(Target, 0, Bone)) B = Bone;
+			// An owned arc lives until the authority sends its drop. Legacy cues time out locally.
+			const float Duration = CastTicks > 0 ? -1.f : FMath::Max(1.f, float(CastPoint.Y)) * ei::play::LogicTick;
+			const int32 Bolt = Bolts->Add(EIUnreal::ToEI(A), EIUnreal::ToEI(B), CastPoint.X, Duration, CastPoint.Z != 0, true);
+			Bolts->Follow(Bolt, Caster, Target);
+			if (CastTicks > 0) Bolts->SetCastBolt(CastTicks, Bolt);
+			++FxBolts;
+			++CuesPresented;
+		}
+		return;
+	}
 	const ei::Database* D = UEIGameDataSubsystem::Db(this);
 	if (!D)
 	{
@@ -386,11 +484,15 @@ int32 UEISpellSubsystem::AddSpellLight(const ei::spells::SpellLight& C, float Ra
 	AEIParticles* Fx = AEIParticles::Find(this);
 	// -EINoSpellLights: development only, for comparisons without them.
 	static const bool bOff = FParse::Param(FCommandLine::Get(), TEXT("EINoSpellLights"));
-	if (!Fx || Radius <= 0.0f || bOff || !EIGraphicsSettings::On("gfx_firelight"))
+	// A host that draws none still tells its Autochess guests of them: each seat's own option decides there (CL-980).
+	const bool bDraw = !bOff && EIGraphicsSettings::On("gfx_firelight");
+	if (!Fx || Radius <= 0.0f || (!bDraw && !EIArenaHooks::IsArena(this)))
 	{
 		return 0;
 	}
-	UPointLightComponent* L = NewObject<UPointLightComponent>(Fx);
+	UPointLightComponent* L = bDraw ? NewObject<UPointLightComponent>(Fx) : nullptr;
+	if (L)
+	{
 	L->SetMobility(EComponentMobility::Movable);  // a runtime light (a stationary one renders nothing)
 	// The original falloff 1 - d^2 / r^2 at the sun's level (as AEIQuestLights).
 	const UEIDaylightSubsystem* Daylight = UEIDaylightSubsystem::Get(this);
@@ -411,6 +513,7 @@ int32 UEISpellSubsystem::AddSpellLight(const ei::spells::SpellLight& C, float Ra
 	L->SetVolumetricScatteringIntensity(ei::gfx::torchFog(AEIMapActor::TorchGlow()));
 	L->RegisterComponent();
 	L->SetWorldLocation(FVector(At.x * 100.0f, -At.y * 100.0f, At.z * 100.0f));
+	}
 	FSpellLight& S = SpellLights.AddDefaulted_GetRef();
 	S.Key = NextLightKey++;
 	S.L = L;
@@ -421,6 +524,8 @@ int32 UEISpellSubsystem::AddSpellLight(const ei::spells::SpellLight& C, float Ra
 	S.Life = Life;
 	S.Radius = Radius;
 	S.Z0 = At.z;
+	S.Event = S.Key;
+	EIArenaHooks::LightAdded(this, S.Event, C, Radius, At, Step, MoveFrom, Steps, Life);
 	LightsPeak = FMath::Max(LightsPeak, SpellLights.Num());
 	LastLight = FString::Printf(TEXT("%.2f,%.2f,%.2f@%.2f"), C.r, C.g, C.b, Radius);
 	return S.Key;
@@ -441,12 +546,30 @@ void UEISpellSubsystem::RemoveSpellLight(int32 Key)
 		{
 			LightLog.Add(FString::Printf(TEXT("%s %.2f 0..%d z=%.3f..%.3f"), S.Kind, S.Radius, S.Age, S.Z0, S.Pos.z));
 		}
+		EIArenaHooks::LightChanged(this, S.Event, 1, {});
 		if (UPointLightComponent* L = S.L.Get())
 		{
 			L->DestroyComponent();
 		}
 		SpellLights.RemoveAt(I);
 	}
+}
+
+void UEISpellSubsystem::PlaceSpellLight(int32 Key, const ei::Vec3& At)
+{
+	FSpellLight* S = FindSpellLight(Key);
+	if (!S) return;
+	S->Pos = At;
+	if (UPointLightComponent* L = S->L.Get()) L->SetWorldLocation(FVector(At.x * 100.0f, -At.y * 100.0f, At.z * 100.0f));
+	EIArenaHooks::LightChanged(this, S->Event, 2, At);
+}
+
+void UEISpellSubsystem::SteerSpellLight(int32 Key, const ei::Vec3& Step)
+{
+	FSpellLight* S = FindSpellLight(Key);
+	if (!S) return;
+	S->Step = Step;
+	EIArenaHooks::LightChanged(this, S->Event, 3, Step);
 }
 
 void UEISpellSubsystem::ShowSpellLights(bool bShow)
@@ -648,14 +771,7 @@ void UEISpellSubsystem::FlightTick()
 				Flights.RemoveAt(I);
 				continue;
 			}
-			if (FSpellLight* S = FindSpellLight(F.LightKey))
-			{
-				S->Pos = F.Pos;
-				if (UPointLightComponent* L = S->L.Get())
-				{
-					L->SetWorldLocation(FVector(F.Pos.x * 100.0f, -F.Pos.y * 100.0f, F.Pos.z * 100.0f));
-				}
-			}
+			PlaceSpellLight(F.LightKey, F.Pos);
 			if (bLanded)
 			{
 				HitLight(F);

@@ -200,7 +200,6 @@ bool AEICoopSessionPlayerController::SeatPanelsReady() const
 
 bool AEICoopSessionPlayerController::SeatVillage() const { return GuestState.bVillage; }
 void AEICoopSessionPlayerController::SeatOpenQuests() { GuestOpenQuests(); }
-void AEICoopSessionPlayerController::SeatQuick(bool bSave) { GuestQuick(bSave); }
 
 void AEICoopSessionPlayerController::SeatToggleCamp()
 {
@@ -253,27 +252,6 @@ bool AEICoopSessionPlayerController::SeatDirectSource(EIUnitView::Presentation& 
 {
     Heading = GuestDirect.Heading;
     return GuestDirect.Entity && EIUnitView::ReadPresentation(HUDSubject(GuestDirect.Entity), Out);
-}
-
-bool AEICoopSessionPlayerController::SeatInteractUnitAt(const FVector2D& At, uint64 Skip, FEISeatInteractUnit& Out) const
-{
-    // FieldCrosshairUnit's guest primitive (CL-460): the replica the authority shows at the point (HUDUnitAt: a row this
-    // seat may inspect, so a visible one; Skip never picked), with the authority's facts for this player: whom it may
-    // talk to, the lootable trait and a fall it may revive. The point and the skip are the shared rule's (this had read
-    // the centre itself and asked its row's visible flag a second time).
-    auto* Self = const_cast<AEICoopSessionPlayerController*>(this);
-    const int64 Target = HUDUnitAt(float(At.X), float(At.Y), int64(Skip));
-    const auto* View = Target ? Self->HUDView(Target) : nullptr;
-    if (!View) return false;
-    using Trait = ei::unitview::TargetTrait;
-    Out.Unit = uint64(Target);
-    Out.Body = HUDSubject(Target);
-    Out.Feet = FVector(View->feet[0], View->feet[1], View->feet[2]);
-    Out.bAlive = View->alive;
-    Out.bTalkable = View->alive && GuestState.Talkable.Contains(Target);
-    Out.bLootable = (View->targetTraits & ei::unitview::trait(Trait::Lootable)) != 0 && FieldMayLoot(View->bodyOwner);
-    Out.bRevivable = !View->alive && Self->GuestCanRevive(*View);
-    return true;
 }
 
 void AEICoopSessionPlayerController::SeatShownLoot(TArray<FEISeatInteractUnit>& Out) const

@@ -1509,6 +1509,13 @@ void AEIHUD::DrawPartyFaceCell(const AEICampaignViewController& Seat, AEIPortrai
 			DrawRect(FLinearColor(1.0f, 0.0f, 0.0f, Flash), L.x(Face.x), L.y(Face.y), Face.w * L.k(), Face.h * L.k());
 		}
 	}
+#if !UE_BUILD_SHIPPING
+	if (bOwn)
+	{
+		FaceHealthLimit = View.maxHealth;
+		FaceManaLimit = View.maxStamina;
+	}
+#endif
 	const auto T = ei::hud::faceCellParts(L, Cell, ei::unitview::fraction(View.health, View.maxHealth),
 		ei::unitview::fraction(View.stamina, View.maxStamina), bSelected, bFollowed);
 	Parts.insert(Parts.end(), T.begin(), T.end());

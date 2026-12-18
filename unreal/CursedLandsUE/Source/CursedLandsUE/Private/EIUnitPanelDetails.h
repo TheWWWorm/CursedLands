@@ -1,8 +1,13 @@
 #pragma once
 
+#include <array>
+
 #include "EICoopGuestTypes.h"
 
 class AEIUnit;
+
+// A body slot's raw layer sums, or the packed protection block for a negative slot.
+std::array<float, 7> EIUnitArmor(const AEIUnit& Unit, int32 Slot, bool bNamed, int32 Level);
 
 // The same calculated rows are used by the host's panel and a guest's private view.
 // Viewer: the viewing seat's first own unit (the original's player unit list's first, 0x647000), for the consider

@@ -5,6 +5,7 @@
 class UObject;
 class AEIPlayGameMode;class AEIPlayerController;class AEIUnit;
 struct FEIGroupMove;
+struct FEISeatUnit;
 // One real native mutation operation shared by V3 and V4. Authentication,
 // ordered input and current-world ownership are checked by the portable core.
 namespace EICoopCommand {
@@ -12,6 +13,10 @@ int64_t Commander(const AEIUnit* Unit);
 bool CanFollow(const AEIUnit* Unit, const AEIUnit* Leader);
 ei::controls::Circle MoveOrderLimit(const UObject* Context, const FVector& Goal, bool bExitClick);
 void IssueFollow(AEIUnit* Unit, AEIUnit* Leader, bool bFeedback, int64 CommandOwner, AEIPlayerController* Presenter);
+// CL-995: the authority's one reading of a unit for a player (its seat, its click and every guest's view ask it):
+// feet, name, life, party, its Commander, Briefings.can_talk_to for that player, the village's readiness, the lootable
+// trait and the body's owner.
+void UnitFacts(const UObject* Context, const AEIUnit& Unit, int64_t Player, FEISeatUnit& Out);
 ei::controls::Click UnitClick(const UObject* Context, const AEIUnit* Clicked, const AEIUnit* First, int64_t Owner);
 // CL-434: Game.order_on in a village (game.gd:1102-1124), by the one rule (ei::controls::orderOn): a click on a unit
 // that is the leader's ground walk, a fallen body no helper takes (or a Shift-click on one). A guest's seat walks it

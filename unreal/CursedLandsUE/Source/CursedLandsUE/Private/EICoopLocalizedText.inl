@@ -214,7 +214,6 @@
 	{TEXT("The address your friend's screen shows: an IP address, IP:port, or [IPv6]:port. Without a port, %d is used."), TEXT("Адрес, который показан на экране у друга: IP-адрес, IP:порт или [IPv6]:порт. Без порта используется %d."), TEXT("Die Adresse, die der Bildschirm deines Freundes zeigt: eine IP-Adresse, IP:Port oder [IPv6]:Port. Ohne Port wird %d verwendet.")},
 	{TEXT("The base the game starts in; its giver offers the quests of its zones."), TEXT("База, с которой начинается игра; её квестодатель предлагает задания её зон."), TEXT("Die Basis, in der das Spiel beginnt; ihr Auftraggeber bietet die Aufträge ihrer Gebiete an.")},
 	{TEXT("The connection to the host was lost."), TEXT("Соединение с сервером потеряно."), TEXT("Die Verbindung zum Host wurde getrennt.")},
-	{TEXT("The game cannot be loaded while a player is away at the base."), TEXT("Игру нельзя загрузить, пока игрок находится на базе."), TEXT("Das Spiel kann nicht geladen werden, solange ein Spieler in der Basis ist.")},
 	{TEXT("The game cannot be saved while a player is away at the base."), TEXT("Игру нельзя сохранить, пока игрок находится на базе."), TEXT("Das Spiel kann nicht gespeichert werden, solange ein Spieler in der Basis ist.")},
 	{TEXT("The game is full."), TEXT("В игре нет свободных мест."), TEXT("Das Spiel ist voll.")},
 	{TEXT("The host has not allowed you to change game speed."), TEXT("Сервер не разрешил вам менять скорость игры."), TEXT("Der Host hat dir keine Änderung des Spieltempos erlaubt.")},

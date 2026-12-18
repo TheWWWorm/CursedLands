@@ -97,6 +97,7 @@ struct Shot {
     std::array<float,7> types{};
     int aim = -1;
     std::optional<Accuracy> accuracy = std::nullopt;  // free-aim weapon at strike commitment
+    bool allLocations = false;  // a scripted whole-body hit, fixed at launch
 };
 // unit.gd _do_direct_move: a direct unit's pos changes by its own steps alone. UE's capsule also settles on
 // the ground with no input: 0.1 mm put an idle hero across a half-metre cell edge, and every path planned to

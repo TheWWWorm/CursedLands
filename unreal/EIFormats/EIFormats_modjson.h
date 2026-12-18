@@ -36,6 +36,23 @@ struct Value {
 	static Value makeObject() { Value v; v.type = Type::Object; return v; }
 };
 
+// A Lua list may be empty (the same table as an empty dictionary).
+inline Value strings(const std::vector<std::string>& items) {
+	Value out = Value::makeArray();
+	for (const auto& item : items) out.array.push_back(Value::makeString(item));
+	return out;
+}
+inline bool stringList(Value& v, std::vector<std::string>& out, size_t limit, size_t length = 128) {
+	if (v.isObject() && v.object.empty()) v = Value::makeArray();
+	if (!v.isArray() || v.array.size() > limit) return false;
+	out.clear();
+	for (const auto& item : v.array) {
+		if (!item.isString() || item.string.empty() || item.string.size() > length || item.string.find('\0') != std::string::npos) return false;
+		out.push_back(item.string);
+	}
+	return true;
+}
+
 // False on any syntax error, excess depth, duplicate key or bad UTF-8.
 bool parse(const std::string& text, Value& out, int maxDepth = 64);
 // Keys sorted, whole numbers "1.0" as the remake's JSON.stringify(float).

@@ -372,7 +372,11 @@ ei::coop::Receipt AEICoopGameMode::DispatchAuthorityInput(uint64 Connection, con
             if(Cmd.action==ei::coop::Action::Move)++S.Moves;
             else if(Cmd.action==ei::coop::Action::Stop) {
                 ++S.Stops;
-                if(S.Combat && S.CombatStage==5)S.PaidStoppedBeforeRelease=UEISpellSubsystem::Get(this)->Heals==S.PaidHealsBefore;
+                if (S.Combat && S.CombatStage == 5)
+                {
+                    S.PaidStoppedBeforeRelease = UEISpellSubsystem::Get(this)->Heals == S.PaidHealsBefore;
+                    S.PaidAtStop = S.PaidManaBefore - U->Mana;
+                }
             } else if(Cmd.action==ei::coop::Action::Attack)++S.Attacks;
             else ++S.CastIntents;
         });

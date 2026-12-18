@@ -54,6 +54,8 @@ public:
 		return false;
 	}
 	Bytes read(const std::string& name) const;
+	// Mounted contents before a session substitutes its map (the campaign ground names still use these).
+	Bytes readMounted(const std::string& name) const;
 	// The archive's own bytes, under any mounted override (identity checks, EIResArchive.read_original).
 	Bytes readOriginal(const std::string& name) const;
 	std::vector<std::string> namesWithSuffix(const std::string& suffix) const;
@@ -492,6 +494,8 @@ public:
 	reg::File tiledesc;
 	Bytes readFile(const std::string& rel) const;
 	std::string findFile(const std::string& rel) const;  // a mounted loose override first (looseOverrides)
+	// Sorted, case-insensitive stems in the folder, including mounted additions and replacements.
+	std::vector<std::string> fileStems(const std::string& folder, const std::string& extension) const;
 	Image loadImage(const std::string& name, bool* fromOverride = nullptr) const;  // <name>.mmp from textures (or menus)
 	FigModel model(const std::string& templ) const;
 	// The archive holding a figure template's .mod / .fig / .bon / .anm: figures.res, else menus.res (the main menu's
@@ -649,6 +653,17 @@ std::string adbPickAction(const std::vector<AdbClip>& adb, uint32_t code,
 // kneeling uhit20); running: the attack state with modifier 8 (uhit13). A crawling human gets no hit row (0).
 // The query is picked with its modifier kept (0x5301b0, adbPick with anyMod false): no such clip, no clip.
 uint32_t humanHitCode(uint32_t state, bool moving, bool running, uint32_t weaponBit);
+// The side a blow came from (0x5518f0), as the death rows' modifier past 24. None: no attacker, or a wall's or
+// cloud's burn (the damage record's +0x30).
+enum class BlowSide : uint32_t { None = 0, Behind = 1, Front = 2, Right = 3, Left = 4 };
+// `front` and `right`: the way to the attacker along the struck unit's facing and to its right.
+BlowSide blowSide(float front, float right);
+// CL-969: the death clip 0x553ac0 asks 0x550a80 for, at the stance's ADB state. A standing human falls by the side of
+// the blow, in the neutral state; a kneeling, lying or resting one by its posture alone (modifier 24); a creature,
+// in the attack state, by front or behind only. Picked with its modifier kept (adbPick with anyMod false).
+uint32_t deathCode(uint32_t state, bool human, BlowSide side, uint32_t weaponBit);
+// 0x550a80's second query (& 0xfe3fffff) when the first has no clip: the side dropped.
+uint32_t sidelessDeath(uint32_t code);
 // Stance changes (unit_model.gd cross): the clip that carries the figure from
 // one ADB state to another, weaponBit | from | AC_CROSS | to's index x MOD_1
 // (neutral 1, attack 2, warry 3, lie 4, rest 5); 0 for any other target.
@@ -868,6 +883,18 @@ inline float rateBase(bool keyed, float dexterity) { return keyed ? dexterity * 
 inline bool keyedPools(bool named, bool npcRow) { return named && npcRow; }
 // attack_value / defence_value: int(int(rating) x the multiplier).
 inline int scaledRating(float rating, float k) { return int(float(int(rating)) * k); }
+// GetAttackParams uses the weapon skill only on the keyed, equipped path.
+// Add both temporary modifiers before truncating, then apply difficulty.
+struct RatingEffects {
+	float attack = 0, defence = 0, melee = 0, archery = 0;
+	int rating(float base, bool defending, bool keyed, int held, float difficulty) const {
+		const bool bow = held == 5 || held == 6;
+		if (defending && bow) return 0;
+		const bool hand = (held >= 0 && held < 5) || held == 8;
+		const float skill = !keyed ? 0.f : bow ? archery : hand ? melee : 0.f;
+		return scaledRating((base + skill) + (defending ? defence : attack), difficulty);
+	}
+};
 // unit.gd _movement_byte: value * scale stored as float32, x87 FISTP rounding
 // (ties to even), capped at 255.
 int movementByte(float value, float scale);
@@ -949,6 +976,7 @@ struct UnitStats {
 	Vec3 complexion;                      // remake order (y, x, z of the record)
 	float hp = 10, mana = 0;
 	float toHit = 5, parry = 5;
+	float hitFraction = 0, parryFraction = 0;  // hero totals before the final truncation
 	float damageMin = 1, damageMax = 1;   // damage_max is a range above damage_min
 	float hitRandom = 40;
 	float actions = 15;                   // monsters: stats.actions default
@@ -1161,6 +1189,7 @@ std::string weaponPerk(const std::string& weaponType);
 // of the prototype's name, else the prototype: Dex = mana / 3, both skills
 // round(general_skills). False for a weapon not in the weapons table.
 bool namedWeaponRatings(const Database& db, const std::string& prototype, const std::string& weapon, int& attack, int& defence);
+bool namedWeaponRatings(const Database& db, const std::string& prototype, const std::string& weapon, float& attack, float& defence, int& held);
 // 54f630's named branch: the held item's damage, not the prototype's (AUD-f0e3349). 6a2da0 rolls the item's
 // minimum + random x its spread, the weapons row's min_damage x m and max_damage x m (m the material's damage,
 // as Items.damage); 6a0730 copies its seven damage factors ("damage"). False for a weapon not in the table.
@@ -1824,6 +1853,9 @@ float absorb(float damage, const std::array<float, 7>& types, const std::array<f
 	const std::vector<std::array<float, 7>>& worn, float minimumFraction = 0, std::array<float, 7>* perType = nullptr);
 // Items.armor_layer: absorption set 0 or 1 (absorption2) x the material's resist.
 std::array<float, 7> armorLayer(const Database& db, const std::string& id, int set = 0);
+// GiveUnitArmor's explicit override uses the first layer for gloves and leg gear.
+using ScriptArmorSlots = std::array<std::array<std::array<float, 7>, 2>, 7>;
+std::array<float, 7> scriptProtection(float base, const ScriptArmorSlots& slots);
 // Combat.worn_layers / PART_LAYERS for a part group 0..3 (head, torso, arms, legs).
 std::vector<std::array<float, 7>> wornLayers(const Database& db, const std::vector<std::string>& armors, int group);
 // Combat.worn_layers with the pieces: per layer (outer first) the indices into

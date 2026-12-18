@@ -594,6 +594,41 @@ EI_TEST_CASE(testGodotImportPetProgression,"godot import: pet XP, active MOB sta
 	CHECK(mapped.archive.party[5].importStats.empty());
 }
 
+EI_TEST_CASE(testGodotImportPetOfASharedParty, "AUD-934b5a2: a reference to a pet holds in Lost in Astral's temporary parties") {
+	// The wolf attacks the pet "grown". Returns the party index its target came over as: -1 when the pet is not on the field.
+	const auto target = [](const char* campaign, const char* current, const char* owner) {
+		Fixture ctx;
+		ctx.campaign = campaign;
+		Value s = saveRow();
+		put(s, "campaign_id", text(campaign));
+		Value config = *s.find(std::string_view("mod_config"));
+		put(config, "campaign", text(campaign));
+		put(s, "mod_config", config);
+		put(s, "current_party", text(current));
+		put(s, "pets", list({dict({{"id", text("grown")}, {"party", text(owner)}, {"rec", dict({{"prototype", text("Wolf Proto")}})}})}));
+		Value zones = *s.find(std::string_view("zones"));
+		Value here = zoneRow();
+		Value ai = *here.find(std::string_view("ai"));
+		for (auto& entry : ai.entries)
+			if (entry.first.integer() == 200) entry.second = dict({{"attack", dict({{"target", list({text("pet"), text("grown")})}, {"aim", whole(2)}})}});
+		put(here, "ai", ai);
+		put(zones, "gz1g", here);
+		put(s, "zones", zones);
+		const Result r = mapCampaign(s, ctx);
+		CHECK(r.ok() && r.archive.current.units.size() > 1);
+		if (!r.ok() || r.archive.current.units.size() < 2) return -2;
+		const int party = r.archive.current.units[1].attackParty;
+		CHECK(party < 0 || (party < int(r.archive.party.size()) && r.archive.party[size_t(party)].petRecord));
+		return party;
+	};
+	CHECK(target("lost_in_astral", "", "") >= 0);
+	CHECK(target("lost_in_astral", "FSusel", "") >= 0);  // before: -1, the wolf lost its target
+	CHECK(target("lost_in_astral", "Shaina", "") == -1);
+	CHECK(target("lost_in_astral", "Shaina", "Shaina") >= 0);
+	CHECK(target("cursed_lands", "Zak Alone", "") == -1);
+	CHECK(target("cursed_lands", "Zak Alone", "Zak Alone") >= 0);
+}
+
 EI_TEST_CASE(testGodotImportZone, "godot import: a zone's units by record index, script and world") {
 	Fixture ctx;
 	const Result r = mapCampaign(saveRow(), ctx);

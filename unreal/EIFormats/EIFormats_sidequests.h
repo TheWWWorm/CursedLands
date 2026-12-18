@@ -36,11 +36,27 @@ struct Quest {
 	// SideQuests.briefing_row: the rewards of its <q>_1 / _2 / _3 briefings ("briefing receive" / "reject" /
 	// "complete"), as a briefings.db row would give them; not found where quest.reg has no such section.
 	std::array<talk::Reward, 3> briefings;
+	int codePage = 0;  // the archive's prose, including short replies in its briefings
 };
 
 inline std::string lowerOf(std::string s) {
 	for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
 	return s;
+}
+
+// CL-740: a legacy installer can rename a terrain while keeping its #maps minimap.
+// Use only an unambiguous match for the journal. This must not redirect travel or quest state.
+inline std::string journalMapZone(const daylight::Campaign& campaign, const daylight::Zone& quest) {
+	if (quest.minimap.empty() || quest.sectorsX <= 0 || quest.sectorsY <= 0 || quest.allod.empty()) return {};
+	const std::string minimap = lowerOf(quest.minimap), allod = lowerOf(quest.allod);
+	std::string result;
+	for (const auto& zone : campaign.zones) {
+		if (zone.type != "game" || zone.sectorsX != quest.sectorsX || zone.sectorsY != quest.sectorsY ||
+			lowerOf(zone.allod) != allod || lowerOf(zone.minimap) != minimap) continue;
+		if (!result.empty()) return {};
+		result = lowerOf(zone.id);
+	}
+	return result;
 }
 
 inline std::string trimOf(const std::string& s) {
@@ -149,6 +165,33 @@ inline Quest makeQuest(const std::string& id, const std::string& questText, cons
 	if (const reg::Value* v = regValue(questReg, "briefing complete", "give items"); v && v->list) q.completeGive = listOf(v);
 	if (const reg::Value* v = regValue(questReg, "briefing complete", "remove items"); v && v->list) q.completeTake = listOf(v);
 	q.briefings = {briefingReward(questReg, "briefing receive"), briefingReward(questReg, "briefing reject"), briefingReward(questReg, "briefing complete")};
+	return q;
+}
+
+// CL-741: a Russian .mq can be mounted over a Western edition. Use the same
+// letter majority as detectCodePage, but require a word and enough evidence
+// in this single document. Keep the edition for short or ambiguous samples.
+inline int questCodePage(const Bytes& raw, int edition) {
+	if (edition == 1251) return edition;
+	size_t high = 0, ascii = 0, run = 0, longest = 0;
+	for (uint8_t b : raw) {
+		if (b >= 0xc0 || b == 0xa8 || b == 0xb8) {
+			++high;
+			longest = std::max(longest, ++run);
+		} else {
+			run = 0;
+			if ((b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')) ++ascii;
+		}
+	}
+	return high >= 8 && high > ascii && longest >= 4 ? 1251 : edition;
+}
+
+inline Quest readQuest(const ResArchive& archive, const std::string& id, int edition) {
+	const Bytes raw = archive.read("quest " + id);
+	const int page = questCodePage(raw, edition);
+	Quest q = makeQuest(id, text::toUtf8(raw, page), text::toUtf8(archive.read(id + "/map.txt"), edition),
+		reg::parse(archive.read(id + "/quest.reg")));
+	q.codePage = page;
 	return q;
 }
 

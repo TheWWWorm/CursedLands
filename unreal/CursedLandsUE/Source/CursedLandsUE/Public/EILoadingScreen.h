@@ -33,7 +33,7 @@ class CURSEDLANDSUE_API UEILoadingScreen : public UGameInstanceSubsystem
 public:
 	static UEILoadingScreen* Get(const UObject* WorldContext);
 	// CL-184: a switch between the main menu and Autochess reloads the level (Godot swaps its screens at once), which
-	// held the last frame on screen through the load and the new world's first hitching frames. The black cover goes
+	// held the last frame on screen through the load and the new world's first hitching frames. The loading picture goes
 	// up at the click and stays until those frames settle (MapLoaded -> End -> TickCover); then the level opens.
 	// Every seat's switch goes through here.
 	static void OpenModeLevel(UObject* WorldContext, const FString& Options);
@@ -104,6 +104,7 @@ private:
 	void Remove();
 	void Shot(int32 Frame);
 	bool TickCover(float Delta);
+	friend class FEILoadingCoverStallTest;  // CL-692
 	bool TickSessionCover(float Delta);
 	void MapLoaded(UWorld* World);
 };

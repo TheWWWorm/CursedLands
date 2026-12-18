@@ -4,7 +4,7 @@
 #include "EICoopTypes.h"
 #include "EIFlyingNumber.h"
 #include "EIFormats_coop_views.h"
-#include "EIFormats_coop_timeline.h"
+#include "EIReplicaPlayback.h"
 #include "EIFormats_spells.h"
 #include "EICoopReplica.generated.h"
 class UEIFigureComponent;
@@ -38,6 +38,7 @@ class CURSEDLANDSUE_API AEICoopReplica : public AActor
     bool Dead = false;
     FString EyeIdleClip;
     bool bInActionClip = false;
+    bool bSteers = true;  // FEICoopMotion::Steers, as it arrived
     // The host's running effects on this unit (presentation only: stealth, the magic particles, their start sounds).
     struct FEffect { FString Effect, Shown; int32 Ticks = 0; float Strength = 0; bool bNamed = false; };
     // The fog fade, as a unit's FogShown (ONE-fog-fade): 1 drawn, 0 faded out; fogged now; shown at least once.
@@ -46,8 +47,9 @@ class CURSEDLANDSUE_API AEICoopReplica : public AActor
     void ApplyEffects(const TArray<FEffect>& In);
     ei::spells::Buffs Effects;
 
-    // Walking between the last two poses (ambient critters keep their distance).
-    bool IsMoving() const { return FVector::DistSquared2D(PresentationStart, PresentationGoal) > 4.0; }
+    // Walking as shown: the played-back body covers more than 10 cm/s, a unit's own rule (ambient critters keep their
+    // distance; ONE-0a97ea5: the timed playback never set the chase's two poses this read before).
+    bool IsMoving() const { return bShownMoving; }
     void Apply(const FEICoopMotion &Motion);
     UPROPERTY(VisibleAnywhere) TObjectPtr<UEIFigureComponent> Figure;
     int64 Entity = 0;
@@ -55,39 +57,17 @@ private:
     void ApplySnapshot(const FEICoopMotion& Motion);
     void ApplySnapshotState(const FEICoopMotion& Motion, bool bShowClipNow);
     bool FogFadePending() const { return !IsHidden() && (bFogShownFogged ? FogShown > 0.f : FogShown < 1.f); }
-    bool bTickOnlyForFog = false;
-    // CL-18: poses play back on the host's clock, a little behind the newest,
-    // so late or bunched packets no longer stop and surge the walk. A pose's
-    // clip starts when playback reaches it. -EICoopChasePlayback keeps the old
-    // chase toward each newest pose for comparison.
-    struct FTimedClip {
-        uint64 Id = 0;
-        double Host = 0;
-        FString Clip;
-        float Rate = 1, Pose = 0;
-        FString EyeIdleClip;
-        bool InActionClip = false;
-        FEIFigureGait Gait;
-    };
-    ei::coop::PoseTimeline Line;
-    TArray<FTimedClip> Clips;
-    uint64 NextPoseId = 0, ShownPoseId = 0;
-    double Clock = 0;  // the replica's own playback clock, advanced by its ticks
-    double LastPoseHost = 0;
-    FVector LastPoseFeet = FVector::ZeroVector;
-    double LastApp = 0;  // the frame clock at the last tick, to catch up after ticks stop
-    // The playback clock now: a pose arrives before this frame's tick (network receive
-    // runs first), so the time since the last tick counts, a long frame's included.
-    double ArrivalClock() const;
-    ei::coop::TimedPose TimedPose(const FEICoopMotion& Motion);
+    bool bTickOnlyForFog = false, bShownMoving = false;
+    // The shared playback (CL-18). -EICoopChasePlayback keeps the old chase toward each newest pose for comparison.
+    FEIReplicaPlayback Playback;
     void ShowReachedClip();
 public:
     static bool ChasePlayback();
-    double PlaybackDelay() const { return Line.delay(); }
+    double PlaybackDelay() const { return Playback.Line.delay(); }
     // How far playback stands behind the newest pose held; below zero it holds that pose.
-    double PlaybackLag() const { return LastPoseHost - Line.render(); }
-    double NewestPoseHost() const { return LastPoseHost; }
-    FVector NewestPoseFeet() const { return LastPoseFeet; }
+    double PlaybackLag() const { return Playback.LastPoseHost - Playback.Line.render(); }
+    double NewestPoseHost() const { return Playback.LastPoseHost; }
+    FVector NewestPoseFeet() const { return Playback.LastPoseFeet; }
     // A same-world re-baseline of this unit (the host's roster changed: a loot, a spawn):
     // the read view starts again from the row, the figure stays when its look is unchanged
     // and the pose joins the playback instead of snapping (CL-24).
@@ -95,8 +75,7 @@ public:
 private:
     FVector PresentationStart = FVector::ZeroVector, PresentationGoal = FVector::ZeroVector;
     float StartYaw = 0.f, GoalYaw = 0.f;
-    float SnapshotInterval = .1f, PresentationAge = 0.f;
-    double LastSnapshotTime = -1.;
+    float PresentationAge = 0.f;
     bool InitializeResolved(ei::coopview::Metadata Metadata,const FEICoopLook& Look,const FEICoopMotion& Motion,int64 Serial);
     ei::coopview::Decision ApplyResolvedMetadata(ei::coopview::Metadata Metadata,const FEICoopLook& Look);
     ei::coopview::Stream View;

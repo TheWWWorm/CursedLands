@@ -42,7 +42,9 @@ public:
 	// MpCharPanel: the screens read the multiplayer database's rows.
 	bool UseCharacterData(bool bOn, FString* Error = nullptr);
 
-	FString BaseChoice = TEXT("bz1mpg");
+	const TArray<FString>& Bases() const;
+	ei::lmp::BaseConfig ConfigFor(const FString& Base) const;
+	mutable FString BaseChoice = TEXT("bz1mpg");
 	FString BaseTitle(const FString& Base) const;
 	FString QuestTitle(const FString& Quest) const;
 	ei::lmp::Cycle Cycle;
@@ -166,6 +168,7 @@ private:
 	friend class FEILmpBagKeptTest;
 	friend class FEILmpSeatRecordTest;  // CursedLands.Coop.Lmp.SeatRecordKeepsSwapEscrow (CL-400)
 	friend class FEICoopTravelRefusalTest;
+	friend class FEICoopOneQuickRuleTest;  // CL-994
 	friend class FEILmpSharedClockTest;
 	friend class FEILmpLeaveExitTest;  // CursedLands.Coop.Exits.LeaveExitOneRule
 	friend class FEIScriptQuestRestockTest;  // CursedLands.Campaign.Script.QuestCompleteNeedsARecord (AUD-6b99c85)
@@ -208,6 +211,9 @@ private:
 	// The screen draws every frame; files and archives are read once.
 	mutable TArray<FFile> CachedFiles;
 	mutable TMap<FString, FString> CachedTitles;
+	mutable TArray<FString> BaseIds;
+	mutable std::map<std::string, ei::lmp::BaseConfig> BaseConfigs;
+	mutable uint64 BaseGeneration = 0, BaseRevision = 0, BaseOptions = 0;
 	mutable FString CachedSelected;
 	mutable bool bFilesCached = false, bSelectedCached = false, bAvailableKnown = false, bAvailable = false;
 	mutable FString AvailableWhy;

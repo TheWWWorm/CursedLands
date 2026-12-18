@@ -1,5 +1,6 @@
 #pragma once
 #include "EIArenaSurround.h"
+#include "EIReplicaPlayback.h"
 #include "EIArenaFxOwner.h"
 #include "EIArenaGameMode.h"
 #include "EIFormats_arena_camera.h"
@@ -69,7 +70,7 @@ struct FEIArenaBoard
 	int32 MissingFighters=0;
 	// Set only for a board in the guest's current projected fight, including its terminal frame.
 	TOptional<bool> OnlineBoardDone;
-	int32 OnlineWinner=-2;
+	bool bOnlineEndSent=false;  // the host sent this finished board's last frame
 	bool IsPresentingCombat() const
 	{
 		return ei::arena::ui::boardActive(bFighting, bFinished, OnlineBoardDone.IsSet(), OnlineBoardDone.Get(false));
@@ -86,7 +87,7 @@ struct FEIArenaBoard
 	std::unique_ptr<ei::arena::CombatEffects> Effects;
 	ei::shops::Pcg Rng;
 	// An online guest's copies of the host's effects, loops and bolts on this board, by the host's ids.
-	TMap<int64,int32> OnlineFx,OnlineBolts;
+	TMap<int64,int32> OnlineFx,OnlineBolts,OnlineLights;
 	TMap<int64,TWeakObjectPtr<class UAudioComponent>> OnlineLoops;
 	double OnlineSeen=0;  // real time of its last frame
 };
@@ -154,7 +155,7 @@ struct FEIArenaState
 	TUniquePtr<ei::arena::online::Game> Room;
 	TArray<int32> OnlineSeats;
 	TArray<FString> OnlineNames;
-	TMap<TWeakObjectPtr<AEIUnit>,FVector> OnlineTargets;
+	TMap<TWeakObjectPtr<AEIUnit>,FEIReplicaPlayback> OnlinePlayback;  // a guest's fighters, as a co-op replica's (CL-984)
 	// AUD-0b0bdbe: weapon missiles in flight. Host: an id per missile. Guest: replicas per local board.
 	TMap<TWeakObjectPtr<class AEIMissile>,int64> OnlineMissileIds;
 	int64 OnlineMissileNext=1;
@@ -185,7 +186,8 @@ struct FEIArenaState
 	int32 EchoesSpawned=0,OnlineEchoReplicas=0,OnlineSeveredShown=0,PopperFx=0;
 	// Host: the board of each captured effect and bolt, effects that follow a non-fighter, the latest places this
 	// frame and the spell loops it watches. Guest: true while it makes the host's presentation again.
-	TMap<int32,int32> OnlineFxBoard,OnlineBoltBoard;
+	TMap<int32,int32> OnlineFxBoard,OnlineBoltBoard,OnlineLightBoard;
+	TMap<int32,FVector> OnlineLightPlaced;  // the places since the last frames (EI metres)
 	TMap<int32,TWeakObjectPtr<class USceneComponent>> OnlineFxFollow;
 	TMap<int32,FVector> OnlineFxPlaced;
 	struct FOnlineLoop {int64 Id=0;int32 Board=0;FVector Last=FVector::ZeroVector;};

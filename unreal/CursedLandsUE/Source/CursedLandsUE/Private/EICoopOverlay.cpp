@@ -4,19 +4,16 @@
 #include "EICoopMenuDriver.h"
 #include "EIPlayerSwap.h"
 #include "EIHUD.h"
-#include "EICoopSessionPlayerController.h"
+#include "EICampaignViewController.h"
 #include "EICoopSessionSubsystem.h"
 #include "EIBriefings.h"
 #include "EICamp.h"
 #include "EIFormats_camp.h"
 #include "EIFormats_talk.h"
-#include "EIPlayGameMode.h"
-#include "EITravelMap.h"
 #include "EINetworkPanel.h"
 #include "EILmp.h"
 #include "EIOptions.h"
 #include "EISaveScreens.h"
-#include "EIZoneObjectives.h"
 #include "EIMessageBox.h"
 #include "EIText.h"
 #include "EIUIFont.h"
@@ -43,6 +40,14 @@ FLinearColor SeatColour(int32 Seat)
 {
 	const auto C = ei::netmenu::colour(Seat);
 	return FLinearColor(C[0], C[1], C[2]);
+}
+// The journal and Tab cover the overlay. A defeat notice covers only the transient
+// rows: the player can still type and use the players panel while it is up.
+enum class EOverlayCover { None, Lines, All };
+EOverlayCover OverlayCover(const AEIHUD* Hud, const AEICampaignViewController* Seat)
+{
+	if ((Hud && Hud->IsJournalOpen()) || (Seat && Seat->SeatObjectivesUp())) return EOverlayCover::All;
+	return Seat && Seat->SeatNoticeUp() ? EOverlayCover::Lines : EOverlayCover::None;
 }
 const TCHAR* const PermissionNames[4] = {TEXT("pause"), TEXT("speed"), TEXT("save"), TEXT("load")};
 const TCHAR* const PermissionLabels[4] = {TEXT("Pause"), TEXT("Speed"), TEXT("Save"), TEXT("Load")};
@@ -159,14 +164,7 @@ bool SEICoopOverlay::Covered() const
 	UWorld* World = Instance ? Instance->GetWorld() : nullptr;
 	APlayerController* Controller = World ? Instance->GetFirstLocalPlayerController(World) : nullptr;
 	const auto* Hud = Controller ? Cast<AEIHUD>(Controller->GetHUD()) : nullptr;
-	// The original takes the chat and the quest notices off the screen under the journal and puts them back after.
-	if (Hud && Hud->IsJournalOpen()) return true;
-	// The same under the quest screen (Tab): the host's and a guest's (GitHub #191).
-	const auto* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
-	if (Mode && Mode->IsObjectivesOpen()) return true;
-	const auto* Guest = Cast<AEICoopSessionPlayerController>(Controller);
-	const TSharedPtr<SEIZoneObjectives> GuestQuests = Guest ? Guest->GuestObjectives() : nullptr;
-	return GuestQuests.IsValid() && GuestQuests->IsUp();
+	return OverlayCover(Hud, Cast<AEICampaignViewController>(Controller)) != EOverlayCover::None;
 }
 void SEICoopOverlay::Tick(const FGeometry&, const double, const float)
 {
@@ -303,7 +301,9 @@ int32 SEICoopOverlay::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlat
 	APlayerController* Controller = World ? Instance->GetFirstLocalPlayerController(World) : nullptr;
 	const auto* Hud = Controller ? Cast<AEIHUD>(Controller->GetHUD()) : nullptr;
 	Drawn = 0;
-	if ((Hud && Hud->IsGuideUp()) || Covered())
+	const auto* Seat = Cast<AEICampaignViewController>(Controller);
+	const EOverlayCover Cover = OverlayCover(Hud, Seat);
+	if ((Hud && Hud->IsGuideUp()) || Cover == EOverlayCover::All)
 	{
 		Names = 0;
 		Targets.Reset();
@@ -314,7 +314,8 @@ int32 SEICoopOverlay::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlat
 	FitTo(FVector2D(Size));  // the next rows wrap for this view
 	// Keep chat below the open field log and beside the unit panel.
 	const auto& Lines = Log.lines();
-	for (int32 I = 0; I < int32(Lines.size()); ++I)
+	const int32 VisibleLines = Cover == EOverlayCover::Lines ? 0 : int32(Lines.size());
+	for (int32 I = 0; I < VisibleLines; ++I)
 	{
 		const auto& L = Lines[size_t(I)];
 		const FString Full = UTF8_TO_TCHAR(L.text.c_str());
@@ -331,10 +332,8 @@ int32 SEICoopOverlay::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlat
 	// PlayerNames.active: not in a village, and under the screens that cover the field.
 	const auto* NameCamp = World ? UEICampSubsystem::Get(World) : nullptr;
 	const auto* NameTalk = World ? UEIBriefingSubsystem::Get(World) : nullptr;
-	const auto* GuestSide = Cast<AEICoopSessionPlayerController>(Controller);
-	const auto* HostSide = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
 	const bool bCovered = UEIBriefingSubsystem::IsVillage(World) || (NameCamp && NameCamp->IsOpen()) || (NameTalk && NameTalk->IsActive())
-		|| (GuestSide && GuestSide->GuestTravelMap() && GuestSide->GuestTravelMap()->IsOpen()) || (HostSide && HostSide->TravelMap && HostSide->TravelMap->IsOpen());
+		|| (Seat && Seat->SeatMenusOver());
 	if (Controller && !bCovered && EIOptions::Get("coop_player_names") != 0)
 		if (const auto* Session = UEICoopSessionSubsystem::Get(World))
 			for (const auto& Hero : Session->HeroTags(Controller))

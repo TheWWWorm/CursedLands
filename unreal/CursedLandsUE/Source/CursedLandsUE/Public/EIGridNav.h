@@ -94,6 +94,7 @@ class CURSEDLANDSUE_API UEIGridNav : public UEIAuthoritySubsystem
 
 public:
 	static UEIGridNav* Get(const UObject* WorldContext);
+	uint64 SectorEntry(const AEIUnit* Unit) const;
 	// CL-566 (owner, Q-129): a player's move order to a unit standing still takes its first step in the order's own
 	// frame instead of at the next 55 ms tick (0-55 ms later, as the original and Godot). Held around a player's ground
 	// order (AEIPlayerController::IssueGroundOrder, every seat's one path); a script's or an AI's order keeps the tick.

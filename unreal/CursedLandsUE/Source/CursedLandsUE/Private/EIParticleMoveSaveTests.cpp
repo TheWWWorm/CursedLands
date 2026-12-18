@@ -84,6 +84,44 @@ bool FEIParticleMoveSaveTest::RunTest(const FString& Parameters)
     for (int32 I = 0; I < 50 && Fx->ScriptMoveSteps - After < SavedLeft; ++I) static_cast<AActor*>(Fx)->Tick(0.055f);
     TestTrue(TEXT("and it reaches the end on time"), Motion(Back, BackLeft) && BackLeft == 0 && FMath::IsNearlyEqual(Back.x, 22.0f, 0.01f));
 
+    // A joining seat resumes a moving light and particle at the sampled
+    // point. Repeated snapshots leave the live objects alone.
+    Made[1].Args.Add(Num(1));
+    FEISavedScriptFxCommand Light;
+    Light.Name = TEXT("CreatePointLight"); Light.Id = 7;
+    Light.Args = {Num(7), Num(10), Num(10), Num(1), Num(3), Num(255), Num(130), Num(80)};
+    Made.Add(Light);
+    Light.Name = TEXT("MovePointLight");
+    Light.Args = {Num(7), Num(22), Num(10), Num(1), Num(12), Num(1)};
+    Made.Add(Light);
+    const auto Tick = [&] { static_cast<AActor*>(Fx)->Tick(0.055f); };
+    if (!Script->ApplyReplicaWorldFx({}, Map) || !Script->ApplyReplicaWorldFx(Made, Map)) return false;
+    for (int I = 0; I < 5; ++I) Tick();
+    Script->WorldFxRecords(Guest);
+    if (!TestTrue(TEXT("light and particle progress"), Guest.Num() == 4 &&
+        Guest[1].MoveLeft == 7 && Guest[3].MoveLeft == 7 && FMath::IsNearlyEqual(Guest[3].MoveAt.X, 15.f, 0.001f))) return false;
+    if (!Script->ApplyReplicaWorldFx({}, Map) || !Script->ApplyReplicaWorldFx(Guest, Map)) return false;
+    TestTrue(TEXT("late join"), Motion(At, Left) && Left == 7 && FMath::IsNearlyEqual(At.x, 15.f, 0.001f));
+    Tick();
+    if (!Script->ApplyReplicaWorldFx(Guest, Map)) return false;
+    TestTrue(TEXT("no rewind"), Motion(At, Left) && Left == 6);
+    Script->SaveThreads(*Save);
+    if (!Script->RestoreWorldFx(*Save)) return false;
+    for (int I = 0; I < 6; ++I) Tick();
+    Script->WorldFxRecords(Guest);
+    if (!TestTrue(TEXT("both reach target"), Guest.Num() == 4 && Guest[1].MoveLeft == 0 &&
+        Guest[3].MoveLeft == 0 && FMath::IsNearlyEqual(Guest[3].MoveAt.X, 22.f, 0.001f))) return false;
+    Script->SaveThreads(*Save);
+    if (!Script->RestoreWorldFx(*Save)) return false;
+    Tick();
+    TArray<FEISavedScriptFxCommand> Empty;
+    Script->WorldFxRecords(Empty);
+    TestTrue(TEXT("retire from authority after arrival"), Empty.IsEmpty() && !Script->LightsNow() && !Motion(At, Left));
+    if (!Script->ApplyReplicaWorldFx(Guest, Map)) return false;
+    Tick();
+    if (!Script->ApplyReplicaWorldFx(Guest, Map)) return false;
+    TestTrue(TEXT("duplicate does not resurrect"), !Script->LightsNow() && !Motion(At, Left));
+
     return !HasAnyErrors();
 }
 #endif

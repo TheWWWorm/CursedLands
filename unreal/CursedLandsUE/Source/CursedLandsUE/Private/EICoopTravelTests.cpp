@@ -21,6 +21,8 @@
 #include "EIPlayGameMode.h"
 #include "EIPlayGameState.h"
 #include "EIScriptSubsystem.h"
+#include "EIScript.h"
+#include "EISaveGame.h"
 #include "EISpells.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
@@ -673,8 +675,13 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
         {
             // The absent player's save row is its orphan, fallen or not, with what it gained since deploying.
             auto* Save = NewObject<UEISaveGame>();
+            ei::spells::Buff Magic;
+            Magic.ticks = 500;
+            if (!bFallen) Retained->Buffs["strength"] = Magic;
             Session->SaveGuestCheckpoints(*Save);
+            Retained->Buffs.erase("strength");
             const auto* Row = Save->CoopGuests.FindByPredicate([](const FEISavedCoopGuest& R) {return R.Name == TEXT("rejoiner");});
+            if (!bFallen) TestTrue(TEXT("a save keeps the magic on a guest's hero as on the host's (CL-973)"), Row && Row->Hero.Effects.Num() == 1);
             TestTrue(TEXT("the absent player's save row comes from its orphan actor"),
                 Row && Row->bHero && Row->Hero.bDead == bFallen && Row->Hero.TotalExperience == AtDisconnect.TotalExperience
                 && Row->Hero.TotalExperience > LastAlive.TotalExperience);
@@ -837,7 +844,20 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
         Departure->Money = 1000;
         Departure->Party.AddDefaulted();
         Session->ProjectHostRespawn(*HostFallen, *Departure, 0);
+        // CL-155: the magic of a hero whose player is not back yet stays in the zone left, as every hero's.
+        FEISavedUnit Enchanted;
+        Enchanted.MaxHP = 150.0f;
+        FEISavedEffect Strong;
+        Strong.Name = TEXT("strength");
+        Strong.Ticks = 500;
+        Strong.HpMul = 1.5f;
+        Enchanted.Effects.Add(Strong);
+        A.SavedGuests.Add(TEXT("not back yet")).Hero = Enchanted;
+        A.CheckpointBodies.Add(77, Enchanted);
         Session->CarryGuestHeroes(*Mode);
+        const FEISavedUnit StillAway = A.SavedGuests.FindAndRemoveChecked(TEXT("not back yet")).Hero, Body = A.CheckpointBodies.FindAndRemoveChecked(77);
+        TestTrue(TEXT("a trip drops the magic of the heroes not back yet, with its share of the maximum"),
+            StillAway.Effects.IsEmpty() && Body.Effects.IsEmpty() && FMath::IsNearlyEqual(StillAway.MaxHP, 100.0f, .01f) && FMath::IsNearlyEqual(Body.MaxHP, 100.0f, .01f));
         TestEqual(TEXT("the host's and the guest's fallen heroes pay the same money"), 1000 - Departure->Money, 1000 - A.Guests[1].Money);
         TestEqual(TEXT("the host's and the guest's fallen heroes take the same experience debt"),
             Departure->Party[0].ExperienceDebt, Present->ExperienceDebt);
@@ -1784,6 +1804,44 @@ bool FEICoopNetworkXpTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("the guest's hero counts for the shop"), ShopRoster.Contains(Guest));
     TestTrue(TEXT("the guest's companion counts for the shop (before: missing)"), ShopRoster.Contains(Merc));
     TestFalse(TEXT("a pet does not count for the shop"), ShopRoster.Contains(Pet));
+
+    // LMP uses a separate roster per player. Script escorts are controlled
+    // but do not consume GetUnitOfPlayer slots or raise GetMercsNumber.
+    Lmp->bActive = true;
+    auto* QueryMap = World->SpawnActor<AEIMapActor>();
+    auto* Escort = Unit(false);
+    if (!TestTrue(TEXT("LMP mission fixture"), QueryMap && Escort)) return false;
+    ei::Bytes Shape(38, 0);
+    const auto Put = [&Shape](int32 At, uint32 Value)
+    {
+        for (int32 I = 0; I < 4; ++I) Shape[At + I] = uint8(Value >> (I * 8));
+    };
+    Put(0, ei::Terrain::MP_MAGIC);
+    Put(8, 2);
+    Put(12, 2);
+    Put(16, 2);
+    Put(20, 256);
+    Put(28, 64);
+    ei::Mob Mission;
+    Mission.scriptText = "WorldScript()";
+    QueryMap->InitializeQueryFixture(ei::arena::courtyardHeader(MoveTemp(Shape), false), Mission, {});
+    Escort->ScriptId = 77777;
+    if (!TestTrue(TEXT("LMP mission starts"), Script->Start(QueryMap, {Escort}, {Main, Merc, Guest}))) return false;
+    using V = ei::script::Value;
+    const auto Member = [Script](int32 Seat, int32 Slot)
+    {
+        return Script->CallLuaWorld("GetUnitOfPlayer", {V::number(Seat), V::number(Slot)}).obj;
+    };
+    const auto Mercs = [Script](int32 Seat)
+    {
+        return Script->CallLuaWorld("GetMercsNumber", {V::number(Seat)}).num;
+    };
+    Script->CallLuaWorld("AddUnitUnderControl", {V::number(1.75f), V::object(Escort->ScriptId)});
+    TestTrue(TEXT("guest temporarily controls the escort"), Session->FollowerOwnerOf(Escort) == 1);
+    TestTrue(TEXT("guest roster is its hero and hired member"), Member(1,0) == Guest->ScriptId
+        && Member(1,1) == Merc->ScriptId && !Member(1,2) && Mercs(1) == 1);
+    TestTrue(TEXT("host roster is separate"), Member(0,0) == Main->ScriptId && !Member(0,1) && Mercs(0) == 0);
+    TestTrue(TEXT("absent player has no roster"), !Member(7,0) && Mercs(7) == 0);
     return !HasAnyErrors();
 }
 

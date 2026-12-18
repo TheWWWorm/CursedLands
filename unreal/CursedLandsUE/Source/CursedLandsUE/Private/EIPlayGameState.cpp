@@ -173,6 +173,11 @@ bool AEIPlayGameState::RemoveBagItems(const FString& Id, int32 Quantity)
 		return false;
 	}
 	const bool bHadItems = *Count > 0;
+	// A later pickup of gear that left the bag is loose again.
+	const auto* World = GetWorld();
+	if (auto* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr; Mode && Mode->LuaPartyLoot.Name == Mode->CurrentParty)
+		if (int32* Held = Mode->LuaPartyLoot.Held.Find(Id))
+			*Held = FMath::Min(*Held, *Count <= Quantity ? 0 : *Count - Quantity);
 	if (*Count <= Quantity)
 	{
 		Bag.Remove(FString(Id));  // Id may refer to the key in the bag.
@@ -184,7 +189,7 @@ bool AEIPlayGameState::RemoveBagItems(const FString& Id, int32 Quantity)
 	return bHadItems;
 }
 
-int32 AEIPlayGameState::Receive(const TArray<FString>& Specs, int32* OutMoney)
+int32 AEIPlayGameState::Receive(const TArray<FString>& Specs, int32* OutMoney, bool bPrivateQuest)
 {
 	// Items.log_stacks: one line per item id with its whole count, in first-seen order.
 	TArray<FString> Order;
@@ -202,7 +207,7 @@ int32 AEIPlayGameState::Receive(const TArray<FString>& Specs, int32* OutMoney)
 			continue;
 		}
 		// CampaignState.add_item: quest items stay on the campaign's one list.
-		if (auto* QuestSession = UEICoopSessionSubsystem::Get(this); !QuestSession || !QuestSession->TakeQuestItemToCampaign(Id, St.count))
+		if (auto* QuestSession = UEICoopSessionSubsystem::Get(this); bPrivateQuest || !QuestSession || !QuestSession->TakeQuestItemToCampaign(Id, St.count))
 		{
 			Bag.FindOrAdd(Id) += St.count;
 		}
@@ -245,7 +250,7 @@ void AEIPlayGameState::TakeTheft(AEIUnit* Thief, AEIUnit* Target)
 	}
 	++TheftsTried;
 	FEICoopPurseScope Purse(this, Thief, true);  // Session.steal: with_purse, a find
-	if (!ei::play::stealWorks(Thief->Stats.StealValue, Target->Stats.StealValue))
+	if (!ei::play::stealWorks(Thief->ScienceValue(), Target->ScienceValue()))
 	{
 		// No roll, no line on screen: the target's side turns on the thief's.
 		++TheftsFailed;
@@ -325,7 +330,16 @@ void AEIPlayGameState::RechargeBag(float DeltaSeconds)
 	int32 Steps = 0;
 	for (BagClock += DeltaSeconds; BagClock >= 0.055f; BagClock -= 0.055f)
 	{
-		BagRecharges += RechargeItems(*Data->Game().db, Bag);
+		const int32 Moved = RechargeItems(*Data->Game().db, Bag);
+		BagRecharges += Moved;
+		// A recharge renames the live item. Its collected count must follow
+		// that change without altering the pre-deployment party record.
+		if (Moved)
+		{
+			auto* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
+			if (Mode && Mode->LuaPartyLoot.bValid && Mode->LuaPartyLoot.Name == Mode->CurrentParty)
+				RechargeItems(*Data->Game().db, Mode->LuaPartyLoot.Held);
+		}
 		++Steps;
 	}
 	// Session._recharge_items: every present player's own bag at the same rate (AUD-6b2e8c1).

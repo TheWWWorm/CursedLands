@@ -220,6 +220,7 @@ private:
 	// out at once. The counts are for the state dumps.
 	void RefreshFromTick();
 	int32 TickRebuilds = 0, UnlaidRebuilds = 0, NoticesShown = 0;
+	int32 DamageRebuilds = 0, UnlaidDamageRebuilds = 0;
 	FString DamageShown;
 	float DamageCheck = 0;
 	TSharedRef<SWidget> BuildStandings();

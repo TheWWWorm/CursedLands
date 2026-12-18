@@ -281,6 +281,12 @@ FString EIApplySampledLighting()
 		FParse::Value(Cmd, TEXT("EIDirectTemporal="), Reuse);
 		DirectTemporal->Set(Reuse, ECVF_SetByCommandline);
 	}
+	// CL-815: ReGIR reuses cells while the shadow budget swaps local fire lights.
+	// Sample the small current set directly to keep RTXDI lit through the swap.
+	if (IConsoleVariable* Presample = Console.FindConsoleVariable(TEXT("r.SampledLighting.PresampleLocalLights")))
+	{
+		Presample->Set(0, ECVF_SetByCommandline);
+	}
 	if (!Spec.IsEmpty())
 	{
 		TArray<FString> Parts;
@@ -495,6 +501,17 @@ EIWorldPresentation::PathTracingSettings EIWorldPresentation::ActivateCampaignRe
 	return Settings;
 }
 
+bool EIWorldPresentation::CampaignMapReady(const AEIMapActor& Map, FString& Error)
+{
+	// Like world.gd load_map, require the map data, not a particular set of
+	// objects. Showcase has only units, presented separately on both seats.
+	if (Map.TerrainData() && Map.GetTerrainMaterial() && Map.Stats.FindRef(TEXT("quantized_height_cells")) > 0
+		&& Map.MobData() && Map.Stats.FindRef(TEXT("mob_loaded")) > 0 && Map.Stats.Contains(TEXT("placed_parts")))
+		return true;
+	Error = TEXT("campaign terrain or MOB data missing");
+	return false;
+}
+
 AEIMapActor* EIWorldPresentation::SpawnCampaignMap(UWorld& World, bool BuildNavigation)
 {
 	FActorSpawnParameters Params;
@@ -510,9 +527,9 @@ AEIMapActor* EIWorldPresentation::SpawnCampaignMap(UWorld& World, bool BuildNavi
 	return Map;
 }
 
-int32 EIWorldPresentation::AddMob(AEIMapActor& Map, const FString& File, ei::Mob& Out)
+int32 EIWorldPresentation::AddMob(AEIMapActor& Map, const FString& File, ei::Mob& Out, EEIMobLoad LoadMode)
 {
-	const int32 First = Map.AddMob(File, Out);
+	const int32 First = Map.AddMob(File, Out, LoadMode);
 	if (First == INDEX_NONE) return First;
 	if (UWorld* World = Map.GetWorld())
 		for (TActorIterator<AEIParticles> It(World); It; ++It) {SpawnTorchFires(**It, Map, Out);break;}

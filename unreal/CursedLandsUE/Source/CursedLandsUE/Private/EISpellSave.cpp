@@ -19,6 +19,7 @@
 void UEISpellSubsystem::SaveRunning(TArray<FEISavedSpell>& Out, TFunctionRef<int32(const AEIUnit*)> Ref) const
 {
 	Out.Reset();
+	SaveScriptCasts(Out, Ref);
 	// The spells' emitters still shown (an Acid Column, Invoke Lightning's blast): first, so a replay of an older save's
 	// area row sees the column taken.
 	if (const AEIParticles* Fx = AEIParticles::Find(this))
@@ -146,7 +147,7 @@ void UEISpellSubsystem::SaveRunning(TArray<FEISavedSpell>& Out, TFunctionRef<int
 }
 
 void UEISpellSubsystem::RestoreRunning(const TArray<FEISavedSpell>& In, TFunctionRef<AEIUnit*(int32)> UnitOf,
-	TFunctionRef<AEIUnit*(const FGuid&)> PetOf)
+	TFunctionRef<AEIUnit*(const FGuid&)> PetOf, bool bJoin)
 {
 	const ei::Database* D = UEIGameDataSubsystem::Db(this);
 	UWorld* World = GetWorld();
@@ -154,8 +155,10 @@ void UEISpellSubsystem::RestoreRunning(const TArray<FEISavedSpell>& In, TFunctio
 	{
 		return;
 	}
+	RestoreScriptCasts(In, UnitOf, PetOf, bJoin);
 	for (const FEISavedSpell& S : In)
 	{
+		if (S.Kind >= 8 && S.Kind <= 17) continue;
 		if (S.Kind == 4)
 		{
 			// ai.restore_danger: the time left from now.

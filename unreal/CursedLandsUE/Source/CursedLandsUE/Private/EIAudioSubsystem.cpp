@@ -762,7 +762,7 @@ bool UEIAudioSubsystem::SpellSound(const UObject* WorldContext, const FString& P
 	return true;
 }
 
-UAudioComponent* UEIAudioSubsystem::SpellLoop(const UObject* WorldContext, const FString& Path, const FVector& Location)
+UAudioComponent* UEIAudioSubsystem::SpellLoop(const UObject* WorldContext, const FString& Path, const FVector& Location, float MinM, float MaxM)
 {
 	UEIAudioSubsystem* Self = Get(WorldContext);
 	if (!Self || !Self->EnsureOpen() || !Self->Sfx(Path) || !EIArenaHooks::SoundLocal(Self, Location))
@@ -770,8 +770,8 @@ UAudioComponent* UEIAudioSubsystem::SpellLoop(const UObject* WorldContext, const
 		return nullptr;
 	}
 	++Self->SpellLoopsStarted;
-	UAudioComponent* Loop = Self->PlayLoop(Path, Location, Self->AttenuationFor(10.0f, 50.0f), 1.0f);
-	EIArenaHooks::Sound(Self, 3, Path, Location, 10.0f, 50.0f, Loop);
+	UAudioComponent* Loop = Self->PlayLoop(Path, Location, Self->AttenuationFor(MinM, MaxM), 1.0f);
+	EIArenaHooks::Sound(Self, 3, Path, Location, MinM, MaxM, Loop);
 	return Loop;
 }
 

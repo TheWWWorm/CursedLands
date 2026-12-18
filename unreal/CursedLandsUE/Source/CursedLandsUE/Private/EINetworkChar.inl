@@ -521,7 +521,7 @@ void SEINetworkPanel::EnterKit()
 void SEINetworkPanel::FinishKit()
 {
 	auto* L = Lmp();
-	if (!L) return;
+	if (!L || !ei::lmp::complete(Draft)) return;
 	ei::lmp::finish(Draft, TCHAR_TO_UTF8(*PickWeapon), TCHAR_TO_UTF8(*PickBelt), TCHAR_TO_UTF8(*PickSpell));
 	const FString File = L->NewFileName();
 	L->SaveCharacter(File, Draft);

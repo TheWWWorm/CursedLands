@@ -19,6 +19,7 @@
 #include "EIGridNav.h"
 #include "EIMapActor.h"
 #include "EIPlayGameState.h"
+#include "EIMods.h"
 #include "EIPlayerController.h"
 #include "EISaveGame.h"
 #include "EISpells.h"
@@ -277,6 +278,21 @@ bool AEIPlayGameMode::CreateParty(const FString& Name)
 	return true;
 }
 
+void AEIPlayGameMode::RemoveStoredParty(const FString& Name)
+{
+	// NamedPartyRecords::Remove compares the raw name. Never resolve a miss to main.
+	// During a pending redeploy the parked record can still own live units or quest items.
+	if (Name.IsEmpty() || Name == CurrentParty || Name == QuestParty) return;
+	const int32 Index = StoredParties.IndexOfByPredicate([&Name](const FEISavedParty& P)
+	{
+		return !P.bLive && P.Name.Equals(Name, ESearchCase::CaseSensitive);
+	});
+	if (Index == INDEX_NONE) return;
+	StoredParties.RemoveAt(Index);
+	PartyQuestItems.Remove(Name);
+	WaitingPets.RemoveAll([&Name](const FEISavedUnit& Pet) { return Pet.PetParty == Name; });
+}
+
 bool AEIPlayGameMode::SetCurrentParty(const FString& Name)
 {
 	const FString Target = ResolveParty(Name);
@@ -370,6 +386,7 @@ struct FEICopiedStats
 {
 	ei::play::Training T;
 	float Exp = 0.0f, Total = 0.0f, Debt = 0.0f;
+	TArray<uint8> ExtraSkills;
 	FString Proto, Shown;
 	ei::unitview::Name Name;
 };
@@ -389,6 +406,7 @@ FEICopiedStats RecordCopiedStats(UEIGameDataSubsystem& Data, const FEISavedUnit&
 	S.Exp = FR.Experience;
 	S.Total = FR.TotalExperience;
 	S.Debt = FR.ExperienceDebt;
+	S.ExtraSkills = FR.ExtraSkills;
 	S.Proto = FR.Prototype;
 	S.Shown = FR.DisplayName.IsEmpty() ? Data.UnitTitle(FR.Prototype) : FR.DisplayName;
 	S.Name = EIUnitView::SavedName(FR);
@@ -413,6 +431,7 @@ void IntoRecord(const FEICopiedStats& S, FEISavedUnit& TR)
 	TR.Experience = S.Exp;
 	TR.TotalExperience = S.Total;
 	TR.ExperienceDebt = S.Debt;
+	TR.ExtraSkills = S.ExtraSkills;
 	// Port audit AUD-b0259f7: the saved maxima belong to the old stats. The deployment works them out from the
 	// copied ones (as a live copy's ApplyTraining does) and keeps the saved wounds and mana within them.
 	TR.bImportPools = true;
@@ -441,6 +460,7 @@ bool AEIPlayGameMode::CopyPartyStats(const FString& From, const FString& To)
 		S.Exp = FU->Experience;
 		S.Total = FU->TotalExperience;
 		S.Debt = FU->ExperienceDebt;
+		S.ExtraSkills = FU->ExtraSkills;
 		S.Proto = FU->Prototype;
 		S.Shown = FU->DisplayName;
 		S.Name = FU->ReadNameSource();
@@ -463,6 +483,7 @@ bool AEIPlayGameMode::CopyPartyStats(const FString& From, const FString& To)
 		TU->TotalExperience = S.Total;
 		TU->Stats.TotalExperience = S.Total;
 		TU->ExperienceDebt = S.Debt;
+		TU->ExtraSkills = S.ExtraSkills;
 		TU->ApplyTraining(S.T, S.Exp);
 		TU->SetNameSource(S.Shown, S.Name);
 	}
@@ -575,7 +596,25 @@ bool AEIPlayGameMode::CopyPartyItems(const FString& From, const FString& To)
 	return true;
 }
 
-bool AEIPlayGameMode::MovePartyLoot(const FString& From, const FString& To, bool bCopy)
+void AEIPlayGameMode::CaptureLuaPartyLoot(FEILuaPartyLoot& Out) const
+{
+	Out = {};
+	const auto& Mods = EIMods::Current();
+	if (Mods.missions.empty() && Mods.spellScripts.empty()) return;
+	const auto* GS = GetWorld()->GetGameState<AEIPlayGameState>();
+	if (!GS) return;
+	FEICoopPurseScope CampaignPurse(UEICoopSessionSubsystem::Get(this), 0);
+	Out.bValid = true;
+	Out.Name = CurrentParty;
+	Out.Money = GS->Money;
+	for (const auto& Item : GS->Bag)
+		if (!IsQuestItem(Item.Key)) Out.Bag.Add(Item.Key, Item.Value);
+	// RestorePlayerItems returns every item in network play. The campaign
+	// bag also exposes stored gear to the UI, but it is no longer loose loot.
+	if (!EICoopSessionIdentity::MenuSession() && !EILmp::Active(this)) Out.Held = Out.Bag;
+}
+
+bool AEIPlayGameMode::MovePartyLoot(const FString& From, const FString& To, bool bCopy, bool bStoredOnly)
 {
 	AEIPlayGameState* GS = GetWorld()->GetGameState<AEIPlayGameState>();
 	if (!GS)
@@ -589,12 +628,19 @@ bool AEIPlayGameMode::MovePartyLoot(const FString& From, const FString& To, bool
 	// names are one party.
 	{
 		ei::training::QuestBags Bags = QuestBagsIn(QuestParty, PartyQuestItems, HeldQuestItems);
-		ei::training::moveQuestLoot(Bags, TCHAR_TO_UTF8(*Source), TCHAR_TO_UTF8(*Target), bCopy);
+		ei::training::moveQuestLoot(Bags, TCHAR_TO_UTF8(*Source), TCHAR_TO_UTF8(*Target), bCopy, bStoredOnly);
 		QuestBagsOut(Bags, QuestParty, PartyQuestItems, HeldQuestItems);
 	}
-	// _bag: the current party's is the purse; another's is made when missing.
-	auto Bag = [this, GS](const FString& Name, TMap<FString, int32>*& OutBag, int32*& OutMoney)
+	// NamedPartyRecords::Find returns the stored record even for the
+	// deployed party. The legacy script host still uses the active purse.
+	auto Bag = [this, GS, bStoredOnly](const FString& Name, TMap<FString, int32>*& OutBag, int32*& OutMoney)
 	{
+		if (bStoredOnly && LuaPartyLoot.bValid && Name == LuaPartyLoot.Name)
+		{
+			OutBag = &LuaPartyLoot.Bag;
+			OutMoney = &LuaPartyLoot.Money;
+			return;
+		}
 		if (Name == CurrentParty)
 		{
 			OutBag = &GS->Bag;
@@ -688,6 +734,7 @@ bool AEIPlayGameMode::RedeployParty()
 	// redeploy_party: the original's script RedeployParty (0x4b6760) collects (CollectParty 0x590a40) and deploys
 	// (0x590700), so the quest items are stored and this zone's come back.
 	StorePartyQuestItems();
+	CaptureLuaPartyLoot(LuaPartyLoot);
 	TArray<FEISavedUnit> Records;
 	if (bPartySwapped)
 	{

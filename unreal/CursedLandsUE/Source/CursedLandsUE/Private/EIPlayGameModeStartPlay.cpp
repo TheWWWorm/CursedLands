@@ -399,7 +399,7 @@ void AEIPlayGameMode::StartPlay()
 	Map = EIWorldPresentation::SpawnCampaignMap(*GetWorld(), EINavQuery::BuildsRecast(this));
 	if (Map && !ConfigureSceneryContinuity(Root,MapName,MobName)) { Super::StartPlay(); return; }
 	if (!Map) Error = TEXT("campaign map spawn failed");
-	if (!Map || !Map->LoadMap(Root, MapName, MobName, false, false, Error))
+	if (!Map || !Map->LoadMap(Root, MapName, MobName, false, false, Error) || !EIWorldPresentation::CampaignMapReady(*Map, Error))
 	{
 		UE_LOG(LogEIPlay, Error, TEXT("EI map load failed: %s"), *Error);
 		bStartupRejected = true;
@@ -872,6 +872,12 @@ void AEIPlayGameMode::StartPlay()
 			FParse::Value(FCommandLine::Get(), TEXT("EIPlayArrivalSeconds="), PlaySeconds);
 		}
 	}
+	// Keep the pre-collection record across a field save. Old saves have
+	// no earlier record, so start with the inventory available at load.
+	if (LoadedSave && !bArrival && LoadedSave->LuaPartyLoot.bValid)
+		LuaPartyLoot = LoadedSave->LuaPartyLoot;
+	else
+		CaptureLuaPartyLoot(LuaPartyLoot);
 	// Session._start_pose: the deployment script's clip, on an arrival by entrance.
 	if ((!LoadedSave || bArrival) && !(Campaign && Campaign->bArrivalResume) && !Party.IsEmpty() && Party[0]
 		&& ei::script::wakesUp(TCHAR_TO_UTF8(*MapName), float(DeployStart.X), float(DeployStart.Y)))

@@ -13,6 +13,7 @@
 #include "EIFormats.h"
 #include "EIFormats_gfx.h"
 #include "EIFormats_camera.h"
+#include "EIScriptSubsystem.h"
 #include "EIMapActor.h"
 #include "EIOptions.h"
 #include "EIPlayGameMode.h"
@@ -594,6 +595,20 @@ void AEICameraPawn::SetDirectActor(AActor* Actor, UEIFigureComponent* Figure, in
 void AEICameraPawn::CalcCamera(float DeltaTime, FMinimalViewInfo& View)
 {
 	Super::CalcCamera(DeltaTime, View);
+	if (const auto* Script = UEIScriptSubsystem::Get(this))
+	{
+		ei::Vec3 Position;
+		ei::Quat Rotation;
+		if (Script->MissionCamera(Position, Rotation))
+		{
+			// Same EI axes as the menu camera. Keep the tactical rig untouched.
+			SetEyeFigure(nullptr);
+			const ei::Vec3 F = ei::rotate(Rotation, {0, 0, 1}), U = ei::rotate(Rotation, {0, -1, 0});
+			View.Location = FVector(Position.x, -Position.y, Position.z) * 100.0;
+			View.Rotation = FRotationMatrix::MakeFromXZ(FVector(F.x, -F.y, F.z), FVector(U.x, -U.y, U.z)).Rotator();
+			return;
+		}
+	}
 	AActor* Subject = DirectTarget.IsValid() ? static_cast<AActor*>(DirectTarget.Get()) : DirectActor.Get();
 	EIUnitView::Presentation Unit;
 	if (DirectMode < 2 || !EIUnitView::ReadPresentation(Subject, Unit))
@@ -669,7 +684,8 @@ void AEICameraPawn::CalcCamera(float DeltaTime, FMinimalViewInfo& View)
 	View.PerspectiveNearClipPlane = bEyes ? 3.0f : 8.0f;
 	FVector2D Size = FVector2D::ZeroVector;
 	if (const UGameViewportClient* Viewport = GetWorld()->GetGameViewport()) Viewport->GetViewportSize(Size);
-	const double Aspect = Size.Y > 0.0 ? Size.X / Size.Y : 16.0 / 9.0;
+	const double Aspect = Size.X > 0.0 && Size.Y > 0.0 ? Size.X / Size.Y : 16.0 / 9.0;
+	View.AspectRatio = float(Aspect);
 	const double HalfVertical = FMath::DegreesToRadians((50.0 + 5.0 * EIOptions::Get(bEyes ? "direct_fov_first" : "direct_fov_third")) * .5);
 	View.FOV = View.DesiredFOV = float(FMath::RadiansToDegrees(2.0 * FMath::Atan(FMath::Tan(HalfVertical) * Aspect)));
 	View.PostProcessSettings.bOverride_DepthOfFieldFocalDistance = true;
@@ -862,11 +878,14 @@ void AEICameraPawn::FinishView(float Depression)
 	// The remake's FOV is vertical; Unreal's is horizontal.
 	if (const UGameViewportClient* Viewport = GetWorld()->GetGameViewport())
 	{
-		FVector2D Size;
+		FVector2D Size = FVector2D::ZeroVector;
 		Viewport->GetViewportSize(Size);
-		if (Size.Y > 0)
+		if (Size.X > 0 && Size.Y > 0)
 		{
+			// CL-925. MaintainYFOV recovers the vertical angle from the lens's
+			// own aspect, so it must match the one used for the horizontal FOV.
 			const float Aspect = Size.X / Size.Y;
+			Camera->SetAspectRatio(Aspect);
 			Camera->SetFieldOfView(FMath::RadiansToDegrees(2.0f * FMath::Atan(FMath::Tan(FMath::DegreesToRadians(VerticalFOV * 0.5f)) * Aspect)));
 		}
 	}

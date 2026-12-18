@@ -101,7 +101,8 @@ public:
 
 	int32 CorpsesLooted = 0;
 	// Item specs and money into the bag and purse with Items.log_stacks lines; returns the items.
-	int32 Receive(const TArray<FString>& Specs, int32* OutMoney = nullptr);
+	// Only explicit LMP player grants keep quest items in the selected personal bag.
+	int32 Receive(const TArray<FString>& Specs, int32* OutMoney = nullptr, bool bPrivateQuest = false);
 	bool RemoveBagItems(const FString& Id, int32 Quantity);
 	int32 ItemsLooted = 0;
 };

@@ -392,7 +392,6 @@ FString SEIArenaScreen::PhaseText() const
 	// The watched board's own outcome, whatever the round has settled to since.
 	int32 Winner = int32((League() ? League()->company(S.Watched).lastResult : Run->lastResult).get("winner").number(-1));
 	if (auto L = League()) { const auto Board = L->boardResults.find(S.Watched); if (Board != L->boardResults.end()) Winner = Board->second.winner; }
-	if (B && B->OnlineBoardDone.Get(false) && B->OnlineWinner >= -1) Winner = B->OnlineWinner;
 	// Q-49: a board that could not be set up did not count.
 	if (auto L = League()) { const auto Board = L->boardResults.find(S.Watched); if (Board != L->boardResults.end() && Board->second.voided) return EIArenaText::T(TEXT("Round void")); }
 	else if (Run->lastResult.get("void").boolean()) return EIArenaText::T(TEXT("Round void"));
@@ -473,6 +472,8 @@ void SEIArenaScreen::Refresh()
 	Buttons.Reset(); ButtonTexts.Reset(); Labels.Reset(); Helps.Reset(); InputPanels.Reset(); HoverRows.Reset(); FiguresShown.Reset();
 	RoundPanel.Reset(); ActionsPanel.Reset(); ShopPanel.Reset(); BenchBar.Reset(); LandingPanel.Reset(); SidebarWidget.Reset(); OutcomeWidget.Reset(); StandingsWidget.Reset(); TrayWidget.Reset(); MeasuredShop.Reset();
 	PickerScroll.Reset(); StandingScroll.Reset(); GuideScroll.Reset();
+	// A modal or a bench with no deployed fighters can omit the sidebar on this rebuild.
+	DamageHost.Reset();
 	Root = SNew(SOverlay);
 	Root->AddSlot()[SAssignNew(Health, SEIArenaHealth).Mode(M)];
 	UTexture2D* Strip = FrameTexture(M);
@@ -985,7 +986,16 @@ void SEIArenaScreen::Tick(const FGeometry& Geometry, const double CurrentTime, c
 	if (DamageCheck >= .2f)
 	{
 		DamageCheck = 0;
-		if (DamageHost.IsValid() && DamageSignatureNow() != DamageShown) DamageHost->SetContent(BuildDamage());
+		if (DamageHost.IsValid() && DamageSignatureNow() != DamageShown)
+		{
+			const auto Panel = BuildDamage();
+			DamageHost->SetContent(Panel);
+			// CL-824: Tick runs during paint, after Slate measured this frame's widgets.
+			// Measure just this panel, at the same scale as the HUD's SDPIScaler.
+			Panel->SlatePrepass(GetPrepassLayoutScaleMultiplier() * PresentationScale());
+			++DamageRebuilds;
+			if (Panel->GetDesiredSize().IsNearlyZero()) ++UnlaidDamageRebuilds;
+		}
 	}
 	const bool Covered = S->bLanding || Modal != ModalNone || S->bOverview;
 	UpdateBanner(Real, Covered);
@@ -1253,6 +1263,8 @@ void SEIArenaScreen::Fields(FJsonObject& J) const
 	J.SetStringField(TEXT("arena_rail_text"), RailKey.IsEmpty() ? FString() : RailText);
 	J.SetNumberField(TEXT("arena_tick_rebuilds"), TickRebuilds);
 	J.SetNumberField(TEXT("arena_unlaid_rebuilds"), UnlaidRebuilds);
+	J.SetNumberField(TEXT("arena_damage_rebuilds"), DamageRebuilds);
+	J.SetNumberField(TEXT("arena_unlaid_damage_rebuilds"), UnlaidDamageRebuilds);
 	J.SetNumberField(TEXT("arena_unlaid_figure_paints"), EIArenaUi::UnlaidFigurePaints());
 	J.SetNumberField(TEXT("arena_notices_shown"), NoticesShown);
 	J.SetBoolField(TEXT("arena_notice"), bNotice);

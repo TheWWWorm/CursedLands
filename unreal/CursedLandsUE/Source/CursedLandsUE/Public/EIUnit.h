@@ -22,6 +22,7 @@ class AEIMapActor;
 class AEIPlayerController;
 class AEIUnitAI;
 struct FEIGroupMove;
+struct FEISavedEffect;
 class UEIFigureComponent;
 class UNavigationInvokerComponent;
 
@@ -57,6 +58,7 @@ struct FEISpellDamageEvent : public FDamageEvent
 	std::array<float, 6> Parts{};
 	bool bParts = false;
 	bool bOwnerOnly = false;
+	bool bNoSide = false;  // a wall's or cloud's strike, the first one too: the blow comes from no side (CL-969)
 	int32 Type = INDEX_NONE;
 };
 
@@ -148,6 +150,9 @@ public:
 	// Script AddUnitUnderControl: a zone NPC the player now commands (vm.gd
 	// "script_control"); it keeps its script id and stays with the zone.
 	bool bScriptControlled = false;
+	// A temporary escort belongs to its zone. The save pairs this id
+	// with a guest checkpoint, independently of the current seat.
+	FGuid ScriptControlId;
 	// Taming (EITaming.cpp, Spells.tame): the stage reached (0..3), the tamer's
 	// side, the side before stage 2, the sides it keeps peace with (stage 1:
 	// it is not hostile to them, whatever the diplomacy), and a pet (stage 3:
@@ -344,7 +349,7 @@ public:
 	// Healing after one it lives through.
 	void ArmorSpells(bool bStruck);
 	int32 WeaponSpellCasts = 0, ArmorSpellCasts = 0;
-	// The victim's player is invulnerable (script GodMode for player 0's units, the sandbox_invulnerable profile):
+	// The victim's player is invulnerable (that player's script GodMode, the sandbox_invulnerable profile):
 	// native 553f40 tests it (554139) before the struck routines, so such a hit takes no health, fires no struck or
 	// healing armour, wears none of the defender's armour and not the attacker's weapon (AUD-017aa7f). Every hit
 	// path (melee, shots, spells, traps) on every seat goes through TakeDamage, WearArmor and ArmorSpells.
@@ -395,6 +400,10 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "EI")
 	float ExperienceDebt = 0.0f;
+
+	// Multiplayer Lua party variables travel with the party leader across maps and saves.
+	TMap<FString, float> LuaPartyVars;
+
 	// training_refund.gd "credit" (AUD-4ae3f87): a Godot hero's one-time reset credit (ei::play::Training::refundCredit).
 	double TrainingRefundCredit = 0.0;
 
@@ -402,6 +411,7 @@ public:
 	// the HP and MP pools at the same fractions and floats the gain. Returns
 	// the experience added to the total.
 	float GainExperience(float Share);
+	void AwardShare(float Share, float Total, int32 Count, const char* Source);
 	void RefreshExperiencePools();
 	// CL-650: a named map unit with an npcs row is sized from its experience after a landed hit or a regeneration
 	// tick (ei::play::keyedPools). Each body part keeps its fraction (setBodyMaxHp), as an experience award does:
@@ -427,8 +437,12 @@ public:
 	// row by InitTraining.
 	TArray<int32> Skills;
 	TArray<FString> TrainedPerks;
+	// GiveSkill has three more slots than the camp. A creature's six
+	// readable levels stay separate so granting one never recruits it.
+	TArray<uint8> ExtraSkills, CreatureSkills;
 	// CL-592: a new co-op class hero's starting preset skills (FEISavedUnit::StartingSkills); empty: the npcs row's.
 	TArray<int32> StartingSkills;
+	TArray<FString> StartingPerks;
 	// The hero's spells (CampaignState hero "spells": its monster prototype's,
 	// at most eight), shown on the camp's skills screen.
 	TArray<FString> Spells;
@@ -485,6 +499,13 @@ public:
 	// Session "equip" of a weapon: appended to the cells and the carried list
 	// (the active one stays first); a fifth weapon is refused.
 	bool EquipWeapon(const FString& Item);
+	void GiveScriptWeapon(const FString& Item, bool bOverride);
+	bool bLuaServerUnit = false;
+	bool bLuaWeapons = false;
+	FString LuaWeaponOverride;
+	void GiveScriptArmor(const FString& Item, bool bOverride);
+	bool bLuaArmor = false;
+	TArray<float> LuaProtection;
 	// _refresh_hero: the stats and the worn layers from Armors / Weapons (the
 	// camp's dressing screen changes them). bSameGear: the pieces are the same ones (a repair changed only their
 	// wear), so a figure that already shows them is kept (AUD-6cf7b87).
@@ -555,7 +576,24 @@ public:
 	void SnapFogFade();
 	void SetScriptHidden(bool bHide);
 	// KillUnit: dies with no killer (unit.gd die(null)).
-	void Kill();
+	void Kill(ei::anim::BlowSide From = ei::anim::BlowSide::None);
+	// CL-970: every seat's death, in a fall already decided: the authority's Die picks it, an online autochess guest
+	// takes the host's from its row.
+	void DieInClip(const FString& Clip, AEIUnit* Killer = nullptr);
+	void ShowStealth(float DeltaSeconds);  // the screen door of magic and the fog, a frame's step
+	// CL-970: every seat's cut-off parts: what Body has lost leaves the figure, thrown when newly cut; `Before` is the
+	// mask it had lost already. Returns the newly cut ones.
+	int32 ShowCutParts(int32 Before);
+	// CL-970, CL-972: transport of the authority's body onto a unit that does not simulate (an online autochess guest's
+	// fighter): its parts as sent, shown by the two functions the authority's own unit uses. Returns the newly cut parts.
+	int32 TakeDecidedBody(const TArray<float>& Health, const TArray<int32>& States);
+	// The magic effects as a record holds them, and their return with all they do to the body (the maximum health, the
+	// build, the stun hold): a save's, a co-op guest hero's and an online autochess guest's fighter's (CL-973, CL-983).
+	void SaveEffects(TArray<FEISavedEffect>& Out) const;
+	void TakeEffects(const TArray<FEISavedEffect>& In);
+	// CL-974: a fallen body whole again at one share of its parts, `Health` in all; its health. A living unit's rise
+	// (Rise, Respawn) and the respawn written into a departure's records.
+	static float RiseBody(ei::play::Body& Risen, float MaxHealth, float Health);
 	// The campaign driver's combat assistance: dies by Killer's hand, as a last blow (unit.gd die(killer)).
 	void KillBy(AEIUnit* Killer);
 	// PlayAnimation: the figure's clip of that name, else the ADB action.
@@ -651,6 +689,27 @@ public:
 	// Magic effects (GameUnit.buffs; EIUnitBuffs.cpp): name -> what it does and
 	// its counter of logic ticks.
 	ei::spells::Buffs Buffs;
+	// UnitVitals applies Speed after the leg factor, before byte packing.
+	float ScriptSpeed = 0.f;
+	float ScriptScience = 0.f, ScriptTaming = 0.f;
+	float ScienceValue() const { return Stats.StealValue + ScriptScience; }
+	float TamingValue() const { return Stats.TameSkills + ScriptTaming; }
+	std::array<float, 3> ScriptSchoolSkills{};  // elemental, sense and astral, never permanent training
+	float ScriptGirth = 0.f, ScriptSize = 0.f;
+	float MovementFactor() const { return FMath::Max(0.f, Stats.TuningMove * LegFactor() + ScriptSpeed); }
+	float ScriptHaste = 0.f; // recomputed from active spell hooks, after the arm wound factor
+	TSharedPtr<struct FEIScriptStatOps> ScriptStatOps;
+	float ScriptHpRegen = 0.f, ScriptManaRegen = 0.f, ScriptRegenMul = 1.f;
+	void RefreshScriptStats(bool bEquipmentRebuilt = false);
+#if !UE_BUILD_SHIPPING
+	void CopyScriptStatsForProbe(const AEIUnit& Source);
+#endif
+	float MaxHPWithoutScript() const;
+	float MaxManaWithoutScript() const;
+	TOptional<float> ScriptBaseHP, ScriptBaseMana;
+	float ScriptHealth = 0.f, ScriptMana = 0.f;
+	float HealthLimit(float Base) const;
+	void SetManaLimit(float Base);
 	// The magicfx visual each effect shows (by effect name): its code and
 	// strength, kept for a save (CampaignState.body_state's visual strength).
 	TMap<FString, TPair<FString, float>> BuffShown;
@@ -659,7 +718,9 @@ public:
 	// NamedWeaponRatings' cache: the weapon, whether it rates, its ratings.
 	mutable FString NamedWeaponKey;
 	mutable bool bNamedWeaponKnown = false, bNamedWeapon = false;
-	mutable int32 NamedAttack = 0, NamedDefence = 0;
+	ei::play::RatingEffects ScriptRatings;
+	mutable float NamedAttack = 0.f, NamedDefence = 0.f;
+	mutable int32 NamedHeldType = -1;
 	// The held weapon's damage for the same named unit (ei::play::heldItemDamage); bNamedDamage: it has one.
 	mutable bool bNamedDamage = false;
 	mutable float NamedDamageMin = 0, NamedDamageMax = 0;
@@ -673,6 +734,10 @@ public:
 	void RefreshBuffs();
 	// GameUnit.actions / sense / detect / damage_mul / cannot_cast with the effects.
 	float Actions() const;
+	// Combined stock and script modifiers in sense order, before unit conversion.
+	float ScriptSenses[4]{};
+	float SenseModifier(int32 Channel) const;
+	float HearingRange() const;
 	float SightCm() const;
 	float NightSight() const;
 	float LifeSense() const;
@@ -699,17 +764,29 @@ public:
 	// Attributes page shows, scaled by the damage effects (Strength, Weakness) as each blow is, at least 1.
 	void ShownDamageRange(float& OutMin, float& OutMax, TArray<float>& OutTypes) const;
 	// GameUnit.detect(0) with invisibility; is_invisible: none left.
+	float ScriptSightDetect = 0.f, ScriptLifeDetect = 0.f, ScriptHearingDetect = 0.f;
+	float ScriptSmellDetect = 0.f, ScriptSmell = 0.f;
 	float SightDetect() const;
+	float Smell(bool bConspicuity) const;
 	bool IsInvisible() const { return SightDetect() <= 0.0f; }
-	float BuffDamageMul() const { return ei::spells::buffDamageMul(Buffs); }
-	bool CannotCast() const { return ei::spells::buffNoCast(Buffs); }
+	float ScriptBlowBonus = 0.f;
+	TOptional<float> ScriptDamageScale, ScriptHealthScale;
+	float BuffDamageMul() const { return ScriptDamageScale.IsSet() ? ScriptDamageScale.GetValue() : ei::spells::buffDamageMul(Buffs); }
+	float ScaleBlowDamage(float Raw) const { return FMath::Max(1.f, (Raw + ScriptBlowBonus) * BuffDamageMul()); }
+	bool bScriptStunned = false, bScriptNoCast = false;
+	bool CannotCast() const { return ScriptStatOps ? bScriptNoCast : ei::spells::buffNoCast(Buffs); }
 	// Unit::SetStunned's Frozen: a stun effect (the Stun spell, the teleport's arrival) holds the unit.
-	bool IsStunned() const { return ei::spells::buffStunned(Buffs); }
+	bool IsStunned() const { return ScriptStatOps ? bScriptStunned : ei::spells::buffStunned(Buffs); }
+	float ScriptProtection[7]{};
+	float EffectProtection(int32 Type) const
+	{
+		return ei::spells::buffTypeProtection(Buffs, Type) + (Type >= 0 && Type < 7 ? ScriptProtection[Type] : 0.f);
+	}
 	// UnitVitals::protection[type].current: the natural armour of a damage type plus the effects' protection
 	// (ACC-4694014). Every hit subtracts it; the difficulty factor is the caller's.
 	float Protection(int32 Type) const
 	{
-		return (Stats.Armour.IsValidIndex(Type) ? Stats.Armour[Type] : 0.0f) + ei::spells::buffTypeProtection(Buffs, Type);
+		return (Stats.Armour.IsValidIndex(Type) ? Stats.Armour[Type] : 0.0f) + EffectProtection(Type);
 	}
 	// An attack, hit or death clip is playing (PlayAction).
 	bool InAction() const { return ActionLeft > 0.0f; }
@@ -739,7 +816,10 @@ public:
 	bool bAbsent = false;
 	void StandWhileFrozen();
 	// PlayAction in two steps, for a strike that must know its clip's hit frame first.
-	FString PickActionClip(const FString& Action) const;
+	// A death's clip follows the side of the last blow (CL-969).
+	FString PickActionClip(const FString& Action, ei::anim::BlowSide From = ei::anim::BlowSide::None) const;
+	// The side of this unit an attacker stands on (0x5518f0); None without one.
+	ei::anim::BlowSide BlowSideOf(const AEIUnit* Attacker) const;
 	float PlayPickedAction(const FString& Clip, const FString& Action);
 	// UEIGridNav moves this unit (CharacterMovement stands idle, except under direct control).
 	bool bGridMotored = false;
@@ -845,6 +925,7 @@ public:
 	// The new skills, perks and unspent experience, then Combat.hero_stats
 	// (also a party record's CopyStats, AEIPlayGameMode::ApplyRecord).
 	void ApplyTraining(const ei::play::Training& T, float Exp);
+	void RefitTraining();  // the attributes, limits and pools of the training it has now
 
 	// Remake option "revive" (GameUnit.rise, EIRevive.cpp): a dead party member
 	// gets up with `Total` health: every part not missing whole again at one
@@ -860,10 +941,10 @@ public:
 	FString LastRiseClip;
 
 private:
-	void Die(AEIUnit* Killer);
+	void Die(AEIUnit* Killer, ei::anim::BlowSide From = ei::anim::BlowSide::None);
 	void RiseWithHealth(TOptional<float> Total);
 	// The corpse: movement, collision, AI and perception off, the death clip held.
-	void EnterDeath(bool bHoldEnd);
+	void EnterDeath(bool bHoldEnd, const FString& Clip);
 	// GroundMarks.pool once the death clip has ended (saved while pending).
 	FTimerHandle PoolTimer;
 	void LayPool();
@@ -875,6 +956,7 @@ private:
 	TArray<int32> WeaponCellIndices() const;
 	bool SelectWeaponAt(int32 Index);
 	void MoveWeaponToHand(int32 Index);
+	void RefreshScriptWeapon();
 	// XpRules.on_kill: a party member's kill gives the prototype's experience
 	// to the party's living units in equal shares.
 	void AwardKill(AEIUnit* Killer);

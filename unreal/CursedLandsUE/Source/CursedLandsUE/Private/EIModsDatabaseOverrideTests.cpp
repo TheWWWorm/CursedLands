@@ -4,17 +4,22 @@
 // apply to it. Before: database.res was refused as an archive mods cannot touch. The package counts as gameplay.
 #include "EIGameData.h"
 #include "EIMods.h"
+#include "EITestTuningScope.h"
 #include "EIFormats.h"
 #include "EIFormats_modstore.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include <algorithm>
+#include <map>
+#include <memory>
+#include <string>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIModsDatabaseOverrideTest, "CursedLands.Mods.DatabaseOverrideRebuildsTheDatabase",
 	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::CommandletContext) |
@@ -118,6 +123,66 @@ bool FEIModPickExtensionsTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("spaces, case and repeats"), EIMods::PickExtensions(TEXT(" *.ISO ; *.iso;.Zip")), TArray<FString>{TEXT("iso"), TEXT("zip")});
 	TestTrue(TEXT("a wildcard-only filter allows every file"), EIMods::PickExtensions(TEXT("*.*;*")).IsEmpty());
 	TestTrue(TEXT("no filter allows every file"), EIMods::PickExtensions(FString()).IsEmpty());
+	return !HasAnyErrors();
+}
+
+namespace EIModAiTuning
+{
+// An ai.reg with one float: [RPG] BackstabAdd.
+TArray<uint8> Reg(float BackstabAdd)
+{
+	TArray<uint8> Out;
+	const auto Put16 = [&Out](uint32 V) { Out.Add(uint8(V)); Out.Add(uint8(V >> 8)); };
+	const auto Put32 = [&Out](uint32 V) { for (int32 K = 0; K < 4; ++K) Out.Add(uint8(V >> (8 * K))); };
+	const auto PutText = [&Out](const char* T) { for (; *T; ++T) Out.Add(uint8(*T)); };
+	Put32(0x45AB3EFBu);
+	Put16(1);               // one section
+	Put16(0);
+	Put32(12);              // at byte 12
+	Put16(1);               // one key
+	Put16(3);
+	PutText("RPG");
+	Put16(0);
+	Put32(2 + 2 + 3 + 6);   // the key, from the section's start
+	Out.Add(1);             // a float
+	Put16(11);
+	PutText("BackstabAdd");
+	uint32 Bits = 0;
+	FMemory::Memcpy(&Bits, &BackstabAdd, sizeof(Bits));
+	Put32(Bits);
+	return Out;
+}
+}
+
+// PAR-764bf87: a mounted mod's ai.reg changed the game's ai records but not the tuning the fight reads, which stayed at
+// the values of the game's own file. A copy's mount (MountCopy) leaves the running game's tuning.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIModAiTuningTest, "CursedLands.Mods.MountedAiRegReachesThePlayTuning",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIModAiTuningTest::RunTest(const FString& Parameters)
+{
+	const FEITestTuningScope Restore;  // the tuning is the process's
+	const FString Folder = FPaths::ConvertRelativePathToFull(FString(FPlatformProcess::UserTempDir())
+		/ FString::Printf(TEXT("EIModAiTuning-%u"), FPlatformProcess::GetCurrentProcessId()));
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Folder, false, true); };
+	if (!TestTrue(TEXT("the game's and the mod's ai.reg written"),
+		FFileHelper::SaveArrayToFile(EIModAiTuning::Reg(7.0f), *(Folder / TEXT("game/config/ai.reg")))
+		&& FFileHelper::SaveArrayToFile(EIModAiTuning::Reg(5.0f), *(Folder / TEXT("mod.reg"))))) return false;
+	ei::GameData Game;
+	Game.root = TCHAR_TO_UTF8(*(Folder / TEXT("game")));
+	const auto Mod = std::make_shared<const std::map<std::string, std::string>>(std::map<std::string, std::string>{
+		{"config/ai.reg", std::string(TCHAR_TO_UTF8(*(Folder / TEXT("mod.reg"))))}});
+	ei::play::setTuning(ei::play::Tuning());
+	const float Shipped = ei::play::tuning().backstabAdd;
+	if (!TestTrue(TEXT("the shipped value is neither file's"), Shipped != 5.0f && Shipped != 7.0f)) return false;
+
+	Game.setLooseOverrides(Mod, false);
+	TestEqual(TEXT("a copy's ai is the mod's"), float(ei::reg::value(Game.ai, "RPG", "BackstabAdd", 0)), 5.0f);
+	TestEqual(TEXT("but a copy leaves the process's tuning"), ei::play::tuning().backstabAdd, Shipped);
+	Game.setLooseOverrides(nullptr, false);
+	Game.setLooseOverrides(Mod, true);
+	TestEqual(TEXT("the running game's mount sets the tuning (before: the shipped value)"), ei::play::tuning().backstabAdd, 5.0f);
+	Game.setLooseOverrides(nullptr, true);
+	TestEqual(TEXT("unmounted, the game's own file's"), ei::play::tuning().backstabAdd, 7.0f);
 	return !HasAnyErrors();
 }
 #endif

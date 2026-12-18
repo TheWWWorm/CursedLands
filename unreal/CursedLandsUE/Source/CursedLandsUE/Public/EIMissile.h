@@ -30,6 +30,12 @@ public:
 		TFunctionRef<FEISavedMissileActorRef(const AEIUnit*)> RefOf);
 	static void RestoreRunning(UWorld* World, const TArray<FEISavedPhysicalShot>& In,
 		TFunctionRef<AEIUnit*(const FEISavedMissileActorRef&)> UnitOf);
+	// A restored shot by or at a co-op guest's hero hangs where it was saved, unseen and without ageing, until that
+	// body is deployed (CL-990). HeroOf: the key's hero, or null and whether it is on its way. An absent player's shot
+	// at a unit hits without its shooter, as any whose shooter is gone; a free-aim one, and one at that hero, wait on.
+	// Replaced: a new hero has that key's name, and what still waits for the old one is not the new one's.
+	static void ResumeWaiting(UWorld* World, TFunctionRef<AEIUnit*(const FString&, bool&)> HeroOf, TFunctionRef<bool(const FString&)> Replaced);
+	bool IsWaiting() const { return !SourceKey.IsEmpty() || !TargetKey.IsEmpty(); }
 
 	// bHit false: a miss, which still alerts the target on arrival.
 	// A shot at a unit: the hit was rolled at the strike, the damage at the launch;
@@ -70,6 +76,7 @@ private:
 	void Aim(const FVector& At);
 
 	TWeakObjectPtr<AEIUnit> Source, Target;
+	FString SourceKey, TargetKey;  // the guests' heroes this shot waits for
 	bool bHit = false;
 	float Damage = 0.0f;
 	int32 Part = 1;

@@ -14,6 +14,7 @@
 #include "EILever.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayGameState.h"
+#include "EISaveGame.h"
 #include "EIPlayerController.h"
 #include "EIUnit.h"
 #include "EIBriefings.h"
@@ -178,6 +179,11 @@ bool FEICoopGuestFollowersTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("GodMode leaves the guest's hero mortal"), AEIPlayGameMode::GodModeFor(*Guest));
     Merc->bPlayerUnit = true;
     TestFalse(TEXT("GodMode leaves the guest's companion mortal"), AEIPlayGameMode::GodModeFor(*Merc));
+    TestTrue(TEXT("only the addressed guest and hire are protected"), Session->SetGuestGodMode(1, 1)
+        && AEIPlayGameMode::GodModeFor(*Guest) && AEIPlayGameMode::GodModeFor(*Merc)
+        && !AEIPlayGameMode::GodModeFor(*Hero));
+    TestFalse(TEXT("an absent guest cannot set a byte"), Session->SetGuestGodMode(2, 1));
+    Session->SetGuestGodMode(1, 0);
     Mode->GodMode = 0;
     // WorldLabels._eyes uses Game.my_units(): a distant hire only reveals labels for its commander.
     if (AEIUnit* Stranger = World->SpawnActor<AEIUnit>())
@@ -565,6 +571,44 @@ bool FEICoopGuestFollowersTest::RunTest(const FString& Parameters)
     std::vector<std::pair<std::string, float>> HostVars = {{"b.merc5.n1_5", 0.0f}};
     Session->OverlayMercVars(0, HostVars);
     TestTrue(TEXT("the host's view keeps the shared value"), HostVars[0].second == 0.0f);
+    // A mission escort is a zone unit. Its command grant follows the
+    // saved guest, not a transient seat or the unit's spawn slot.
+    AEIUnit* Escort = World->SpawnActor<AEIUnit>();
+    if (!TestNotNull(TEXT("script escort"), Escort)) return false;
+    Escort->HP = Escort->Stats.MaxHP = 50;
+    Mode->Units.Add(Escort);
+    A.Guests.FindChecked(1).Name = TEXT("Guest");
+    TestTrue(TEXT("escort accepted"), Mode->TakeUnderControl(Escort, 1));
+    Session->SyncGameplayEntities(*Mode);
+    const int64 EscortEntity = Gameplay.EntityForUnit.FindRef(Escort);
+    TestTrue(TEXT("only the guest commands the escort"), EscortEntity > 0 && OwnerOf(EscortEntity) == 1
+        && !HostHas(Escort) && !HostPC->CommandsUnit(Escort) && !Mode->Party.Contains(Escort));
+    GuestPeer->Admitted = false;
+    Session->SyncGameplayEntities(*Mode);
+    TestTrue(TEXT("escort is lent on disconnect"), HostHas(Escort) && HostPC->CommandsUnit(Escort));
+    GuestPeer->Admitted = true;
+    Session->SyncGameplayEntities(*Mode);
+    TestFalse(TEXT("guest takes the escort back"), HostHas(Escort) || HostPC->CommandsUnit(Escort));
+    UEISaveGame* Checkpoint = NewObject<UEISaveGame>();
+    TestTrue(TEXT("guest byte reaches the escort"), Session->SetGuestGodMode(1, 2)
+        && AEIPlayGameMode::GodModeLevelFor(*Escort) == 2);
+    Session->SaveGuestCheckpoints(*Checkpoint);
+    TestTrue(TEXT("protection can be cleared"), Session->SetGuestGodMode(1, 0) && !AEIPlayGameMode::GodModeFor(*Escort));
+    FEISavedUnit Record;
+    Escort->SaveState(Record);
+    TestTrue(TEXT("retaking an escort keeps its zone identity"), Mode->TakeUnderControl(Escort, 0)
+        && HostPC->CommandsUnit(Escort) && OwnerOf(EscortEntity) == -1);
+    TestTrue(TEXT("give up host control"), Mode->ReleaseFromControl(Escort));
+    Session->RestoreGuestCheckpoints(*Checkpoint);
+    Escort->RestoreState(Record);
+    TestTrue(TEXT("reload the same controlled unit"), Record.bControlled && Mode->TakeUnderControl(Escort));
+    Session->SyncGameplayEntities(*Mode);
+    TestTrue(TEXT("saved escort grant restored"), OwnerOf(EscortEntity) == 1 && !HostHas(Escort));
+    TestTrue(TEXT("saved player protection restored"), AEIPlayGameMode::GodModeLevelFor(*Escort) == 2
+        && AEIPlayGameMode::GodModeLevelFor(*Guest) == 2 && !AEIPlayGameMode::GodModeFor(*Hero));
+    TestTrue(TEXT("give up guest control"), Mode->ReleaseFromControl(Escort));
+    TestTrue(TEXT("revoked before another command"), !Escort->bPlayerUnit && OwnerOf(EscortEntity) == -1
+        && Session->FollowerOwnerOf(Escort) == -1 && !HostHas(Escort));
     return true;
 }
 #endif

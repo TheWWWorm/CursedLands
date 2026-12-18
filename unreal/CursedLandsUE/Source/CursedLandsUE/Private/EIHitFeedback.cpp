@@ -69,11 +69,12 @@ int32 EIHitFeedback::Present(AActor& Body, const FEIHitShown& Hit, TArray<FEIFly
 	// game.electrical_hit (game.gd:1438): 0x2043 on bone 7 sized by the body's height, k118 10; a figure without that bone
 	// or "bd" carries it at its feet raised by its height (particle_system.gd _sample_unit_point, 487-496). The host's had
 	// followed the capsule, a guest's the replica's root at a fixed height.
-	if (bSeen && (Hit.Flags & 4) && Fx && AgeTicks(Hit.AgeSeconds) < 7)
+	if (bSeen && (Hit.Flags & 4) && AgeTicks(Hit.AgeSeconds) < 7)
 	{
 		const float Size = Shown.HalfHeight / 50.0f;
-		if (Fx->SpawnOn(0x2043, &Body, 7, {0.0f, 0.0f, 0.0f}, Size, 10.0f, 0.0f, 0, Hit.AgeSeconds)
-			|| Fx->SpawnOn(0x2043, &Body, INDEX_NONE, {0.0f, 0.0f, Size}, Size, 10.0f, 0.0f, 0, Hit.AgeSeconds))
+		// An online autochess guest passes no effects: its spark comes with the host's recorded ones, the flash does not (CL-985).
+		if (Fx && (Fx->SpawnOn(0x2043, &Body, 7, {0.0f, 0.0f, 0.0f}, Size, 10.0f, 0.0f, 0, Hit.AgeSeconds)
+			|| Fx->SpawnOn(0x2043, &Body, INDEX_NONE, {0.0f, 0.0f, Size}, Size, 10.0f, 0.0f, 0, Hit.AgeSeconds)))
 			Spawned |= Spark;
 		// PAR-f91a243: and the struck figure lit for 4 ticks (game.gd:1444 marks.flash(u, 4); the original's
 		// electrical wound handler 0x537c00), less the time the seat heard it late.

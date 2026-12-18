@@ -3,6 +3,7 @@
 #include "EIArenaState.h"
 #include "EIMapActor.h"
 #include "EIUnit.h"
+#include "EIMods.h"
 #include "EIParticles.h"
 #include "EIGameData.h"
 #include "EIFigureComponent.h"
@@ -20,6 +21,8 @@ void Sound(const UObject* C,int32 Kind,const FString& Path,const FVector& At,flo
 bool BoltLocal(const UObject* C,const ei::Vec3& A){if(auto M=AEIArenaGameMode::Get(C))return M->OnlineLocal(0,nullptr,A.x,A.y,false);return true;}
 void BoltAdded(const UObject* C,int32 Id,const ei::Vec3& A,const ei::Vec3& B,double Param,float Secs,bool bDemon){if(auto M=AEIArenaGameMode::Get(C))M->OnlineRecordBolt(Id,A,B,Param,Secs,bDemon);}
 void BoltRemoved(const UObject* C,int32 Id){if(auto M=AEIArenaGameMode::Get(C))M->OnlineRecordBoltRemoved(Id);}
+void LightAdded(const UObject* Cx,int32 Id,const ei::spells::SpellLight& C,float Radius,const ei::Vec3& At,const ei::Vec3& Step,int32 MoveFrom,int32 Steps,int32 Life){if(auto M=AEIArenaGameMode::Get(Cx))M->OnlineRecordLight(Id,C,Radius,At,Step,MoveFrom,Steps,Life);}
+void LightChanged(const UObject* C,int32 Id,int32 Op,const ei::Vec3& V){if(auto M=AEIArenaGameMode::Get(C))M->OnlineRecordLightChange(Id,Op,V);}
 bool MarkLocal(const AEIUnit* U){if(auto M=AEIArenaGameMode::Get(U))return M->OnlineLocal(0,U,0,0,false);return true;}
 void Mark(const AEIUnit* U,int32 Kind,int32 Part,float Loss){if(auto M=AEIArenaGameMode::Get(U))M->OnlineRecordMark(U,Kind,Part,Loss);}
 bool SpellSafety(const UObject* Context){return IsArena(Context);}
@@ -35,7 +38,12 @@ float Heal(AEIUnit* U,float Amount){if(auto M=AEIArenaGameMode::Get(U))return M-
 bool Died(AEIUnit* U){if(auto M=AEIArenaGameMode::Get(U)){M->UnitDied(U);return true;}return false;}
 void Cast(AEIUnit* U,const FString& Spell,AEIUnit* Target,const FVector& Point){if(auto M=AEIArenaGameMode::Get(U))M->UnitCast(U,Spell,Target,Point);}
 float SpellPower(AEIUnit* U,float Power){if(auto M=AEIArenaGameMode::Get(U))return M->SpellPower(U,Power);return Power;}
-float ArmorMinimum(const AEIUnit* U,float Ordinary){return IsArena(U)?.2f:Ordinary;}
+float ArmorMinimum(const AEIUnit* U,float Ordinary)
+{
+	if (IsArena(U)) return .2f;
+	if (EIMods::HasFormula("armor_minimum_fraction")) EIMods::Formula(U, "armor_minimum_fraction", Ordinary);
+	return Ordinary;
+}
 int32 Difficulty(const AEIUnit* U,int32 Ordinary){return IsArena(U)?0:Ordinary;}
 float TargetBonus(const AEIUnit* U,const AEIUnit* T,int32 Type,float Range){if(auto M=AEIArenaGameMode::Get(U))return M->TargetBonus(U,T,Type,Range);return 0;}
 AEIUnit* Redirect(AEIUnit* U){if(auto M=AEIArenaGameMode::Get(U))return M->RedirectStrike(U);return nullptr;}

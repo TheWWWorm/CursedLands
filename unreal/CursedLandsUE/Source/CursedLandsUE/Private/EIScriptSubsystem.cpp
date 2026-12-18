@@ -4,13 +4,19 @@
 #include "EICampGrants.h"
 #include "EICampaignViewController.h"
 #include "EICoopBroadcast.h"
+#include "EICoopGuest.h"
 #include "EIFormats_console.h"
+#include "EIFormats_camera.h"
+#include "Camera/PlayerCameraManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "EIFormats_fog.h"
 #include "EngineUtils.h"
 #include "EICoopSessionPlayGameMode.h"
 #include "EICoopSessionSubsystem.h"
 #include "EICoopCommandFacade.h"
 #include "EICoopSessionIdentity.h"
+#include "EIPlayerController.h"
 #include "EILmp.h"
 #include "EIOptions.h"
 #include "EIFormats_gipatarrival.h"
@@ -21,6 +27,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/PointLightComponent.h"
 #include "EIFormats.h"
+#include "EIFormats_campaignai.h"
 #include "EIFormats_navheight.h"
 #include "EIFormats_shops.h"
 #include "EIFormats_training.h"
@@ -34,6 +41,8 @@
 #include "EIGridNav.h"
 #include "EIMapActor.h"
 #include "EIParticles.h"
+#include "EIRainSnow.h"
+#include "EIFormats_particle_data.h"
 #include "EIMusicSubsystem.h"
 #include "EIHUD.h"
 #include "EIMovieSubsystem.h"
@@ -43,12 +52,17 @@
 #include "NavigationSystem.h"
 #include "EIPlayGameMode.h"
 #include "EIGameplaySettings.h"
+#include "EIGameMode.h"
+#include "EIUnitPanelDetails.h"
 #include "EIPlayGameState.h"
 #include "EIQuestBird.h"
 #include "EIQuestLights.h"
 #include "EIScript.h"
+#include "EIFormats_missionlua.h"
 #include "EIFormats_script_queries.h"
+#include "EIFormats_spellcast.h"
 #include "EIUnit.h"
+#include "EIUnitView.h"
 #include "EIUnitAI.h"
 #include "AIController.h"
 #include "Engine/DamageEvents.h"
@@ -119,10 +133,18 @@ bool UEIScriptSubsystem::IsScriptPointLight(const UPointLightComponent& Light)
 }
 
 // The world builtins of vm.gd _call over the play slice.
+// EI-Rebuild rounds motion operands to nearest, ties to even.
+static int32 MotionInt(float N)
+{
+	return FMath::IsFinite(N) && N >= -2147483648.f && N < 2147483648.f ? int32(FMath::RoundHalfToEven(N)) : 0;
+}
+
 struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 {
 	UEIScriptSubsystem& S;
 	FRandomStream Rng;
+	int32 PartySendTick = -1;
+	TSet<int32> SentParties;
 	explicit FEIScriptHost(UEIScriptSubsystem& In) : S(In), Rng(int32(FPlatformTime::Cycles())) {}
 
 	AEIUnit* Unit(int64 Id) const
@@ -133,6 +155,19 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		return U && U->bAbsent ? nullptr : U;
 	}
 	AEIUnit* Unit(const Value& V) const { return V.kind == Value::Obj ? Unit(V.obj) : nullptr; }
+	static void StopOrders(UEIScriptSubsystem& Scripts, AEIUnit* U)
+	{
+		if (UEIScriptSubsystem::FOrder* O = Scripts.Orders.Find(U))
+		{
+			Scripts.EndStoryFollow(U, *O);
+		}
+		if (AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController()))
+		{
+			AI->ScriptStop();
+		}
+		Scripts.Orders.Remove(U);
+	}
+
 	static Value Of(const AEIUnit* U) { return Value::object(U ? U->ScriptId : 0); }
 	static float Num(const std::vector<Value>& A, size_t K) { return K < A.size() ? VM::num(A[K]) : 0.0f; }
 	// A string argument (the original passes sfx.res paths as strings).
@@ -334,6 +369,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			F.mana = U->Mana;
 			F.maxMana = U->Stats.MaxMana;
 			F.player = U->Side;  // SetPlayer's faction
+			F.aiClass = U->MoveClass();  // GetAIClass follows the current posture, including crawl and lie.
 		}
 		if (const UEIScriptSubsystem::FTomb* T = S.Tombs.Find(Id))
 		{
@@ -361,8 +397,18 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		const AEIPlayGameState* GS = Purse();
 		return GS ? float(GS->Money) : 0.0f;
 	}
-	virtual bool hasQuestItem(const Value& Item) const override { return BagQuestItem(QuestKey(QuestName(Item))) != nullptr; }
+	virtual bool hasQuestItem(const Value& Item) const override
+	{
+		// QObjGetItem polls through the VM even for a Lua quest.
+		return BagQuestItem(Item) || (S.Mission && CarriedQuestItem(0, Item));
+	}
 	virtual float worldHour() const override { return S.WorldHour; }
+	virtual float nightValue() const override
+	{
+		// IsNight reads the fractional darkness, not the boolean night flag.
+		// FixWorldTime retains a signed remainder. Negative hours are before dawn.
+		return S.WorldHour >= 0.f ? ei::fog::darkness(S.WorldHour) : 1.f;
+	}
 	// One player rule for the grants and the GS variables (AUD-ae71632): 0, or a seated co-op player.
 	virtual bool playerExists(int Player) const override
 	{
@@ -389,7 +435,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		return Co && Player > 0 && Co->HasSeat(Player);
 	}
 
-	TArray<AEIUnit*, TInlineAllocator<8>> LmpParty(int Player) const
+	TArray<AEIUnit*, TInlineAllocator<8>> LmpParty(int Player, bool bRosterOnly = false) const
 	{
 		TArray<AEIUnit*, TInlineAllocator<8>> Records;
 		int64 Owner = 0;
@@ -408,19 +454,22 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			}
 			if (Records.IsEmpty()) return Records;
 		}
-		// The primary comes before the recruited members, followed by units explicitly
-		// added to the player's control. Dead and hidden records still occupy their slot.
+		// GetParty()->members supplies permanent slots (including dead
+		// records). An escort only joins the player's live unit list.
 		for (const auto* List : {&S.Party, &S.Controlled})
+		{
+			if (bRosterOnly && List == &S.Controlled) continue;
 			for (const auto& Entry : *List)
 				if (auto* U = Entry.Get(); U && EICoopCommand::Commander(U) == Owner)
 					Records.AddUnique(U);
+		}
 		return Records;
 	}
 
 	virtual int64_t playerMember(int Player, int Slot) const override
 	{
 		if (!EILmp::Active(&S)) return partyMember(Slot);
-		const auto Records = LmpParty(Player);
+		const auto Records = LmpParty(Player, true);
 		return Records.IsValidIndex(Slot) ? Records[Slot]->ScriptId : 0;
 	}
 
@@ -428,7 +477,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 	{
 		if (!EILmp::Active(&S)) return QueryFacts::livingMembers(Player);
 		int Living = 0;
-		for (const AEIUnit* U : LmpParty(Player)) Living += U->IsAlive() ? 1 : 0;
+		for (const AEIUnit* U : LmpParty(Player, true)) Living += U->IsAlive() ? 1 : 0;
 		return Living;
 	}
 
@@ -454,8 +503,32 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		const ei::Database* D = Db();
 		return D ? ei::play::questItemKey(*D, Name) : Name;
 	}
-	// The party bag's quest item with that key (Session.have_quest_item, single player).
-	const FString* BagQuestItem(const std::string& Key) const
+	// Player::HasLoot compares the script id, not the first name with that id.
+	// Keep support for legacy scripts which pass a name instead of a number.
+	bool QuestMatches(const std::string& Id, const Value& Item) const
+	{
+		const auto* D = Db();
+		if (!UEIGameDataSubsystem::IsQuestItem(D, Id)) return false;
+		const std::string Key = QuestKey(Id);
+		if (Item.kind == Value::Str) return Key == QuestKey(QuestName(Item));
+		const auto* Row = D->find("quest_items", Key);
+		const float Number = VM::num(Item);
+		return Row && Number >= -2147483648.f && Number < 2147483648.f &&
+			ei::Database::number(*Row, "script_id", -1.f) == float(int32(Number));
+	}
+	bool CarriedQuestItem(int32 Seat, const Value& Item) const
+	{
+		for (AEIUnit* U : LmpParty(Seat))
+		{
+			if (U->bAbsent) continue;
+			// A search must neither roll loot nor resurrect a stolen item.
+			const auto& Carried = U->HasPockets() ? U->Pockets() : U->QuestItems;
+			for (const FString& Spec : Carried)
+				if (QuestMatches(ei::play::parseStack(TCHAR_TO_UTF8(*Spec)).id, Item)) return true;
+		}
+		return false;
+	}
+	const FString* BagQuestItem(const Value& Wanted) const
 	{
 		const AEIPlayGameState* GS = Purse();
 		const ei::Database* D = Db();
@@ -466,21 +539,116 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		for (const TPair<FString, int32>& Item : GS->Bag)
 		{
 			const std::string Id = TCHAR_TO_UTF8(*Item.Key);
-			if (Item.Value > 0 && ei::play::itemKind(*D, Id) == "quest" && ei::play::questItemKey(*D, Id) == Key)
+			if (Item.Value > 0 && QuestMatches(Id, Wanted))
 			{
 				return &Item.Key;
 			}
 		}
 		return nullptr;
 	}
+	// The caller selects the purse. Both mission languages use the same bag,
+	// counters, and pickup presentation, including co-op loot copying.
+	void ChangeInventory(const std::string& Name, const Value& What, bool bPrivateQuest = false)
+	{
+		auto* GS = Purse();
+		if (!GS) return;
+		if (Name == "EraseQuestItem")
+		{
+			if (const FString* Id = BagQuestItem(What); Id && GS->RemoveBagItems(*Id, 1))
+				++S.QuestItemsErased;
+		}
+		else if (Name == "GiveMoney")
+		{
+			const float Amount = VM::num(What);
+			if (!(Amount >= -2147483648.f && Amount < 2147483648.f)) return;
+			const int32 Money = int32(Amount);
+			const int64 Balance = int64(GS->Money) + Money;
+			if (Balance < MIN_int32 || Balance > MAX_int32) return;
+			if (Money > 0) GS->Receive({FString::Printf(TEXT("money [%d]"), Money)});
+			else GS->Money += Money;
+			S.MoneyGiven = int32(FMath::Clamp<int64>(int64(S.MoneyGiven) + Money, MIN_int32, MAX_int32));
+		}
+		else
+		{
+			S.ItemsGiven += GS->Receive({UTF8_TO_TCHAR(VM::text(What).c_str())}, nullptr, bPrivateQuest);
+		}
+	}
+
+	Value LuaInventory(const std::string& Name, int32 Seat, const Value& What)
+	{
+		const bool bHave = Name == "HaveItem";
+		const bool bCount = Name == "GetLootItemsCount";
+		const bool bMoney = Name == "GetMoney";
+		const Value Missing = bHave || bCount || bMoney ? Value::number(0) : Value();
+		auto* GS = Purse();
+		if (Seat < 0 || !GS) return Missing;
+		auto* Session = UEICoopSessionSubsystem::Get(&S);
+		int64 Owner = 0;
+		const bool bLmp = EILmp::Active(&S);
+		if (Seat > 0)
+		{
+			// A seat number is not a durable owner id. Never fall through to
+			// the host's purse if the guest has not deployed yet.
+			if (!Session || !Session->GameplayReady() || !EICoopSessionIdentity::MenuSession()) return Missing;
+			const auto Members = LmpParty(Seat);
+			if (Members.IsEmpty()) return Missing;
+			Owner = Session->HeroOwner(Members[0]);
+			if (Owner <= 0 || (bLmp && !Session->LiveBag(Owner))) return Missing;
+		}
+		// In story co-op the quest list is common even with loot copies off.
+		// In LMP an explicit grant belongs to the named player.
+		const bool bSharedQuest = !bLmp && (bHave || Name == "EraseQuestItem");
+		const bool bGive = Name == "GiveItem" || Name == "GiveQuestItem";
+		const bool bFind = !bLmp && (bGive || (Name == "GiveMoney" && What.num > 0));
+		FEICoopPurseScope Scope(Session, bSharedQuest ? 0 : Owner, bFind);
+		if (bMoney) return Value::number(money());
+		if (bHave)
+		{
+			++S.ItemChecks;
+			return Value::number(BagQuestItem(What) || CarriedQuestItem(Seat, What));
+		}
+		if (bCount)
+		{
+			// Count current inventory, not cumulative corpse pickups. A
+			// material stack is one object with an internal quantity.
+			const auto* D = Db();
+			const auto* Mode = S.GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
+			const auto* Held = Mode && Mode->LuaPartyLoot.Name == Mode->CurrentParty ? &Mode->LuaPartyLoot.Held : nullptr;
+			int64 Count = 0;
+			for (const auto& Pair : GS->Bag)
+			{
+				const int64 Loose = int64(Pair.Value) - (Held ? Held->FindRef(Pair.Key) : 0);
+				if (Loose > 0)
+					Count += D && ei::play::itemKind(*D, TCHAR_TO_UTF8(*Pair.Key)) == "material" ? 1 : Loose;
+			}
+			return Value::number(float(Count));
+		}
+		if (bGive)
+		{
+			const auto* D = Db();
+			const auto Stack = ei::play::parseStack(What.str);
+			if (!D) return {};
+			const std::string Id = ei::spells::canonicalRune(*D, Stack.id);
+			const std::string Kind = ei::play::itemKind(*D, Id);
+			if (Kind.empty() || (Kind == "spell" && !ei::spells::parse(*D, Id.substr(6)).proto)) return {};
+			// In CreateItemNamed only materials accept a quantity in brackets.
+			if (Kind != "material" && Stack.count != 1)
+			{
+				ChangeInventory(Name, Value::string(Stack.id), bLmp);
+				return {};
+			}
+		}
+		ChangeInventory(Name, What, bLmp);
+		return {};
+	}
 	// _remove_carried_quest: the first match leaves each of the unit's views.
-	void RemoveCarried(AEIUnit* U, const std::string& Key) const
+	void RemoveCarried(AEIUnit* U, const Value& Wanted) const
 	{
 		auto Drop = [&](TArray<FString>& Items)
 		{
 			for (int32 I = 0; I < Items.Num(); ++I)
 			{
-				if (QuestKey(ei::play::parseStack(TCHAR_TO_UTF8(*Items[I])).id) == Key)
+				if (QuestMatches(ei::play::parseStack(TCHAR_TO_UTF8(*Items[I])).id, Wanted))
 				{
 					Items.RemoveAt(I);
 					return true;
@@ -679,6 +847,45 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		}
 		return Out;
 	}
+	// EI-Rebuild AIMemory::MeasureExposure and PlayerServer::SendPartyState.
+	// Use current logic positions even when a script has just moved a unit,
+	// without advancing the AI's randomized neighbour refresh.
+	bool EnemyNear(const AEIUnit& U) const
+	{
+		const auto* AI = Cast<AEIUnitAI>(U.GetController());
+		if (!AI || !U.IsAlive() || U.bScriptHidden || U.bAbsent) return false;
+		const auto Feet = [](const AEIUnit& Unit) {
+			return Unit.LogicLocation() - FVector(0,0,Unit.GetSimpleCollisionHalfHeight());
+		};
+		const auto Eye = [&Feet](const AEIUnit& Unit) {
+			return Feet(Unit) + FVector(0,0,ei::play::eyeOffset(Unit.GetSimpleCollisionHalfHeight(), Unit.Stance, false));
+		};
+		const auto* Grid = UEIGridNav::Get(&S);
+		const FVector Here = Feet(U);
+		const int X = ei::campaignai::noticeCell(Here.X / 100.);
+		const int Y = ei::campaignai::noticeCell(-Here.Y / 100.);
+		const double Reach = AEIUnitAI::SensesCm(U) / 1600.;
+		// Combat movement factors exclude the terrain sound used by footsteps.
+		const auto Running = [](const AEIUnit& Unit) { return Unit.bRunning && !Unit.Stance && Unit.GetVelocity().Size2D() > 10.; };
+		const float Noise = U.GetVelocity().Size2D() > 10. ? ei::play::moveNoise(Running(U) ? "run" : "walk", U.Stance) : 0.f;
+		const float Scent = U.Smell(true);
+		for (const auto& Pair : S.ById)
+		{
+			const AEIUnit* Other = Pair.Value.Get();
+			if (!Other || Other == &U || Other->bAbsent || Other->bScriptHidden || !Other->IsAlive()) continue;
+			const FVector There = Feet(*Other);
+			if (!ei::campaignai::noticeCellListed(Reach, ei::campaignai::noticeCell(There.X / 100.) - X,
+				ei::campaignai::noticeCell(-There.Y / 100.) - Y) || !AI->IsHostile(Other)) continue;
+			const float Distance = float(FVector::Dist(Here, There) / 100.);
+			const auto Exposed = [Distance](float Range) { return Range > 0 && Distance / Range <= 2.f; };
+			if (Exposed(Other->LifeSense() * U.LifeDetect())) return true;
+			if (Noise && Exposed((Running(*Other) ? 0.5f : 1.f) * Noise * Other->HearingRange() * U.HearingDetect())) return true;
+			const float Sight = Other->SightFactor() * U.VisFactor() * Other->SightCm() * 0.01f * U.SightDetect();
+			if (Distance < Sight && Exposed((Grid ? Grid->SightRay(Eye(U), Eye(*Other)) : 1.f) * Sight)) return true;
+			if (Scent && Exposed(Other->Smell(false) * Scent)) return true;
+		}
+		return false;
+	}
 	bool InDanger() const
 	{
 		// ACC-2457ef6: game.exe's IsPlayerInDanger reads the party state 2, the one party rule
@@ -686,8 +893,13 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		const TArray<AEIUnit*> Mine = Own();
 		return AEIUnitAI::InDangerAmong(S.GetWorld(), [&Mine](const AEIUnit* P) { return Mine.Contains(P); });
 	}
-	// A unit the script's motivations apply to: not a party hero.
-	static AEIUnitAI* Npc(AEIUnit* U) { return U && !U->bPlayerUnit && U->IsAlive() ? Cast<AEIUnitAI>(U->GetController()) : nullptr; }
+	// EI-Rebuild mode commands address any living unit with a brain.
+	// Keep the legacy mission interpreter's NPC-only behavior.
+	bool bLuaMode = false;
+	AEIUnitAI* ModeAI(AEIUnit* U) const
+	{
+		return U && (bLuaMode || !U->bPlayerUnit) && U->IsAlive() ? Cast<AEIUnitAI>(U->GetController()) : nullptr;
+	}
 	// vm.gd _mode "none": the motivation goes and the order under way runs. Only a
 	// calm walk or look round (no order in the remake's sense) ends here.
 	static void CalmNoStop(AEIUnitAI& AI, const FVector& Point)
@@ -728,7 +940,8 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		}
 		for (const TPair<int64, TWeakObjectPtr<AEIUnit>>& P : S.ById)
 		{
-			if (const AEIUnit* U = P.Value.Get(); U && U->MobName.Equals(Want, ESearchCase::IgnoreCase))
+			// AddUnitToServer's dialogue name is independent of its lookup key.
+			if (const AEIUnit* U = P.Value.Get(); U && !U->bLuaServerUnit && U->MobName.Equals(Want, ESearchCase::IgnoreCase))
 			{
 				return Value::object(P.Key);
 			}
@@ -896,11 +1109,13 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		}
 		if (Name == "Idle")
 		{
-			// _um_clear(unit, "none") and the AI state reset; an order under way runs.
+			// Idle clears the modes and stops the brain action in Lua. The
+			// legacy interpreter lets an order already under way run.
 			if (AEIUnit* U = Unit(Arg(A, 0)))
 			{
-				if (AEIUnitAI* AI = Npc(U))
+				if (AEIUnitAI* AI = ModeAI(U))
 				{
+					if (bLuaMode) AI->ScriptStop();
 					CalmNoStop(*AI, U->GetActorLocation());
 					AI->ScriptMotivations() = ei::play::Motivations();
 					S.NoMotivation.Add(U);
@@ -919,10 +1134,10 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			}
 			return Value();
 		}
-		// ---- motivations (vm.gd _um_clear, _um_add, _mode); never the party's
+		// ---- motivations (vm.gd _um_clear, _um_add, _mode)
 		if (Name == "UMClear" || Name == "UMPlayer")
 		{
-			if (AEIUnitAI* AI = Npc(Unit(Arg(A, 0))))
+			if (AEIUnitAI* AI = ModeAI(Unit(Arg(A, 0))))
 			{
 				// vm.gd _mode: no order is stopped (builtin 0x24, "no order is stopped").
 				CalmNoStop(*AI, AI->GetPawn()->GetActorLocation());
@@ -965,7 +1180,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		}
 		if (Name == "UMStandard" || Name == "UMAggression" || Name == "UMRevenge" || Name == "UMFear")
 		{
-			if (AEIUnitAI* AI = Npc(Unit(Arg(A, 0))))
+			if (AEIUnitAI* AI = ModeAI(Unit(Arg(A, 0))))
 			{
 				ei::play::Motivations& M = AI->ScriptMotivations();
 				if (Name == "UMFear")
@@ -990,7 +1205,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		// CorpseWatcher. None touches the calm motivation, the Player one, the AI state, the target or orders.
 		if (Name == "UMSuspection" || Name == "UMCorpseWatcher" || Name == "UMAg")
 		{
-			if (AEIUnitAI* AI = Npc(Unit(Arg(A, 0))))
+			if (AEIUnitAI* AI = ModeAI(Unit(Arg(A, 0))))
 			{
 				ei::play::Motivations& M = AI->ScriptMotivations();
 				if (Name == "UMSuspection") M.suspicion = true;
@@ -1015,7 +1230,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		}
 		if (Name == "UMSentry" || Name == "Sentry" || Name == "UMGuard" || Name == "UMGuardEx" || Name == "Guard")
 		{
-			if (AEIUnitAI* AI = Npc(Unit(Arg(A, 0))))
+			if (AEIUnitAI* AI = ModeAI(Unit(Arg(A, 0))))
 			{
 				const FVector Point = Ground(Num(A, 1), Num(A, 2));
 				S.NoMotivation.Remove(Unit(Arg(A, 0)));
@@ -1046,10 +1261,16 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 				// vm.gd _mode: a sentry or guard goes to its point at once, at the unit's script gait (Walk / Run).
 				// The calm walk alone never left: a Player motivation has none, and a story clip (zone1's
 				// praying peasants, cspecial28) held the AI's thinking, so "the people who flee" stood still.
-				if (AEIUnit* Mover = Unit(Arg(A, 0)))
+				// Lua selects a post on the next decision. StandardGuard and
+				// StandardSentry stop the old action above. UnitMode additions
+				// alone leave an explicit walk or cast undisturbed.
+				if (!bLuaMode)
 				{
-					Mover->MoveTo(Point, AI->bScriptRun);
-					++S.Moves;
+					if (AEIUnit* Mover = Unit(Arg(A, 0)))
+					{
+						Mover->MoveTo(Point, AI->bScriptRun);
+						++S.Moves;
+					}
 				}
 				++S.MotivationChanges;
 			}
@@ -1074,7 +1295,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 				}
 				return Value();
 			}
-			AEIUnitAI* AI = Npc(U);
+			AEIUnitAI* AI = ModeAI(U);
 			if (AI && T && T != U && U->IsAlive())
 			{
 				S.NoMotivation.Remove(U);
@@ -1235,7 +1456,9 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			}
 			if (AEIUnit* U = N >= (bSkill ? 3 : 2) ? Unit(Arg(A, 0)) : nullptr)
 			{
-				S.ScriptGrants += U->ScriptGrant(UTF8_TO_TCHAR(Name.c_str()), bSkill ? Str(A, 1) : FString(), int32(Num(A, bSkill ? 2 : 1))) ? 1 : 0;
+				const float Amount = Num(A, bSkill ? 2 : 1);
+				if (Amount >= -2147483648.f && Amount < 2147483648.f)
+					S.ScriptGrants += U->ScriptGrant(UTF8_TO_TCHAR(Name.c_str()), bSkill ? Str(A, 1) : FString(), int32(Amount)) ? 1 : 0;
 			}
 			return Value();
 		}
@@ -1248,12 +1471,14 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			}
 			return Value();
 		}
-		if (Name == "AddMob")
+		if (Name == "AddMob" || Name == "AddMobEx")
 		{
-			S.AddMob(Str(A, 0));
+			const EEIMobLoad LoadMode = Name == "AddMob" ? EEIMobLoad::Once
+				: N > 1 && FMath::IsNearlyEqual(float(Num(A, 1)), 1.f) ? EEIMobLoad::ObjectsOnly : EEIMobLoad::Repeat;
+			S.AddMob(Str(A, 0), LoadMode);
 			return Value();
 		}
-		// AddUnitUnderControl(player, unit): the unit joins the player's side
+		// Legacy AddUnitUnderControl(player, unit): the unit joins the player's side
 		// and commands (AEIPlayGameMode::TakeUnderControl). AUD-68f4906: game.exe (0x4b6760 case 0x83) changes the
 		// owner only when the player exists; the campaign's scripts have one, player 0 (co-op runs them as the host's,
 		// the guests' heroes counting as its own), so another number changes nothing.
@@ -1265,12 +1490,13 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			}
 			return Value();
 		}
-		// RemoveUnitFromControl(unit) (AUD-59d327e): the control ends (AEIPlayGameMode::ReleaseFromControl).
+		// Legacy scripts pass just the unit (AUD-59d327e). Lua passes a player
+		// first, which the release command ignores (EI-Rebuild script_exec.cpp).
 		if (Name == "RemoveUnitFromControl")
 		{
 			if (AEIPlayGameMode* Mode = N >= 1 ? S.GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr)
 			{
-				Mode->ReleaseFromControl(Unit(Arg(A, 0)));
+				Mode->ReleaseFromControl(Unit(Arg(A, N >= 2 ? 1 : 0)));
 			}
 			return Value();
 		}
@@ -1318,7 +1544,8 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			if (N >= 3)
 			{
 				ei::script::WaterLevels W = LevelsIn(S.WaterLevels);
-				W.set(int(Num(A, 0)), Num(A, 1), int(Num(A, 2)));
+				// Builtin 0xb8 rounds material and ticks, preserving the fractional level.
+				W.set(ei::script::roundEven(Num(A, 0)), Num(A, 1), ei::script::roundEven(Num(A, 2)));
 				S.WaterLevels = LevelsOut(W);
 				++S.WaterLevelCalls;
 			}
@@ -1345,7 +1572,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		// vm.gd broadcasts these to ParticleFx.script_cmd and the script sounds,
 		// neither of which has a handler: in the remake they show and play
 		// nothing (zone19's run points and runways). Counted, no effect.
-		if (Name == "CreateRunPoint" || Name == "CreateRunPoint1" || Name == "CreateRunway" || Name == "CreateRandomizedFXSource")
+		if (Name == "CreateRunPoint" || Name == "CreateRunPoint1" || Name == "CreateRunway")
 		{
 			++S.PresentationIgnored;
 			return Value();
@@ -1382,8 +1609,6 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			return Value();
 		}
 		// ---- magic traps (builtin 0x95 ActivateTrap: MagicTraps.set_active) and
-		// casts by nobody (0xa8 CastSpellPoint, 0xa9 CastSpellUnit: Spells.cast_from
-		// from (x0, y0) at height 0; a dead or missing unit gets nothing; a map object is cast at, PAR-60f6737)
 		if (Name == "ActivateTrap")
 		{
 			UEITrapSubsystem* Traps = UEITrapSubsystem::Get(&S);
@@ -1393,6 +1618,9 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			}
 			return Value();
 		}
+		// Ownerless casts (0xa8/0xa9) start at (x0,y0,0). LiA zone1
+		// kills the villagers before casting campfire on their bodies.
+		// CastFrom handles recipient selection for multi-target spells.
 		if (Name == "CastSpellPoint" || Name == "CastSpellUnit")
 		{
 			UEISpellSubsystem* Spells = UEISpellSubsystem::Get(&S);
@@ -1403,18 +1631,17 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 				Spells->CastFrom(Str(A, 0), From, nullptr, FVector(Num(A, 3) * 100.0f, -Num(A, 4) * 100.0f, 0.0f));
 				++S.ScriptCastsFrom;
 			}
-			else if (Spells && Tu && Tu->IsAlive())
+			else if (Spells && Tu)
 			{
 				Spells->CastFrom(Str(A, 0), From, Tu, Tu->GetActorLocation());
 				++S.ScriptCastsFrom;
 			}
 			else if (Spells && !Tu && Name == "CastSpellUnit" && N >= 4 && Arg(A, 3).kind == Value::Obj)
 			{
-				// script_exec.cpp:159-175 CastSpell: any map object is a target, cast at its position (LiA zone1's six
-				// village fire pits take "campfire"); before, only a living unit was, and these casts were dropped.
+				// A script can inspect this object on later ticks, even after a load.
 				if (const auto* O = S.Objects.Find(Arg(A, 3).obj))
 				{
-					Spells->CastFrom(Str(A, 0), From, nullptr, FVector(O->Pos.X * 100.0f, -O->Pos.Y * 100.0f, 0.0f));
+					Spells->CastFrom(Str(A, 0), From, nullptr, FVector(O->Pos.X * 100.0f, -O->Pos.Y * 100.0f, 0.0f), false, Arg(A, 3).obj);
 					++S.ScriptCastsFrom;
 				}
 			}
@@ -1432,7 +1659,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			}
 			return Value();
 		}
-		if (Name == "CreateFXSource" || Name == "DeleteFXSource")
+		if (Name == "CreateFXSource" || Name == "CreateRandomizedFXSource" || Name == "DeleteFXSource")
 		{
 			// (id, x, y, z, min, max, wav): a loop under its id; a negative id takes the
 			// next automatic one, counting down from -2 (the original 0x4bd310: its own counter).
@@ -1443,16 +1670,25 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 				S.FxSounds.Remove(Id);
 				UEIAudioSubsystem::DeleteScriptFxSource(&S, Id);
 			}
-			else if (N >= 7)
+			else if (N >= (Name == "CreateRandomizedFXSource" ? 10 : 7))
 			{
 				// A replayed command (a restore, a guest's presentation) carries the id it was given (AUD-78ae33b:
 				// before, a replayed automatic loop took the next free id, so a later DeleteFXSource missed it).
 				const bool bAllocate = Id < 0 && !S.bReplayingWorldFx;
 				if (bAllocate && !ei::scriptworldfx::canAllocate(S.FxSoundAuto)) return Value();
 				Id = bAllocate ? S.FxSoundAuto-- : Id;
-				S.FxSounds.Add(Id, Str(A, 6));
 				std::vector<Value> Numbered=A;Numbered[0]=Value::number(float(Id));
 				S.TrackWorldFx(Name,Numbered,Id);
+				// EI-Rebuild CreateFxSource resets the old object and sets idle.
+				// RespawnFxSources skips idle entries. Retain the numbered record
+				// for saves and replicas, but no live audio component.
+				if (Name == "CreateRandomizedFXSource")
+				{
+					S.FxSounds.Remove(Id);
+					UEIAudioSubsystem::DeleteScriptFxSource(&S, Id);
+					return Value();
+				}
+				S.FxSounds.Add(Id, Str(A, 6));
 				UEIAudioSubsystem::ScriptFxSource(&S, Id, Str(A, 6), FVector(Num(A, 1) * 100.0f, -Num(A, 2) * 100.0f, Num(A, 3) * 100.0f), Num(A, 4), Num(A, 5));
 			}
 			return Value();
@@ -1465,6 +1701,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			if (N >= 8 && S.Map.IsValid())
 			{
 				const int32 Id = FxId();
+				S.LightMoves.Remove(Id);
 				if (TWeakObjectPtr<UPointLightComponent>* Old = S.Lights.Find(Id); Old && Old->IsValid())
 				{
 					(*Old)->DestroyComponent();
@@ -1486,7 +1723,13 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			UPointLightComponent* L = S.Lights.Contains(Id) ? S.Lights[Id].Get() : nullptr;
 			if (L && Name == "MovePointLight" && N > 3)
 			{
-				L->SetWorldLocation(FVector(Num(A, 1) * 100.0f, -Num(A, 2) * 100.0f, Num(A, 3) * 100.0f));
+				const FVector Target(Num(A, 1) * 100.0, -Num(A, 2) * 100.0, Num(A, 3) * 100.0);
+				S.LightMoves.Remove(Id);
+				const auto* Resume = S.ResumeMotion;
+				if (Resume) L->SetWorldLocation(FVector(Resume->x * 100., -Resume->y * 100., Resume->z * 100.));
+				if (N >= 6)
+					S.LightMoves.Add(Id, UEIScriptSubsystem::FLightMove{Target, Resume ? Resume->left : FMath::Max(0, MotionInt(Num(A, 4))), MotionInt(Num(A, 5)) != 0});
+				else L->SetWorldLocation(Target);
 			}
 			else if (Name == "DeletePointLight")
 			{
@@ -1494,6 +1737,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 				{
 					L->DestroyComponent();
 				}
+				S.LightMoves.Remove(Id);
 				S.Lights.Remove(Id);
 			}
 			return Value();
@@ -1505,7 +1749,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			// rounds the id, and a negative one of a known type takes the next free negative id, as the sound sources
 			// do (AUD-54b8b19: before, every -1 replaced the previous -1).
 			AEIParticles* P = AEIParticles::Find(&S);
-			const int32 Type = N >= 6 ? ei::fx::typeByName(VM::text(Arg(A, 5))) : 0;
+			const int32 Type = N >= 6 ? AEIParticles::ScriptType(VM::text(Arg(A, 5))) : 0;
 			int32 Id = FxId();
 			// A replayed command (a restore, a guest's presentation) carries the id it was given.
 			if (Type != 0 && Id < 0 && !S.bReplayingWorldFx)
@@ -1524,6 +1768,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			}
 			if (P && Type != 0)
 			{
+				S.RemoveOnArrival.Remove(Id);
 				if (const int32* Old = S.ParticleSources.Find(Id))
 				{
 					P->StopEffect(*Old);
@@ -1540,6 +1785,37 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			}
 			return Value();
 		}
+		if (ei::scriptworldfx::particleInput(Name))
+		{
+			const int32 Id = FxId();
+			const int32* Fx = S.ParticleSources.Find(Id);
+			auto* P = AEIParticles::Find(&S);
+			auto* Source = P && Fx ? P->DataEffect(*Fx) : nullptr;
+			if (!Source || N < 2) return Value();
+			const std::string Input = VM::text(A[1]);
+			std::vector<Value> Facts{Value::number(float(Id)),Value::string(Input)};
+			if (Name == "FireParticleEvent")
+			{
+				// The authority increments the count. Restores and snapshots carry that decided count.
+				const int32 Total = Source->FireEvent(Input,S.bReplayingWorldFx && N>=3 ? int32(Num(A,2)) : 0);
+				if (!Total) return Value();
+				Facts.push_back(Value::number(float(Total)));
+			}
+			else
+			{
+				if (N < 3) return Value();
+				const ei::Vec3 V{Num(A,2), N>=5 ? Num(A,3) : 0.f, N>=5 ? Num(A,4) : 0.f};
+				if (!Source->SetInput(Input,V,N>=5)) return Value();
+				Facts.push_back(Value::number(V.x));
+				if (N>=5)
+				{
+					Facts.push_back(Value::number(V.y));
+					Facts.push_back(Value::number(V.z));
+				}
+			}
+			S.TrackWorldFx(Name,Facts,Id);
+			return Value();
+		}
 		if (Name == "SetParticleSourceSize" || Name == "MoveParticleSource" || Name == "DeleteParticleSource" || Name == "AttachParticles" || Name == "AttachParticleSource")
 		{
 			// AttachParticleSource reads its carrier as a number, AttachParticles as an object; both are the unit's id
@@ -1554,6 +1830,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			S.TrackWorldFx(Name,Args,FxId());
 			AEIParticles* P = AEIParticles::Find(&S);
 			const int32 Id = FxId();
+			if (Name == "DeleteParticleSource") S.RemoveOnArrival.Remove(Id);
 			const int32* Fx = S.ParticleSources.Find(Id);
 			if (!P || !Fx || !P->HasEffect(*Fx))
 			{
@@ -1567,7 +1844,15 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			else if (Name == "MoveParticleSource")
 			{
 				// (id, x, y, z, ticks[, flag])
-				S.ParticleMoves += N > 4 && P->MoveEffect(*Fx, {Num(A, 1), Num(A, 2), Num(A, 3)}, int32(Num(A, 4))) ? 1 : 0;
+				const auto* Resume = S.ResumeMotion;
+				const ei::Vec3 At = Resume ? ei::Vec3{Resume->x, Resume->y, Resume->z} : ei::Vec3{};
+				if (N > 4 && P->MoveEffect(*Fx, {Num(A, 1), Num(A, 2), Num(A, 3)},
+					Resume ? Resume->left : MotionInt(Num(A, 4)), Resume ? &At : nullptr, Resume || N >= 6))
+				{
+					++S.ParticleMoves;
+					if (N >= 6 && MotionInt(Num(A, 5))) S.RemoveOnArrival.Add(Id);
+					else S.RemoveOnArrival.Remove(Id);
+				}
 			}
 			else if (Name == "DeleteParticleSource")
 			{
@@ -1578,25 +1863,32 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			else
 			{
 				// (id, object): on the unit's point, ofs 0.
-				S.ParticleAttaches += N > 1 && P->AttachEffect(*Fx, Unit(Arg(Args, 1))) ? 1 : 0;
+				if (N > 1 && P->AttachEffect(*Fx, Unit(Arg(Args, 1))))
+				{
+					S.RemoveOnArrival.Remove(Id);
+					++S.ParticleAttaches;
+				}
 			}
 			return Value();
 		}
 		// ---- presentation: script lightning (ParticleFx.add_bolt until DeleteLightning)
-		if (Name == "CreateLightning" || Name == "DeleteLightning")
+		if (Name == "CreateLightning" || Name == "CreateLuaLightning" || Name == "DeleteLightning")
 		{
 			S.TrackWorldFx(Name,A,FxId());
 			const int32 Id = FxId();
 			AEILightning* L = (Name == "DeleteLightning" || N >= 8) ? AEILightning::Get(S.GetWorld()) : nullptr;
 			if (L)
 			{
-				if (const int32* Old = S.Bolts.Find(Id))
+				if (Name != "CreateLuaLightning")
 				{
-					L->Remove(*Old);
+					for (auto It = S.Bolts.CreateKeyIterator(Id); It; ++It)
+					{
+						L->Remove(It.Value());
+						++S.BoltsRemoved;
+					}
 					S.Bolts.Remove(Id);
-					++S.BoltsRemoved;
 				}
-				if (Name == "CreateLightning")
+				if (Name != "DeleteLightning")
 				{
 					// (id, x1, y1, z1, x2, y2, z2, param)
 					S.Bolts.Add(Id, L->Add({Num(A, 1), Num(A, 2), Num(A, 3)}, {Num(A, 4), Num(A, 5), Num(A, 6)}, Num(A, 7)));
@@ -1608,7 +1900,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		// ---- messages
 		if (Name == "SendEvent")
 		{
-			return Value();  // the clients store the number; nothing reads it
+			return Value();  // EI-Rebuild WorldValue (0x12) consumes five bytes without a game action.
 		}
 		if (Name == "SendStringEvent" || Name == "PlayMusic")
 		{
@@ -1650,6 +1942,14 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 					{
 						Briefings->PlayNamed(Parts[1].ToLower());
 					}
+				}
+				// The separate gameover command opens the scripted defeat dialog.
+				// Each optional text key has its own default (Interface3D::OnStringEvent).
+				if (!Parts.IsEmpty() && Parts[0].Equals(TEXT("gameover"), ESearchCase::IgnoreCase))
+				{
+					if (auto* Mode = S.GetWorld()->GetAuthGameMode<AEIPlayGameMode>())
+						Mode->GameOver(Parts.IsValidIndex(1) ? Parts[1] : TEXT("game_over"),
+							Parts.IsValidIndex(2) ? Parts[2] : TEXT("game_over_msg"), true);
 				}
 				// "endofgame": the ordinary message box, frame frozen; its answers only close it.
 				if (Parts.Num() >= 1 && Parts[0].Equals(TEXT("endofgame"), ESearchCase::IgnoreCase))
@@ -1714,48 +2014,12 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			const FVector2D P = Net ? EIOf(Net->AlarmPoint(ei::script::alarmQueryIndex(Num(A, 0)))) : FVector2D::ZeroVector;
 			return Value::number(float(Name == "AlarmPosX" ? P.X : P.Y));
 		}
-		// ---- items, quest items, money (single player: the party's bag and purse)
-		// AUD-aede1e6: a grant names its player; one that is not in the game gets nothing, and nobody else does
-		// (the original's absent-player fixture leaves bag and money alone). A seated co-op player shares the purse.
-		const auto GrantReaches = [this](int32 Player) { return playerExists(Player); };
-		if (Name == "GiveItem" || Name == "GiveQuestItem")
+		// Legacy story scripts use the campaign purse for seated players.
+		if (Name == "GiveItem" || Name == "GiveQuestItem" || Name == "GiveMoney" || Name == "EraseQuestItem")
 		{
-			// Items.from_spec into the bag, with the "You picked up" lines (notify_got).
-			if (!GrantReaches(int32(Num(A, 0)))) return Value();
-			if (AEIPlayGameState* GS = Purse())
-			{
-				S.ItemsGiven += GS->Receive({UTF8_TO_TCHAR(VM::text(Arg(A, 1)).c_str())});
-			}
-			return Value();
-		}
-		if (Name == "GiveMoney")
-		{
-			const int32 Money = int32(Num(A, 1));
-			if (!GrantReaches(int32(Num(A, 0)))) return Value();
-			if (AEIPlayGameState* GS = Purse())
-			{
-				if (Money > 0)
-				{
-					GS->Receive({FString::Printf(TEXT("money [%d]"), Money)});  // "You picked up: Money (n)"
-				}
-				else
-				{
-					GS->Money += Money;  // no line for nothing gained
-				}
-				S.MoneyGiven += Money;
-			}
-			return Value();
-		}
-		if (Name == "EraseQuestItem")
-		{
-			if (int32(Num(A, 0)) == 0)
-			{
-				if (const FString* Id = BagQuestItem(QuestKey(QuestName(Arg(A, 1))));
-					Id && Purse()->RemoveBagItems(*Id, 1))
-				{
-					++S.QuestItemsErased;
-				}
-			}
+			const int32 Player = int32(Num(A, 0));
+			if (Name == "EraseQuestItem" ? Player == 0 : playerExists(Player))
+				ChangeInventory(Name, Arg(A, 1));
 			return Value();
 		}
 		if (Name == "GiveUnitQuestItem")
@@ -1764,6 +2028,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			if (AEIUnit* U = Unit(Arg(A, 0)))
 			{
 				const FString Item = UTF8_TO_TCHAR(QuestName(Arg(A, 1)).c_str());
+				if (!UEIGameDataSubsystem::IsQuestItem(U, Item)) return Value();
 				U->QuestItems.Add(Item);
 				// Untouched pockets roll from the live belt and quest list when searched.
 				if (U->HasPockets())
@@ -1784,7 +2049,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		{
 			if (AEIUnit* U = Unit(Arg(A, 0)))
 			{
-				RemoveCarried(U, QuestKey(QuestName(Arg(A, 1))));
+				RemoveCarried(U, Arg(A, 1));
 			}
 			return Value();
 		}
@@ -1861,16 +2126,21 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			if (AEIUnit* U = Unit(Arg(A, 0)))
 			{
 				AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController());
-				if (AI && AI->ScriptResetTarget())
+				++S.TargetResets;
+				if (AI && AI->ScriptResetTarget(bLuaMode))
 				{
 					S.NoMotivation.Remove(U);
+				}
+				else if (bLuaMode)
+				{
+					// No record to apply. Preserve the active order and its queue.
+					return Value();
 				}
 				else if (UEIScriptSubsystem::FOrder* Order = S.Orders.Find(U))
 				{
 					S.EndStoryFollow(U, *Order);
 				}
 				S.Orders.Remove(U);
-				++S.TargetResets;
 			}
 			return Value();
 		}
@@ -2012,7 +2282,11 @@ bool UEIScriptSubsystem::Start(AEIMapActor* InMap, const TArray<AEIUnit*>& InUni
 	Party.Reset();
 	for(auto* U:InParty)if(U)Party.Add(U);
 	const ei::Mob* Mob = InMap ? InMap->MobData() : nullptr;
-	if (!Mob || Mob->scriptText.empty())
+	Mission.Reset();
+	MissionSources.Reset();
+	const AEIPlayGameMode* MissionMode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
+	const bool bLuaZone = Mob && MissionMode && QueueMission(MissionMode->LoadedMobName());
+	if (!Mob || (!bLuaZone && Mob->scriptText.empty() && EIMods::Current().missions.empty()))
 	{
 		return true;
 	}
@@ -2021,14 +2295,13 @@ bool UEIScriptSubsystem::Start(AEIMapActor* InMap, const TArray<AEIUnit*>& InUni
 		if (O.kind != "UNIT" && O.nid != 0)
 		{
 			FObject& Obj = Objects.Add(int64(O.nid));
-			Obj.Pos = FVector(O.position.x, O.position.y, O.position.z);
-			Obj.Name = UTF8_TO_TCHAR(O.name.c_str());
+			Obj.Init(O);
 		}
 	}
 	const AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
 	const std::string Zone = Mode ? TCHAR_TO_UTF8(*Mode->CurrentZone) : "";
 	const UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
-	ei::script::Program Program = ei::script::Program::parse(Mob->scriptText, Zone, Data && Data->IsOpen() && Data->CampaignId() == TEXT("lost_in_astral"));
+	ei::script::Program Program = bLuaZone ? ei::script::Program{} : ei::script::Program::parse(Mob->scriptText, Zone, Data && Data->IsOpen() && Data->CampaignId() == TEXT("lost_in_astral"));
 	// GH-305: the base campaign's story checks on the host's hero are met by a co-op guest's hero too (Lost in
 	// Astral's story roles have their own verified families). Merged side quests and AddMob files follow the flag.
 	if (!(Data && Data->IsOpen() && Data->CampaignId() == TEXT("lost_in_astral")))
@@ -2055,7 +2328,7 @@ bool UEIScriptSubsystem::Start(AEIMapActor* InMap, const TArray<AEIUnit*>& InUni
 		&& ei::astralscript::fingerprint(Program).value_or("")==Program.officialPatch.canonical;
 	ParseErrors = int32(Program.errors.size());
 	std::string QuestId;
-	if (const std::string* QuestText = InMap->SideQuestScript(QuestId); QuestText && !QuestText->empty())
+	if (const std::string* QuestText = InMap->SideQuestScript(QuestId); QuestText && !QueueMission(UTF8_TO_TCHAR(QuestId.c_str())) && !QuestText->empty())
 	{
 		// vm.gd _merge_quest_script: clashing names get "_<quest>", its
 		// WorldScript runs after the zone's.
@@ -2069,7 +2342,7 @@ bool UEIScriptSubsystem::Start(AEIMapActor* InMap, const TArray<AEIUnit*>& InUni
 	// with shared globals, their WorldScripts restarted with the zone's.
 	for (const auto& [File, Text] : InMap->AddedScripts)
 	{
-		if (!Text.empty())
+		if (!QueueMission(UTF8_TO_TCHAR(File.c_str())) && !Text.empty())
 		{
 			// The live AddMob's suffix: the file's base name, lower case (AUD-9bfc337).
 			const std::string Suffix = TCHAR_TO_UTF8(*FPaths::GetBaseFilename(UTF8_TO_TCHAR(File.c_str())).ToLower());
@@ -2085,9 +2358,743 @@ bool UEIScriptSubsystem::Start(AEIMapActor* InMap, const TArray<AEIUnit*>& InUni
 	}
 	Host = MakeShared<FEIScriptHost>(*this);
 	Machine = MakeShared<VM>(std::move(Program), Host.Get());
+	if (!MissionSources.IsEmpty()) Machine->globals.try_emplace("Heroes", Value::groupOf({}));
 	bStarted = false;
 	Clock = 0.0f;
 	return true;
+}
+
+bool UEIScriptSubsystem::QueueMission(const FString& File)
+{
+	const FString Stem = FPaths::GetBaseFilename(File).ToLower();
+	if (!EIMods::Current().missions.count(TCHAR_TO_UTF8(*Stem))) return false;
+	MissionSources.Add(Stem);
+	return true;
+}
+
+void UEIScriptSubsystem::FObject::Init(const ei::MobObject& Record)
+{
+	Pos = FVector(Record.position.x, Record.position.y, Record.position.z);
+	Name = UTF8_TO_TCHAR(Record.name.c_str());
+	// MapObjectManager::NewObject takes MapObjectType. GetObjectTypeID
+	// returns the resulting engine ClassId, a different numbering.
+	switch (Record.type)
+	{
+	case 0x35: ClassId = 0x52; break; // tree
+	case 0x36: ClassId = 0x54; break; // building
+	case 0x37: ClassId = 0x53; break; // stone
+	case 0x38: ClassId = 0x56; break; // stuff
+	case 0x3a: ClassId = 0x57; break; // torch
+	case 0x3b: ClassId = 0x61; break; // magic trap
+	case 0x3c: ClassId = 0x5d; break; // lever
+	case 0x3010: ClassId = 0x55; break; // trap
+	default: ClassId = -1; break;
+	}
+}
+
+bool UEIScriptSubsystem::MissionCamera(ei::Vec3& Position, ei::Quat& Rotation) const
+{
+	if (!CameraTrack || !CameraTrack->playing()) return false;
+	Position = CameraTrack->pos;
+	Rotation = CameraTrack->rot;
+	return true;
+}
+
+Value UEIScriptSubsystem::CallLuaWorld(const std::string& Name, const std::vector<Value>& Args)
+{
+	if (!Machine.IsValid()) return {};
+	// EI-Rebuild add-ons query the current world, including units outside
+	// the story party. Use the same absent-unit exclusion as object lookup.
+	if ((Name == "UnitSee" || Name == "GroupSee") && Args.size() == 1)
+	{
+		// InsertSeen reads brain.memory.visible. A fresh sensory scan would
+		// reveal a moved target before the next think, even to a neutral NPC.
+		TArray<AEIUnit*> Visible;
+		for (const AEIUnit* Watcher : Host->Group(Args[0]))
+			if (auto* AI = Cast<AEIUnitAI>(Watcher->GetController()))
+				AI->NoticedUnits(Visible, true);
+		std::vector<int64_t> Ids;
+		for (const AEIUnit* Seen : Visible)
+			if (!Seen->bAbsent) Ids.push_back(Seen->ScriptId);
+		return Value::groupOf(Ids);  // the Lua group sorts and deduplicates
+	}
+	if (Name == "GetPlayerUnits" && Args.size() == 1)
+	{
+		std::vector<int64_t> Ids;
+		for (const auto& Pair : ById)
+			if (const AEIUnit* U = Pair.Value.Get(); U && !U->bAbsent && U->Side == Args[0].num)
+				Ids.push_back(Pair.Key);
+		return Value::groupOf(Ids);
+	}
+	if ((Name == "NearestUnit" || Name == "UnitsNearPoint") && Args.size() == 4)
+	{
+		const auto* Nav = UEIGridNav::Get(this);
+		const float Filter = Args[3].num;
+		const int32 Mask = Filter >= -2147483648.f && Filter < 2147483648.f ? int32(Filter) : 0;
+		ei::spells::MissionUnitSearch Search(Args[0].num,Args[1].num,Args[2].num,Mask);
+		for (const auto& Pair : ById)
+		{
+			const AEIUnit* U = Pair.Value.Get();
+			if (!U || U->bAbsent) continue;
+			const FVector2D P = EIOf(U->LogicLocation());
+			Search.add(Pair.Key,float(P.X),float(P.Y),U->IsAlive(),Nav ? Nav->SectorEntry(U) : 0);
+		}
+		return Name == "NearestUnit" ? Value::object(Search.nearest()) : Value::groupOf(Search.search.ids());
+	}
+	// script_addon_units.cpp DataField reads current stats, including
+	// wounds and haste in rate. The base rate precedes those modifiers.
+	if (Args.size()==1 && (Name=="GetStrength" || Name=="GetDexterity" || Name=="GetIntelligence" ||
+		Name=="GetActions" || Name=="GetActionsBase" || Name=="GetEncumbrance" || Name=="GetMaxEncumbrance"))
+	{
+		const AEIUnit* U = Host->Unit(Args[0]);
+		if (!U) return Value::number(0);
+		const auto& Stats = U->Stats;
+		if (Name=="GetStrength") return Value::number(Stats.Str);
+		if (Name=="GetDexterity") return Value::number(Stats.Dex);
+		if (Name=="GetIntelligence") return Value::number(Stats.Intel);
+		if (Name=="GetActions") return Value::number(U->Actions());
+		if (Name=="GetEncumbrance") return Value::number(Stats.Load);
+		const bool bKeyed = ei::play::namedUnit(U->ScriptId,U->bPlayerUnit);
+		if (Name=="GetActionsBase") return Value::number(ei::play::rateBase(bKeyed,Stats.Dex));
+		// UnitStats::Recompute uses 1e6 for unkeyed units. Named map
+		// characters lack a camp record and start with no lift perk.
+		return Value::number(!bKeyed ? 1000000.f : Stats.MaxLoad>0 ? Stats.MaxLoad : Stats.Str*12.f);
+	}
+	// Player arguments truncate toward zero. A missing player may still be
+	// significant to the caller (GiveExperience shares an unaddressed award).
+	const auto PlayerSeat = [this](float Number)
+	{
+		const int32 Seat = Number > -1.f && Number < 2147483648.f ? int32(Number) : -1;
+		return Host->playerExists(Seat) ? Seat : -1;
+	};
+	if (((Name == "GetMoney" || Name == "GetLootItemsCount") && Args.size() == 1) ||
+		((Name == "HaveItem" || Name == "EraseQuestItem" || Name == "GiveItem" ||
+		  Name == "GiveQuestItem" || Name == "GiveMoney") && Args.size() == 2))
+		return Host->LuaInventory(Name, PlayerSeat(Args[0].num), Args.size() == 2 ? Args[1] : Value());
+	if ((Name == "AddUnitUnderControl" || Name == "GodMode") && Args.size() == 2)
+	{
+		// The Lua operand is a truncated seat, never a durable owner id.
+		const int32 Seat = PlayerSeat(Args[0].num);
+		if (Seat < 0) return {};
+		auto* Session = UEICoopSessionSubsystem::Get(this);
+		const int64 Owner = Seat == 0 ? 0 : Session ? Session->OwnerOfSeat(Seat) : -1;
+		if (Seat > 0 && Owner <= 0) return {};
+		auto* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
+		if (!Mode) return {};
+		if (Name == "AddUnitUnderControl")
+		{
+			Mode->TakeUnderControl(Host->Unit(Args[1]), Owner);
+		}
+		else
+		{
+			// script_exec / 004b6760 case 0x97 stores the truncated low byte.
+			const float On = Args[1].num;
+			if (!(On >= -2147483648.f && On < 2147483648.f)) return {};
+			const uint8 Byte = uint8(int32(On));
+			if (!Owner) Mode->GodMode = Byte;
+			else if (!Session->SetGuestGodMode(Owner, Byte)) return {};
+			++GodModeCalls;
+		}
+		return {};
+	}
+	if ((Name == "AddLoot" || Name == "CopyLoot") && Args.size() == 3)
+	{
+		// The player is only an existence check. The named records belong
+		// to the campaign and must not read an acting guest's private bag.
+		if (PlayerSeat(Args[0].num) < 0) return {};
+		if (auto* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>())
+		{
+			FEICoopPurseScope CampaignPurse(UEICoopSessionSubsystem::Get(this), 0);
+			Mode->MovePartyLoot(UTF8_TO_TCHAR(Args[1].str.c_str()), UTF8_TO_TCHAR(Args[2].str.c_str()), Name == "CopyLoot", true);
+		}
+		return {};
+	}
+	if (Name == "RemoveParty" && Args.size() == 2)
+	{
+		if (PlayerSeat(Args[0].num) >= 0)
+			if (auto* PartyMode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>())
+				PartyMode->RemoveStoredParty(UTF8_TO_TCHAR(Args[1].str.c_str()));
+		return {};
+	}
+	if (Name == "SendCurrentParty" && Args.size() == 1)
+	{
+		const int32 Seat = PlayerSeat(Args[0].num);
+		auto* Session = UEICoopSessionSubsystem::Get(this);
+		if (Seat < 0 || !Session || !Session->GameplayReady()) return {};
+		if (auto* Lmp = UEILmpSubsystem::Get(this); Lmp && Lmp->Active())
+		{
+			// ResendParty -> OnParty -> ReturnLocalParty writes the deployed
+			// character. Only the game chooses the file. A loop in Lua must
+			// not issue an unbounded stream of writes or reliable messages.
+			if (Host->PartySendTick != Ticks)
+			{
+				Host->PartySendTick = Ticks;
+				Host->SentParties.Reset();
+			}
+			if (Host->SentParties.Contains(Seat)) return {};
+			const int64 Owner = Session->OwnerOfSeat(Seat);
+			auto* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
+			if (!Mode || Owner < 0 || Host->LmpParty(Seat, true).IsEmpty()) return {};
+			Host->SentParties.Add(Seat);
+			// SendParty reads the local purse from the game state, even
+			// if a guest's spell is the caller. Guest purses resolve by id.
+			FEICoopPurseScope HostPurse(Session, 0);
+			Lmp->SendParty(*Mode, Owner);
+		}
+		Session->SendCurrentParty(Seat);
+		return {};
+	}
+	if (Name == "Loot" && Args.size() == 2)
+	{
+		const int32 Seat = PlayerSeat(Args[0].num);
+		AEIUnit* Corpse = Host->Unit(Args[1]);
+		if (Seat < 0 || !Corpse || Corpse->IsAlive()) return {};
+		// Script loot has no approach order. Use the party leader to select the purse.
+		const auto Members = Host->LmpParty(Seat);
+		if (Seat > 0 && Members.IsEmpty()) return {};
+		if (AEIPlayGameState* GS = Host->Purse())
+			GS->TakeLoot(Members.IsEmpty() ? nullptr : Members[0], Corpse);
+		return {};
+	}
+	if (Name == "Say")
+	{
+		if (auto* Session = UEICoopSessionSubsystem::Get(this))
+		{
+			std::string Line;
+			for (const Value& Part : Args) Line += Part.str;
+			Session->ScriptSay(UTF8_TO_TCHAR(Line.c_str()));
+		}
+		return {};
+	}
+	if (Name == "StartCameraSave" && Args.size() == 1)
+	{
+		if (!CameraFiles) CameraFiles = MakeShared<ei::camera::Recordings>();
+		CameraFiles->open(Args[0].str);
+		return {};
+	}
+	if (Name == "StopCameraSave")
+	{
+		if (!CameraFiles || !CameraFiles->recording()) return {};
+		const std::string File = CameraFiles->close();
+		// Opt-in developer export only. A fresh folder per take keeps earlier
+		// recordings intact and never exposes the host filesystem to Lua.
+		if (FParse::Param(FCommandLine::Get(), TEXT("EIExportMissionCameras")))
+		{
+			const auto* Bytes = CameraFiles->find(File);
+			if (!Bytes || Bytes->empty()) return {};
+			const FString Folder = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MissionCameras"), FGuid::NewGuid().ToString());
+			const FString Path = FPaths::Combine(Folder, UTF8_TO_TCHAR(File.c_str()));
+			if (!IFileManager::Get().MakeDirectory(*Folder, true) ||
+				!FFileHelper::SaveArrayToFile(TArrayView64<const uint8>(Bytes->data(), int64(Bytes->size())), *Path,
+					&IFileManager::Get(), FILEWRITE_NoReplaceExisting))
+				UE_LOG(LogEIScript, Warning, TEXT("Could not export camera recording to %s"), *Path);
+		}
+		return {};
+	}
+	if (Name == "IsCameraPlaying")
+		return Value::number(CameraTrack && CameraTrack->playing() ? 32.f : 0.f);
+	if (Name == "PlayCamera" && Args.size() == 1)
+	{
+		// The original calls g_clientWorld directly. A server mission changes its
+		// local camera only and never orders another network player's view.
+		const std::string& File = Args[0].str;
+		if (!ei::camera::pathName(File)) return {};
+		if (const auto* Recording = CameraFiles ? CameraFiles->find(File) : nullptr)
+		{
+			if (!CameraTrack) CameraTrack = MakeShared<ei::camera::MissionPath>();
+			CameraTrack->start(*Recording);
+			return {};
+		}
+		auto* Data = UEIGameDataSubsystem::Get(this);
+		if (!Data || !Data->IsOpen()) return {};
+		const auto Path = Data->Game().findFile("camera/" + File);
+		ei::archives::FileSource Source(ei::archives::fromUtf8(Path));
+		ei::Bytes Bytes;
+		if (!Source.ok() || Source.size() > ei::camera::MissionPath::MaxBytes ||
+			!Source.read(0, size_t(Source.size()), Bytes)) return {};
+		if (!CameraTrack) CameraTrack = MakeShared<ei::camera::MissionPath>();
+		CameraTrack->start(Bytes);
+		return {};
+	}
+	if (Name == "PauseGame" && Args.size() == 1)
+	{
+		// EI-Rebuild ignores scripted pause requests in network games, even
+		// when players may use the shared clock. Zero means pause.
+		UWorld* World = GetWorld();
+		if (World && World->GetNetMode() == NM_Standalone && !EICoopSessionIdentity::MenuSession() && !EILmp::Active(this))
+		{
+			if (AEIPlayerController* PC = Cast<AEIPlayerController>(World->GetFirstPlayerController()))
+			{
+				// Request a state through the existing dial without changing speed.
+				if (PC->IsPaused() != (Args[0].num == 0.f) && PC->ClockAllowed(0))
+					PC->ApplyClockSector(0);
+			}
+		}
+		return {};
+	}
+	if (Name == "IsFileExists" && Args.size() == 1)
+		return Value::number(ei::modstore::hasModFile(EIMods::Current(), Args[0].str));
+	if (Name == "ShowAllUnits" && Args.size() == 1)
+	{
+		// In Battle zones the original filters drawing when drawVisibleOnly is nonzero.
+		const auto* Day = UEIDaylightSubsystem::Get(this);
+		const bool bShow = Day && Day->Zone.type == "game" && !FMath::IsNearlyZero(Args[0].num);
+		if (bShow != bShowAllUnits)
+		{
+			ei::scriptworldfx::Command View{bShow ? "CreateUnitViewOverride" : "DeleteUnitViewOverride", {Value::number(0)}, 0};
+			if (WorldFx.track(View)) ReplayWorldFxCommand(View);
+		}
+		return {};
+	}
+	if (Name == "SetBackGroundColor" && Args.size() == 3)
+	{
+		// The original sets the local scene renderer directly.
+		if (auto* Daylight = UEIDaylightSubsystem::Get(this))
+			Daylight->SetBackgroundColor(Args[0].num, Args[1].num, Args[2].num);
+		return {};
+	}
+	if (Name == "SetWind" && Args.size() == 4)
+	{
+		// WorldServer::ChangeWind clamps only strength. Keep the unnormalised
+		// direction and the explicit zero-strength override in the zone journal.
+		const float Strength = Args[3].num > 0.f ? FMath::Min(Args[3].num, 1.f) : 0.f;
+		ei::scriptworldfx::Command Wind{"CreateWorldWind",
+			{Value::number(0), Args[0], Args[1], Args[2], Value::number(Strength)}, 0};
+		if (WorldFx.track(Wind)) ReplayWorldFxCommand(Wind);
+		return {};
+	}
+	if (Name == "SetWeather" && Args.size() == 1)
+	{
+		// EI-Rebuild script_addon_commands.cpp: case-sensitive, unknown means clear.
+		const int32 Kind = Args[0].str == "snow" ? 2 : Args[0].str == "rain" ? 1 : 0;
+		if (AEIRainSnow* Rain = AEIRainSnow::Find(this))
+			Rain->SetMissionWeather(Kind, Kind == 2 ? 40.f : 20.f, 10);
+		return {};
+	}
+	if (Name == "PlayerExists" && Args.size() == 1)
+		return Value::number(PlayerSeat(Args[0].num) >= 0);
+	if ((Name == "IsPlayerInSafety" || Name == "IsPlayerInDanger") && Args.size() == 1)
+	{
+		const int32 Seat = PlayerSeat(Args[0].num);
+		if (Seat < 0) return Value::number(0);
+		// Lua addresses one party. The legacy story VM still queries its combined roster.
+		const auto Members = Host->LmpParty(Seat);
+		const bool Fighting = AEIUnitAI::InDangerAmong(GetWorld(), [&Members](const AEIUnit* U) { return Members.Contains(U); });
+		if (Name == "IsPlayerInDanger") return Value::number(Fighting);
+		if (Fighting) return Value::number(0);
+		for (const AEIUnit* U : Members)
+			if (Host->EnemyNear(*U)) return Value::number(0);
+		return Value::number(1);
+	}
+	if ((Name == "GSSetPlayerVar" && Args.size() == 3) || (Name == "GSGetPlayerVar" && Args.size() == 2)
+		|| (Name == "GSListPlayerVars" && Args.size() == 1))
+	{
+		const bool bGet = Name == "GSGetPlayerVar";
+		const bool bList = Name == "GSListPlayerVars";
+		const int32 Seat = PlayerSeat(Args[0].num);
+		const Value Missing = bGet ? Value::number(0) : Value();
+		if (Seat < 0 || (!bList && Args[1].str.empty())) return Missing;
+		if (!EICoopSessionIdentity::MenuSession() && GetWorld()->GetNetMode() == NM_Standalone && !EILmp::Active(this))
+		{
+			// In solo play GSSetVar and GSSetPlayerVar use the same party table.
+			if (!bList) return CallLuaWorld(bGet ? "GSGetVar" : "GSSetVar", Args);
+			for (const auto& Pair : CampaignVars())
+				if (Pair.second != 0)
+					UE_LOG(LogEIScript, Display, TEXT("%s = %f"), UTF8_TO_TCHAR(Pair.first.c_str()), Pair.second);
+			return {};
+		}
+		const auto Members = Host->LmpParty(Seat);
+		if (Members.IsEmpty()) return Missing;
+		auto& Table = Members[0]->LuaPartyVars;
+		if (bList)
+		{
+			for (const auto& Pair : Table)
+				UE_LOG(LogEIScript, Display, TEXT("%s = %f"), *Pair.Key, Pair.Value);
+			return {};
+		}
+		const FString Key = UTF8_TO_TCHAR(Args[1].str.c_str());
+		if (bGet) return Value::number(Table.FindRef(Key));
+		if (Args[2].num == 0) Table.Remove(Key);
+		else Table.Add(Key, Args[2].num);
+		return {};
+	}
+	// GetPlayerOfUnit is the party's seat, distinct from faction and durable owner.
+	if ((Name == "GetPlayerOfUnit" || Name == "IsPlayer") && Args.size() == 1)
+	{
+		const AEIUnit* U = Host->Unit(Args[0]);
+		const int64 Owner = EICoopCommand::Commander(U);
+		const auto* Session = UEICoopSessionSubsystem::Get(this);
+		const int32 Seat = Owner <= 0 ? int32(Owner) : Session ? Session->SeatOfOwner(Owner) : -1;
+		const bool bPresent = (Owner <= 0 || Seat > 0) && Seat >= 0 && Host->playerExists(Seat);
+		if (Name == "IsPlayer") return Value::number(bPresent && U && U->ScriptId >= 1000000000);
+		return Value::number(bPresent ? Seat : -1);
+	}
+	if ((Name == "GetPrototype" || Name == "GetRace") && Args.size() == 1)
+	{
+		// The prototype row owns the spelling of both names. Its model
+		// is the race key, distinct from the race's figure template.
+		const AEIUnit* U = Host->Unit(Args[0]);
+		const auto* Db = Host->Db();
+		const auto* Row = U && Db ? Db->find("monster_prototypes", TCHAR_TO_UTF8(*U->Prototype)) : nullptr;
+		return Value::string(Row ? ei::Database::text(*Row, Name == "GetPrototype" ? "name" : "base_race") : "");
+	}
+	if (Name == "GetObjectTypeID" || Name == "GetObjectsOnMap")
+	{
+		constexpr int32 UnitClass = 0x50;
+		if (Name == "GetObjectTypeID")
+		{
+			if (Args.empty() || !Args[0].obj) return Value::number(-1);
+			if (Host->Unit(Args[0])) return Value::number(UnitClass);
+			const auto* Object = Objects.Find(Args[0].obj);
+			return Value::number(Object ? Object->ClassId : -1);
+		}
+		const bool bAll = Args.size() == 1 && Args[0].num == -1;
+		TSet<int32> Wanted;
+		for (const Value& Arg : Args)
+			if (Arg.num > -1.f && Arg.num < 2147483648.f) Wanted.Add(int32(Arg.num));
+		std::vector<int64_t> Ids;
+		if (bAll || Wanted.Contains(UnitClass))
+			for (const auto& Pair : ById)
+				if (Host->Unit(Pair.Key)) Ids.push_back(Pair.Key);
+		for (const auto& Pair : Objects)
+			if ((bAll || Wanted.Contains(Pair.Value.ClassId)) && !Host->Unit(Pair.Key))
+				Ids.push_back(Pair.Key);
+		return Value::groupOf(Ids);
+	}
+	if ((Name == "GetSkill" || Name == "GetPerk") && Args.size() == 2)
+	{
+		const AEIUnit* U = Host->Unit(Args[0]);
+		const auto* Db = Host->Db();
+		if (!U || !Db) return Value::number(0);
+		const FString Key = UTF8_TO_TCHAR(Args[1].str.c_str());
+		// The pinned reader exposes the six named skills only, even after
+		// a grant to one of the three additional byte slots.
+		ei::training::ScriptProgress Progress;
+		const auto Base = U->HasTraining() ? ei::play::Training{} :
+			ei::training::scriptBase(*Db, TCHAR_TO_UTF8(*U->Prototype), Progress);
+		if (Name == "GetSkill")
+		{
+			for (int32 I = 0; I < ei::play::SkillCount; ++I)
+				if (Key.Equals(UTF8_TO_TCHAR(ei::play::SkillList[I]), ESearchCase::IgnoreCase))
+					return Value::number(U->HasTraining() ? U->Skills[I] :
+						U->CreatureSkills.IsValidIndex(I) ? U->CreatureSkills[I] : Base.skills[I]);
+			return Value::number(0);
+		}
+		// UnitStats::LearnSkill indexes the database in triples. The script
+		// names describe those groups, even when codes differ (hammer vs bludgeon).
+		static const TCHAR* const Families[] = {
+			TEXT("sword"), TEXT("axe"), TEXT("dagger"), TEXT("spear"), TEXT("hammer"), TEXT("bow"), TEXT("crossbow"),
+			TEXT("fire"), TEXT("lightning"), TEXT("acid"), TEXT("illusion"), TEXT("divination"), TEXT("enchantments"),
+			TEXT("healing"), TEXT("domination"), TEXT("infra"), TEXT("health"), TEXT("mana"), TEXT("vitality"),
+			TEXT("spirit"), TEXT("quickness"), TEXT("lift"), TEXT("backstab"), TEXT("strength"), TEXT("dexterity"), TEXT("intelligence")
+		};
+		const auto& Rows = Db->table("perks");
+		for (int32 I = 0; I < UE_ARRAY_COUNT(Families); ++I)
+		{
+			if (!Key.Equals(Families[I], ESearchCase::IgnoreCase)) continue;
+			for (int32 Rank = 3; Rank >= 1; --Rank)
+			{
+				const size_t Index = 3 * I + Rank - 1;
+				if (Index >= Rows.size()) continue;
+				const FString Code = UTF8_TO_TCHAR(ei::Database::text(Rows[Index], "code").c_str());
+				if (Code.IsEmpty()) continue;
+				if (U->HasTraining() && U->TrainedPerks.Contains(Code)) return Value::number(Rank);
+				for (const auto& Known : Base.perks)
+					if (Code.Equals(UTF8_TO_TCHAR(Known.c_str()), ESearchCase::IgnoreCase)) return Value::number(Rank);
+			}
+			break;
+		}
+		return Value::number(0);
+	}
+	if (Name == "GetUnitExp" && (Args.size() == 1 || Args.size() == 2))
+	{
+		const AEIUnit* U = Host->Unit(Args[0]);
+		if (!U) return Value::number(0);
+		const FString Key = Args.size() == 1 ? TEXT("max") : UTF8_TO_TCHAR(Args[1].str.c_str());
+		// EI-Rebuild's pendingExperience is the negative of outstanding debt.
+		if (Key.Equals(TEXT("max"), ESearchCase::IgnoreCase)) return Value::number(U->TotalExperience);
+		if (Key.Equals(TEXT("spent"), ESearchCase::IgnoreCase)) return Value::number(U->TotalExperience - U->Experience);
+		if (Key.Equals(TEXT("penalty"), ESearchCase::IgnoreCase)) return Value::number(-U->ExperienceDebt);
+		if (Key.Equals(TEXT("real"), ESearchCase::IgnoreCase)) return Value::number(U->TotalExperience - U->ExperienceDebt);
+		return Value::number(0);
+	}
+	if (Name == "GetArmor" && Args.size() == 3)
+	{
+		const AEIUnit* U = Host->Unit(Args[0]);
+		const float Slot = Args[1].num, Channel = Args[2].num;
+		if (!U || !(Channel > -1 && Channel < 7) || !(Slot < 6)) return Value::number(0);
+		// Truncate toward zero. Negative indices below -1 also request the packed block.
+		const int32 Part = Slot <= -1 ? -1 : int32(Slot);
+		return Value::number(EIUnitArmor(*U, Part, U->ScriptId >= 1000000000, EIDifficultyLevel())[int32(Channel)]);
+	}
+	if (Name == "AddUnitToServer" && Args.size() == 6)
+	{
+		auto* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
+		const auto* Db = Host->Db();
+		if (!Mode || !Map.IsValid() || !Db || !Db->find("monster_prototypes", Args[1].str)) return {};
+		FEIUnitSpawn Record;
+		Record.Nid = ei::script::nameId(Args[0].str);
+		Record.Name = UTF8_TO_TCHAR(Args[2].str.c_str());
+		Record.Prototype = UTF8_TO_TCHAR(Args[1].str.c_str());
+		Record.Side = 0;
+		const FVector Point(Args[3].num * 100., -Args[4].num * 100., Args[5].num * 100.);
+		if (!Record.Nid || Point.ContainsNaN() || Point.GetAbsMax() > HALF_WORLD_MAX) return {};
+		Record.Location = Record.Home = Point;
+		AEIUnit* Previous = Host->Unit(Record.Nid);
+		// Do not evict a roster member or a non-unit from a live campaign.
+		if ((Previous && Previous->bPlayerUnit) || Objects.Contains(Record.Nid)) return {};
+		AEIUnit* Created = Mode->SpawnScriptUnit(Record);
+		if (!Created) return {};
+		TSet<uint64> Retiring;
+		if (Previous) Retiring.Add(Previous->GetUniqueID());
+		if (!ApplyUnitIdentityPlan({{Created->GetUniqueID(), Record.Nid, 0, true, false}}, {}, Retiring))
+		{
+			Mode->RemoveUnit(Created);
+			return {};
+		}
+		if (Previous)
+		{
+			Orders.Remove(Previous);
+			Mode->RemoveUnit(Previous);
+		}
+		if (auto* Grid = UEIGridNav::Get(this))
+		{
+			FVector Spot;
+			if (Grid->NearestWalkable(Created, Point, 5.f, Spot))
+			{
+				Spot.Z += Created->GetSimpleCollisionHalfHeight() + 2.f;
+				Created->SetActorLocation(Spot, false, nullptr, ETeleportType::TeleportPhysics);
+				Grid->SyncPlacedUnit(Created);
+			}
+		}
+		return {};
+	}
+	if (Name == "GiveUnitArmor" && Args.size() == 3)
+	{
+		if (auto* U = Host->Unit(Args[0]))
+			U->GiveScriptArmor(UTF8_TO_TCHAR(Args[1].str.c_str()), FMath::IsNearlyEqual(Args[2].num, 1.f));
+		return {};
+	}
+	if (Name == "GiveUnitWeapon" && Args.size() == 3)
+	{
+		if (auto* U = Host->Unit(Args[0]))
+			U->GiveScriptWeapon(UTF8_TO_TCHAR(Args[1].str.c_str()), FMath::IsNearlyEqual(Args[2].num, 1.f));
+		return {};
+	}
+	if (Name == "GiveUnitSpell" && Args.size() == 2)
+	{
+		AEIUnit* U = Host->Unit(Args[0]);
+		const ei::Database* Db = Host->Db();
+		if (!U || !Db) return {};
+		const auto Spell = ei::spells::parse(*Db, Args[1].str);
+		if (!Spell.proto) return {};
+		// Each successful CreateSpellNamed makes a new item, even for the same spell.
+		auto& Slots = U->HasTraining() ? U->Spells : U->Stats.ProtoSpells;
+		int32 Slot = Slots.IndexOfByPredicate([](const FString& S) { return S.IsEmpty(); });
+		if (Slot == INDEX_NONE) Slot = Slots.Num();
+		if (Slot >= 8) return {};
+		if (Slot == Slots.Num()) Slots.AddDefaulted();
+		Slots[Slot] = UTF8_TO_TCHAR(Spell.id.c_str());
+		if (!U->HasTraining())
+		{
+			U->Stats.bHasSpells = true;
+			U->SpawnRecord.bImportSpells = true;
+			U->SpawnRecord.ImportSpells = Slots;
+			if (auto* AI = Cast<AEIUnitAI>(U->GetController())) AI->ResetAiOptions();
+		}
+		U->RefreshLoad();
+		return {};
+	}
+	if (Name == "GiveExp" && Args.size() == 2)
+	{
+		// ScriptArgs truncates the seat. A missing player uses the world-wide
+		// award, an explicit one goes to that party through the usual XP rules.
+		if (AEIPlayGameMode::AbsenceRunning(this) || Args[1].num == 0) return {};
+		const int32 Seat = PlayerSeat(Args[0].num);
+		if (Seat < 0)
+		{
+			GivePartyExperience(Args[1].num,"quest");
+			return {};
+		}
+		int64 Owner = 0;
+		if (Seat > 0)
+		{
+			const auto Members = Host->LmpParty(Seat);
+			if (Members.IsEmpty()) return {};
+			Owner = EICoopCommand::Commander(Members[0]);
+			if (Owner <= 0) return {};
+		}
+		GivePartyExperience(Args[1].num,"side",Owner);
+		return {};
+	}
+	if (Name == "GiveUnitExp" && Args.size() == 2)
+	{
+		// UnitServer::AddExperience grants directly, outside the party split.
+		if (AEIUnit* U = Host->Unit(Args[0])) U->GainExperience(Args[1].num);
+		return {};
+	}
+	if (Name == "GetBSZValue" && Args.size() == 2)
+	{
+		// Terrain surface without platform decks. The remake samples a liquid
+		// level per metre, independent of the renderer's animated vertices.
+		const float X = Args[0].num, Y = Args[1].num;
+		const FVector2D Size = Map.IsValid() ? Map->SizeEI() : FVector2D::ZeroVector;
+		if (!(X >= 0 && Y >= 0 && X < Size.X && Y < Size.Y))
+			return Value::number(0);
+		return Value::number(FMath::Max(Map->HeightAtEI(X, Y), Map->WaterLevelAtEI(X, Y)));
+	}
+	if (Name == "IsUnitInWater" && Args.size() == 1)
+	{
+		const auto* Nav = UEIGridNav::Get(this);
+		const auto* Grid = Nav ? Nav->View() : nullptr;
+		float X, Y;
+		if (!Grid || (!Host->Unit(Args[0]) && !Objects.Contains(Args[0].obj)) ||
+			!Host->position(Args[0].obj, X, Y) || !(X >= 0 && Y >= 0 && X < Grid->width() * ei::nav::CellMetres && Y < Grid->height() * ei::nav::CellMetres))
+			return Value::number(0);
+		const auto Cell = ei::nav::cellOf({X, Y});
+		if (!Grid->in(Cell)) return Value::number(0);
+		// AIMap::InWaterAt counts liquid kinds 2/3 with a nonzero depth.
+		// The live grid clears that depth under an authored bridge deck.
+		const int32 Index = Grid->indexOf(Cell);
+		return Value::number(Grid->depth()[Index] > 0 && Grid->liquidType()[Index] != 255);
+	}
+	TGuardValue<bool> LuaMode(Host->bLuaMode, Name.rfind("UM", 0) == 0 ||
+		Name == "Guard" || Name == "Sentry" || Name == "Idle" || Name == "ResetTarget");
+	if ((Name == "UMPatrol" && Args.size() == 1) || (Name == "UMPatrolClear" && Args.size() == 1)
+		|| (Name == "UMPatrolAddPoint" && Args.size() == 3) || (Name == "UMPatrolAddPointLook" && Args.size() == 4))
+	{
+		AEIUnit* U = Host->Unit(Args[0]);
+		AEIUnitAI* AI = Host->ModeAI(U);
+		if (!AI) return {};
+		if (Name == "UMPatrol")
+		{
+			NoMotivation.Remove(U);
+			if (FOrder* O = Orders.Find(U)) O->bStoryFollow = false;
+			AI->ScriptCalm(2, U->GetActorLocation());
+			return {};
+		}
+		if (AI->CalmModel() != 2) return {};
+		if (Name == "UMPatrolClear")
+		{
+			// PatrolMode keeps current when replacing its points. The next
+			// decision advances once and wraps if the new route is shorter.
+			AI->Route.Reset();
+		}
+		else if (Name == "UMPatrolAddPoint")
+		{
+			// PatrolMode::AppendPoint uses the centre of the nearest half-cell.
+			const auto Cell = [](float V) { return (FMath::RoundHalfToEven(2.f * V) + 0.5f) * 0.5f; };
+			AI->Route.AddDefaulted_GetRef().Location = Host->Ground(Cell(Args[1].num), Cell(Args[2].num));
+		}
+		else
+		{
+			if (AI->Route.IsEmpty()) return {};
+			AI->Route.Last().Glances.Add(FEIGlance::FromPatrol(Args[1].num, Args[2].num, Args[3].num));
+		}
+		AI->bScriptCalm = true;
+		return {};
+	}
+	if (Name == "Rest" && Args.size() == 1)
+	{
+		// StopQueued replaces the pending order. Leave the unit free for its next command.
+		if (AEIUnit* U = Host->Unit(Args[0]); U && U->IsAlive())
+			FEIScriptHost::StopOrders(*this, U);
+		return {};
+	}
+	if (Name == "MoveToObject" && Args.size() == 2)
+	{
+		// EI-Rebuild snapshots the target's XY when the walk is issued.
+		float X, Y;
+		if (Args[1].kind == Value::Obj && Args[1].obj && Host->position(Args[1].obj,X,Y))
+			return CallLuaWorld("MoveToPoint",{Args[0],Value::number(X),Value::number(Y)});
+		return {};
+	}
+	// EI-Rebuild appends even when the id exists. Decide the handle once,
+	// sharing the particle allocator. Legacy CreateLightning still replaces.
+	if ((Name == "CreateLightning" || Name == "DeleteLightning") && !Args.empty())
+	{
+		const float Requested = Args[0].num;
+		if (!FMath::IsFinite(Requested) || Requested < -2147483648.f || Requested >= 2147483648.f) return {};
+		int32 Id = int32(Requested);
+		const bool bCreate = Name == "CreateLightning";
+		if (bCreate && Requested < 0.f)
+		{
+			if (!ei::scriptworldfx::canAllocate(FxAuto)) return {};
+			Id = FxAuto--;
+		}
+		auto Numbered = Args;
+		Numbered[0] = Value::number(float(Id));
+		ReplayWorldFxCommand({bCreate ? "CreateLuaLightning" : "DeleteLightning", std::move(Numbered), Id});
+		return {};
+	}
+	// Give the original interpreter typed arguments, including objects and groups.
+	// World commands, quest decisions and co-op events stay on the existing authority path.
+	VM::Instance Frame;
+	Frame.name = "WorldScript";
+	ei::script::Node Call;
+	Call.kind = ei::script::Node::Call;
+	Call.text = Name;
+	for (const Value& V : Args)
+	{
+		ei::script::Node Arg;
+		Arg.kind = ei::script::Node::Var;
+		Arg.text = "~arg" + std::to_string(Call.args.size());
+		// Lua source handles round to even. Leave the legacy interpreter's
+		// rounding intact for non-Lua missions.
+		const bool bHandle = Call.args.empty() && (Name == "CreatePointLight" || Name == "MovePointLight" ||
+			Name == "DeletePointLight" || Name == "CreateParticleSource" || Name == "MoveParticleSource" ||
+			Name == "DeleteParticleSource" || Name == "SetParticleSourceSize" || Name == "AttachParticleSource" ||
+			Name == "SetParticleInput" || Name == "FireParticleEvent" || Name == "CreateFXSource" ||
+			Name == "CreateRandomizedFXSource" || Name == "DeleteFXSource");
+		const bool bStep = (Call.args.size() == 4 || Call.args.size() == 5) &&
+			(Name == "MovePointLight" || Name == "MoveParticleSource");
+		// Network GS variables address the game server. Only the personal
+		// player-variable calls above require a deployed seat in multiplayer.
+		const bool bServerVar = Call.args.empty() &&
+			(Name == "GSSetVar" || Name == "GSGetVar" || Name == "GSSetVarMax" || Name == "GSDelVar") &&
+			(EICoopSessionIdentity::MenuSession() || GetWorld()->GetNetMode() != NM_Standalone || EILmp::Active(this));
+		Frame.locals.emplace(Arg.text, bServerVar ? Value::number(0) :
+			bHandle || bStep ? Value::number(float(MotionInt(V.num))) : V);
+		Call.args.push_back(std::move(Arg));
+	}
+	return Machine->eval(Call, Frame);
+}
+
+void UEIScriptSubsystem::EnsureMission()
+{
+	if (Mission) return;
+	Mission = MakeShared<ei::missionlua::Runtime>(
+		[this](const std::string& Name, const std::vector<Value>& Args) -> Value
+		{
+			if (Name == "~heroes")
+			{
+				Machine->globals.try_emplace("Heroes", Value::groupOf({}));
+				RefreshHeroes();
+				return Machine->globals.at("Heroes");
+			}
+			if (Name == "~busy") return Value::number(!Args.empty() && Host->busy(Args.front().obj) ? 1.f : 0.f);
+			return CallLuaWorld(Name, Args);
+		},
+		[](const std::string& Message) { UE_LOG(LogEIScript, Display, TEXT("Mission Lua: %s"), UTF8_TO_TCHAR(Message.c_str())); });
+}
+
+void UEIScriptSubsystem::TickMission()
+{
+	// An AddMob from a rule appends to the next tick, never re-enters Lua on the same thread.
+	if (!MissionSources.IsEmpty())
+	{
+		EnsureMission();
+		TArray<FString> Pending = MoveTemp(MissionSources);
+		for (const FString& File : Pending)
+		{
+			const std::string Stem = TCHAR_TO_UTF8(*File);
+			const auto& Sources = EIMods::Current().missions;
+			const auto Found = Sources.find(Stem);
+			if (Found == Sources.end() || !Mission->load("@Maps/" + Stem + ".lua", Found->second)) ++ParseErrors;
+		}
+	}
+	if (Mission && !Mission->tick())
+		EIMods::StopFormulas(this, TEXT("Mission Lua cannot continue or checkpoint this zone"));
 }
 
 bool UEIScriptSubsystem::IsCatacombRecallSwitch(const AEILever* Lever) const
@@ -2253,6 +3260,13 @@ int32 UEIScriptSubsystem::FixItems()
 				Fixed += FixUnit(*U);
 			}
 		}
+		// Repair also changes the bag key. Mirror it in the deployed
+		// snapshot and collected counts without counting the item twice.
+		if (Mode->LuaPartyLoot.bValid)
+		{
+			FixBag(Mode->LuaPartyLoot.Bag);
+			FixBag(Mode->LuaPartyLoot.Held);
+		}
 		// CampaignState.fix_items (AUD-5851451): the incoming party SetCurrentParty staged, the parked parties
 		// and their bags, and the companions' records.
 		for (FEISavedUnit& R : Mode->SwappedRecords)
@@ -2305,12 +3319,12 @@ int32 UEIScriptSubsystem::FixItems()
 	return Fixed;
 }
 
-bool UEIScriptSubsystem::AddMob(const FString& File)
+bool UEIScriptSubsystem::AddMob(const FString& File, EEIMobLoad LoadMode)
 {
 	AEIPlayGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
 	ei::Mob Added;
 	TArray<AEIUnit*> NewUnits;
-	if (File.IsEmpty() || !Mode || !Mode->AddMob(File, Added, NewUnits))
+	if (File.IsEmpty() || !Mode || !Mode->AddMob(File, Added, NewUnits, LoadMode))
 	{
 		return false;
 	}
@@ -2329,15 +3343,14 @@ bool UEIScriptSubsystem::AddMob(const FString& File)
 		if (O.kind != "UNIT" && O.nid != 0 && !Objects.Contains(int64(O.nid)) && !ById.Contains(int64(O.nid)))  // AUD-a192bc9
 		{
 			FObject& Obj = Objects.Add(int64(O.nid));
-			Obj.Pos = FVector(O.position.x, O.position.y, O.position.z);
-			Obj.Name = UTF8_TO_TCHAR(O.name.c_str());
+			Obj.Init(O);
 			++NewObjects;
 		}
 	}
 	MobObjectsAdded += NewObjects;
 	// _merge_script(text, basename, true) and _start_world(body, "m:<file>").
 	int32 Scripts0 = Scripts;
-	if (Machine.IsValid() && !Added.scriptText.empty())
+	if (LoadMode != EEIMobLoad::ObjectsOnly && Machine.IsValid() && !QueueMission(File) && !Added.scriptText.empty())
 	{
 		const std::vector<std::string> Errors = Machine->addWorld(Added.scriptText, TCHAR_TO_UTF8(*FPaths::GetBaseFilename(File).ToLower()), "m:" + std::string(TCHAR_TO_UTF8(*File.ToLower())));
 		ParseErrors += int32(Errors.size());
@@ -2974,6 +3987,7 @@ void UEIScriptSubsystem::RunDeploySteps()
 		CampaignVars();
 		SightMemo.Reset();
 		bSightMemo = true;
+		TickMission();
 		Machine->tick(ei::play::LogicTick);
 		bSightMemo = false;
 		SightMemo.Reset();
@@ -3039,6 +4053,7 @@ void UEIScriptSubsystem::TickAuthority(float DeltaTime)
 		// The sight memo lives for this tick's polls only (vm.gd clears it at the start and end of every tick).
 		SightMemo.Reset();
 		bSightMemo = true;
+		TickMission();
 		Machine->tick(ei::play::LogicTick);
 		for (const TSharedPtr<VM>& Snippet : Snippets)
 		{
@@ -3084,6 +4099,21 @@ void UEIScriptSubsystem::TickAuthority(float DeltaTime)
 		}
 		return;
 	}
+	if (CameraFiles && CameraFiles->recording())
+	{
+		// Inverse of AEICameraPawn's mission view. EI looks along +Z with -Y up.
+		auto* PC = GetWorld()->GetFirstPlayerController();
+		if (PC && PC->PlayerCameraManager)
+		{
+			const FVector Eye = PC->PlayerCameraManager->GetCameraLocation() * 0.01;
+			const FQuat View = PC->PlayerCameraManager->GetCameraRotation().Quaternion();
+			const FVector F = View.GetForwardVector(), U = View.GetUpVector();
+			const FQuat Q = FRotationMatrix::MakeFromZY(FVector(F.X, -F.Y, F.Z), FVector(-U.X, U.Y, -U.Z)).ToQuat();
+			CameraFiles->append(DeltaTime / ei::play::LogicTick, {float(Eye.X), float(-Eye.Y), float(Eye.Z)},
+				{float(Q.W), float(Q.X), float(Q.Y), float(Q.Z)});
+		}
+	}
+	if (CameraTrack) CameraTrack->advance(DeltaTime / ei::play::LogicTick);
 	PlayQuestSound();
 	TickSteps(DeltaTime);
 	Clock += DeltaTime;
@@ -3513,6 +4543,7 @@ void UEIScriptSubsystem::FireEvent(const std::string& Name, float Player, const 
 	if (Machine.IsValid() && !bStoryFrozen)
 	{
 		Machine->fireEvent(Name, {ei::script::Value::number(Player), ei::script::Value::string(Text)});
+		if (Mission) Mission->event(Name, {Value::number(Player), Value::string(Text)});
 	}
 }
 
@@ -3526,6 +4557,7 @@ void UEIScriptSubsystem::RunTicksNow(int32 Count)
 	{
 		SightMemo.Reset();
 		bSightMemo = true;
+		TickMission();
 		Machine->tick(ei::play::LogicTick);
 		bSightMemo = false;
 		SightMemo.Reset();
@@ -3553,7 +4585,7 @@ void UEIScriptSubsystem::GivePartyExperience(float Amount, const char* Source, i
 		if (auto* Session = UEICoopSessionSubsystem::Get(this))
 		{
 			const bool bShared = FCStringAnsi::Strcmp(Source, "quest") == 0 || FCStringAnsi::Strcmp(Source, "kill") == 0;
-			Session->AwardNetworkExperience(*Mode, Amount, bShared, Owner);
+			Session->AwardNetworkExperience(*Mode, Amount, bShared, Owner, Source);
 		}
 		return;
 	}
@@ -3585,8 +4617,9 @@ void UEIScriptSubsystem::GivePartyExperience(float Amount, const char* Source, i
 	const AEIUnit* Main = AEIPlayGameMode::MainHero(this);
 	for (AEIUnit* U : Members)
 	{
-		U->GainExperience(ei::play::partyShareFor(Amount, Members.Num(), Option, U == Main));
+		U->AwardShare(ei::play::partyShareFor(Amount, Members.Num(), Option, U == Main), Amount, Members.Num(), Source);
 	}
+	EIMods::CompanionExperience(this, Source);
 }
 
 AEIUnit* UEIScriptSubsystem::FindScriptUnit(int64 Id) const
@@ -3714,7 +4747,7 @@ void UEIScriptSubsystem::SaveNpcBehavior(const AEIUnit& U, FEISavedUnit& Out) co
 	FEISavedNpcBehavior& Saved = Out.ScriptNpc;
 	Saved = {};
 	const AEIUnitAI* AI = Cast<AEIUnitAI>(U.GetController());
-	if (!AI || U.bPlayerUnit || !U.IsAlive()) return;
+	if (!AI || !U.IsAlive()) return;
 
 	const TWeakObjectPtr<AEIUnit> Key(const_cast<AEIUnit*>(&U));
 	const FOrder* Order = Orders.Find(Key);
@@ -3728,7 +4761,9 @@ void UEIScriptSubsystem::SaveNpcBehavior(const AEIUnit& U, FEISavedUnit& Out) co
 		Saved.Home = bTemporaryFollow ? Order->CalmHome : AI->Home;
 		Saved.Radius = bTemporaryFollow ? Order->CalmRadius : AI->GuardRadius;
 		Saved.Stay = bTemporaryFollow ? Order->CalmStay : AI->ScriptStay;
-		Saved.bKeepAuthoredRoute = !(bTemporaryFollow ? Order->CalmRoute : AI->Route).IsEmpty();
+		const auto& Route = bTemporaryFollow ? Order->CalmRoute : AI->Route;
+		if (Saved.Model == 2) Saved.PatrolRoute = Route;
+		else Saved.bKeepAuthoredRoute = !Route.IsEmpty();
 		const AEIUnit* Target = bTemporaryFollow ? Order->CalmTarget.Get() : AI->FollowTarget.Get();
 		if (Saved.Model == 6 && Target && Target->IsAlive())
 		{
@@ -3753,7 +4788,7 @@ void UEIScriptSubsystem::SaveNpcBehavior(const AEIUnit& U, FEISavedUnit& Out) co
 void UEIScriptSubsystem::RestoreNpcBehavior(AEIUnit* U, const FEISavedUnit& In, bool bFreshParty)
 {
 	AEIUnitAI* AI = U ? Cast<AEIUnitAI>(U->GetController()) : nullptr;
-	if (!AI || U->bPlayerUnit || !U->IsAlive()) return;
+	if (!AI || !U->IsAlive() || (U->bPlayerUnit && bFreshParty)) return;
 
 	// Keep the already restored action state and use no new random draw.
 	const auto SetCalm = [AI](int32 Model, const FVector& Home, float Radius, float Stay, AEIUnit* Leader, bool bKeepAuthoredRoute = false)
@@ -3778,6 +4813,11 @@ void UEIScriptSubsystem::RestoreNpcBehavior(AEIUnit* U, const FEISavedUnit& In, 
 			AEIUnit* Leader = Saved.bFollowParty && bFreshParty ? nullptr : ById.FindRef(Saved.FollowTarget).Get();
 			if (Leader == U || (Leader && (!Leader->IsAlive() || Leader->bPlayerUnit != Saved.bFollowParty))) Leader = nullptr;
 			SetCalm(Saved.Model, Saved.Home, Saved.Radius, Saved.Stay, Leader, Saved.bKeepAuthoredRoute);
+			if (Saved.Model == 2 && !Saved.PatrolRoute.IsEmpty())
+			{
+				AI->Route = Saved.PatrolRoute;
+				AI->RestorePatrol(In);
+			}
 		}
 		if (Saved.bMotivations)
 		{
@@ -3788,6 +4828,7 @@ void UEIScriptSubsystem::RestoreNpcBehavior(AEIUnit* U, const FEISavedUnit& In, 
 		return;
 	}
 
+	if (U->bPlayerUnit) return;
 	// Older imports keep their original fields. Applying them also marks the
 	// native state for the next save, so a second reload can use the same logic.
 	if (In.bImportUm || In.ImportMode == 6)
@@ -3922,8 +4963,8 @@ void UEIScriptSubsystem::TrackWorldFx(const std::string& Name,const std::vector<
  for(size_t I=1;I<Required;++I){
   if(Name=="AttachParticles"||Name=="AttachParticleSource"){
    if(Numbered[I].kind!=Value::Obj) Numbered[I]=Value(); // existing Unit(Value) no-op, not a guessed owner
-  }else if(Name=="CreateParticleSource"&&I==5) Numbered[I]=Value::string(VM::text(Args[I]));
-  else if(Name=="CreateFXSource"&&I==6) Numbered[I]=Value::string(Args[I].kind==Value::Str?Args[I].str:std::string());
+  }else if((Name=="CreateParticleSource"&&I==5)||(ei::scriptworldfx::particleInput(Name)&&I==1)) Numbered[I]=Value::string(VM::text(Args[I]));
+  else if((Name=="CreateFXSource"&&I==6)||(Name=="CreateRandomizedFXSource"&&I==9)) Numbered[I]=Value::string(Args[I].kind==Value::Str?Args[I].str:std::string());
   else Numbered[I]=Value::number(VM::num(Args[I])); // actual native numeric-string interpretation
  }
  WorldFx.track({Name,std::move(Numbered),Id});
@@ -3931,6 +4972,30 @@ void UEIScriptSubsystem::TrackWorldFx(const std::string& Name,const std::vector<
 void UEIScriptSubsystem::ReplayWorldFxCommand(const ei::scriptworldfx::Command& Command)
 {
  if (!Host.IsValid() || !ei::scriptworldfx::family(Command.name)) return;
+ if (ei::scriptworldfx::family(Command.name)=='v')
+ {
+  bShowAllUnits = Command.name == "CreateUnitViewOverride";
+  EIUnitView::RefreshFogDrawing(GetWorld());
+  return;
+ }
+ if (ei::scriptworldfx::family(Command.name)=='w')
+ {
+  AEIParticles* Particles=AEIParticles::Find(this);
+  if (Command.name=="DeleteWorldWind")
+  {
+   if (Particles) Particles->ClearScriptWind();
+   if (Map.IsValid()) Map->SetWaveWind({0,0,1},Map->DefaultWaveForce);
+  }
+  else
+  {
+   const auto& A=Command.args;
+   const ei::Vec3 Direction{A[1].num,A[2].num,A[3].num};
+   if (Particles) Particles->SetWind(Direction,A[4].num);
+   if (Map.IsValid()) Map->SetWaveWind(Direction,A[4].num);
+  }
+  return;
+ }
+ const TGuardValue<const ei::scriptworldfx::Command*> Progress(ResumeMotion, Command.left >= 0 ? &Command : nullptr);
  bool Known=true;Host->call(Command.name,Command.args,Known);
 }
 void UEIScriptSubsystem::EnsureReplicaHost()
@@ -3938,10 +5003,51 @@ void UEIScriptSubsystem::EnsureReplicaHost()
 	if (!Host.IsValid()) Host = MakeShared<FEIScriptHost>(*this);  // the builtins' presentation only: no VM runs
 }
 
+// Step before particles advance. The first tick after arrival consumes the
+// removal, including when a checkpoint was made on the final movement tick.
+void UEIScriptSubsystem::StepWorldFx(AEIParticles& Particles)
+{
+	if (LightMoves.IsEmpty() && RemoveOnArrival.IsEmpty()) return;
+	TArray<int32> Expired;
+	for (auto It = LightMoves.CreateIterator(); It; ++It)
+	{
+		auto& Move = It.Value();
+		auto* Light = Lights.FindRef(It.Key()).Get();
+		if (Light && Move.Left > 0)
+		{
+			const FVector Start = Light->GetComponentLocation();
+			Light->SetWorldLocation(Start + (Move.Target - Start) / double(Move.Left));
+			--Move.Left;
+		}
+		else
+		{
+			if (Move.bRemove) Expired.Add(It.Key());
+			It.RemoveCurrent();
+		}
+	}
+	// A replica retains the last received journal until the authority deletes
+	// the command. Receiving the same snapshot must not recreate the effect.
+	const TGuardValue<bool> Guard(bReplayingWorldFx, bReplicaWorldFx);
+	for (int32 Id : Expired) ReplayWorldFxCommand({"DeletePointLight", {Value::number(float(Id))}, Id});
+	Expired.Reset();
+	for (int32 Id : RemoveOnArrival)
+	{
+		ei::Vec3 At;
+		int32 Left;
+		if (!Particles.EffectMotion(ParticleSources.FindRef(Id), At, Left, true) || Left <= 0) Expired.Add(Id);
+	}
+	for (int32 Id : Expired) ReplayWorldFxCommand({"DeleteParticleSource", {Value::number(float(Id))}, Id});
+}
+
 void UEIScriptSubsystem::ClearWorldFxRuntime()
 {
+ LightMoves.Reset();
+ RemoveOnArrival.Reset();
+ bReplicaWorldFx = false;
  if (AEIParticles* Particles=AEIParticles::Find(this))
   for (const auto& Source : ParticleSources) Particles->RemoveEffect(Source.Value);
+ for (const auto& Source : WorldFx.sources())
+  if (Source.family=='w' || Source.family=='v') ReplayWorldFxCommand(ei::scriptworldfx::deleteOf(Source));
  ParticleSources.Reset();
  for (const auto& Light : Lights) if (Light.Value.IsValid()) Light.Value->DestroyComponent();
  Lights.Reset();
@@ -3956,15 +5062,7 @@ void UEIScriptSubsystem::ClearWorldFxRuntime()
 void UEIScriptSubsystem::RelocateUnit(AEIUnit* U, float X, float Y, float PlacementZ)
 {
 	if (!U) return;
-	if (FOrder* O = Orders.Find(U))
-	{
-		EndStoryFollow(U, *O);
-	}
-	if (AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController()))
-	{
-		AI->ScriptStop();
-	}
-	Orders.Remove(U);
+	FEIScriptHost::StopOrders(*this, U);
 	U->ScriptPlacementZ = PlacementZ;
 	const double Base = Map.IsValid() ? Map->StandableHeightAtEI(X, Y) : 0.0;
 	const double CapsuleZ = (Base + U->ScriptPlacementZ) * 100.0 + U->GetCapsuleComponent()->GetScaledCapsuleHalfHeight() + 2.0;

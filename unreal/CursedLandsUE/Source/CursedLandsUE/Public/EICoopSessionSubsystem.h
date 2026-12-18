@@ -15,6 +15,7 @@
 #include "EIFormats_coop_v4.h"
 #include "EIFormats_playerswap.h"
 #include "EICoopSessionSubsystem.generated.h"
+struct FEIQuickFacts;
 
 namespace ei::daylight { struct Zone; }
 class AEICoopSessionPlayerController;
@@ -86,9 +87,16 @@ public:
     // Chat, players and the host's co-op rules (EICoopSessionRules.cpp).
     void Chat(AEICoopSessionPlayerController* Controller,const FString& Text);
     void HostSay(const FString& Text);
+    // Server chat has no player name. The existing -1 sender carries localized notices.
+    static constexpr int32 ScriptSender = -2;
+    void ScriptSay(const FString& Text);
+    void SendCurrentParty(int32 Seat);
     void KickPlayer(int64 Owner,bool bBan);
     void TogglePermission(int64 Owner,int32 Permission);
     int32 PermissionMask(int64 Owner) const;
+    // The authority's facts for AEICampaignViewController::FieldQuickRefusal: a player's (Owner, 0 the host), also
+    // outside a session, where the one player may save and load.
+    static FEIQuickFacts QuickFacts(const UObject* Context, int64 Owner);
     int32 PeerPing(int64 Owner) const;
     bool IsBanned(const FString& Address) const;
     TArray<FEICoopHeroTag> HeroTags(APlayerController* Local) const;
@@ -99,7 +107,7 @@ public:
     TArray<AEIUnit*> ConnectedGuestHeroes() const;
     // The owners of those guests (admitted, not closing), hero or not.
     TArray<int64> ConnectedGuestOwners() const;
-    void AwardNetworkExperience(const AEIPlayGameMode& Mode, float Amount, bool bSharedReward, int64 Recipient = 0);
+    void AwardNetworkExperience(const AEIPlayGameMode& Mode, float Amount, bool bSharedReward, int64 Recipient = 0, const char* Source = "kill");
     // LMP: a network character's money and finds are its own (Godot keeps them per player), so the
     // purse scope of its orders, loot and death resolves to them, never to the host's.
     void AdoptLmpPurse(int64 Owner,int32 Money);
@@ -157,14 +165,36 @@ public:
     void BroadcastMagicFx(const AEIUnit& Unit,const FString& Code,float Secs,float K,bool bWarn,bool bNamed);
     void QueueHitFeedback(const AEIUnit& Unit,int32 Number,uint8 Flags,int32 BloodPart=INDEX_NONE,float BloodLoss=0.f,const FString& Impact = FString());
     int64 GuestOwnerOf(const AEIUnit* Unit) const;
+    // A guest's hero in a save's spell rows (CL-988): named by its saved entry's key, as the host's party by its own.
+    // The key's player, or -1; the hero's player and body in that mode's world (a held zone has its own registry).
+    static const TCHAR* const SpellKeyPrefix;  // "guest:"
+    int64 SpellKeyOwner(const FString& Key) const;
+    FString SpellKeyOf(int64 Owner) const;
+    int64 SpellOwnerOf(const class AEIPlayGameMode& Mode, const AEIUnit* Unit) const;
+    AEIUnit* SpellHeroOf(const class AEIPlayGameMode& Mode, int64 Owner) const;
+    // That hero has no body in Mode's world yet, and a connected player may still bring it there: its own player, or
+    // for a saved hero nobody took up yet any guest that has no hero here.
+    bool SpellHeroComes(const class AEIPlayGameMode& Mode, const FString& Key) const;
+    // A new hero plays under the name of a saved one that was not taken up: the next save keeps only the new one.
+    bool SpellKeyReplaced(const FString& Key) const;
+    // From here on this player's hero writes the rows of its name: a zone left in this session names that one, whoever
+    // took up the saved hero of the name. Call it once the rows waiting in the hero's world are resolved.
+    void TakeSpellName(int64 Owner);
+    // Spells that started again in the session's world after a guest was sent its running ones (ReplayStoryEvents).
+    void ShowResumedSpells(const UWorld* World, const TArray<struct FEISavedSpell>& Rows, const TArray<const AEIUnit*>& Units);
+    // A player left: what waited for its hero alone goes on without it, in every world of the session.
+    void ResumeWaitingSpells();
     // Followers (session.gd _merc_owner, spells.gd tame): a companion or pet is the player's who hired or tamed it,
     // -1 for the host's. Its commander is that player while it is connected; else the host commands it (lent).
     int64 FollowerOwnerOf(const AEIUnit* Unit) const;
     int64 FollowerCommanderOf(const AEIUnit* Unit) const;
     int64 MercOwner(int32 N) const;
     bool OwnerPresent(int64 Owner) const;
+    uint8 GuestGodMode(int64 Owner) const;
+    bool SetGuestGodMode(int64 Owner, uint8 Value);
     void AssignFollower(AEIUnit& Unit, int64 Owner);
     void ReleaseMerc(int32 N);
+    void ReleaseScriptControl(AEIUnit& Unit);
     TArray<AEIUnit*> FollowersOf(int64 Owner) const;
     TArray<int64> PresentGuestOwners() const;
     // vm.gd recalc_merc_briefings per player: a guest's own merc variables over the shared ones.
@@ -250,6 +280,7 @@ public:
     // The roster seat of a session owner (0: the host, or none); HasSeat: a seated player now.
     int32 SeatOfOwner(int64 Owner) const;
     bool HasSeat(int32 Seat) const;
+    int64 OwnerOfSeat(int32 Seat) const;  // -1 when absent
     void SendAllProgress();
     // CoopProgress.before_save / flush: settle the credits and send every guest its package now (AUD-521413c).
     void FlushGuestProgress(bool bLeaving);
@@ -295,6 +326,8 @@ public:
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
+    friend class FEICoopGuestSpellsSurviveLoadTest;
+    friend class FEICampaignPhysicalShotSnapshotTest;  // CL-990: the guest's hero's arrows in the same save
     friend class FEICoopSessionFoundationTest;
     friend class FEIPartyDangerPerOwnerTest;  // CursedLands.Campaign.AI.PartyDangerPerOwner (ACC-2457ef6)
     friend class FEICoopDepartureTest;

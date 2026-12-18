@@ -17,6 +17,7 @@
 #include "EIGridNav.h"
 #include "EICoopPlayerController.h"
 #include "EICoopSessionPlayerController.h"
+#include "EIFormats_fog.h"
 #include "EIFormats_unit_view.h"
 #include "Misc/App.h"
 #include <algorithm>
@@ -40,6 +41,18 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 		const auto Center = [&](const auto& R) {return Camp800(Instance, R.x + R.w * 0.5f, R.y + R.h * 0.5f);};
 		if (!Camp || !Camp->IsOpen() || P.IsEmpty()) Result = TEXT("closed");
 		else if (P[0] == TEXT("top")) SlateClick(Instance, Center(ei::camp::topRect(FCString::Atoi(*P[1]))));
+		else if (P[0] == TEXT("step"))
+		{
+			// CL-351: the hero plate's arrow, "step 1" or "step -1", at the middle of where the screen takes its click.
+			const int32 Dir = P.Num() > 1 ? FCString::Atoi(*P[1]) : 1;
+			int32 Points = 0;
+			FVector2D Sum = FVector2D::ZeroVector;
+			for (int32 X = 0; X < 800; ++X)
+				for (int32 Y = 0; Y < 600; ++Y)
+					if (ei::camp::heroStepAt(float(X), float(Y)) == Dir) { Sum += FVector2D(X, Y); ++Points; }
+			if (Points) SlateClick(Instance, Camp800(Instance, float(Sum.X / Points), float(Sum.Y / Points)));
+			else Result = TEXT("no arrow");
+		}
 		else if (P[0] == TEXT("armor")) SlateClick(Instance, Center(ei::camp::armorRect(FCString::Atoi(*P[1]))));
 		else if (P[0] == TEXT("bag")) SlateClick(Instance, Center(ei::camp::bagRect(FCString::Atoi(*P[1]))));
 		else if (P[0] == TEXT("goods")) SlateClick(Instance, Camp800(Instance, 100.0f + FCString::Atof(*P[1]) * 100.0f, 50.0f));
@@ -152,6 +165,9 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 				for (const std::string& Side : Camp->Screen->Sides()) Shown += FString(UTF8_TO_TCHAR(Side.c_str())) + TEXT(",");
 				D.Report->SetStringField(Rest + TEXT("_sides"), Shown);
 				D.Report->SetStringField(Rest + TEXT("_shown_bag"), FString::Join(Camp->Screen->ShownBag, TEXT(",")));
+				D.Report->SetStringField(Rest + TEXT("_shown_goods"), FString::Join(Camp->Screen->ShownGoods, TEXT(",")));
+				Record(D, Rest + TEXT("_goods_filter"), Camp->Screen->GoodsFilter[Camp->Screen->SpellGoods() ? 1 : 0]);
+				Record(D, Rest + TEXT("_bag_filter"), Camp->Screen->Filter);
 			}
 			D.Report->SetNumberField(Rest + TEXT("_goods"), Camp->ShopGoods().Num());
 			if (Camp->Screen.IsValid()) D.Report->SetStringField(Rest + TEXT("_mode"), Camp->Screen->Mode);
@@ -615,7 +631,7 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 			if (!U || U->bPlayerUnit || !U->IsAlive() || !AI || !AI->IsHostile(U)) continue;
 			for (const AEIUnit* H : Heroes)
 			{
-				if (FVector::Dist2D(U->GetActorLocation(), H->GetActorLocation()) < Range) {U->Kill();break;}
+				if (FVector::Dist2D(U->GetActorLocation(), H->GetActorLocation()) < Range) {U->Kill(ei::anim::BlowSide::Front);break;}
 			}
 		}
 	}
@@ -755,7 +771,7 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 		}
 		else if (Rest == TEXT("finish"))
 		{
-			Opponent->Kill();
+			Opponent->Kill(ei::anim::BlowSide::Front);
 			OwnAI->ScriptStop();
 			D.Report->SetBoolField(TEXT("tutorial_opponent_dead"), !Opponent->IsAlive());
 		}
@@ -789,6 +805,26 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 bool RunFoeStageCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld* World, AEIPlayGameMode* Mode,
 	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result)
 {
+	if (Cmd == TEXT("quickpick"))
+	{
+		// CL-344: the enemy a quick cast of this seat's hero goes to. The host also says what its own rule picks for the
+		// guest's hero, from the units themselves.
+		auto* Session = UEICoopSessionSubsystem::Get(World);
+		if (Mode && Session)
+		{
+			const auto Pick = [&](AEIUnit* Hero) { return Hero ? double(Session->EntityOf(AEIPlayerController::NearestEnemy(Hero))) : -1.0; };
+			Record(D, Rest + TEXT("_pick"), Pick(Mode->Party.IsEmpty() ? nullptr : Mode->Party[0].Get()));
+			Record(D, Rest + TEXT("_guest_pick"), Pick(Session->GuestHeroes().IsEmpty() ? nullptr : Session->GuestHeroes()[0]));
+		}
+		else if (const auto* View = PC ? PC->HUDView(PC->GuestOwnEntity()) : nullptr)
+		{
+			Record(D, Rest + TEXT("_pick"), double(PC->HUDQuickCastTarget(*View)));
+			const auto* Enemies = PC->GuestRecord().QuickCastEnemies.Find(PC->GuestOwnEntity());
+			Record(D, Rest + TEXT("_enemies"), Enemies ? Enemies->Ids.Num() : 0);
+		}
+		else Result = TEXT("no hero");
+		return true;
+	}
 	if (Cmd == TEXT("bringfoe") && Mode)
 	{
 		// CL-630 (host): "bringfoe host|guest M" puts the nearest living foe of that seat's hero M metres from it, made
@@ -831,46 +867,129 @@ bool RunFoeStageCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld
 		Foe->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
 		Foe->SetLogicSpot(At);
 		Foe->NoteLogicDrawn(At);
+		// Optional fixture for chain spells. Keep all recipients in range through
+		// the initial fog refresh and the delayed jumps, using normal stun logic.
+		if (Args.Num() > 2 && Args[2] == TEXT("hold"))
+		{
+			ei::spells::Buff Hold;
+			Hold.ticks = 120;
+			Hold.stun = true;
+			Foe->AddBuff("stun", Hold);
+		}
 		Foe->SetScriptHidden(false);
 		Record(D, (Args.IsEmpty() ? FString(TEXT("host")) : Args[0]) + TEXT("_foe"), Session ? double(Session->EntityOf(Foe)) : 0.0);
 		return true;
 	}
+	if (Cmd == TEXT("farpursuer") && Mode)
+	{
+		// CL-560 (host): "farpursuer LABEL M" puts a foe that fights the host's hero, and which that hero has noticed, M
+		// metres beyond the fog's relevance radius (inside it when negative) with a clear line of sight to it, and holds
+		// it there. Every other foe dies, so it is the one red dot a minimap can show. "farpursuer LABEL" reads it again:
+		// its distance to the nearest hero, the radius, whether it is still noticed, in clear sight, and fogged.
+		static TWeakObjectPtr<AEIUnit> Pursuer;
+		TArray<FString> Args;
+		Rest.ParseIntoArrayWS(Args);
+		auto* Session = UEICoopSessionSubsystem::Get(World);
+		const auto* Fog = UEIUnitFogSubsystem::Get(World);
+		AEIUnit* Hero = AEIPlayGameMode::MainHero(Mode);
+		auto* AI = Hero ? Cast<AEIUnitAI>(Hero->GetController()) : nullptr;
+		if (Args.IsEmpty() || !Session || !Fog || !AI || !Mode->Map) { Result = TEXT("no hero or fog"); return true; }
+		TArray<AEIUnit*> Heroes = Session->GuestHeroes();
+		Heroes.AddUnique(Hero);
+		const float Relevance = ei::fog::relevance(Fog->FirstRange);
+		const auto Nearest = [&](const FVector& At)
+		{
+			double Best = TNumericLimits<double>::Max();
+			for (const AEIUnit* H : Heroes) if (H) Best = FMath::Min(Best, FVector::Dist2D(At, H->GetActorLocation()) / 100.0);
+			return Best;
+		};
+		// The fog's own eye ray (UEIUnitFogSubsystem::TickAuthority): its two bodies, the map's crowns and trunks.
+		const auto ClearSight = [&](const AEIUnit* To)
+		{
+			FVector From, Feet;
+			float EyeZ, TargetZ, Radius;
+			UEIUnitFogSubsystem::FogBody(Hero, false, From, EyeZ, Radius);
+			UEIUnitFogSubsystem::FogBody(To, true, Feet, TargetZ, Radius);
+			const FVector A(From.X, From.Y, EyeZ * 100.0), B(Feet.X, Feet.Y, TargetZ * 100.0);
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(EIFarPursuer), false);
+			Mode->Map->IgnoreSightPass(Params);
+			Params.AddIgnoredActor(Hero);
+			Params.AddIgnoredActor(To);
+			return !World->LineTraceTestByObjectType(A, B, FCollisionObjectQueryParams(ECC_WorldStatic), Params)
+				&& Mode->Map->SightRay(A, B) > 0.0001f;
+		};
+		if (Args.Num() > 1)
+		{
+			AEIUnit* Foe = Pursuer.Get();
+			if (!Foe || !Foe->IsAlive() || Foe->GetWorld() != World)
+			{
+				Foe = nullptr;
+				double Best = TNumericLimits<double>::Max();
+				for (AEIUnit* U : Mode->Units)
+				{
+					if (!U || !U->IsAlive() || U->bPlayerUnit || U->MercNumber >= 0 || U->bScriptHidden || !AI->IsHostile(U) || !Cast<AEIUnitAI>(U->GetController())) continue;
+					const double Dist = FVector::DistSquared2D(U->GetActorLocation(), Hero->GetActorLocation());
+					if (Dist < Best) { Best = Dist; Foe = U; }
+				}
+			}
+			if (!Foe) { Result = TEXT("no foe"); return true; }
+			Pursuer = Foe;
+			Foe->HP = Foe->Stats.MaxHP = 10000.0f;
+			for (AEIUnit* U : TArray<AEIUnit*>(Mode->Units))
+				if (U && U != Foe && U->IsAlive() && !U->bPlayerUnit && AI->IsHostile(U)) U->Kill(ei::anim::BlowSide::Front);
+			const double Offset = FCString::Atod(*Args[1]);
+			const FVector2D Size = Mode->Map->SizeEI();
+			bool bPlaced = false;
+			for (int32 I = 0; I < 72 * 5 && !bPlaced; ++I)
+			{
+				// Every 5 degrees, then farther out in 4 m steps (nearer in for a place inside the radius).
+				const double Metres = Relevance + Offset + (Offset < 0.0 ? -4.0 : 4.0) * double(I / 72);
+				const double Angle = FMath::DegreesToRadians(double(I % 72) * 5.0);
+				FVector At = Hero->GetActorLocation() + FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.0) * Metres * 100.0;
+				const double X = At.X / 100.0, Y = -At.Y / 100.0;
+				if (Metres < 5.0 || X < 4.0 || Y < 4.0 || X > Size.X - 4.0 || Y > Size.Y - 4.0) continue;
+				if (Offset >= 0.0 && Nearest(At) < Relevance + Offset - 10.0) continue;  // beyond the guest's eye too
+				At.Z = Mode->Map->HeightAtEI(float(X), float(Y)) * 100.0 + Foe->GetSimpleCollisionHalfHeight();
+				Foe->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+				Foe->SetLogicSpot(At);
+				Foe->NoteLogicDrawn(At);
+				bPlaced = ClearSight(Foe);
+			}
+			if (!bPlaced) { Result = TEXT("no clear line of sight at that distance"); return true; }
+			CastChecked<AEIUnitAI>(Foe->GetController())->OrderAttack(Hero);
+			ei::spells::Buff Hold;
+			Hold.ticks = 1200;
+			Hold.stun = true;
+			Foe->AddBuff("stun", Hold);
+			AI->RestoreNoticed(Foe);
+		}
+		const AEIUnit* Foe = Pursuer.Get();
+		if (!Foe) { Result = TEXT("no pursuer"); return true; }
+		const FString Pre = Args[0] + TEXT("_pursuer_");
+		Record(D, Pre + TEXT("metres"), Nearest(Foe->GetActorLocation()));
+		Record(D, Pre + TEXT("relevance"), Relevance);
+		Record(D, Pre + TEXT("entity"), double(Session->EntityOf(Foe)));
+		D.Report->SetBoolField(Pre + TEXT("noticed"), AI->HasNoticed(Foe));
+		D.Report->SetBoolField(Pre + TEXT("clear"), ClearSight(Foe));
+		D.Report->SetBoolField(Pre + TEXT("fogged"), Foe->FoggedForPeers());
+		return true;
+	}
 	if (Cmd == TEXT("foescreen"))
 	{
-		// CL-630: "foescreen TAG": where this seat draws its nearest living foe (the report's TAG_x, TAG_y in viewport
-		// pixels), so a real-input run can end a drag box on it.
+		// CL-630 drags and clicks this pixel on the Windows desktop. A missed retry must not reuse it.
 		APlayerController* Local = Instance ? Instance->GetFirstLocalPlayerController(World) : nullptr;
-		const AActor* Hero = nullptr;
-		const AActor* Foe = nullptr;
-		double Best = 1e30;
-		if (PC)
+		const FNearProbe Foe = NearestProbeUnit(Local, ENearProbe::ScreenFoe);
+		if (!Foe.Body)
 		{
-			Hero = PC->HUDSubject(OwnHeroEntity(PC));
-			for (const int64 Id : PC->HUDSubjects())
-			{
-				const auto* V = PC->HUDView(Id);
-				const AActor* A = PC->HUDSubject(Id);
-				if (!V || !A || !Hero || V->party || !V->alive || !ei::unitview::canInspect(*V, PC->HUDContext().epoch)) continue;
-				const double Dist = FVector::DistSquared(A->GetActorLocation(), Hero->GetActorLocation());
-				if (Dist < Best) { Best = Dist; Foe = A; }
-			}
+			D.Report->RemoveField(Rest + TEXT("_x"));
+			D.Report->RemoveField(Rest + TEXT("_y"));
+			D.Report->RemoveField(Rest + TEXT("_entity"));
+			Result = TEXT("no foe on screen");
+			return true;
 		}
-		else if (Mode && !Mode->Party.IsEmpty() && Mode->Party[0])
-		{
-			const AEIUnit* H = Mode->Party[0];
-			Hero = H;
-			const auto* AI = Cast<AEIUnitAI>(H->GetController());
-			for (AEIUnit* U : Mode->Units)
-			{
-				if (!U || !U->IsAlive() || U->bPlayerUnit || !AI || !AI->IsHostile(U)) continue;
-				const double Dist = FVector::DistSquared(U->GetActorLocation(), H->GetActorLocation());
-				if (Dist < Best) { Best = Dist; Foe = U; }
-			}
-		}
-		FVector2D Pixel;
-		if (!Local || !Foe || !Local->ProjectWorldLocationToScreen(Foe->GetActorLocation(), Pixel)) { Result = TEXT("no foe on screen"); return true; }
-		Record(D, Rest + TEXT("_x"), Pixel.X);
-		Record(D, Rest + TEXT("_y"), Pixel.Y);
+		Record(D, Rest + TEXT("_x"), Foe.Pixel.X);
+		Record(D, Rest + TEXT("_y"), Foe.Pixel.Y);
+		Record(D, Rest + TEXT("_entity"), double(Foe.Entity));
 		return true;
 	}
 	return false;

@@ -47,9 +47,11 @@ bool FEICoopMotionWireTest::RunTest(const FString& Parameters)
     FEICoopMotion Rare = Walk;
     Rare.HasBody = true; Rare.Body[2].Health = 3.5f; Rare.Body[5].State = 2; Rare.Rate = .5f;
     Rare.EyeIdleClip = TEXT("idle2"); Rare.Clip = TEXT("smré"); Rare.ReviveStep = 4; Rare.Dead = true; Rare.InActionClip = true;
+    Rare.Steers = false;
     Rare.Visible = false;
     if (!TestTrue(TEXT("rare row round-trips"), RoundTrip(Rare, Back, Bytes))) return false;
     Expected = Rare; Expected.Feet = Back.Feet;
+    TestFalse(TEXT("a leader the stick may not walk"), Back.Steers);
     TestTrue(TEXT("rare fields equal"), EICoopViewWire::SameMotionState(Expected, Back) && Back.Pose == Rare.Pose);
 
     // ONE-7f913f9: a unit the fog takes is hidden *and* fogged, so the guest fades it out as the host does. The packed

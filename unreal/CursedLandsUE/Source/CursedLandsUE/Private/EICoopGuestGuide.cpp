@@ -22,18 +22,6 @@ bool AEICoopSessionPlayerController::SeatSelfCastOk() const
     return const_cast<AEICoopSessionPlayerController*>(this)->GuestAimPending(GuestDirect.Entity,nullptr,true);
 }
 
-FEISeatHintTarget AEICoopSessionPlayerController::SeatDirectHintTarget() const
-{
-    auto* Self=const_cast<AEICoopSessionPlayerController*>(this);
-    FEISeatHintTarget Out;
-    const auto Action=FieldDirectInteractionTarget(true);  // the shared target (CL-358), the host's too
-    if (const auto* Target=Action.Unit?Self->HUDView(int64(Action.Unit)):nullptr) {
-        Out.bUnit=true;Out.Name=EIUnitView::LocalizedName(*Target,this);Out.bAlive=Target->alive;Out.bRevivable=Self->GuestCanRevive(*Target);
-    }
-    Out.Lever=Action.Lever.Get();Out.bExit=Action.Exit>=0;
-    return Out;
-}
-
 bool AEICoopSessionPlayerController::SeatGuideFollowMarker()
 {
     // This seat's follow is its selection's record, and its direct view follows its leader.

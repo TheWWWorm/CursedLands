@@ -1,6 +1,6 @@
 // The system's file dialogs on macOS (EIMods::PickFiles / PickFolder; Windows has comdlg32 and shell32 in
 // EIModHttp.cpp): an NSOpenPanel, run on the main thread as UE's own Mac dialogs are (DesktopPlatformMac), because
-// the game thread is not Cocoa's. Only Apple targets compile .mm files.
+// the game thread is not Cocoa's. The Mac folder excludes Objective-C++ from Android builds (CL-927).
 #include "CoreMinimal.h"
 
 #if PLATFORM_MAC

@@ -9,6 +9,7 @@
 
 namespace ei::training { struct QuestItemZone; }  // EIFormats_training.h
 
+enum class EEIMobLoad : uint8;
 class AEIMapActor;
 class AEIUnit;
 class UEICoopSessionSubsystem;
@@ -232,16 +233,18 @@ public:
 
 	// Takes a unit out of the world with its controller (a looted body,
 	// RemoveUnitFromServer), keeping its combat counters for the smoke log.
+	AEIUnit* SpawnScriptUnit(const struct FEIUnitSpawn& Record);
 	void RemoveUnit(AEIUnit* Unit);
 	// Script AddMob (vm.gd _add_mob): AEIMapActor::AddMob, then its units
 	// spawned (world.spawn_unit) and its torches' fires. Out: the .mob; the
 	// new units in NewUnits. False when it was added before or is missing.
-	bool AddMob(const FString& File, ei::Mob& Out, TArray<AEIUnit*>& NewUnits);
+	bool AddMob(const FString& File, ei::Mob& Out, TArray<AEIUnit*>& NewUnits, EEIMobLoad LoadMode = {});
 	// Script AddUnitUnderControl(player, unit) (vm.gd): the NPC joins the
 	// player's side and commands (a party unit's AI without its logics, side
 	// 0); not a roster hero: it gains no experience and does not travel.
-	// False for a party unit or none.
-	bool TakeUnderControl(AEIUnit* U);
+	// An explicit owner can take over an escort. Leave the saved
+	// controller intact on restore and never transfer a permanent hero.
+	bool TakeUnderControl(AEIUnit* U, int64 ByPlayer = -1);
 	// Script RemoveUnitFromControl(unit) (game.exe 0x4b6760 case 0x84 -> 0x5300d0(0), AUD-59d327e): the owner
 	// is cleared and the unit leaves the player's live list. It stays where it stands as an NPC; its side is
 	// left as it is (the original changes none). False unless a script took it under control.
@@ -302,12 +305,12 @@ public:
 	FString EndingStage, CreditsFirst, CreditsTrack;
 	int32 Endings = 0, CreditsLines = 0;
 	float CreditsSpeed = 0.0f, CreditsShownSeconds = 0.0f, CreditsMusicSeconds = 0.0f;
-	// Script GodMode(player, 0|1) (CampaignState.god_modes): the player's units
-	// take no damage and run without the stamina gate; saved and carried.
+	// Player zero's script byte. Each guest has its own checkpoint field.
 	int32 GodMode = 0;
 	static bool GodModeOn(const UObject* WorldContext);
-	// AUD-3842ebd: the flag is player 0's (the original's per-player byte, Godot's god_modes[controller]); a co-op
-	// guest's hero and the followers it owns are other players and stay mortal. Both gates (hits, running) ask this.
+	// AUD-3842ebd: resolve a hero or follower by its owner. Any nonzero
+	// value protects it and allows free running. Values >= 2 also affect attacks.
+	static uint8 GodModeLevelFor(const class AEIUnit& Unit);
 	static bool GodModeFor(const class AEIUnit& Unit);
 	// The unit built in any world (the main menu's island creatures too):
 	// stats, gear, its AI's logic, patrol and motivations, the hostility
@@ -398,10 +401,13 @@ public:
 	// party's records are deployed by RedeployParty or at the next zone entry
 	// (meanwhile, bPartySwapped: saves and trips carry those records).
 	bool CreateParty(const FString& Name);
+	void RemoveStoredParty(const FString& Name);
 	bool SetCurrentParty(const FString& Name);
 	bool CopyPartyStats(const FString& From, const FString& To);
 	bool CopyPartyItems(const FString& From, const FString& To);
-	bool MovePartyLoot(const FString& From, const FString& To, bool bCopy);
+	bool MovePartyLoot(const FString& From, const FString& To, bool bCopy, bool bStoredOnly = false);
+	FEILuaPartyLoot LuaPartyLoot;
+	void CaptureLuaPartyLoot(FEILuaPartyLoot& Out) const;
 	bool RedeployParty();
 	// Play log: "<current>[prototypes] | <parked>[prototypes] live<0|1> ...".
 	FString PartyRosterText() const;
@@ -563,6 +569,7 @@ protected:
 
 private:
 #if WITH_DEV_AUTOMATION_TESTS
+	friend class FEICoopGuestSpellsSurviveLoadTest;
 	friend class FEICampaignTravelPreflightTest;
 	friend class FEIFlierIgnoresSpellAreaTest;
 	friend struct FEIGridAccWorld;
@@ -810,15 +817,29 @@ private:
 	// moment after 40 % that a spell is in flight, landing later or lasting.
 	bool SaveSmokeDue() const;
 	bool TickSaveSmoke();
-	// A unit in a save's spell records: a .mob spawn index, -2 - a party index, -1 none.
+	// A unit in a save's spell records: a .mob spawn index, -2 - a party index, GuestSpellRef - a guest's owner while
+	// the rows are being written or resumed (the save keeps its key instead, CL-988), -1 none.
+	static constexpr int32 GuestSpellRef = -1000000;
 	int32 SpellRef(const AEIUnit* U) const;
 	AEIUnit* UnitOfRef(int32 Ref) const;
-	// ActorRefs.of / resolve for the party actors of running spells (AUD-aba1ed7): the key a party unit is saved by,
-	// and the saved rows put back on this party: each party ref re-pointed at the unit with its key, a row whose party
-	// actor is not here dropped. Rows without keys (older saves) keep their index.
 	static FString SpellPartyKey(const AEIUnit* U);
+	// ActorRefs.of / resolve for the party actors of running spells (AUD-aba1ed7): the key a party unit is saved by, and
+	// the saved rows put back on this party: each ref re-pointed at the unit with its key, a row whose party actor is not
+	// here dropped. Rows without keys (older saves) keep their index.
 	void KeySpellParty(TArray<FEISavedSpell>& Rows) const;
-	TArray<FEISavedSpell> SpellRowsForParty(const TArray<FEISavedSpell>& Rows) const;
+	// The rows to run now. One that needs a guest's hero not standing here yet goes to WaitingSpells.
+	TArray<FEISavedSpell> SpellRowsForParty(const TArray<FEISavedSpell>& Rows);
+	void SaveSpells(class UEISaveGame* Save) const;
+	// The hero a saved guest key names, if it stands here; else whether its player is here and its body on its way.
+	AEIUnit* GuestHeroOfKey(const FString& Key, bool& bOnWay) const;
+	void ResumeWaitingShots();  // the arrows' part: AEIMissile::ResumeWaiting (CL-990)
+	// The saved spells by or on a guest's hero until its body is deployed (UEICoopSessionSubsystem::
+	// PrepareGameplayPeer). They belong to this world: a trip leaves them in its stored zone, as the host's (CL-155).
+	TArray<FEISavedSpell> WaitingSpells;
+public:
+	void ResumeWaitingSpells();
+	bool ScriptEffectWaits(int64 Player) const;
+private:
 	// -EIPlayGait=<0..3>: the party's gait once the navmesh is ready (0 crawl, 1 sneak).
 	int32 SmokeGait = -1;
 	float SmokeWound = -1.0f;

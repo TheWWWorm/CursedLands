@@ -1,5 +1,6 @@
 // LAN discovery, the optional internet directory and router port forwarding.
 #include "EICoopNetServices.h"
+#include "EILmp.h"
 #include "EIArenaOnline.h"
 #include "EICoopFrontend.h"
 #include "EIOptions.h"
@@ -184,7 +185,11 @@ void FEICoopLan::Tick(float DeltaSeconds)
 TArray<ei::netmenu::Game> FEICoopLan::Games(int32 Column, bool bDescending) const
 {
 	TArray<ei::netmenu::Game> Out;
-	for (const auto& G : List.list(Column, bDescending)) Out.Add(G);
+	std::vector<std::string> Bases;
+	if (Column == 2)
+		if (const auto* Lmp = UEILmpSubsystem::Get(Frontend.Get()))
+			for (const auto& Base : Lmp->Bases()) Bases.push_back(Narrow(Base));
+	for (const auto& G : List.list(Column, bDescending, Bases)) Out.Add(G);
 	return Out;
 }
 TOptional<ei::netmenu::Game> FEICoopLan::GameAt(const FString& Address) const

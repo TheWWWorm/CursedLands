@@ -1248,7 +1248,13 @@ bool SEICampScreen::BagPasses(const ei::Database& Db, const FString& Item, int32
 		const std::string K = ei::shops::kind(Db, Id);
 		return K == "spell" || K == "keystone" || K == "rune";
 	}
-	return ei::camp::passes(ei::camp::bagKind(Db, Id), Id, F, IsSkills() || IsSpellShop(), IsRepair());
+	if (IsSpellConstr() && F == 1)
+	{
+		// The original item strip groups the two spell components on the same tab.
+		const std::string K = ei::shops::kind(Db, Id);
+		return K == "keystone" || K == "rune";
+	}
+	return ei::camp::passes(ei::camp::bagKind(Db, Id), Id, F, IsSkills() || SpellGoods(), IsRepair());
 }
 
 TArray<FString> SEICampScreen::BagList() const
@@ -2290,6 +2296,44 @@ bool SEICampScreen::ClickAt(float X, float Y, bool bShift)
 			Move(ConstrItem, Key);
 			return false;
 		}
+		if (!Key.IsEmpty() && EIOptions::Get("switch_filters") != 0)
+		{
+			// GH-337: CampPages::TopicClicked (game.exe 0x6110b0). Empty parts cycle the
+			// corresponding stock tabs. A filled slot has already returned its piece above.
+			const auto Cycle = [this](int32 First, int32 Count)
+			{
+				const int32 Current = GoodsFilter[SpellGoods() ? 1 : 0];
+				SetGoodsFilter(Current >= First && Current < First + Count - 1 ? Current + 1 : First);
+			};
+			switch (ConstrHelp)
+			{
+			case ei::camp::ConstrReadyHelp:
+			case ei::camp::SpellReadyHelp:
+				SetFilter(2);
+				SetGoodsFilter(5);
+				break;
+			case ei::camp::ConstrBpHelp:
+				SetFilter(0);
+				Cycle(0, 4);
+				break;
+			case ei::camp::ConstrMatHelp:
+				SetFilter(0);
+				SetGoodsFilter(4);
+				break;
+			case ei::camp::ConstrSpellHelp:
+				SetFilter(2);
+				break;
+			case ei::camp::SpellKeyHelp:
+				SetFilter(1);
+				Cycle(0, 3);
+				break;
+			case ei::camp::SpellRuneHelp:
+				SetFilter(1);
+				Cycle(3, 2);
+				break;
+			}
+			return false;
+		}
 		for (int32 I = 0; I < RepairPile.Num() && IsRepair(); ++I)
 		{
 			if (ei::camp::repairRect(I).contains(X, Y))
@@ -2378,7 +2422,7 @@ FString SEICampScreen::TipFor(float X, float Y)
 	// A side button's or the bag row's ("tip <id>", all its lines: the title,
 	// then the explanation), else a filled cell's.
 	// The skills screen's own filter kinds have the remake's tips.
-	if (const int32 F = ei::camp::filterAt(X, Y); (IsSkills() || IsSpellShop()) && (F == 0 || F == 2))
+	if (const int32 F = ei::camp::filterAt(X, Y); ((IsSkills() || IsSpellShop()) && (F == 0 || F == 2)) || (IsSpellConstr() && F == 2))
 	{
 		return EIText::T(F == 0 ? TEXT("Spells, keystones and runes") : TEXT("Ready spells"));
 	}

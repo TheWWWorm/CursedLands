@@ -12,6 +12,14 @@ Extract the complete distribution into a writable folder and run
 together. The launcher starts and monitors the real Unreal game executable.
 It requires 64-bit Windows 10/11 and .NET Framework 4.8.
 
+When the game gets a taskbar button, the launcher leaves the taskbar and waits
+in the notification area. Its tray icon, the icon's **Show launcher** menu item
+or starting the launcher again shows it. It follows the game through restarts
+the game makes itself to apply mods, a rules profile or imported game files,
+and returns when the game has closed or failed to start. Play and Recovery
+behave alike; graphics checks never hide the launcher. Closing the launcher
+while the game runs leaves the game running.
+
 The graphics panel writes the game's `EIOptions.cfg`, preserving unrelated
 settings, bindings, comments and unchanged automatic choices. It exposes
 DirectX 12, TSR, supported DLSS/FSR versions, quality, path-traced lighting,
@@ -41,10 +49,14 @@ Build output is `.dev/launcher`. Native tests cover signatures, checksums,
 interrupted downloads, traversal protection, first installation, transactional
 activation, rollback, profile migration and probe process-tree cancellation.
 Electron checks render the real interface at 700×560 through 3840×2160,
-including 200% DPI, in all three languages.
+including 200% DPI, in all three languages. `node
+launcher/electron/check-tray.cjs` packages the launcher in a temporary folder
+and runs it around a stand-in game with Unreal's window classes, recording the
+taskbar buttons and tray icon of both; `--trace` prints the record. It needs
+the interactive desktop, but neither Unreal nor `ue_turn`.
 
 In the private development checkout, `EI_LAUNCHER_UI=1 python tools/run_tests.py
-test_windows_launcher` registers the native, packaging and UI cases with the
+test_windows_launcher` registers the native, packaging, UI and tray cases with the
 normal tool suite. `tools/tests/test_unreal_launcher.py` is the actual game regression. Set
 `EI_UE_LAUNCHER_OUT` to an evidence directory for the editor case. For a
 packaged build, use the registered runner:

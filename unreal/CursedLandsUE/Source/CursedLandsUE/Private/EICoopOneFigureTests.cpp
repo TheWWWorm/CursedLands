@@ -6,11 +6,14 @@
 #include "EICoopViewWire.h"
 #include "EIGraphicsSettings.h"
 #include "EIOptions.h"
+#include "EISeveredLimb.h"
+#include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
@@ -216,6 +219,65 @@ bool FEICoopOneFigureRebuildTest::RunTest(const FString& Parameters)
     Replica->CommitFigure(Second, Trained);
     TestTrue(TEXT("guest replica: the new figure is shown"), Replica->Figure == Second);
     Check(TEXT("guest replica"), ReplicaBefore, Replica->Figure);
+
+    // ONE-cf03121: a severed limb flies outward from the body on every seat. Before, the host threw both arms away from
+    // the attacker and a guest's replica threw both straight ahead; outward, the two arms leave on opposite sides.
+    auto* Victim = World->SpawnActor<AEIUnit>(FVector(1200, 0, 100), FRotator(0, 40, 0), Spawn);
+    auto* Striker = World->SpawnActor<AEIUnit>(FVector(1500, 0, 100), FRotator::ZeroRotator, Spawn);
+    auto* Seen = World->SpawnActor<AEICoopReplica>(FVector(1800, 0, 0), FRotator::ZeroRotator, Spawn);
+    if (!TestTrue(TEXT("a victim, its striker and the victim's replica"), Victim && Striker && Seen)) return false;
+    Victim->Prototype = Unit->Prototype;Victim->ApplyStats(Stats);
+    if (!TestTrue(TEXT("the victim's figure"), Victim->SetupGear(Body))) return false;
+    Victim->bPlayerUnit = true;Victim->Stats.MaxHP = Victim->HP = 100;
+    // CL-967: the second number is the damage that cuts a part, here type 3 the left arm and type 4 the right. A guest read
+    // it as the missing parts themselves, so it showed the right arm and a leg cut off.
+    Victim->Body = ei::play::makeBody({ei::play::PartSpec{}, {1, 0, 1, 0.75f}, {2, 1u << 3, 0.2f, 0.1f}, {2, 1u << 4, 0.2f, 0.1f}, {}, {}}, 100);
+    FEICoopSpawn Admit;
+    Admit.View = EICoopViewWire::Capture(*Victim, 70, 1);
+    Admit.View.Look.Prototype = Unit->Prototype;Admit.View.Look.Template = Stats.Figure;Admit.View.Look.Complexion = Stats.Complexion;
+    Admit.Motion = EICoopViewWire::CaptureMotion(*Victim, 70, Admit.View.Version);
+    if (!TestTrue(TEXT("the replica admitted"), Seen->Initialize(Admit) && Seen->ReadView())) return false;
+    World->TimeSeconds = 10.0;
+    const auto Rendered = [](AActor* Shown) { Shown->ForEachComponent<UPrimitiveComponent>(false, [](UPrimitiveComponent* Part) { Part->SetLastRenderTime(9.9f); }); };
+    TSet<AEISeveredLimb*> Known;
+    const auto Thrown = [&](const TCHAR* Seat) -> FVector2D
+    {
+        FVector2D Way = FVector2D::ZeroVector;
+        int32 Count = 0;
+        for (TActorIterator<AEISeveredLimb> It(World); It; ++It)
+        {
+            if (Known.Contains(*It)) continue;
+            Known.Add(*It);
+            ++Count;
+            Way = FVector2D(It->Box->GetPhysicsLinearVelocity());
+        }
+        TestEqual(FString::Printf(TEXT("%s: one limb thrown"), Seat), Count, 1);
+        TestTrue(FString::Printf(TEXT("%s: it flies"), Seat), Way.Size() > 100.0);
+        return Way.GetSafeNormal();
+    };
+    FVector2D HostWay[2], GuestWay[2];
+    for (int32 Arm = 0; Arm < 2; ++Arm)
+    {
+        Rendered(Victim);
+        Rendered(Seen);
+        FEISpellDamageEvent Blow;
+        Blow.bParts = Blow.bOwnerOnly = true;
+        Blow.Parts[2 + Arm] = 100;
+        Blow.Type = 3 + Arm;
+        Victim->TakeDamage(100, Blow, nullptr, Striker);
+        if (!TestTrue(TEXT("the arm is cut and the victim lives"), Victim->IsAlive() && Victim->Body.parts[2 + Arm].state == 1)) return false;
+        HostWay[Arm] = Thrown(TEXT("host unit"));
+        if (!TestTrue(TEXT("the replica takes the wound"), Seen->ApplyViewMotion(1, 2 + Arm, EICoopViewWire::CaptureMotion(*Victim, 70, Admit.View.Version))
+            == ei::coopview::Decision::Accepted)) return false;
+        const int32 Missing = Arm == 0 ? 1 << 2 : (1 << 2) | (1 << 3);
+        TestEqual(TEXT("host unit: the cut arms are the missing parts"), Victim->Figure->SeveredMask(), Missing);
+        TestEqual(TEXT("guest replica: the same parts (before: those named by the damage that cuts them)"), Seen->Figure->SeveredMask(), Missing);
+        GuestWay[Arm] = Thrown(TEXT("guest replica"));
+    }
+    TestTrue(FString::Printf(TEXT("host: the arms leave on opposite sides (%s, %s; before: both away from the striker)"), *HostWay[0].ToString(), *HostWay[1].ToString()),
+        FVector2D::DotProduct(HostWay[0], HostWay[1]) < 0.0);
+    TestTrue(FString::Printf(TEXT("guest: so do the replica's (%s, %s; before: both straight ahead)"), *GuestWay[0].ToString(), *GuestWay[1].ToString()),
+        FVector2D::DotProduct(GuestWay[0], GuestWay[1]) < 0.0);
     return !HasAnyErrors();
 }
 

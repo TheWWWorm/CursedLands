@@ -136,6 +136,47 @@ bool FEIUseKneelTest::RunTest(const FString& Parameters)
 	for (int32 Again = 1; Again <= 4; ++Again) CrawlMods.Append(SpecialModifiers(Loot(ei::play::StanceCrawl, -2000.0 - 400.0 * Again)));
 	TestTrue(TEXT("crawling loots played special clips"), CrawlMods.Num() >= 4);
 	for (const uint32 M : CrawlMods) TestTrue(FString::Printf(TEXT("a crawling loot plays modifier 53 or 22, not %u"), M), M == 53u || M == 22u);
+
+	// AUD-09c18ed: a loot or a theft whose clip marks no hit frame settles when the clip ends (before: halfway through
+	// it), and a mark past the clip's end settles there too (before: that much later).
+	const auto SettleAgainstClip = [&](int32 HitFrame, bool bSteal, double X)
+	{
+		const FString Label = FString::Printf(TEXT("%s, hit frame %d"), bSteal ? TEXT("theft") : TEXT("loot"), HitFrame);
+		auto* Records = const_cast<TArray<ei::anim::AdbClip>*>(Data->AdbClips(Stats.Figure));
+		TArray<int32> Was;
+		for (ei::anim::AdbClip& Record : *Records)
+		{
+			Was.Add(Record.hitFrame);
+			Record.hitFrame = HitFrame;
+		}
+		ON_SCOPE_EXIT { for (int32 I = 0; I < Was.Num(); ++I) (*Records)[I].hitFrame = Was[I]; };
+		AEIUnit* Body = Spawn(FVector(X + 60.0, 0.0, 150.0), TEXT("body"));
+		AEIUnit* User = Spawn(FVector(X, 0.0, 150.0), TEXT("user"));
+		AEIUnitAI* AI = User ? Cast<AEIUnitAI>(User->GetController()) : nullptr;
+		if (!TestTrue(Label + TEXT(": a user and a body"), Body && AI)) return;
+		Body->bPlayerUnit = false;
+		if (bSteal) AI->OrderSteal(Body, false);
+		else
+		{
+			Body->Kill();
+			Body->Loot = {TEXT("money [7]")};
+			AI->OrderLoot(Body, false);
+		}
+		for (int32 Tick = 0; Tick < 300 && AI->State == AEIUnitAI::EState::Looting && AI->LootPhase != 2; ++Tick)
+		{
+			++GFrameCounter;
+			User->Tick(ei::play::LogicTick);
+			if (AI->LootPhase > 0) AI->LootTick(ei::play::LogicTick);
+		}
+		const float Clip = User->Figure->ClipLength();
+		if (!TestTrue(Label + TEXT(": the use clip has begun"), AI->LootPhase == 2 && Clip > 0.0f
+			&& Data->AdbHitFrame(User->Figure->Template(), User->Figure->CurrentClip()) == HitFrame)) return;
+		TestEqual(Label + TEXT(": it settles at the clip's end"), AI->ImpactIn, Clip, 0.001f);
+	};
+	SettleAgainstClip(-1, false, 8000.0);
+	SettleAgainstClip(-1, true, 8400.0);
+	SettleAgainstClip(100000, false, 8800.0);
+	SettleAgainstClip(100000, true, 9200.0);
 	return !HasAnyErrors();
 }
 #endif

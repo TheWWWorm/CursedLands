@@ -279,45 +279,17 @@ void AEICoopSessionPlayerController::GuestToggleJournal()
 {
 	if (auto* Hud = Cast<AEIHUD>(GetHUD()); Hud && EICoopGuest::IsGuest(this)) Hud->ToggleJournal();
 }
-void AEICoopSessionPlayerController::GuestQuick(bool bSave, bool bLatest)
+void AEICoopSessionPlayerController::SeatQuick(bool bSave, bool bLatest)
 {
-	// Session.can_quick_save_load, with the host's own check behind it.
+	// Transport: the host asks FieldQuickRefusal again for this player (RunGuestCommand).
 	if (!EICoopGuest::IsGuest(this)) return;
-	const TCHAR* Line = GuestQuickRefusal(bSave);
-	if (!Line)
-	{
-		++GuestQuickSent;
-		ServerSessionCommand(bSave ? uint8(ei::netmenu::PermSave) : bLatest ? uint8(ei::netmenu::GuestLoadLatest) : uint8(ei::netmenu::PermLoad));
-		return;
-	}
-	++GuestQuickRefused;
-	LastQuickRefusal = Line;
-	if (auto* Frontend = UEICoopFrontend::Get(this)) Frontend->Notice(EIText::T(Line));
-}
-const TCHAR* AEICoopSessionPlayerController::GuestQuickRefusal(bool bSave) const
-{
-	// PAR-7727972: the refusal names its reason (ei::coopguest::quickRefusal, the rule SeatQuickAllowed asks); before,
-	// every refusal said the host had not allowed it, also in LMP, and the split party was never known here.
-	using ei::coopguest::QuickRefusal;
-	switch (ei::coopguest::quickRefusal(bSave, GuestState.Permissions, GuestState.bLmp, GuestState.bSplit))
-	{
-	case QuickRefusal::None: return nullptr;
-	case QuickRefusal::Lmp: return bSave ? TEXT("The original multiplayer campaign keeps no saves.") : TEXT("The original multiplayer campaign has no saves to load.");
-	case QuickRefusal::Split: return bSave ? TEXT("The game cannot be saved while a player is away at the base.") : TEXT("The game cannot be loaded while a player is away at the base.");
-	default: return bSave ? TEXT("The host has not allowed you to trigger quicksave.") : TEXT("The host has not allowed you to trigger quickload.");
-	}
+	++GuestQuickSent;
+	ServerSessionCommand(bSave ? uint8(ei::netmenu::PermSave) : bLatest ? uint8(ei::netmenu::GuestLoadLatest) : uint8(ei::netmenu::PermLoad));
 }
 bool AEICoopSessionPlayerController::GuestMenuUp() const
 {
 	// The host's IsEscMenuOpen rule (CL-379): the frame held for the menu counts too.
 	return FieldEscMenuUp();
-}
-
-bool AEICoopSessionPlayerController::SeatMenusOver() const
-{
-	// AEIHUD::DrawUnderMenus's guest primitive (CL-368): this seat's screens that are the host's Esc menu (with its
-	// options), objectives screen (asked for or up, as IsObjectivesOpen) and route map.
-	return GuestMenuUp() || bGuestObjectivesPending || (GuestObjectiveScreen && GuestObjectiveScreen->IsUp()) || (GuestMap && GuestMap->IsOpen());
 }
 
 bool AEICoopSessionPlayerController::SeatObjectivesUp() const
@@ -328,11 +300,6 @@ bool AEICoopSessionPlayerController::SeatObjectivesUp() const
 bool AEICoopSessionPlayerController::SeatNoticeUp() const
 {
 	return GuestNotice && GuestNotice->IsUp();
-}
-
-bool AEICoopSessionPlayerController::SeatEscMenuBlocked() const
-{
-	return GuestMap && GuestMap->IsOpen();
 }
 
 bool AEICoopSessionPlayerController::SeatMapUp() const
@@ -367,19 +334,7 @@ bool AEICoopSessionPlayerController::HUDCursorFacts(int64 Target, ei::cursor::Fi
 	// village itself (a companion still talks and walks to exits there).
 	if (!EICoopGuest::IsGuest(this) || GuestState.TutorialEpoch != ReplicaEpoch() || GuestState.TutorialHero != GuestOwnEntity()) return false;
 	// The selection, the village and the armed choice are FieldCursorHover's (every seat); the unit is this seat's.
-	const auto& Selected = HUDSelection().selected();
-	if (const auto* View = Target ? HUDView(Target) : nullptr)
-	{
-		F.unit = true;
-		F.unitDead = !View->alive;
-		F.unitOwn = View->party;
-		F.unitSelected = std::any_of(Selected.begin(), Selected.end(), [Target](auto Id) { return int64(Id) == Target; });
-		// world.is_enemy(selected[0], u) on every seat (CL-422): the authority's FieldEnemyOf for this seat's first
-		// selected unit, as the host's cursor asks it of its own Selected[0] (the hero's list answered any selection).
-		F.unitHostile = !Selected.empty() && GuestState.PartyHostileTo(int64(Selected[0]), Target);
-		F.revive = GuestCanRevive(*View);
-		F.talkable = GuestState.Talkable.Contains(Target);
-	}
+	FieldCursorUnit(uint64(Target), F);  // the unit's facts, the host's the same way (CL-995)
 	P.lever = [this]
 	{
 		float PX = 0.0f, PY = 0.0f;
@@ -404,11 +359,9 @@ bool AEICoopSessionPlayerController::HUDCursorFacts(int64 Target, ei::cursor::Fi
 	return true;
 }
 
-bool AEICoopSessionPlayerController::SeatTutorialCovered() const
+bool AEICoopSessionPlayerController::SeatWorldReady() const
 {
-	// FieldTutorialUsable's guest primitive: no baseline or inventory yet, no hero, the map or a field-blocking
-	// screen (direct views keep it: TutorialGuide's direct prompts).
-	return !HasGameplayBaseline() || !GuestInventoryReady() || !GuestState.bHero || GuestState.bMapOpen || HUDFieldBlocked();
+	return HasGameplayBaseline() && GuestInventoryReady() && GuestState.bHero && !GuestState.bMapOpen;
 }
 void AEICoopSessionPlayerController::SeatOwnUnitStates(TArray<TPair<uint64, bool>>& Out) const
 {

@@ -17,6 +17,81 @@ ei::scriptworldfx::Command ScriptWorldFxCommand(const char* name,int32_t id,floa
  return out;
 }
 }
+EI_TEST_CASE(testScriptUnitViewOverride,"the draw override is a single zone setting independent of source handles") {
+ using namespace ei::scriptworldfx;
+ Journal host,guest;
+ CHECK(host.track(ScriptWorldFxCommand("CreatePointLight",0)));
+ guest=host;
+ CHECK(!host.track(ScriptWorldFxCommand("CreateUnitViewOverride",1)));
+ CHECK(host.track(ScriptWorldFxCommand("CreateUnitViewOverride",0)));
+ CHECK(host.track(ScriptWorldFxCommand("CreateUnitViewOverride",0)));
+ auto steps=replicaSteps(guest,host);
+ CHECK(steps.size()==1&&steps[0].name=="CreateUnitViewOverride");
+ CHECK(guest.track(steps[0])&&replicaSteps(guest,host).empty());
+ CHECK(host.track(ScriptWorldFxCommand("DeleteUnitViewOverride",0)));
+ steps=replicaSteps(guest,host);
+ CHECK(steps.size()==1&&steps[0].name=="DeleteUnitViewOverride");
+ CHECK(guest.track(steps[0])&&guest.sources().size()==1&&guest.sources()[0].family=='l');
+}
+
+EI_TEST_CASE(testScriptWind,"wind is a validated zone snapshot and does not restart guest sources") {
+ using namespace ei::scriptworldfx;
+ using V=ei::script::Value;
+ Journal host,guest;
+ CHECK(host.track(ScriptWorldFxCommand("CreateParticleSource",0)));
+ Command wind{"CreateWorldWind",{V::number(0),V::number(-2),V::number(1),V::number(3),V::number(.5f)},0};
+ CHECK(host.track(wind));
+ CHECK(host.commands().size()==2&&sameCommand(host.commands().front(),wind));
+ CHECK(guest.restore(host.commands()));
+ CHECK(replicaSteps(guest,host).empty());
+ wind.args[4]=V::number(0);
+ CHECK(host.track(wind));
+ auto steps=replicaSteps(guest,host);
+ CHECK(steps.size()==2&&steps.front().name=="DeleteWorldWind"&&sameCommand(steps.back(),wind));
+ for(const auto& step:steps)CHECK(guest.track(step));
+ CHECK(replicaSteps(guest,host).empty());
+ CHECK(host.track(steps.front()));
+ CHECK(replicaSteps(guest,host).size()==1&&host.commands().size()==1);
+ wind.args[4]=V::number(2);
+ CHECK(!host.track(wind));
+ wind.args[4]=V::string("0");
+ CHECK(!host.track(wind));
+ wind.args[4]=V::number(1);
+ wind.id=1;wind.args[0]=V::number(1);
+ CHECK(!host.track(wind));
+ wind.id=0;wind.args[0]=V::number(0);
+ wind.args.pop_back();
+ CHECK(!host.track(wind));
+}
+EI_TEST_CASE(testScriptParticleInputs,"particle input and event snapshots compact by name without restarting the guest source") {
+ using namespace ei::scriptworldfx;
+ using V=ei::script::Value;
+ Journal host,guest;
+ CHECK(host.track(ScriptWorldFxCommand("CreateParticleSource",7)));
+ auto value=[](const char* command,const char* key,float n) {
+  return Command{command,{V::number(7),V::string(key),V::number(n)},7};
+ };
+ CHECK(host.track(value("SetParticleInput","gain",1)));
+ CHECK(host.track(value("SetParticleInput","mode",1)));
+ CHECK(host.track(value("FireParticleEvent","pulse",1)));
+ CHECK(guest.restore(host.commands()));
+ for(int i=2;i<=100;++i){
+  CHECK(host.track(value("SetParticleInput","gain",float(i))));
+  CHECK(host.track(value("FireParticleEvent","pulse",float(i))));
+ }
+ const auto delta=replicaSteps(guest,host);
+ CHECK(host.commands().size()==4 && delta.size()==2);
+ for(auto c:delta)CHECK(guest.track(c));
+ CHECK(replicaSteps(guest,host).empty());
+ CHECK(!guest.track(value("FireParticleEvent","pulse",0.5f)));
+ auto vector=value("SetParticleInput","point",1);
+ vector.args.push_back(V::number(2));
+ CHECK(!guest.track(vector));
+ vector.args.push_back(V::number(3));
+ CHECK(guest.track(vector));
+ CHECK(guest.track(ScriptWorldFxCommand("CreateParticleSource",7)) && guest.commands().size()==1);
+}
+
 EI_TEST_CASE(testScriptWorldFxFamilies,"script world FX preserve family identity replacement deletion and source order") {
  using namespace ei::scriptworldfx;Journal fx;
  CHECK(fx.track(ScriptWorldFxCommand("CreateParticleSource",7)));
@@ -172,6 +247,46 @@ EI_TEST_CASE(testScriptWorldFxSettleMotion,"script world FX save keeps a moving 
  CHECK(!settleMotion(held,9,9,9,2)&&held.size()==3&&held[0].args[1].num==1);
  // The settled commands are a valid journal.
  Journal j;CHECK(j.restore(c)&&j.commands().size()==3);
+}
+EI_TEST_CASE(testWorldFxMotionRemoval,"script world FX keep a pending removal on the arrival tick") {
+ using namespace ei::scriptworldfx;
+ using V=ei::script::Value;
+ for(bool light:{false,true}){
+  auto create=ScriptWorldFxCommand(light?"CreatePointLight":"CreateParticleSource",5,1);
+  auto move=ScriptWorldFxCommand(light?"MovePointLight":"MoveParticleSource",5,20);
+  move.args.resize(6);
+  move.args[4]=V::number(10);
+  move.args[5]=V::number(1);
+  std::vector<Command> cmds={create,move};
+  CHECK(settleMotion(cmds,12,2,3,4));
+  CHECK(cmds.size()==2&&cmds[0].args[1].num==12&&cmds[1].args[4].num==4);
+  CHECK(settleMotion(cmds,20,2,3,0));
+  CHECK(cmds.size()==2&&cmds[0].args[1].num==20&&cmds[1].args[4].num==0&&cmds[1].args[5].num==1);
+  Journal restored;CHECK(restored.restore(cmds));
+  move.args[5]=V::number(0);
+  cmds={create,move};
+  CHECK(settleMotion(cmds,20,2,3,0));
+  CHECK(cmds.size()==1&&cmds[0].args[1].num==20);
+ }
+}
+EI_TEST_CASE(testLuaBoltIds,"Lua lightning stacks bolts and removes the entire group") {
+ using namespace ei::scriptworldfx;
+ auto bolt=ScriptWorldFxCommand("CreateLightning",2,4);
+ bolt.name="CreateLuaLightning";
+ Journal first,second,restored;
+ CHECK(first.track(bolt));
+ second=first;
+ CHECK(second.track(bolt));
+ CHECK(second.commands().size()==2);
+ CHECK(restored.restore(second.commands()));
+ CHECK(replicaSteps(first,restored).size()==1);
+ CHECK(replicaSteps(restored,restored).empty());
+ CHECK(restored.track(ScriptWorldFxCommand("DeleteLightning",2)));
+ CHECK(restored.sources().empty());
+ auto steps=replicaSteps(second,restored);
+ CHECK(steps.size()==1&&steps[0].name=="DeleteLightning");
+ CHECK(second.track(ScriptWorldFxCommand("CreateLightning",2,8)));
+ CHECK(second.commands().size()==1);
 }
 EI_TEST_CASE(testScriptWorldFxSupersededModifiers,"script world FX keep one of each modifier a later one sets again, so a long-lived source does not grow") {
  // AUD-ecd7457: before, a source moved 10,000 times kept its creation and every move to save and replay.

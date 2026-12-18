@@ -8,9 +8,20 @@
 
 bool FEICharacterView::StartingTraining(const UObject* Context,ei::play::Training& Out) const
 {
+    return EICharacterView::ResetBaseline(Context,Prototype,StartingSkills,StartingPerks,Out);
+}
+bool EICharacterView::ResetBaseline(const UObject* Context,const FString& Prototype,const TArray<int32>& StartingSkills,const TArray<FString>& StartingPerks,ei::play::Training& Out)
+{
     auto* Data=UEIGameDataSubsystem::Get(Context);
     if(!Data || !Data->IsOpen() || !Data->Game().db || !Data->Game().db->find("npcs",TCHAR_TO_UTF8(*Prototype)))return false;
-    Out=ei::play::heroTraining(*Data->Game().db,TCHAR_TO_UTF8(*Prototype));return true;
+    Out=ei::play::heroTraining(*Data->Game().db,TCHAR_TO_UTF8(*Prototype));
+    if(StartingSkills.Num()==ei::play::SkillCount)
+    {
+        for(int32 I=0;I<ei::play::SkillCount;++I)Out.skills[size_t(I)]=StartingSkills[I];
+        Out.perks.clear();
+        for(const auto& Perk:StartingPerks)Out.perks.push_back(EIUnreal::Utf8(Perk));
+    }
+    return true;
 }
 TArray<FString> FEICharacterView::WornWeaponCells() const
 {
@@ -38,6 +49,29 @@ bool FEICharacterView::SameCharacter(const FEICharacterView& Other) const
 }
 namespace EICharacterView
 {
+FEICharacterSheet SheetOf(const AEIUnit& Unit)
+{
+    const FEIUnitStats& S=Unit.Stats;
+    FEICharacterSheet Out;Out.bSet=true;
+    Out.Str=S.Str;Out.Dex=S.Dex;Out.Intel=S.Intel;Out.Actions=S.Actions;Out.Load=S.Load;Out.MaxLoad=S.MaxLoad;
+    Out.MaxHP=S.MaxHP;Out.MaxMana=S.MaxMana;Out.ToHit=S.ToHit;Out.Parry=S.Parry;
+    Out.DamageMin=S.DamageMin;Out.DamageMax=S.DamageMax;Out.DamageTypes=S.DamageTypes;Out.Knowledge=S.Knowledge;Out.Worn=S.Worn;
+    Out.SchoolSkills.Append(Unit.ScriptSchoolSkills.data(),int32(Unit.ScriptSchoolSkills.size()));
+    return Out;
+}
+// The camp shows a party member as deployed, as SpawnUnitIn(...,true) (Combat.clear_natural_armor): no natural
+// armour. GitHub #279: a mercenary hired in the village keeps its prototype's 7 on that map until the next deployment,
+// and the host's view copied it while a record's view showed 0, the original's shop and dressing screens' value.
+void ShowSheet(FEICharacterView& Out,const FEICharacterSheet& Sheet)
+{
+    FEIUnitStats& S=Out.Stats;
+    S.Armour.Init(0.0f,7);
+    if(!Sheet.bSet)return;  // a document from before the sheet
+    S.Str=Sheet.Str;S.Dex=Sheet.Dex;S.Intel=Sheet.Intel;S.Actions=Sheet.Actions;S.Load=Sheet.Load;S.MaxLoad=Sheet.MaxLoad;
+    S.MaxHP=Sheet.MaxHP;S.MaxMana=Sheet.MaxMana;S.ToHit=Sheet.ToHit;S.Parry=Sheet.Parry;
+    S.DamageMin=Sheet.DamageMin;S.DamageMax=Sheet.DamageMax;S.DamageTypes=Sheet.DamageTypes;S.Knowledge=Sheet.Knowledge;S.Worn=Sheet.Worn;
+    for(int32 I=0;I<3 && I<Sheet.SchoolSkills.Num();++I)Out.SchoolSkills[size_t(I)]=Sheet.SchoolSkills[I];
+}
 void CaptureRecord(const AEIUnit& Unit,FEISavedUnit& Out)
 {
     Out=FEISavedUnit();
@@ -51,9 +85,10 @@ void CaptureRecord(const AEIUnit& Unit,FEISavedUnit& Out)
     // motion row (CL-36), so combat and orders do not re-send it.
     const auto* Audio=UEIAudioSubsystem::Get(&Unit);
     Out.bScriptBlocked=Unit.bScriptBlocked && !(Audio && Audio->HoldsSpeechBlock(&Unit));
-    Out.MaxHP=Unit.Stats.MaxHP;Out.MaxMana=Unit.Stats.MaxMana;
+    Out.MaxHP=Unit.Stats.MaxHP;Out.MaxMana=Unit.Stats.MaxMana;Out.Sheet=SheetOf(Unit);
     Out.Experience=Unit.Experience;Out.TotalExperience=Unit.TotalExperience;
     Out.ExperienceDebt=Unit.ExperienceDebt;
+    Out.StartingSkills=Unit.StartingSkills;Out.StartingPerks=Unit.StartingPerks;
     Out.Skills=Unit.Skills;Out.TrainedPerks=Unit.TrainedPerks;
     Out.Grants={Unit.GrantStr,Unit.GrantDex,Unit.GrantInt};Out.CampChoice=Unit.CampChoice;
     Out.Spells=Unit.Spells;Out.bSpells=Unit.HasTraining();
@@ -68,6 +103,7 @@ namespace
 {
 template<class T> void Content(FEICharacterView& Out,const T& Source)
 {
+    Out.StartingSkills=Source.StartingSkills;Out.StartingPerks=Source.StartingPerks;
     Out.Prototype=Source.Prototype;Out.DisplayName=Source.DisplayName;
     Out.Weapons=Source.Weapons;Out.Armors=Source.Armors;Out.QuickItems=Source.QuickItems;Out.Spells=Source.Spells;Out.TrainedPerks=Source.TrainedPerks;
     Out.WeaponWear=Source.WeaponWear;Out.ArmorWear=Source.ArmorWear;
@@ -77,14 +113,10 @@ template<class T> void Content(FEICharacterView& Out,const T& Source)
     for(const auto& Perk:Source.TrainedPerks)Out.Training.perks.push_back(EIUnreal::Utf8(Perk));
 }
 }
-// The camp shows a party member as deployed, as SpawnUnitIn(...,true) (Combat.clear_natural_armor): no natural
-// armour. GitHub #279: a mercenary hired in the village keeps its prototype's 7 on that map until the next deployment,
-// and the host's view copied it while a record's view showed 0, the original's shop and dressing screens' value.
-static void AsDeployed(FEIUnitStats& Stats){Stats.Armour.Init(0.0f,7);}
 FEICharacterView FromNative(AEIUnit* Unit)
 {
     FEICharacterView Out;if(!IsValid(Unit))return Out;
-    Content(Out,*Unit);Out.Ready=true;Out.Alive=Unit->IsAlive();Out.Stats=Unit->Stats;AsDeployed(Out.Stats);
+    Content(Out,*Unit);Out.Ready=true;Out.Alive=Unit->IsAlive();Out.Stats=Unit->Stats;ShowSheet(Out,SheetOf(*Unit));
     Out.Training.str=Unit->GrantStr;Out.Training.dex=Unit->GrantDex;Out.Training.intel=Unit->GrantInt;
     Out.Equipment=EIEquipmentView::FromNative(Unit);
     // The build as the field shows it (Unit.figure_info: figure_complexion, strength / weakness and enlarge /
@@ -107,7 +139,6 @@ FEICharacterView FromRecord(const UObject* Context,const FEISavedUnit& Record,ui
         && Previous->Training.str==Out.Training.str && Previous->Training.dex==Out.Training.dex && Previous->Training.intel==Out.Training.intel;
     Out.StatsEvaluations=(Previous?Previous->StatsEvaluations:0)+(SameStats?0:1);
     Out.Stats=SameStats?Previous->Stats:Data->UnitStats(Record.Prototype,true,nullptr,&Record.Armors,&Record.Weapons,Out.Trained?&Out.Training:nullptr);
-    AsDeployed(Out.Stats);
     Out.Stats.MaxHP=Look?Look->maxHealth:Record.MaxHP;Out.Stats.MaxMana=Look?Look->maxStamina:Record.MaxMana;Out.Stats.TotalExperience=Record.TotalExperience;
     if(!SameStats || Previous->QuickItems!=Out.QuickItems || Previous->Spells!=Out.Spells)
     {
@@ -115,6 +146,8 @@ FEICharacterView FromRecord(const UObject* Context,const FEISavedUnit& Record,ui
         for(const auto* Items:{&Record.Weapons,&Record.Armors,&Record.QuickItems})for(const auto& Item:*Items)Gear.push_back(EIUnreal::Utf8(Item));
         Out.Stats.Load=ei::play::equipmentWeight(*Data->Game().db,Gear,Out.Spells.Num());  // the unit's rule (ACC-a21dc30)
     }
+    ShowSheet(Out,Record.Sheet);  // the host's numbers over the trained ones (CL-971)
+    if(Look){Out.Stats.MaxHP=Look->maxHealth;Out.Stats.MaxMana=Look->maxStamina;}  // newer than the document (CL-36)
     Out.Equipment=EIEquipmentView::FromRecord(Record,Out.Alive,Entity,Epoch);
     if(Look)Out.Look=*Look;
     Out.Look.identity.entity=Entity;Out.Look.identity.epoch=Epoch;Out.Look.party=true;

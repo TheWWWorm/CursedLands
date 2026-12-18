@@ -217,7 +217,11 @@ void UEIGamepadSubsystem::OnConnection(EInputDeviceConnectionState NewState, FPl
     // Only a single-player game pauses (disconnectPauses: never in multiplayer), and only the campaign seat has the
     // clock. The wheel's temporary pause is not the player's: the owner's loss closes the wheel and lifts it next tick.
     auto *PC = Cast<AEIPlayerController>(Seat);
-    if (PC && ei::pad::disconnectPauses(World->GetNetMode() != NM_Standalone, PC->IsPaused(), bWheelPaused))
+    if (!PC || !ei::pad::disconnectPauses(World->GetNetMode() != NM_Standalone, PC->IsPaused(), bWheelPaused))
+        return;
+    if (bWheelPaused && PC->IsPaused())
+        bWheelPaused = false;  // AUD-28a3b7b: the wheel's pause becomes the game's; the clock's pause is a toggle
+    else
         PC->SetClockSector(0);  // Game.set_speed(0)
 }
 void UEIGamepadSubsystem::Deinitialize()
@@ -466,9 +470,8 @@ bool UEIGamepadSubsystem::Field() const
 
 static bool FieldPointer(const APlayerController* Owner)
 {
-    if (const auto* PC = Cast<AEIPlayerController>(Owner)) return PC->GamepadPointer();
-    const auto* Guest = Cast<AEICoopSessionPlayerController>(Owner);
-    return Guest && Guest->GuestPadPointer();
+    const auto* Field = Cast<AEICampaignViewController>(Owner);
+    return Field && Field->GamepadPointer();
 }
 
 void UEIGamepadSubsystem::NoteDriving(APlayerController* Seat)

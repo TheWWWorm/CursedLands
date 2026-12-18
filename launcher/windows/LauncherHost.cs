@@ -8,8 +8,8 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 [assembly: AssemblyTitle("Cursed Lands Launcher Host")]
 
 namespace CursedLands.Launcher
@@ -140,6 +140,26 @@ namespace CursedLands.Launcher
             SaveCapabilities(Path.Combine(game.UserData, "launcher-capabilities.json"), new { key = key, complete = true, capabilities = capabilities });
             return capabilities;
         }
+        // Reports one game process until it ends, then returns the process that
+        // replaced it, if any.
+        private static Process Watch(Process process)
+        {
+            string image = GameClient.ImagePath(process);
+            DateTime started = process.StartTime;
+            Send("game-started", new { pid = process.Id });
+            bool taskbar = false, windowShown = false;
+            while (!process.WaitForExit(50))
+            {
+                // Any taskbar window of the game sends the launcher to the tray;
+                // game-window is the real Unreal window.
+                if (!taskbar && GameClient.OnTaskbar(process.Id)) { taskbar = true; Send("game-taskbar", new { pid = process.Id }); }
+                if (!windowShown) {
+                    IntPtr window = GameClient.GameWindow(process.Id);
+                    if (window != IntPtr.Zero) { windowShown = true; Send("game-window", new { pid = process.Id, handle = window.ToInt64() }); }
+                }
+            }
+            return GameClient.Restarted(process, image, started);
+        }
         private static async Task<object> Run(Installation installation, Dictionary<string, object> input, CancellationToken token)
         {
             var game = new GameClient(installation);
@@ -206,26 +226,26 @@ namespace CursedLands.Launcher
                 Send("launch-route", fast ? "cached" : Data.Text(response, "settings_route") == "native" ? "native-settings" : "settings-write");
             }
             token.ThrowIfCancellationRequested();
-            try { using (var process = Process.Start(new ProcessStartInfo(installation.Game, Data.Arguments(arguments)) {
-                WorkingDirectory = installation.Folder("game"), UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardOutput = true, RedirectStandardError = true
-            }))
-            {
-
+            try {
+                var process = Process.Start(new ProcessStartInfo(installation.Game, Data.Arguments(arguments)) {
+                    WorkingDirectory = installation.Folder("game"), UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                });
                 process.BeginOutputReadLine(); process.BeginErrorReadLine();
-                Send("game-started", new { pid = process.Id });
-                await Task.Run(() => {
-                    bool windowShown = false;
-                    while (!process.WaitForExit(50))
+                return await Task.Run(() => {
+                    // Follow the game through its own restarts, so that only its
+                    // real end brings the launcher back.
+                    while (true)
                     {
-                        if (!windowShown) {
-                            IntPtr window = GameClient.GameWindow(process.Id);
-                            if (window != IntPtr.Zero) { windowShown = true; Send("game-window", new { pid = process.Id, handle = window.ToInt64() }); }
+                        Process ended = process;
+                        using (ended)
+                        {
+                            process = Watch(ended);
+                            if (process == null) return new { exitCode = ended.ExitCode };
                         }
                     }
                 });
-                return new { exitCode = process.ExitCode };
-            } } finally {
+            } finally {
                 if (recoveryFile != null) {
                     string directory = Path.GetDirectoryName(recoveryFile);
                     Installation.RejectLinks(directory); Directory.Delete(directory, true);

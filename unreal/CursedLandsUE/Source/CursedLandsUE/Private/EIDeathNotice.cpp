@@ -554,7 +554,7 @@ void AEIPlayGameMode::DeathNoticeSmoke()
 	case 0:
 		// Beside the companion, so that it can reach the body.
 		Party[0]->SetActorLocation(Party[1]->GetActorLocation() + Party[1]->GetActorRightVector() * 150.0f, false, nullptr, ETeleportType::TeleportPhysics);
-		Party[0]->TakeDamage(1e6f, FDamageEvent(), nullptr, nullptr);
+		Party[0]->Kill(ei::anim::BlowSide::Front);
 		break;
 	case 1:
 		if (DeathNotice.IsValid() && DeathNotice->IsUp())

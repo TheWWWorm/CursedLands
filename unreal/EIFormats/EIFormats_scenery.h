@@ -2,6 +2,7 @@
 // Scene ownership helpers: identical initial merge channels, mutable cover
 // contributions by source NID. No engine component indices enter save data.
 #include "EIFormats.h"
+#include <algorithm>
 #include <map>
 #include <set>
 #include <vector>
@@ -14,6 +15,19 @@ struct Geometry {
  std::vector<Color> Object;
 };
 struct Bounds {Vec3 low,high;bool valid=false;};
+// Object3D::ComputeBounds (EI-Rebuild c3ea939bd): the authored part boxes
+// in object space, before world rotation or terrain placement.
+inline void includePart(Bounds& b,Vec3 offset,Vec3 centre,Vec3 low,Vec3 high) {
+ if(offset.x*offset.x+offset.y*offset.y+offset.z*offset.z>1.e9f)return;
+ low={low.x+offset.x+centre.x,low.y+offset.y+centre.y,low.z+offset.z+centre.z};
+ high={high.x+offset.x+centre.x,high.y+offset.y+centre.y,high.z+offset.z+centre.z};
+ if(!b.valid){b={low,high,true};return;}
+ b.low={std::min(b.low.x,low.x),std::min(b.low.y,low.y),std::min(b.low.z,low.z)};
+ b.high={std::max(b.high.x,high.x),std::max(b.high.y,high.y),std::max(b.high.z,high.z)};
+}
+inline Vec3 centreOf(const Bounds& b) {
+ return {(b.low.x+b.high.x)*.5f,(b.low.y+b.high.y)*.5f,(b.low.z+b.high.z)*.5f};
+}
 Bounds bounds(const FigMesh& mesh);
 Bounds append(Geometry& into,const FigMesh& source,const PlacedPart& part,bool sway,float stiffness,bool groundContact);
 // Vertices appended since the last call belong to this object.

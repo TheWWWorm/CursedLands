@@ -5,7 +5,11 @@
 #include "EIUnitView.h"
 #include "EISaveGame.h"
 #include "EIFigureComponent.h"
+#include "EIGraphicsSettings.h"
+#include "EIOptions.h"
+#include "ProceduralMeshComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "Components/StaticMeshComponent.h"
 #include "Engine/TextureRenderTarget2D.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Engine.h"
@@ -123,6 +127,73 @@ bool FEICoopPortraitViewTest::RunTest(const FString& Parameters)
     if (!TestNotNull(TEXT("host inspector draws the selected unit"), Portraits->PanelFigure(Unit, 2.4f, 1))) return false;
     TestTrue(TEXT("host preview copies the speaking unit's pose and mouth"),
         Portraits->PanelDoll.Figure->FollowsPose() && Portraits->PanelDoll.Figure->IsSpeaking());
+    {
+        // GAP-93e7eb4: a strike while running under direct control: the attack above, the gait's own clip below. Every part
+        // of the panel's figure stands as the unit's does (before: the clip and its time alone, so the legs stood still).
+        UEIFigureComponent* Shown = Unit->Figure;
+        const FString Idle = Shown->CurrentClip();
+        const FString Run = Shown->FindClip({TEXT("crun"), TEXT("crun01")});
+        if (!TestTrue(TEXT("the hero strikes and runs"), Unit->PlayAction(TEXT("attack")) > 0.0f && !Run.IsEmpty())) return false;
+        const FString Strike = Shown->CurrentClip();
+        Shown->Resume(Strike, 1.0f, Shown->ClipLength() * 0.5f);
+        FEIFigureGait Gait;
+        Gait.Clip = Run;Gait.Pose.weight = 1;Gait.Pose.phase = .2f;Gait.Moving = Gait.Running = true;Gait.Speed = 3;
+        Shown->RestoreDirectGait(Gait);
+        // GAP-7899f8c: wounds and a cut limb taken on the field show on the panel's figure too, in single play as well.
+        const int32 OldSevered = EIOptions::Get("gfx_severed_limbs");
+        EIOptions::Set("gfx_severed_limbs", 1);
+        ON_SCOPE_EXIT { EIOptions::Set("gfx_severed_limbs", OldSevered); };
+        if (!TestTrue(TEXT("severed limbs are shown"), EIGraphicsSettings::On("gfx_severed_limbs"))) return false;
+        const uint8 Hurt[6] = {1, 0, 3, 0, 2, 0}, Whole[6] = {0, 0, 0, 0, 0, 0};
+        constexpr int32 Cut = 1 << 2;
+        Shown->SetWounds(Hurt);
+        Shown->SetSevered(Cut, false);
+        if (!TestNotNull(TEXT("the panel draws the striking unit"), Portraits->PanelFigure(Unit, 2.4f, 1))) return false;
+        const UEIFigureComponent* Doll = Portraits->PanelDoll.Figure;
+        int32 Legs = 0;
+        for (const FString& Name : Shown->PartNames())
+        {
+            FQuat Authored, Drawn;
+            if (Shown->AuthoredPartRotation(Name, Authored) && Shown->ShownPartRotation(Name, Drawn)) Legs += Authored.Equals(Drawn, 1e-3f) ? 0 : 1;
+        }
+        TestTrue(TEXT("the run moves parts the strike's clip does not"), Legs > 0);
+        const auto& Ours = Doll->Parts();
+        const auto& Theirs = Shown->Parts();
+        int32 Apart = 0;
+        for (int32 I = 0; I < FMath::Min(Ours.Num(), Theirs.Num()); ++I)
+            Apart += Ours[I]->GetRelativeLocation().Equals(Theirs[I]->GetRelativeLocation(), 0.01)
+                && Ours[I]->GetRelativeRotation().Quaternion().Equals(Theirs[I]->GetRelativeRotation().Quaternion(), 1e-3) ? 0 : 1;
+        TestTrue(TEXT("the panel's figure has the unit's parts"), Ours.Num() > 0 && Ours.Num() == Theirs.Num());
+        TestEqual(TEXT("and each stands as the unit's does"), Apart, 0);
+        TestTrue(TEXT("the panel's figure shows the unit's wounds"), FMemory::Memcmp(Doll->WoundLevelsShown(), Hurt, sizeof(Hurt)) == 0);
+        TestEqual(TEXT("and its cut limb"), Doll->SeveredMask(), Cut);
+        Shown->SetWounds(Whole);
+        Shown->SetSevered(0, false);
+        Shown->RestoreDirectGait(FEIFigureGait());
+        if (!Idle.IsEmpty()) Shown->Resume(Idle, 1.0f, 0.0f);
+        Portraits->PanelFigure(Unit, 2.4f, 1);
+        TestTrue(TEXT("a healed unit's panel figure is whole again"),
+            FMemory::Memcmp(Portraits->PanelDoll.Figure->WoundLevelsShown(), Whole, sizeof(Whole)) == 0 && Portraits->PanelDoll.Figure->SeveredMask() == 0);
+    }
+    {
+        // GAP-60bc08f: the stage captures the parts drawn as morph meshes (a Will-o'-wisp's are all such).
+        const FEIUnitStats WispStats = Data->UnitStats(TEXT("willowispm1"));
+        auto* Wisp = World->SpawnActor<AEIUnit>();
+        if (!TestTrue(TEXT("a Will-o'-wisp"), Wisp && WispStats.bFound)) return false;
+        Wisp->Prototype = TEXT("willowispm1");
+        Wisp->ApplyStats(WispStats);
+        FEIUnitSpawn WispLook;
+        WispLook.Prototype = Wisp->Prototype;
+        WispLook.Template = WispStats.Figure;
+        WispLook.Complexion = WispStats.Complexion;
+        if (!TestTrue(TEXT("its figure has morph parts"), Wisp->SetupGear(WispLook) && Wisp->Figure->MorphPartCount() > 0)) return false;
+        if (!TestNotNull(TEXT("the panel draws the wisp"), Portraits->PanelFigure(Wisp, 2.4f, 1))) return false;
+        int32 Captured = 0;
+        for (const auto& Part : Portraits->PanelDoll.Capture->ShowOnlyComponents) Captured += Cast<UProceduralMeshComponent>(Part.Get()) ? 1 : 0;
+        TestEqual(TEXT("the capture shows every morph part"), Captured, Portraits->PanelDoll.Figure->MorphPartCount());
+        Wisp->Destroy();
+        Portraits->PanelFigure(Unit, 2.4f, 1);
+    }
     auto* Replica = World->SpawnActor<AEICoopReplica>();
     if (!TestNotNull(TEXT("guest has a displayed replica"), Replica)) return false;
     if (!TestTrue(TEXT("replica has the same figure as the published look"), Replica->Figure->SetupGear(

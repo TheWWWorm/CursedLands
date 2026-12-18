@@ -19,6 +19,19 @@
 #include "Async/Future.h"
 #include "EIMapActor.generated.h"
 
+// Stored in the same order as the files. Old saves have only ordinary AddMob calls.
+enum class EEIMobLoad : uint8 { Once, Repeat, ObjectsOnly };
+// CL-979: the load mode of added file I of Files, for a save, a scene and a guest's view. No list: all Once (an old save).
+// False: a list of another length or an unknown mode.
+inline bool EIReadMobLoad(const TArray<uint8>& Modes, int32 Files, int32 I, EEIMobLoad& Out)
+{
+	Out = EEIMobLoad::Once;
+	if (Modes.IsEmpty()) return true;
+	if (Modes.Num() != Files || !Modes.IsValidIndex(I) || Modes[I] > uint8(EEIMobLoad::ObjectsOnly)) return false;
+	Out = EEIMobLoad(Modes[I]);
+	return true;
+}
+
 class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
@@ -28,30 +41,8 @@ struct FEIMapData;
 namespace ei { class Mob; namespace scenery {struct Bounds;} }
 
 // A .mob UNIT record for spawning a native unit actor (play mode).
-// A patrol point's glance (ei::play::Glance) in Unreal terms.
 namespace ei { namespace nav { class Grid; struct CellSource; struct ObjectSource; } }
 namespace ei { namespace falls { class Surface; } }
-
-USTRUCT(BlueprintType)
-struct FEIGlance
-{
-	GENERATED_BODY()
-
-	UPROPERTY(BlueprintReadOnly) float Yaw = 0.0f;       // degrees, UE
-	UPROPERTY(BlueprintReadOnly) float Hold = 0.0f;      // seconds
-	UPROPERTY(BlueprintReadOnly) float TurnRate = 0.0f;  // degrees per second; 0: the unit's own
-	UPROPERTY(BlueprintReadOnly) bool bRest = false;
-};
-
-// One point of a patrol route (ei::play::patrolRoute), on the ground.
-USTRUCT(BlueprintType)
-struct FEIPatrolPoint
-{
-	GENERATED_BODY()
-
-	UPROPERTY(BlueprintReadOnly) FVector Location = FVector::ZeroVector;
-	UPROPERTY(BlueprintReadOnly) TArray<FEIGlance> Glances;
-};
 
 // One UNIT_LOGIC descriptor (ei::MobLogic) in Unreal terms: 0 the normal
 // one, 1-4 the ones used when that alarm is raised.
@@ -240,6 +231,8 @@ public:
 	TArray<FSkippedObject> SkippedObjects;
 	// The water's wave clock (EIWaterWaves at DefaultWindForce); held while paused.
 	ei::waves::State Waves;
+	void SetWaveWind(const ei::Vec3& Direction, float Strength);
+	float DefaultWaveForce = ei::waves::State().force;
 	int32 WaveUpdates = 0;
 	// GitHub #236: the original's animated liquid tiles (ei::water::TileAnim), stepped on the wave clock's ticks, and
 	// how often their frames went to M_EIWater's TileFrames. Empty with gfx_water (it shows each tile's average).
@@ -315,6 +308,7 @@ public:
 	static bool IsLavaLight(const class UPointLightComponent* Light);
 	// The .mob LEVER objects (switches, gates, doors, chests), by NID.
 	class AEILever* FindLever(int64 Nid) const;
+	bool ScriptObjectBounds(int64 Nid, ei::Vec3& Local, ei::Vec3& Centre) const;
 	// side_quests.gd prepare_levers (AUD-94c3446): the multiplayer map's levers marked for the merged side quest
 	// (OBJ_QUEST_INFO) that this zone has, with the state the quest starts them in (nid, state).
 	const TArray<TPair<int64, int32>>& QuestLeverStarts() const { return QuestLevers; }
@@ -362,10 +356,12 @@ public:
 	// and torch lights. Out: the loaded .mob (its script) with only its units
 	// and the objects that joined. INDEX_NONE when it was added before or
 	// cannot be read.
-	int32 AddMob(const FString& File, ei::Mob& Out);
+	int32 AddMob(const FString& File, ei::Mob& Out, EEIMobLoad LoadMode = {});
 	// A .mob's UNIT record as a spawn (a companion hired from another map's record).
 	FEIUnitSpawn MapUnitSpawn(const ei::MobObject& O) const { return UnitSpawnFor(O); }
 	TArray<FString> AddedMobs;
+	TArray<uint8> AddedMobModes;
+	int32 ReceivedMobCount = 0;  // co-op scenery transport cursor for this map
 	// The added .mobs' quest carriers (CL-175): each unit's runtime NID (renumbered when the zone had it) and
 	// its questInfo, which the zone's own mob (MobData) never lists.
 	std::vector<std::pair<int64_t, std::string>> AddedQuestUnits;

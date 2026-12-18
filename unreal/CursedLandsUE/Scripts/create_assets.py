@@ -10,6 +10,7 @@ figure, portrait and flame materials, append -EIArenaUiMaterialsOnly. To regener
 using the existing MPC_EIWeather, append -EIWaterMaterialsOnly. To regenerate
 the lit figure variants, append -EIFigureMaterialsOnly. To regenerate only the glow outline (M_EIOutline, CL-543),
 append -EIOutlineMaterialOnly. To rebuild the sun and local terrain shadow function only, append -EILandShadowOnly.
+To regenerate the terrain material and its mound instance with the existing weather collection, append -EITerrainMaterialOnly.
 
 Re-running without a targeted flag replaces all materials. After building the project module, generate
 its source-only arena surround meshes once (and after source mesh changes):
@@ -160,8 +161,10 @@ def arena_filmic():
 # mark among 6 steps, and the nearest of them sets the ring's strength.
 OUTLINE_HLSL = """
 float2 uv = GetDefaultSceneTextureUV(Parameters, 14);
-float3 scene = SceneTextureLookup(uv, 14, false).rgb;
-if (SceneTextureLookup(uv, 25, false).r > 0.5) return scene;
+// CL-813: the input node undoes pre-exposure before this pass reapplies it to the output.
+// CL-929: sampled neighbours need the platform-aware overload for mobile Vulkan too.
+float3 scene = In.rgb;
+if (Stencil.r > 0.5) return scene;
 float2 inv = View.BufferSizeAndInvSize.zw;
 float w = max(1.0, Width * View.ViewSizeAndInvSize.y / 1080.0);
 float ring = 0.0;
@@ -176,13 +179,13 @@ float hits = 0.0;
     [unroll] for (int k = 1; k <= 6; ++k)
     {
         float2 at = uv + d * (w * k / 6.0) * inv;
-        float s = SceneTextureLookup(at, 25, false).r;
+        float s = SceneTextureLookup(Parameters, at, 25, false).r;
         if (s > 0.5 && found < 0.5)
         {
             found = 1.0;
             ring = max(ring, 1.0 - (k - 1) / 6.0);
             mark = max(mark, s);
-            seen += SceneTextureLookup(at, 13, false).r <= SceneTextureLookup(at, 1, false).r * 1.002 + 2.0 ? 1.0 : 0.35;
+            seen += SceneTextureLookup(Parameters, at, 13, false).r <= SceneTextureLookup(Parameters, at, 1, false).r * 1.002 + 2.0 ? 1.0 : 0.35;
             hits += 1.0;
         }
     }
@@ -2006,6 +2009,22 @@ float2 xy = P.xy / 100.0;
 float stone = Traits.x, soft = Traits.y, grass = Traits.z, ice = Traits.w;
 float macro = Texture2DSample(Macro, MacroSampler, xy * 0.012).a;
 float3 c = Col * lerp(1.0, 0.92 + 0.16 * macro, 1.0 - soft * 0.6);
+// CL-989. Soft contact follows actual roots, including the patches beyond
+// the last traced chunk. Match both vegetation materials' fades. The short
+// sunward lookup leaves the shaded lobe on the lee side of each tuft.
+if (ContactView.z > 0.0) {
+    float2 ground = float2(xy.x, -xy.y);
+    float fd = distance(ground, ContactView.xy);
+    float depth = distance(P, Eye) / 100.0;
+    float blend = smoothstep(20.0, 36.0, fd);
+    float3 weight = float3(1.0 - blend, blend, blend);
+    weight.y *= 1.0 - smoothstep(80.0, 96.0, fd);
+    weight.yz *= 1.0 - smoothstep(ContactFogStart, ContactView.w, depth);
+    float2 sun = (ToSun.xy + ReliefSun.xy) * float2(1.0, -1.0);
+    float2 uvContact = (ground + sun * lerp(0.10, 0.17, blend)) * ContactView.z;
+    float3 roots = Texture2DSampleLevel(Contacts, ContactsSampler, uvContact, 0).rgb;
+    c *= 1.0 - 0.38 * saturate(dot(roots, weight));
+}
 float fade = 1.0 - smoothstep(25.0, 70.0, Dist / 100.0);
 float relief = lerp(lerp(lerp(0.13, 0.10, stone), 0.055, soft), 0.025, ice);
 float3 w = pow(abs(n), 4.0);
@@ -2238,9 +2257,19 @@ if (ToSun.w <= 0.0) {
 }
 #define EI_LIN(v) select(v <= 0.04045, v / 12.92, pow((v + 0.055) / 1.055, 2.4))
 float x = saturate(dot(normalize(N), ToSun.xyz));
-// The half-tone of a back face comes from the shadow map, so from the surface: the painted relief
-// turns only n.l. From N it put flat dark blots wherever the relief leaned out of a low sun.
+// Without the terrain field (e.g. arena boards), use the surface normal, never the painted relief.
 float facing = smoothstep(0.0, 0.12, dot(normalize(G), ToSun.xyz));
+float visibility = 1.0;
+#if FEATURE_LEVEL > FEATURE_LEVEL_ES3_1
+// GH-204: a low sun crosses the authored vertex normals several times on one slope. The old
+// facing threshold drew a separate dark wedge on every triangle, even on a fully lit hillside.
+// Match the light function's bilinear terrain visibility, as gfx.gd uses terrain ATTENUATION.
+if (LandSunSize.x > 0.5) {
+	float2 grid = float2(W.x - LandSunSize.z, LandSunSize.w - W.y) / 100.0;
+	visibility = LandSun.SampleLevel(LandSunSampler, (grid + 0.5) / LandSunSize.xy, 0.0).r;
+	facing = visibility;
+}
+#endif
 float3 d0 = min(max(Amb.rgb, SunC.rgb * ToSun.w), 1.0), dk = d0 * Amb.a;
 // gfx.gd ei_vertex_colours: local lights are in the same max(), with the land's wrap (f 1 on a face turned to
 // the light), and the sun's shadow halves the result. An engine light adds on top instead: a pool that filled in the
@@ -2283,7 +2312,9 @@ float3 dx = min(max(dsun, lamp), 1.0) * lerp(Amb.a, 1.0, facing);
 // under the remake at 21 h in LiA's first camp, its blue most (CL-265).
 float3 albedo = EI_SRGB(saturate(Col));
 float3 g0 = EI_LIN(d0), sky = EI_LIN(dk);
-float3 engine = sky * (1.0 + SkyOver) + (g0 - sky) / ToSun.w * x;
+// The engine already attenuates the direct sun by this field. Include that in the response
+// we divide out, so the sRGB half-tone is applied once.
+float3 engine = sky * (1.0 + SkyOver) + (g0 - sky) / ToSun.w * x * visibility;
 float3 lit = EI_LIN(albedo * dx) / max(engine, 0.001);
 // The base colour stops at 1 and the rest is emission, which no shadow reaches: all of it for the sun's own response,
 // which the engine's shadow would have stopped anyway only at a slope; a part for a pool, or bright ground in the
@@ -2380,11 +2411,17 @@ def terrain(weather):
     cell_size = MEL.create_material_expression(m, unreal.MaterialExpressionVectorParameter, -1300, 2800)
     cell_size.set_editor_property("parameter_name", "TerrainCellSize")
     cell_size.set_editor_property("default_value", unreal.LinearColor(0, 0, 0, 0))
+    contacts = texture_object("GrassContact", 6450)
+    contacts.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
     detail = custom_node(m, TERRAIN_DETAIL_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
         "Col": (transition, ""), "N": (transition, "Nrm"), "Traits": (transition, "Traits"), "P": (local_position, ""), "Macro": (macro, ""),
         "Planes": (transition, "Planes"), "Smooth": (transition, "Smooth"), "CamV": (MEL.create_material_expression(m, unreal.MaterialExpressionCameraVectorWS, -900, 900), ""),
         "Cells": (cells, ""), "CellSize": (cell_size, ""), "Surf": (transition, "Surf"),
         "Detail": (noise_texture(m, "Detail", -900, 700), ""),
+        "Contacts": (contacts, ""), "ContactView": (vector_param(m, "GrassContactView", -1300, 6550), "RGBA"),
+        "ContactFogStart": (scalar("GrassContactFogStart", 0.0, 6650), ""),
+        "ToSun": (vector_param(m, "ArenaToSun", -1300, 6750), "RGBA"),
+        "Eye": (MEL.create_material_expression(m, unreal.MaterialExpressionCameraPositionWS, -1300, 6850), ""),
         "ReliefSun": (vector_param(m, "CliffReliefSun", -900, 1000), "RGBA"), "ReliefGround": (scalar("CliffReliefGround", 1.0, 1100), ""),
         "Dist": (MEL.create_material_expression(m, unreal.MaterialExpressionPixelDepth, -900, 800), "")},
         -600, 0, "EI ground detail", (("Nrm", unreal.CustomMaterialOutputType.CMOT_FLOAT3),))
@@ -2436,7 +2473,10 @@ def terrain(weather):
     bed_light = custom_node(m, TERRAIN_BED_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
         "Col": (caustic, ""), "P": (local_position, ""), "Cells": (cells, ""), "CellSize": (cell_size, ""),
         "SunUp2": (sun_up, ""), "Spec": (wet, "Spec")}, 50, 0, "EI bed under liquids", ("SpecOut",))
+    land_sun = texture_object("LandSun", 6200)
+    land_sun.set_editor_property("sampler_type", unreal.MaterialSamplerType.SAMPLERTYPE_LINEAR_COLOR)
     land_raster = custom_node(m, LAND_RASTER_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
+        "LandSun": (land_sun, ""), "LandSunSize": (vector_param(m, "LandSunSize", -1300, 6300), "RGBA"),
         "Col": (mobile_pick(m, bed_light, "", tex, "RGB", -150, 4300), ""), "N": (mobile_pick(m, snow, "Nrm", normal_ws, "", -150, 4400), ""), "G": (normal_ws, ""), "ToSun": (vector_param(m, "ArenaToSun", -1300, 4500), "RGBA"),
         "SunC": (vector_param(m, "ArenaSunLight", -1300, 4600), "RGBA"), "Amb": (vector_param(m, "ArenaAmbientLight", -1300, 4700), "RGBA"),
         "SkyOver": (scalar("LandSkyOver", 0.0, 4900), ""), "Radiance": (scalar("ArenaRadiance", 0.0, 4800), ""),
@@ -2548,6 +2588,77 @@ return float3(d.x, -d.y, d.z) * 100.0;
 """
 
 
+# CL-997. Evaluate the same wave profile on the one-metre mesh and at the
+# shading point. Return (slope XY, elevation in metres, breaking crest).
+# Use undisplaced coordinates throughout so the foam stays on the crest.
+WATER_SWELL_HLSL = """
+float kind = floor(W.y / 16.0 + 0.001);
+float2 q = Rest.xy * 0.01;
+float t = Ticks * 0.055;
+if (Enable < 0.5 || Fx < 0.5) return 0;
+if (kind > 2.5) {
+	// Superpose two deep-water swells (omega^2 = g k) and shoal into
+	// shorter, steeper fronts parallel to the local shore. Positive
+	// distance points out to sea, so +time brings these crests inland.
+	float d = Coast.x;
+	float nearBank = 1.0 - smoothstep(5.0, 15.0, d);
+	float wet = smoothstep(-0.2, 0.65, Bed.x);
+	float wind = 0.6 + 0.95 * saturate(Force);
+	float2 k1 = float2(0.61, -0.23), k2 = float2(0.48, 0.89);
+	float a = dot(q, k1) - 2.53 * t + 0.67 * sin(dot(q, float2(0.18, 0.39)) - 0.46 * t);
+	float b = dot(q, k2) - 3.15 * t + 0.58 * sin(dot(q, float2(-0.49, 0.21)) + 0.38 * t);
+	float2 wide = float2(0.145, 0.064) * wind;
+	float height = dot(wide, sin(float2(a, b)));
+	float2 slope = k1 * (wide.x * cos(a)) + k2 * (wide.y * cos(b));
+	float2 across = float2(0.34, 0.29);
+	float bend = dot(q, across) - 0.52 * t;
+	float roll = 0.99 * d + 2.46 * t + 0.65 * sin(bend) + 0.29 * sin(b);
+	float2 grad = 0.99 * Coast.yz + 0.65 * cos(bend) * across + 0.29 * cos(b) * k2;
+	float s = sin(roll), c = cos(roll);
+	float group = 0.83 + 0.17 * sin(dot(q, float2(-0.23, 0.18)) - t * 0.83);
+	float amp = 0.205 * wind * group;
+	// Second harmonic sharpens the crest and broadens the trough.
+	float rise = amp * (s + 0.36 * (s * s - 0.5));
+	float2 face = amp * c * (1.0 + 0.72 * s) * grad;
+	height = lerp(height, rise + 0.032 * sin(b), nearBank);
+	slope = lerp(slope, face + 0.032 * cos(b) * k2, nearBank);
+	float breaker = (1.0 - smoothstep(0.86, 2.35, Bed.x)) * nearBank;
+	// Leave aerated water just behind the advancing lip.
+	float lip = smoothstep(0.73, 0.995, s);
+	float wash = smoothstep(0.0, 1.0, 0.65 * s - 0.76 * c);
+	return float4(slope * wet, height * wet, breaker * group * (lip + 0.52 * wash));
+}
+float speed = length(Current.xy);
+float run = smoothstep(0.015, 0.08, speed);
+if (kind != 0.0 || run <= 0.0) return 0;
+// Cross-fade two advected wave packets. Projecting the position onto a
+// changing flow direction would tear the fronts apart around bends.
+float2 dir = float2(Current.x, -Current.y) / max(speed, 0.00001);
+float velocity = min(0.5 + 2.5 * speed, 4.0);
+float2 travel = dir * (velocity * 2.2 / max(1.0, Current.z * velocity * 2.2 / speed));
+float2 phase = frac(t / 2.2 + float2(0.0, 0.5));
+float blend = smoothstep(0.0, 1.0, abs(1.0 - 2.0 * phase.x));
+float2 qa = q - travel * (phase.x - 0.5);
+float2 qb = q - travel * (phase.y - 0.5) + float2(5.2, 3.7);
+// Bend and stagger the short crests with transported noise. Explicit LOD
+// keeps the mesh and pixel evaluations in phase.
+float2 eddy = float2(Noise.SampleLevel(NoiseSampler, qa * 0.078, 0).a,
+                     Noise.SampleLevel(NoiseSampler, qb * 0.078, 0).a) - 0.5;
+qa += float2(1.7, -1.25) * eddy.x;
+qb += float2(-1.3, 1.6) * eddy.y;
+float2 k1 = float2(1.52, 0.51), k2 = float2(-0.37, 1.87), k3 = float2(1.74, -1.51);
+float3 weights = abs(float3(dot(k1, dir), dot(k2, dir), dot(k3, dir))) * float3(0.46, 0.36, 0.18);
+float3 a = float3(dot(k1, qa), dot(k2, qa), dot(k3, qa));
+float3 b = float3(dot(k1, qb), dot(k2, qb), dot(k3, qb));
+float crest = dot(weights, lerp(sin(a), sin(b), blend));
+float3 slope = weights * lerp(cos(a), cos(b), blend);
+float rapid = smoothstep(0.14, 0.46, speed + Current.z * 0.65);
+float shallow = 1.0 - smoothstep(0.32, 1.65, Bed.x);
+float amp = run * (0.055 + 0.05 * rapid);
+return float4((k1 * slope.x + k2 * slope.y + k3 * slope.z) * amp, crest * amp,
+	run * (0.11 + 0.76 * rapid + 0.32 * shallow) * smoothstep(0.17, 0.85, crest));
+"""
+
 WATER_RIPPLE_HLSL = """
 float2 q = P.xy / 100.0;  // the remake's texture plane (EI x, -y) is Unreal's (x, y)
 float t = Ticks * 0.055;
@@ -2560,11 +2671,12 @@ float2 s = (na.xy * 0.6 + nb.xy * 0.4) * 0.35 * amount;
 // gfx_water_current (water_current_shader.gd river_surface): the ripples
 // advected down the current in two cross-faded phases (0.9 s), the second
 // sampled at + (3.7, 1.9); still water keeps the drift x (1 - running).
-float ex = P.x / 100.0, ey = -P.y / 100.0;
-float4 flow = (FlowSize.x > 1.0 && ex >= 0.0 && ey >= 0.0 && ex <= FlowSize.x - 1.0 && ey <= FlowSize.y - 1.0)
-	? Flow.SampleLevel(FlowSampler, float2((ex + 0.5) / FlowSize.x, (ey + 0.5) / FlowSize.y), 0) : float4(0, 0, 0, 0);
+float3 flow = Current;
 float slope = length(flow.xy);
 float running = smoothstep(0.015, 0.08, slope);
+float sea = step(47.9, W.y);
+float active = Fx * max(sea, running * (W.y < 16.0 ? 1.0 : 0.0));
+float2 detail = q * float2(0.63, 1.15) + nb.xy * 0.27 + t * float2(0.081, -0.12);
 if (running > 0.0) {
 	float gain = min(0.5 + 2.5 * slope, 4.0) / max(slope, 0.00001);
 	float widening = flow.z * gain * 0.9;
@@ -2577,7 +2689,13 @@ if (running > 0.0) {
 	float2 ra = Texture2DSample(RippleA, RippleASampler, qa * 0.055).xy * 1.2 - 0.6 + Texture2DSample(RippleB, RippleASampler, qa * 0.13).xy * 0.8 - 0.4;
 	float2 rb = Texture2DSample(RippleA, RippleASampler, qb * 0.055).xy * 1.2 - 0.6 + Texture2DSample(RippleB, RippleASampler, qb * 0.13).xy * 0.8 - 0.4;
 	s = lerp(s, lerp(ra, rb, wb) * 0.35 * amount, running);
+	float2 va = Texture2DSample(RippleA, RippleASampler, qa * 0.66).xy;
+	float2 vb = Texture2DSample(RippleA, RippleASampler, qb * 0.66).xy;
+	s += (lerp(va, vb, wb) - 0.5) * running * active * 2.45;
 }
+// Capillary ripples break up the reflection on long smooth faces.
+float2 fine = Texture2DSample(RippleA, RippleASampler, detail).xy - 0.5;
+s += active * (fine * 2.6 + (na.xy + nb.xy) * 0.57);
 float2 calm = s * (1.0 - RippleShade);
 // Fx (WaterFx, gfx_water): the original water (terrain.gd WATER_SHADER) has no rain rings.
 if (Rain > 0.001 && Fx > 0.5) {
@@ -2601,7 +2719,7 @@ if (Rain > 0.001 && Fx > 0.5) {
 	}
 	s += sum * 0.28 * Rain;
 }
-s += Contact.xy;
+s += Contact.xy + Swell.xy;
 // WATER_FX_SHADER sn: the engine's light and reflections take a calmer surface
 // (ripples x RippleShade; rain and contacts in full). The glint keeps them all.
 Shade = normalize(float3(-(s.x - calm.x), -(s.y - calm.y), 1.0));
@@ -2665,6 +2783,21 @@ if (kind > 2.5) {
 	surf = smoothstep(0.55, 0.75, a * 0.6 + b * 0.5 + band * 0.45 - 0.25) * band * smoothstep(0.0, 0.25, depth);
 	kind = 0;
 }
+if (Swell.w > 0.001) {
+	// Break up the moving lip at two scales. Use the actual bed for ray
+	// hits, where scene depth is unavailable, and keep the raster shore soft.
+	float2 uv = Rest.xy * 0.01;
+	float cells = Texture2DSample(Noise, NoiseSampler, uv * 0.26 + 0.036 * t).a;
+	float flecks = Texture2DSample(Noise, NoiseSampler, uv * 1.17 - 0.052 * t).a;
+	float bubbles = Texture2DSample(Noise, NoiseSampler, uv * 2.41 + 0.09 * t).a;
+	float density = 0.53 * cells + 0.32 * flecks + 0.15 * bubbles;
+	float froth = smoothstep(0.48, 0.66, density + 0.085 * Swell.w);
+	// Thin lacy edges surround the gaps as the wash dissolves.
+	float lace = 1.0 - smoothstep(0.015, 0.07, abs(flecks + 0.24 * bubbles - 0.59));
+	float white = saturate(Swell.w) * (0.035 + 0.965 * max(froth, lace * 0.68));
+	surf = max(surf, white * smoothstep(0.0, 0.25, depth));
+	PtOp = max(PtOp, white * smoothstep(0.0, 0.25, Em.x) * 0.7);
+}
 if (kind > 1.5) {
 	// GitHub #237: the crust rides the vertex waves as the original's tile texture does (Rest: the position without
 	// the waves), and churns in place: its two heat layers drift opposite ways (ei::water::LavaChurn), so the whole
@@ -2723,6 +2856,12 @@ if (WaterLight.x > 0.0) {
 	Col = select(lit <= 0.04045, lit / 12.92, pow((lit + 0.055) / 1.055, 2.4)) / max(WaterLight.rgb, 0.001);
 	foamCol = select(litFoam <= 0.04045, litFoam / 12.92, pow((litFoam + 0.055) / 1.055, 2.4)) / max(WaterLight.rgb, 0.001);
 }
+// Thinner crests transmit more light. Use the local water light so this
+// still reads in overhead views and does not glow in shadow or at night.
+float facing = dot(N.xy, GlintL.xy);
+float lift = clamp(1.8 * Swell.z + facing * saturate(length(Swell.xy) * 18.0), -0.42, 0.55);
+Col *= 1.0 + lift * 0.58;
+Col += foamCol * float3(0.043, 0.115, 0.119) * max(lift, 0.0);
 // Contact foam turns the colour and alpha to 0.85 by foam x 0.55 (within the soft shore when gfx_water is on).
 Op = lerp(Op, max(Op, 0.85 * (Fx > 0.5 ? smoothstep(0.0, 0.25, depth) : 1.0)), Foam * 0.55);
 float3 c = lerp(Col, foamCol, Foam * 0.55);
@@ -3038,7 +3177,6 @@ def water(weather):
     custom.set_editor_property("additional_outputs", [extra])
     for k, node in inputs.items():
         MEL.connect_material_expressions(node, "", custom, k)
-    MEL.connect_material_property(custom, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
     # The per-vertex specular reaches the pixels as the original's vertex
     # colour did; its bytes are display (sRGB) values, added to the result.
     interp = MEL.create_material_expression(m, unreal.MaterialExpressionVertexInterpolator, -500, 900)
@@ -3055,6 +3193,49 @@ def water(weather):
     flow_size = MEL.create_material_expression(m, unreal.MaterialExpressionVectorParameter, -1300, 2200)
     flow_size.set_editor_property("parameter_name", "FlowSize")
     flow_size.set_editor_property("default_value", unreal.LinearColor(0, 0, 0, 0))
+    water_fx = scalar("WaterFx", 1.0, 4100)
+    foam_noise = noise_texture(m, "Foam", -1300, 2300)
+    tile_size = vector_param(m, "WaterTileSize", -1300, 3400)
+    # UV2 carries the depth at rest and 1 + the material's self illumination.
+    emission_uv = MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1300, 4000)
+    emission_uv.set_editor_property("coordinate_index", 2)
+    coast_uv = MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1800, 500)
+    coast_uv.set_editor_property("coordinate_index", 3)
+    # Decode the angle before interpolation. At a west-facing bank angles
+    # straddle -pi and pi. Flip EI y to get the gradient in Unreal space.
+    coast = custom_node(m, "return float3(UV.x, cos(UV.y), -sin(UV.y));",
+                        unreal.CustomMaterialOutputType.CMOT_FLOAT3, {"UV": (coast_uv, "")},
+                        -1600, 500, "EI shore distance and heading")
+    front = MEL.create_material_expression(m, unreal.MaterialExpressionVertexInterpolator, -1400, 500)
+    MEL.connect_material_expressions(coast, "", front, "VS")
+    current = custom_node(m, """
+float2 p = (Rest.xy - Origin.zw) * float2(0.01, -0.01);
+if (Size.x <= 1.0 || any(p < 0.0) || any(p > Size.xy - 1.0)) return 0;
+return Flow.SampleLevel(FlowSampler, (p + 0.5) / Size.xy, 0).xyz;
+""", unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
+        "Rest": (frame_rest, ""), "Flow": (flow, ""), "Size": (flow_size, ""),
+        "Origin": (tile_size, "RGBA")},
+        -1550, 2100, "EI current at rest position")
+
+    def swell(shore_data, y):
+        return custom_node(m, WATER_SWELL_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, {
+            "Rest": (frame_rest, ""), "W": (uv1, ""), "Bed": (emission_uv, ""), "Coast": (shore_data, ""),
+            "Current": (current, ""), "Noise": (foam_noise, ""), "Force": (inputs["Force"], ""), "Ticks": (inputs["Ticks"], ""),
+            "Enable": (inputs["Enable"], ""), "Fx": (water_fx, "")}, -1000, y, "EI shore and river waves")
+
+    # Converge horizontally towards the rising crests. The existing
+    # displacement remains unmodified on still liquids and the Original preset.
+    displaced = custom_node(m, """
+float sea = step(47.9, W.y) * Fx;
+float run = smoothstep(0.015, 0.08, length(Current.xy)) * Fx * (W.y < 16.0 ? 1.0 : 0.0);
+float3 drift = Original * (1.0 - max(sea, run) * 0.93);
+return drift + float3(Swell.xy * (sea * 48.0), Swell.z * 100.0);
+""", unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
+        "Original": (custom, ""), "Swell": (swell(coast, 450), ""), "W": (uv1, ""),
+        "Current": (current, ""), "Fx": (water_fx, "")}, -450, 450, "EI wave displacement")
+    offset = mobile_pick(m, displaced, "", custom, "", -200, 450)
+    MEL.connect_material_property(offset, "", unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    sea_state = mobile_switch(m, swell(front, 1650), (0, 0, 0, 0), -900, 1650)
     contacts = MEL.create_material_expression(m, unreal.MaterialExpressionTextureObjectParameter, -1300, 2500)
     contacts.set_editor_property("parameter_name", "Contacts")
     contacts.set_editor_property("texture", unreal.load_asset("/Engine/EngineResources/Black"))
@@ -3076,12 +3257,11 @@ def water(weather):
         "Dist": (MEL.create_material_expression(m, unreal.MaterialExpressionPixelDepth, -1300, 3100), "")},
         -900, 2700, "EI propagating water waves")
     # WaterFx: 1 with gfx_water, 0 for the original water (AEIMapActor): no rain rings, glint or soft shore.
-    water_fx = scalar("WaterFx", 1.0, 4100)
     ripple = custom_node(m, WATER_RIPPLE_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
         "P": (inputs["P"], ""), "W": (uv1, ""), "Ticks": (inputs["Ticks"], ""), "Fx": (water_fx, ""),
         "RippleA": (noise_texture(m, "RippleA", -1300, 1800), ""), "RippleB": (noise_texture(m, "RippleB", -1300, 1900), ""),
         "Rain": (collection_param(m, weather, "Rain", -1300, 2000), ""),
-        "Flow": (flow, ""), "FlowSize": (flow_size, ""), "Contact": (contact, ""),
+        "Current": (current, ""), "Swell": (sea_state, ""), "Contact": (contact, ""),
         "RippleShade": (scalar("RippleShade", 1.0, 3300), "")}, -800, 1800, "EI water ripples",
         (("Shade", unreal.CustomMaterialOutputType.CMOT_FLOAT3),))
     # On phones the surface is flat: the ripple, contact and wave passes (two noise layers, rain rings, up to 16
@@ -3105,9 +3285,6 @@ def water(weather):
     land_sun_size = MEL.create_material_expression(m, unreal.MaterialExpressionVectorParameter, -1300, 3800)
     land_sun_size.set_editor_property("parameter_name", "LandSunSize")
     land_sun_size.set_editor_property("default_value", unreal.LinearColor(0, 0, 0, 0))
-    tile_size = MEL.create_material_expression(m, unreal.MaterialExpressionVectorParameter, -1300, 3400)
-    tile_size.set_editor_property("parameter_name", "WaterTileSize")
-    tile_size.set_editor_property("default_value", unreal.LinearColor(0, 0, 0, 0))
     tiles = MEL.create_material_expression(m, unreal.MaterialExpressionTextureObjectParameter, -1300, 3500)
     tiles.set_editor_property("parameter_name", "WaterTiles")
     tiles.set_editor_property("texture", unreal.load_asset("/Engine/EngineResources/Black"))
@@ -3115,13 +3292,12 @@ def water(weather):
     rest = MEL.create_material_expression(m, unreal.MaterialExpressionWorldPosition, -1300, 3900)
     rest.set_editor_property("world_position_shader_offset", unreal.WorldPositionIncludedOffsets.WPT_EXCLUDE_ALL_SHADER_OFFSETS)
     # GitHub #266: UV2.y = 1 + the material's self_illum (ei::water::vertexEmission).
-    emission_uv = MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1300, 4000)
-    emission_uv.set_editor_property("coordinate_index", 2)
     surface = custom_node(m, WATER_SURFACE_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
+        "Swell": (sea_state, ""),
         "Rest": (rest, ""), "Col": (tex, "RGB"), "A": (vc, "A"), "Rgb": (rgb, ""), "Em": (emission_uv, ""), "SpecS": (interp, ""), "Tiles": (tiles, ""), "TileSize": (tile_size, "RGBA"), "WaterLight": (vector_param(m, "WaterLight", -700, 3600), "RGB"), "WaterEmit": (vector_param(m, "WaterEmit", -700, 3700), "RGB"),
         "Amb": (vector_param(m, "LightAmbient", -700, 2000), "RGB"), "SunL": (vector_param(m, "LightSun", -700, 2100), "RGB"),
         "N": (ripple_normal, ""), "GlintL": (vector_param(m, "GlintLight", -700, 2600), "RGB"), "GlintCol": (vector_param(m, "GlintColour", -700, 2700), "RGB"), "W": (uv1, ""), "P": (inputs["P"], ""),
-        "Ticks": (inputs["Ticks"], ""), "Noise": (noise_texture(m, "Foam", -1300, 2300), ""),
+        "Ticks": (inputs["Ticks"], ""), "Noise": (foam_noise, ""),
         "LandSun": (land_sun, ""), "LandSunSize": (land_sun_size, "RGBA"),
         "Scene": (MEL.create_material_expression(m, unreal.MaterialExpressionSceneDepth, -700, 2200), ""),
         "Pixel": (MEL.create_material_expression(m, unreal.MaterialExpressionPixelDepth, -700, 2300), ""),
@@ -4266,8 +4442,13 @@ def halo():
 # count, lean, width), collapsed beyond the blade count and from 28 to 36 m
 # from the focus; a local-space offset in centimetres. UE local x / y is the
 # remake's horizontal xz, z its y.
+# CL-989. Keep the primary silhouette intact. For shadow maps and the RT
+# geometry update use the same stable subset for the shape AND the sway so
+# a collapsed blade cannot still sweep out a triangle in the wind.
+# Scale both linear dimensions by the square root of the contact weight.
+# Linear scale would halve the combined blade area at the crossover.
 GRASS_SHAPE_HLSL = """
-float fade = 1.0 - smoothstep(28.0, 36.0, distance(P.xy, Focus.xy) / 100.0);
+float fade = sqrt(1.0 - smoothstep(20.0, 36.0, distance(P.xy, Focus.xy) / 100.0));
 float tip = UV.y;
 float blade = floor(UV.x + 0.5);
 float shape = frac(sin(Seed * 91.73 + blade * 31.17) * 43758.5453);
@@ -4283,14 +4464,20 @@ z *= 1.0 - Texture2DSampleLevel(Pressure, PressureSampler, ei / 64.0, 0).b * pfa
 float2 lean = normalize(float2(sin(blade * 2.4 + Seed), cos(blade * 2.4 + Seed)));
 h += lean * tip * tip * max(Lean, 0.04) * 100.0;
 float present = step(blade + 0.5, clamp(Count, 10.0, 14.0));
+#if SHADOW_DEPTH_SHADER || RAYTRACING_DYNAMIC_GEOMETRY_CONVERTER
+present *= (1.0 - ShadowFade) * step(0.5, frac(Seed + blade * 0.618034));
+#endif
 return float3(h, z) * (fade * present) - L;
 """
 # The sway (ei_vegetation_sway at the tuft, x tip^2 x 0.04 x wind strength),
 # a world offset in centimetres along the wind.
 GRASS_SWAY_HLSL = """
-float fade = 1.0 - smoothstep(28.0, 36.0, distance(P.xy, Focus.xy) / 100.0);
+float fade = sqrt(1.0 - smoothstep(20.0, 36.0, distance(P.xy, Focus.xy) / 100.0));
 float blade = floor(UV.x + 0.5);
 float present = step(blade + 0.5, clamp(Count, 10.0, 14.0));
+#if SHADOW_DEPTH_SHADER || RAYTRACING_DYNAMIC_GEOMETRY_CONVERTER
+present *= (1.0 - ShadowFade) * step(0.5, frac(Seed + blade * 0.618034));
+#endif
 float2 o = P.xy / 100.0;
 float along = dot(o, S.xy);
 float storm = saturate((S.w - 0.1) / 0.9);
@@ -4329,11 +4516,17 @@ GRASS_GROUND_NORMAL = 0.3
 
 
 def grass_response(m, base, normal):
+    # Both LODs receive the same soft self-occlusion, including in sampled
+    # lighting where the raster response returns the albedo unchanged.
+    shade = custom_node(m, "return Base * lerp(0.68, 1.34, smoothstep(0.0, 0.85, UV.y));",
+        unreal.CustomMaterialOutputType.CMOT_FLOAT3, {"Base": base,
+        "UV": (MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -600, 1100), "")},
+        -350, 1100, "EI grass root occlusion")
     # gfx.gd light_code on grass: lin(max(ambient, sun x n.l)), and the shadow's half only as far as the blade faces the
     # sun, so a low sun leaves tufts at the ambient: 17 21 1 against 28 30 1 at dusk on the engine's sky alone.
     arena_set = arena_collection()
     lit = custom_node(m, ARENA_FIGURE_RESPONSE_HLSL.replace("EI_OBJECTS_COEFF", "1.0"), unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
-        "Col": base, "N": normal, "Fill": (collection_param(m, arena_set, "Fill", -300, 1300), ""),
+        "Col": (shade, ""), "N": normal, "Fill": (collection_param(m, arena_set, "Fill", -300, 1300), ""),
         "ToSun": (collection_param(m, arena_set, "ToSun", -300, 1400), ""), "SunC": (collection_param(m, arena_set, "SunLight", -300, 1500), ""),
         "Amb": (collection_param(m, arena_set, "AmbientLight", -300, 1600), "")}, 0, 1200, "EI grass raster light",
         (("Glow", unreal.CustomMaterialOutputType.CMOT_FLOAT3),))
@@ -4421,8 +4614,15 @@ def grass(collection):
             {"State": (texture, ""), "Slot": (constant(m, slot, -1800, y), "")},
             -1400, y, "EI grass rendered state " + str(slot))
 
+    # Set on each HISM by AEIGrass::Tick, zero outside responsive PT.
+    shadow_fade = MEL.create_material_expression(m, unreal.MaterialExpressionScalarParameter, -1600, 1620)
+    shadow_fade.set_editor_property("parameter_name", "TraceShadowFade")
+    shadow_fade.set_editor_property("use_custom_primitive_data", True)
+    shadow_fade.set_editor_property("primitive_data_index", 0)
+
     def deformation_values(wind_state, phases, culling_focus, pressed_focus, pressure_texture, y):
         shape = custom_node(m, GRASS_SHAPE_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
+            "ShadowFade": (shadow_fade, ""),
             "L": (local_position, ""), "UV": (uv, ""), "P": (wpos, ""), "Focus": (culling_focus, ""),
             "Seed": (data[3], ""), "Count": (data[4], ""), "Lean": (data[5], ""), "Width": (data[6], ""),
             "Pressure": (pressure_texture, ""), "PF": (pressed_focus, "")}, -1200, y, "EI grass shape")
@@ -4431,6 +4631,7 @@ def grass(collection):
         to_world.set_editor_property("transform_type", unreal.MaterialVectorCoordTransform.TRANSFORM_WORLD)
         MEL.connect_material_expressions(shape, "", to_world, "")
         sway_node = custom_node(m, GRASS_SWAY_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
+            "ShadowFade": (shadow_fade, ""),
             "UV": (uv, ""), "P": (wpos, ""), "Focus": (culling_focus, ""), "Seed": (data[3], ""), "Count": (data[4], ""),
             "S": (wind_state, ""), "Ph": (phases, ""), "Pressure": (pressure_texture, ""), "PF": (pressed_focus, "")},
             -1200, y + 100, "EI grass sway")
@@ -4491,8 +4692,9 @@ def grass(collection):
 FAR_GRASS_FADE_HLSL = """
 float fd = distance(P.xy, Focus.xy) / 100.0;
 float depth = distance(P, Cam) / 100.0;
-float f = smoothstep(28.0, 36.0, fd);
-if (Member < 0.5) f *= 1.0 - smoothstep(80.0, 96.0, depth);
+float f = sqrt(smoothstep(20.0, 36.0, fd));
+// Match the tile planner on the ground. Only fog follows the elevated eye.
+if (Member < 0.5) f *= sqrt(1.0 - smoothstep(80.0, 96.0, fd));
 f *= 1.0 - smoothstep(max(Fog.x, Fog.y - 16.0), Fog.y, depth);
 """
 FAR_GRASS_SHRINK_HLSL = FAR_GRASS_FADE_HLSL + """
@@ -5234,6 +5436,16 @@ def main():
 
 if unreal.SystemLibrary.parse_param(unreal.SystemLibrary.get_command_line(), "EIArenaUiMaterialsOnly"):
     arena_ui_materials()
+elif unreal.SystemLibrary.parse_param(unreal.SystemLibrary.get_command_line(), "EITerrainMaterialOnly"):
+    weather = unreal.load_asset(WEATHER)
+    if not isinstance(weather, unreal.MaterialParameterCollection):
+        raise RuntimeError("Terrain regeneration requires the existing MPC_EIWeather")
+    m = terrain(weather)
+    errors = MEL.recompile_material(m)
+    if errors or not ASSETS.save_loaded_asset(m):
+        raise RuntimeError(f"Could not rebuild terrain material: {errors}")
+    unreal.log(f"EI_ASSETS created {m.get_path_name()}")
+    terrain_mound()
 elif unreal.SystemLibrary.parse_param(unreal.SystemLibrary.get_command_line(), "EILandShadowOnly"):
     m = cloud_sheet_shadow()
     errors = MEL.recompile_material(m)

@@ -99,22 +99,22 @@ bool FEICoopOneFieldCursorTest::RunTest(const FString& Parameters)
     if (UEIGamepadSubsystem* Pad = UEIGamepadSubsystem::Get(World); TestNotNull(TEXT("the world's pad"), Pad))
     {
         const bool bWasDriving = Pad->State.driving, bWasEnabled = Pad->State.config.enabled;
-        ON_SCOPE_EXIT {Pad->State.driving = bWasDriving; Pad->State.config.enabled = bWasEnabled; Host->bGamepadPointer = false; Guest->bGuestPadPointer = false;};
+        ON_SCOPE_EXIT {Pad->State.driving = bWasDriving; Pad->State.config.enabled = bWasEnabled; Host->bGamepadPointer = false; Guest->bGamepadPointer = false;};
         Pad->State.driving = Pad->State.config.enabled = true;
-        Host->bGamepadPointer = Guest->bGuestPadPointer = false;
+        Host->bGamepadPointer = Guest->bGamepadPointer = false;
         TestTrue(TEXT("the pad drives without a pointer: no edge scroll on either seat"),
             UEIGamepadSubsystem::NoEdgeScroll(Host) && UEIGamepadSubsystem::NoEdgeScroll(Guest));
         // AUD-d83bb06 (unit_panel.gd ignore_hover): nor does the hidden mouse name the unit panel's unit.
         TestTrue(TEXT("the pad drives without a pointer: the unit panel ignores the hover on either seat"),
             UEIGamepadSubsystem::IgnoresHover(Host) && UEIGamepadSubsystem::IgnoresHover(Guest));
         Facts(TEXT("the pad drives without its pointer: no scroll arrow"), 0, false, false, EPending::None);
-        Host->bGamepadPointer = Guest->bGuestPadPointer = true;
+        Host->bGamepadPointer = Guest->bGamepadPointer = true;
         TestFalse(TEXT("the pad pointer is on: the host's edges count"), UEIGamepadSubsystem::NoEdgeScroll(Host));
         TestFalse(TEXT("the pad pointer is on: the guest's edges count"), UEIGamepadSubsystem::NoEdgeScroll(Guest));
         TestFalse(TEXT("the pad pointer is on: the panel reads its hover"), UEIGamepadSubsystem::IgnoresHover(Host) || UEIGamepadSubsystem::IgnoresHover(Guest));
         Facts(TEXT("the pad's pointer at the edge: the scroll arrow"), -1, false, false, EPending::None);
         Pad->State.driving = false;
-        Host->bGamepadPointer = Guest->bGuestPadPointer = false;
+        Host->bGamepadPointer = Guest->bGamepadPointer = false;
         Facts(TEXT("the mouse again: the scroll arrow"), -1, false, false, EPending::None);
     }
     View(3);

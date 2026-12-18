@@ -20,15 +20,24 @@ namespace training {
 double curve(double level);
 // Skills.span_cost: curve(to) - curve(from), truncated.
 int spanCost(double from, double to);
-// Skills.cost: one point more (at least 1; 0 at 100).
+// Shared by training, the camp widget and auto-spending. A lower cap never erases paid ranks.
+constexpr int HighestTrainable = 150;
+int skillLimit();
+void setSkillLimit(int limit);
+// Skills.cost: one point more (at least 1; 0 at the limit).
 int skillCost(const play::Training& t, int skill);
 // Skills.raise: pays the cost out of the unspent experience.
 bool raiseSkill(play::Training& t, float& exp, int skill);
-// The level script's GiveSkill(unit, skill, n) (builtin 0xcd, Skills.script_train):
-// n levels of the skill (any case) at their price, which joins the total
-// experience (float32) and with it the HP and stamina pools; the unspent
-// experience stays. False for a name that is not one of the six skills.
-bool scriptTrain(play::Training& t, float& total, const std::string& skill, int n);
+// GiveSkill also writes three bytes outside the six camp skills. They affect
+// the price of later grants, but are neither perks nor valid GetSkill names.
+struct ScriptProgress {
+	std::array<int, 3> hidden{};  // backstab, stealth, awareness
+	float debt = 0;
+};
+play::Training scriptBase(const Database& db, const std::string& prototype, ScriptProgress& progress);
+// A reduction leaves the cost pending. Only a positive balance is credited,
+// equally to spent and total experience. A plain camp record has no hidden slots.
+bool scriptTrain(play::Training& t, float& total, const std::string& skill, int n, ScriptProgress* progress = nullptr);
 // GiveStrength / GiveDexterity / GiveIntelligence(unit, n) (vm.gd): the
 // attribute grows by n; strength also adds 0.2 muscle (complexion y) and
 // dexterity takes 0.2 fat (x, not below 0) once per call. False for another name.
@@ -162,7 +171,9 @@ void restoreQuestBags(QuestBags& bags, std::map<std::string, int>& live, const s
 // move_loot's quest items: the target's store (made when missing;
 // CopyLoot clears it first, also for one party) takes the source's entries.
 // The live items do not move (the original's loot lists are the parties').
-void moveQuestLoot(QuestBags& bags, const std::string& from, const std::string& to, bool copy);
+// Lua AddLoot uses Party::AddItem for every item, including an existing
+// quest stack. Legacy named-party transfers keep Dictionary.merge.
+void moveQuestLoot(QuestBags& bags, const std::string& from, const std::string& to, bool copy, bool addCounts = false);
 // Skills.LIST index of a skill name, -1 for none.
 int skillIndex(const std::string& name);
 

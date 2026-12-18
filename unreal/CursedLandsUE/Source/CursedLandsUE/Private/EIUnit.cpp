@@ -1,5 +1,6 @@
 #include "EIUnit.h"
 #include "EIHitFeedback.h"
+#include "EICharacterView.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "EIFormats_marks.h"
 #include "EIFormats_gait.h"
@@ -209,7 +210,14 @@ void AEIUnit::ApplyStats(const FEIUnitStats& InStats)
 	}
 }
 
-FString AEIUnit::PickActionClip(const FString& Action) const
+ei::anim::BlowSide AEIUnit::BlowSideOf(const AEIUnit* Attacker) const
+{
+	if (!Attacker) return ei::anim::BlowSide::None;
+	const FVector To = Attacker->GetActorLocation() - GetActorLocation();
+	return ei::anim::blowSide(float(To | GetActorForwardVector()), float(To | GetActorRightVector()));
+}
+
+FString AEIUnit::PickActionClip(const FString& Action, ei::anim::BlowSide From) const
 {
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
 	// Monsters only have combat-state clips; characters fight in that state too.
@@ -228,6 +236,17 @@ FString AEIUnit::PickActionClip(const FString& Action) const
 			&& Figure->Template().Equals(TEXT("unhufe"), ESearchCase::IgnoreCase))
 			Clip = EIArenaHooks::PickClipCode(Unit, Figure->Template(), Code | ei::anim::ST_ATTACK);
 		return Clip;
+	}
+	if (Data && Action == TEXT("death"))
+	{
+		// CL-969 (0x550a80): the posture's death, a standing human's by the side of the blow. Before, any of the figure's
+		// deaths at random, the walking and running ones too.
+		auto* Unit = const_cast<AEIUnit*>(this);
+		const uint32 Code = ei::anim::deathCode(ei::play::stanceState(Stance, StandState), Stats.RaceType == 0x32, From, uint32(WeaponBit));
+		FString Clip = EIArenaHooks::PickClipCode(Unit, Figure->Template(), Code);
+		if (Clip.IsEmpty()) Clip = EIArenaHooks::PickClipCode(Unit, Figure->Template(), ei::anim::sidelessDeath(Code));
+		if (!Clip.IsEmpty()) return Clip;
+		// No such row (the goblin unmogo2 struck from a side, a mod's figure): the original shows no fall there; any death here.
 	}
 	return Data ? EIArenaHooks::PickClip(const_cast<AEIUnit*>(this), Figure->Template(), Action, 0x10000, WeaponBit) : FString();
 }
@@ -323,7 +342,7 @@ bool AEIUnit::CanUseSpell(const FString& Spell) const
 	const int32 Slot = Spells.IndexOfByKey(Spell);
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
 	return bPlayerUnit && HasTraining() && Slot >= 0 && Slot < 8 && Data && Data->IsOpen() && Data->Game().db
-		&& ei::spells::usableBy(*Data->Game().db, TrainingOf(*this), Stats.Intel, Stats.MaxMana, TCHAR_TO_UTF8(*Spell));
+		&& ei::spells::usableBy(*Data->Game().db, TrainingOf(*this), Stats.Intel, Stats.MaxMana, TCHAR_TO_UTF8(*Spell), ScriptSchoolSkills);
 }
 
 FString AEIUnit::SpellLack(const FString& Spell) const
@@ -336,7 +355,7 @@ std::vector<ei::unitview::SpellNeed> AEIUnit::SpellNeeds(const FString& Spell) c
 	std::vector<ei::unitview::SpellNeed> Out;
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
 	if (!Data || !Data->IsOpen() || !Data->Game().db) return Out;
-	for (const ei::spells::Unmet& U : ei::spells::unmet(*Data->Game().db, TrainingOf(*this), Stats.Intel, Stats.MaxMana, TCHAR_TO_UTF8(*Spell)))
+	for (const ei::spells::Unmet& U : ei::spells::unmet(*Data->Game().db, TrainingOf(*this), Stats.Intel, Stats.MaxMana, TCHAR_TO_UTF8(*Spell), ScriptSchoolSkills))
 		Out.push_back({U.skill, U.have, U.need});
 	return Out;
 }
@@ -559,10 +578,23 @@ float AEIUnit::TakeDamage(float Damage, const FDamageEvent& DamageEvent, AContro
 	// Sandbox profiles: sandbox_invulnerable (unit.gd take_damage) rejects it the same way.
 	// PAR-ab8744c: in LMP another human player's unit lands nothing (553f40 returns before the damage, the
 	// hostility and the notice); co-op seats keep hurting each other (Q-163).
-	if (bDead || Damage < 0.0f || Invulnerable() || EILmp::SparedFrom(*this, Cast<AEIUnit>(DamageCauser)))
+	if (bDead || Damage < 0.0f || Invulnerable()) return 0.0f;
+	AEIUnit* Attacker = Cast<AEIUnit>(DamageCauser);
+	const bool bSpared = EILmp::SparedFrom(*this, Attacker);
+	float AllyScale = 1.0f;
+	if (Attacker && Attacker != this && (EIMods::HasFormula("friendly_fire_allowed") || EIMods::HasFormula("friendly_fire_damage_multiplier"))
+		&& (bSpared || (AttitudeToSide(Attacker->Side) == ETeamAttitude::Friendly && Attacker->AttitudeToSide(Side) == ETeamAttitude::Friendly)))
 	{
-		return 0.0f;
+		float Allowed = bSpared ? 0.f : 1.f;
+		const int64 From = EILmp::HumanPlayerOf(*Attacker), To = EILmp::HumanPlayerOf(*this);
+		const std::map<std::string, double> Input{{"attacker_player", double(From >= 0)}, {"target_player", double(To >= 0)},
+			{"same_owner", double(From >= 0 && From == To)}, {"relation", double(RelationToSide(Attacker->Side))}};
+		const char* Kind = DamageEvent.IsOfType(FEISpellDamageEvent::ClassID) ? "spell" :
+			DamageEvent.IsOfType(FPointDamageEvent::ClassID) ? "physical" : "other";
+		if (!EIMods::Formula(this, "friendly_fire_allowed", Allowed, Input, Kind) || Allowed == 0.f
+			|| !EIMods::Formula(this, "friendly_fire_damage_multiplier", AllyScale, Input, Kind)) return 0.f;
 	}
+	else if (bSpared) return 0.f;
 	// A blow that lands shows the health it took, 0 when the armour stopped
 	// it; flag 2 for the head (the struck part rides in the point event).
 	// It hurts the struck part (take_damage), other damage the whole body.
@@ -573,7 +605,7 @@ float AEIUnit::TakeDamage(float Damage, const FDamageEvent& DamageEvent, AContro
 	if (EIArenaHooks::IsArena(this) && (!EIArenaHooks::Active(this) || (Cast<AEIUnit>(DamageCauser) && !EIArenaHooks::Scope(this, Cast<AEIUnit>(DamageCauser), true)))) return 0.0f;
 	const float Incoming = Damage;
 	const float AfterArena = EIArenaHooks::BeforeDamage(this, Cast<AEIUnit>(DamageCauser), Damage, Part, DamageEvent);
-	Damage = AfterArena;
+	Damage = AfterArena * AllyScale;
 	if (const AEIUnit* Dealer = Cast<AEIUnit>(DamageCauser)) Damage *= Dealer->CoopDamageMul;
 	const float DamageScale = Incoming > 0.0f ? Damage / Incoming : 1.0f;
 	int32 BloodPart = INDEX_NONE;
@@ -612,7 +644,7 @@ float AEIUnit::TakeDamage(float Damage, const FDamageEvent& DamageEvent, AContro
 				// Worn layers have already accounted for the co-op multiplier.
 				const float ArenaScale = Incoming > 0.0f ? AfterArena / Incoming : 1.0f;
 				auto Parts = SpellDamage->Parts;
-				for (float& V : Parts) V *= ArenaScale;
+				for (float& V : Parts) V *= ArenaScale * AllyScale;
 				ei::play::bodyDamageParts(Body, Parts, SpellDamage->Type);
 			}
 			else
@@ -624,14 +656,11 @@ float AEIUnit::TakeDamage(float Damage, const FDamageEvent& DamageEvent, AContro
 		{
 			ei::play::bodyDamage(Body, Damage);
 		}
-		const int32 Severed = ei::play::severedMask(Body);
-		const int32 NewlySevered = Severed & ~PreviouslySevered;
-		if (NewlySevered)
+		if (const int32 NewlySevered = ShowCutParts(PreviouslySevered))
 		{
 			for (int32 I = 0; I < int32(Body.parts.size()); ++I)
 			{
 				if (!(NewlySevered & (1 << I))) continue;
-				++PartsSevered;
 				// The original uses the authored part type, which can differ from the slot.
 				const int Type = Body.parts[size_t(I)].type;
 				if (Type == 2 || Type == 3)
@@ -639,8 +668,6 @@ float AEIUnit::TakeDamage(float Damage, const FDamageEvent& DamageEvent, AContro
 					UEIAudioSubsystem::Ack(this, Type == 2 ? ei::acks::ARM_CRIPPLED : ei::acks::LEG_CRIPPLED);
 				}
 			}
-			// _show_severed(mask, fly): hide each new chain and throw it when in view.
-			LimbsThrown += Figure->ShowSevered(Severed, true);  // outward from the body, a guest's too (CL-396)
 		}
 		HP = FMath::Max(0.0f, ei::play::bodyHp(Body));
 		RefreshSpeeds();
@@ -675,7 +702,8 @@ float AEIUnit::TakeDamage(float Damage, const FDamageEvent& DamageEvent, AContro
 			AI->HeroOrderTrace->Damage(*AI, DamageCauser, Before, HP, Damage, Part);
 	if (ei::play::dyingHp(HP))
 	{
-		Die(Cast<AEIUnit>(DamageCauser));
+		AEIUnit* Killer = Cast<AEIUnit>(DamageCauser);
+		Die(Killer, SpellDamage && (SpellDamage->bOwnerOnly || SpellDamage->bNoSide) ? ei::anim::BlowSide::None : BlowSideOf(Killer));
 		return Damage;
 	}
 	// combat.cpp:480-493: Recompute after the hit landed (CL-650).
@@ -731,7 +759,6 @@ float AEIUnit::TakeDamage(float Damage, const FDamageEvent& DamageEvent, AContro
 		}
 	}
 	// on_attacked: hate the attacker's side unless it is a diplomacy friend, and retaliate.
-	AEIUnit* Attacker = Cast<AEIUnit>(DamageCauser);
 	if (AEIUnitAI* AI = Cast<AEIUnitAI>(GetController()))
 	{
 		AI->HateAttacker(Attacker);
@@ -964,6 +991,117 @@ void AEIUnit::MoveWeaponToHand(int32 Index)
 	}
 }
 
+void AEIUnit::GiveScriptArmor(const FString& Item, bool bOverride)
+{
+	const auto* Db = UEIGameDataSubsystem::Db(this);
+	if (!Db || Item.IsEmpty()) return;
+	const auto Id = ei::play::canonicalEquipment(*Db, ei::lower(TCHAR_TO_UTF8(*Item)));
+	const auto Material = ei::gear::itemId(Id).second;
+	const int32 Slot = ei::camp::armorType(*Db, Id);
+	const float Lost = float(ei::shops::wearOf(Id));
+	if (Slot < 0 || Slot >= 7 || (!Material.empty() && !Db->find("materials", Material)) ||
+		ei::play::itemBroken(*Db, Id, Lost)) return;
+	if (!HasTraining() && !bFigureOwnGear && Armors.IsEmpty() && Weapons.IsEmpty()) TakeSpawnKit();
+	ArmorWear.SetNum(Armors.Num());
+	const int32 Found = Armors.IndexOfByPredicate([&](const FString& Worn)
+	{
+		return ei::camp::armorType(*Db, TCHAR_TO_UTF8(*Worn)) == Slot;
+	});
+	const FString Piece = UTF8_TO_TCHAR(ei::shops::unworn(Id).c_str());
+	if (Found == INDEX_NONE)
+	{
+		Armors.Add(Piece);
+		ArmorWear.Add(Lost);
+	}
+	else
+	{
+		Armors[Found] = Piece;
+		ArmorWear[Found] = Lost;
+	}
+	bLuaArmor = true;
+	if (HasTraining()) RefreshEquipment();
+	else
+	{
+		SpawnRecord.bHasArmors = true;
+		SpawnRecord.Armors = Armors;
+		RefreshLoad();
+		RebuildFigure(true);
+	}
+	if (!bOverride || ScriptId >= 1000000000) return;
+	const auto* Proto = Db->find("monster_prototypes", TCHAR_TO_UTF8(*Prototype));
+	if (!Proto) return;
+	ei::play::ScriptArmorSlots SlotLayers{};
+	for (const FString& Worn : Armors)
+	{
+		const std::string Code = TCHAR_TO_UTF8(*Worn);
+		const int32 Type = ei::camp::armorType(*Db, Code);
+		if (Type >= 0 && Type < 7)
+			SlotLayers[Type] = {ei::play::armorLayer(*Db, Code, 0), ei::play::armorLayer(*Db, Code, 1)};
+	}
+	const auto Protection = ei::play::scriptProtection(ei::Database::number(*Proto, "absorption", 0), SlotLayers);
+	LuaProtection.Reset();
+	LuaProtection.Append(Protection.data(), 7);
+	Stats.Armour = LuaProtection;
+}
+
+void AEIUnit::GiveScriptWeapon(const FString& Item, bool bOverride)
+{
+	const auto* Db = UEIGameDataSubsystem::Db(this);
+	if (!Db || Item.IsEmpty()) return;
+	const auto Id = ei::play::canonicalEquipment(*Db, ei::lower(TCHAR_TO_UTF8(*Item)));
+	const auto [Base, Material] = ei::gear::itemId(Id);
+	if (!Db->find("weapons", Base) || (!Material.empty() && !Db->find("materials", Material))) return;
+	if (!HasTraining() && !bFigureOwnGear && Armors.IsEmpty() && Weapons.IsEmpty()) TakeSpawnKit();
+	if (Weapons.Num() >= ei::hud::WeaponSlotCount) return;
+	AppendEquippedWeapon(UTF8_TO_TCHAR(ei::shops::unworn(Id).c_str()), float(ei::shops::wearOf(Id)));
+	MoveWeaponToHand(Weapons.Num() - 1);
+	bLuaWeapons = true;
+	if (bOverride && ScriptId < 1000000000) LuaWeaponOverride = Weapons[0];
+	RefreshScriptWeapon();
+}
+
+void AEIUnit::RefreshScriptWeapon()
+{
+	const auto* Db = UEIGameDataSubsystem::Db(this);
+	if (!Db || Weapons.IsEmpty()) return;
+	if (HasTraining()) RefreshEquipment();
+	else
+	{
+		// Named NPC combat reads the current hand from the map kit.
+		SpawnRecord.bHasWeapons = true;
+		SpawnRecord.Weapons = Weapons;
+		Stats.Weapon = Weapons[0];
+		RefreshLoad();
+		RebuildFigure(true);
+	}
+	if (!LuaWeaponOverride.IsEmpty() && ScriptId < 1000000000)
+	{
+		const std::string Id = TCHAR_TO_UTF8(*LuaWeaponOverride);
+		const auto* Proto = Db->find("monster_prototypes", TCHAR_TO_UTF8(*Prototype));
+		const auto* Row = Db->find("weapons", ei::gear::itemId(Id).first);
+		float Types[7];
+		if (Proto && Row && ei::play::heldItemDamage(*Db, Id, Stats.DamageMin, Stats.DamageMax, Types))
+		{
+			Stats.DamageTypes.Reset();
+			Stats.DamageTypes.Append(Types, 7);
+			Stats.ToHit = ei::Database::number(*Proto, "to_hit", 5) + ei::Database::number(*Row, "attack", 0);
+			Stats.Parry = ei::Database::number(*Proto, "parry", 5) + ei::Database::number(*Row, "defence", 0);
+			ei::play::UnitStats Held;
+			Held.weaponTypeId = 8;
+			const std::vector<std::string> Kit{Id};
+			ei::play::heldWeapon(*Db, Held, &Kit);
+			Stats.bArmed = Held.armed;
+			Stats.WeaponActions = Held.weaponActions;
+			Stats.HeldWeaponWeight = Held.heldWeaponWeight;
+			Stats.HeldWeaponType = Stats.RealWeaponType = Held.heldWeaponType;
+			Stats.Range = Held.range * 100.f;
+			Stats.Reach = Held.reach * 100.f;
+			Stats.bRanged = Held.ranged;
+		}
+	}
+	if (auto* AI = Cast<AEIUnitAI>(GetController())) AI->ResetAiOptions();
+}
+
 bool AEIUnit::EquipWeapon(const FString& Item)
 {
 	if (!bPlayerUnit || Item.IsEmpty() || Weapons.Num() >= ei::hud::WeaponSlotCount)
@@ -1054,6 +1192,8 @@ void AEIUnit::RefreshEquipment(bool bSameGear)
 	S.TotalExperience = Stats.TotalExperience;
 	S.Armour = Stats.Armour;  // hero_stats keeps the natural armour as it stands (cleared at deployment)
 	Stats = S;
+	// Equipment and training build a fresh base without active Lua modifiers.
+	if (ScriptStatOps) RefreshScriptStats(true);
 	RefreshLoad();
 	RefreshSpeeds();
 	if ((GEITrainingRefresh || bSameGear) && Figure && bFigureOwnGear && FigureComplexion().Equals(ShownComplexion, 1e-6)
@@ -1080,7 +1220,9 @@ void AEIUnit::RefreshPeacefulGear()
 FVector AEIUnit::FigureComplexion() const
 {
 	const FVector& B = SpawnRecord.Complexion;
-	const ei::Vec3 C = ei::spells::buffComplexion({float(B.X), float(B.Y), float(B.Z)}, Stats.bCharacter, Buffs);
+	const ei::Vec3 C = ScriptStatOps
+		? ei::spells::effectComplexion({float(B.X), float(B.Y), float(B.Z)}, Stats.bCharacter, ScriptGirth, ScriptSize)
+		: ei::spells::buffComplexion({float(B.X), float(B.Y), float(B.Z)}, Stats.bCharacter, Buffs);
 	return FVector(C.x, C.y, C.z);
 }
 
@@ -1141,16 +1283,16 @@ void AEIUnit::RefreshSpeeds()
 	}
 	// _move_base: the speed byte x the factor byte of tuning_move x the legs'
 	// factor; a stance takes the race's sneak / crawl speed.
-	const float Legs = LegFactor();
+	const float Factor = MovementFactor();
 	ei::play::UnitStats S;
 	S.raceRun = Stats.RaceRun;
 	S.raceWalk = Stats.RaceWalk;
 	S.stanceSpeeds = Stats.bStanceSpeeds;
 	S.raceSneak = Stats.RaceSneak;
 	S.raceCrawl = Stats.RaceCrawl;
-	WalkSpeed = ei::play::moveSpeed(ei::play::stanceRaceSpeed(S, Stance, false), Stats.TuningMove * Legs) * 100.0f;
-	RunSpeed = ei::play::moveSpeed(ei::play::stanceRaceSpeed(S, Stance, true), Stats.TuningMove * Legs) * 100.0f;
-	TurnRate = FMath::RadiansToDegrees(ei::play::turnRate(ei::play::stanceRaceSpeed(S, Stance, true), Stats.TuningMove * Legs));
+	WalkSpeed = ei::play::moveSpeed(ei::play::stanceRaceSpeed(S, Stance, false), Factor) * 100.0f;
+	RunSpeed = ei::play::moveSpeed(ei::play::stanceRaceSpeed(S, Stance, true), Factor) * 100.0f;
+	TurnRate = FMath::RadiansToDegrees(ei::play::turnRate(ei::play::stanceRaceSpeed(S, Stance, true), Factor));
 	GetCharacterMovement()->RotationRate = FRotator(0.0f, TurnRate, 0.0f);
 	// A party unit keeps a refused run until it walks (Tick: _walk_action's acknowledgement). Costly ground only
 	// walks the run for now (UpdateSneak keeps the wish, moveMode2), so it does not cancel it.
@@ -1837,26 +1979,46 @@ void AEIUnit::LeaveAsHero()
 
 bool AEIUnit::ScriptGrant(const FString& Builtin, const FString& Skill, int32 N)
 {
-	// script_character: an NPC with an npcs row gets its character when a grant first targets it, before any hire;
-	// a creature without one stays as it is (Port audit AUD-4551ef5: the grant did nothing for an unrecruited NPC).
+	// Unrecruited NPCs keep the character they receive with the first grant
+	// (AUD-4551ef5). Monsters have skill bytes but no camp or attribute grants.
 	ei::play::Training Row;
-	if (!HasTraining() && (!StartingTraining(Row) || !EnsureNpcCharacter()))
-	{
-		return false;
-	}
+	if (!HasTraining() && StartingTraining(Row) && !EnsureNpcCharacter()) return false;
 	ei::play::Training T = TrainingOf(*this);
 	if (Builtin == TEXT("GiveSkill"))
 	{
-		float Total = TotalExperience;
-		if (!ei::training::scriptTrain(T, Total, TCHAR_TO_UTF8(*Skill), N))
+		ei::training::ScriptProgress Progress;
+		Progress.debt = ExperienceDebt;
+		if (!HasTraining() || ExtraSkills.Num() != 3)
 		{
-			return false;
+			const auto* Db = UEIGameDataSubsystem::Db(this);
+			if (!Db || (!HasTraining() && !Db->find("monster_prototypes", TCHAR_TO_UTF8(*Prototype)))) return false;
+			const auto Base = ei::training::scriptBase(*Db, TCHAR_TO_UTF8(*Prototype), Progress);
+			if (!HasTraining())
+			{
+				T = Base;
+				if (CreatureSkills.Num() == ei::play::SkillCount)
+					for (int32 I = 0; I < CreatureSkills.Num(); ++I) T.skills[I] = CreatureSkills[I];
+			}
 		}
-		TotalExperience = Total;
-		Stats.TotalExperience = Total;
+		if (ExtraSkills.Num() == 3)
+			for (int32 I = 0; I < 3; ++I) Progress.hidden[I] = ExtraSkills[I];
+		if (!ei::training::scriptTrain(T, TotalExperience, TCHAR_TO_UTF8(*Skill), N, &Progress)) return false;
+		ExtraSkills.Reset();
+		for (int Level : Progress.hidden) ExtraSkills.Add(uint8(Level));
+		ExperienceDebt = Progress.debt;
+		Stats.TotalExperience = TotalExperience;
+		if (!HasTraining())
+		{
+			CreatureSkills.Reset();
+			for (int Level : T.skills) CreatureSkills.Add(uint8(Level));
+			if (!bDead) RefreshExperiencePools();
+			++ScriptGrants;
+			return true;
+		}
 	}
 	else
 	{
+		if (!HasTraining()) return false;
 		const FVector& B = SpawnRecord.Complexion;
 		ei::Vec3 C{float(B.X), float(B.Y), float(B.Z)};
 		if (!ei::training::scriptAttribute(T, C, TCHAR_TO_UTF8(*Builtin), N))
@@ -1897,20 +2059,7 @@ bool AEIUnit::Train(bool bPerk, const FString& Target)
 
 bool AEIUnit::StartingTraining(ei::play::Training& Out) const
 {
-	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
-	if (!Data || !Data->IsOpen() || !Data->Game().db || !Data->Game().db->find("npcs", TCHAR_TO_UTF8(*Prototype)))
-	{
-		return false;
-	}
-	Out = ei::play::heroTraining(*Data->Game().db, TCHAR_TO_UTF8(*Prototype));
-	// CL-592: a hero made with GH-310's starting preset resets to its own starting skills, without the row's perks
-	// (before: to the npcs row's, which raised its skills and charged experience for them).
-	if (StartingSkills.Num() == ei::play::SkillCount)
-	{
-		for (int32 I = 0; I < ei::play::SkillCount; ++I) Out.skills[size_t(I)] = StartingSkills[I];
-		Out.perks.clear();
-	}
-	return true;
+	return EICharacterView::ResetBaseline(this, Prototype, StartingSkills, StartingPerks, Out);
 }
 
 bool AEIUnit::Untrain(bool bPerk, const FString& Target)
@@ -1966,6 +2115,11 @@ void AEIUnit::ApplyTraining(const ei::play::Training& T, float Exp)
 	GrantStr = T.str;
 	GrantDex = T.dex;
 	GrantInt = T.intel;
+	RefitTraining();
+}
+
+void AEIUnit::RefitTraining()
+{
 	// Combat.hero_stats: the new attributes and perks, the pools at their fractions.
 	const float HpFraction = Stats.MaxHP > 0.0f ? HP / Stats.MaxHP : 1.0f;
 	const float MpFraction = Stats.MaxMana > 0.0f ? Mana / Stats.MaxMana : 1.0f;
@@ -1975,7 +2129,7 @@ void AEIUnit::ApplyTraining(const ei::play::Training& T, float Exp)
 	}
 	// The strength / weakness effects' factor stays on the new maximum, and so does the co-op monster scaling, which
 	// SetCoopScale divides out later (PAR-440befb: a companion hired with scaling on kept MaxHP / factor).
-	Stats.MaxHP = FMath::Max(1.0f, ei::play::experiencePool(TotalExperience, Stats.Str, Stats.HealthPerk)) * BuffHpApplied * CoopHealthMul;
+	Stats.MaxHP = HealthLimit(ei::play::experiencePool(TotalExperience, Stats.Str, Stats.HealthPerk));
 	if (Body.empty)
 	{
 		HP = Stats.MaxHP * HpFraction;
@@ -1985,7 +2139,7 @@ void AEIUnit::ApplyTraining(const ei::play::Training& T, float Exp)
 		ei::play::setBodyMaxHp(Body, Stats.MaxHP);
 		HP = ei::play::bodyHp(Body);
 	}
-	Stats.MaxMana = ei::play::experiencePool(TotalExperience, Stats.Dex, Stats.ManaPerk, true);
+	SetManaLimit(ei::play::experiencePool(TotalExperience, Stats.Dex, Stats.ManaPerk, true));
 	Mana = Stats.MaxMana * MpFraction;
 	++Trainings;
 }
@@ -2002,14 +2156,14 @@ float AEIUnit::ExperiencePool(bool bMana) const
 void AEIUnit::ResizeKeyedPools()
 {
 	if (!bKeyedPools || bDead) return;
-	Stats.MaxHP = FMath::Max(1.0f, ExperiencePool(false)) * BuffHpApplied * CoopHealthMul;
+	Stats.MaxHP = HealthLimit(ExperiencePool(false));
 	if (Body.empty) HP = FMath::Min(HP, Stats.MaxHP);
 	else
 	{
 		ei::play::setBodyMaxHp(Body, Stats.MaxHP);
 		HP = ei::play::bodyHp(Body);
 	}
-	Stats.MaxMana = ExperiencePool(true);
+	SetManaLimit(ExperiencePool(true));
 	Mana = FMath::Min(Mana, Stats.MaxMana);
 	++KeyedResizes;
 	RefreshSpeeds();
@@ -2019,7 +2173,7 @@ void AEIUnit::RefreshExperiencePools()
 {
 	// XpRules._refresh_pools: only the experience-sized pools change.
 	const float HpFraction = Stats.MaxHP > 0.0f ? HP / Stats.MaxHP : 1.0f;
-	Stats.MaxHP = FMath::Max(1.0f, ExperiencePool(false)) * BuffHpApplied * CoopHealthMul;  // PAR-440befb
+	Stats.MaxHP = HealthLimit(ExperiencePool(false));  // PAR-440befb
 	if (Body.empty)
 	{
 		HP = Stats.MaxHP * HpFraction;
@@ -2032,8 +2186,18 @@ void AEIUnit::RefreshExperiencePools()
 	}
 	// The original XP write (0x5239b0) stores the new maximum stamina only; the current stamina stays, so an award
 	// grants none to spend (AUD-8d0d10e: before, it kept its fraction of the larger pool).
-	Stats.MaxMana = ExperiencePool(true);
+	SetManaLimit(ExperiencePool(true));
 	Mana = FMath::Min(Mana, Stats.MaxMana);
+}
+
+void AEIUnit::AwardShare(float Share, float Total, int32 Count, const char* Source)
+{
+	if (EIMods::HasFormula("experience_share"))
+	{
+		Share = EIMods::ExperienceShare(this, EIMods::ToUtf8(Prototype), bPlayerUnit, MercNumber >= 0 || bPet, Share, Total, Count, Source);
+		if (EIMods::FormulaStopped()) return;
+	}
+	GainExperience(Share);
 }
 
 float AEIUnit::GainExperience(float Share)
@@ -2041,6 +2205,7 @@ float AEIUnit::GainExperience(float Share)
 	ei::play::Experience E{Experience, TotalExperience, ExperienceDebt};
 	float Gained = 0.0f;
 	const float Added = ei::play::gainExperience(E, Share, PetXp.bPresent ? PetXp.Intelligence : Stats.Intel, &Gained);
+	if (!FMath::IsFinite(Gained) || !FMath::IsFinite(E.total) || !FMath::IsFinite(E.exp)) return 0.f;
 	Experience = E.exp;
 	TotalExperience = E.total;
 	ExperienceDebt = E.debt;
@@ -2119,8 +2284,9 @@ void AEIUnit::AwardExperience(float Amount)
 	const AEIUnit* Main = AEIPlayGameMode::MainHero(this);
 	for (AEIUnit* M : Members)
 	{
-		M->GainExperience(ei::play::partyShareFor(Amount, Members.Num(), Option, M == Main));
+		M->AwardShare(ei::play::partyShareFor(Amount, Members.Num(), Option, M == Main), Amount, Members.Num(), "kill");
 	}
+	EIMods::CompanionExperience(this, "kill");
 }
 
 // AstralChallengeRewards.claim: the added loot joins this corpse; returns the added experience.
@@ -2162,12 +2328,12 @@ float AEIUnit::ClaimChallengeReward(AEIUnit* Killer)
 	return Row->xp;
 }
 
-void AEIUnit::Kill()
+void AEIUnit::Kill(ei::anim::BlowSide From)
 {
 	if (!bDead)
 	{
 		HP = 0.0f;
-		Die(nullptr);
+		Die(nullptr, From);
 	}
 }
 
@@ -2176,7 +2342,7 @@ void AEIUnit::KillBy(AEIUnit* Killer)
 	if (!bDead)
 	{
 		HP = 0.0f;
-		Die(Killer);
+		Die(Killer, BlowSideOf(Killer));
 	}
 }
 
@@ -2257,6 +2423,12 @@ void AEIUnit::SetFogged(bool bFog, bool bInTalkRevealed)
 void AEIUnit::SnapFogFade()
 {
 	TRACE_CPUPROFILER_EVENT_SCOPE(EIUnit_SnapFogFade);
+	if (bFogged && EIUnitView::DrawAll(*this))
+	{
+		EIUnitView::SetFogVisibility(*this, Figure, FogShown, bFogged, bScriptHidden || bShotHidden, true,
+			false, ei::spells::figureStealth(Buffs));
+		return;
+	}
 	FogShown = bFogged ? 0.0f : 1.0f;
 	// Showing again is SetFogged's (and the briefings'); here only the hide the fade would have ended with.
 	if (bFogged && !IsHidden())
@@ -2266,18 +2438,103 @@ void AEIUnit::SnapFogFade()
 	EIUnitView::FogFadeStep(*this, Figure, FogShown, bFogged, ei::spells::figureStealth(Buffs), 0.f);
 }
 
-void AEIUnit::Die(AEIUnit* Killer)
+int32 AEIUnit::ShowCutParts(int32 Before)
 {
+	const int32 Severed = ei::play::severedMask(Body);
+	const int32 Newly = Severed & ~Before;
+	PartsSevered += FMath::CountBits(uint32(Newly));
+	// _show_severed(mask, fly): hide each new chain and throw it when in view, outward from the body (CL-396).
+	if (Figure && (Newly || Severed != Figure->SeveredMask())) LimbsThrown += Figure->ShowSevered(Severed, Newly != 0);
+	return Newly;
+}
+
+void AEIUnit::SaveEffects(TArray<FEISavedEffect>& Out) const
+{
+	Out.Reset();
+	for (const std::pair<const std::string, ei::spells::Buff>& It : Buffs)
+	for (const ei::spells::Buff& B : ei::spells::buffCopies(It.second))
+	{
+		FEISavedEffect& E = Out.AddDefaulted_GetRef();
+		E.Name = UTF8_TO_TCHAR(It.first.c_str());
+		E.Ticks = B.ticks;
+		E.DmgMul = B.dmgMul;
+		E.HpMul = B.hpMul;
+		E.ActionsAdd = B.actionsAdd;
+		E.RegenMul = B.regenMul;
+		E.Armor = B.armor;
+		E.Resist = UTF8_TO_TCHAR(B.resist.c_str());
+		E.bNoCast = B.noCast;
+		E.Sense = B.sense;
+		E.SenseAdd = B.senseAdd;
+		E.Detect = B.detect;
+		E.DetectAdd = B.detectAdd;
+		E.Value = B.value;
+		E.Strength = B.strength;
+		E.bStun = B.stun;
+		E.bEnding = B.ending;
+		if (const TPair<FString, float>* Shown = BuffShown.Find(E.Name))
+		{
+			E.Code = Shown->Key;
+			E.K = Shown->Value;
+		}
+		E.bQuiet = BuffQuiet.Contains(E.Name);
+	}
+}
+
+void AEIUnit::TakeEffects(const TArray<FEISavedEffect>& In)
+{
+	Buffs.clear();
+	BuffShown.Reset();
+	BuffQuiet.Reset();
+	for (const FEISavedEffect& E : In)
+	{
+		ei::spells::restoreBuffCopy(Buffs, TCHAR_TO_UTF8(*E.Name), EISavedEffects::Buff(E));
+		if (E.K >= 0.0f && !E.Code.IsEmpty())
+		{
+			BuffShown.Add(E.Name, {E.Code, E.K});
+		}
+		if (E.bQuiet) BuffQuiet.Add(E.Name);
+	}
+	RefreshBuffs();
+}
+
+void AEIUnit::ShowStealth(float DeltaSeconds)
+{
+	EIUnitView::FogFadeStep(*this, Figure, FogShown, bFogged, ei::spells::figureStealth(Buffs), DeltaSeconds);
+}
+
+int32 AEIUnit::TakeDecidedBody(const TArray<float>& Health, const TArray<int32>& States)
+{
+	const int32 Before = ei::play::severedMask(Body);
+	for (int32 I = 0; I < int32(Body.parts.size()) && I < Health.Num() && I < States.Num(); ++I)
+	{
+		ei::play::BodyPart& Part = Body.parts[size_t(I)];
+		Part.cur = Health[I];
+		Part.state = decltype(Part.state)(States[I]);
+	}
+	if (Figure) Figure->ShowWounds(Body);
+	return ShowCutParts(Before);
+}
+
+void AEIUnit::Die(AEIUnit* Killer, ei::anim::BlowSide From)
+{
+	if (!bDead) DieInClip(PickActionClip(TEXT("death"), From), Killer);
+}
+
+void AEIUnit::DieInClip(const FString& Clip, AEIUnit* Killer)
+{
+	if (bDead) return;
+	HP = 0.0f;
 	if (FEIHeroOrderObserver::Requested())
 		if (auto AI = Cast<AEIUnitAI>(GetController()); AI && AI->HeroOrderTrace)
 			AI->HeroOrderTrace->Death(*AI, Killer);
-	if (EIArenaHooks::IsArena(this)) { if (!bDead) { EnterDeath(false); EIArenaHooks::Died(this); } return; }
+	if (EIArenaHooks::IsArena(this)) { EnterDeath(false, Clip); EIArenaHooks::Died(this); return; }
 	// seen_murder runs before the unit becomes a corpse.
 	if (UEIHostilitySubsystem* Net = UEIHostilitySubsystem::Get(this); Net && Killer && Killer != this)
 	{
 		Net->SeenMurder(this, Killer);
 	}
-	EnterDeath(false);
+	EnterDeath(false, Clip);
 	// World.on_death: a party killer gets ack 0x30; an AI killer says its kill line (NPC reaction 0x30) only when the
 	// victim is a player's unit (PAR-c936bcf: 553ac0 calls 5aea60 only if the victim has a player; a guard killing a
 	// monster or one monster side another stays silent).
@@ -2314,15 +2571,15 @@ void AEIUnit::Die(AEIUnit* Killer)
 	// so the blow, its number and the fall show first. A unit raised before then reports nothing.
 	if (AEIPlayGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr)
 	{
-		const float Clip = Figure ? FMath::Max(0.0f, Figure->ClipLength() - Figure->ClipTime()) : 0.0f;
+		const float ClipLeft = Figure ? FMath::Max(0.0f, Figure->ClipLength() - Figure->ClipTime()) : 0.0f;
 		if (bPlayerUnit)
 		{
 			// CL-599: when the fall is reported, and from which clip.
-			UE_LOG(LogTemp, Display, TEXT("Hero falling: %s, reported in %.2f s (clip %s %.2f/%.2f)"), *GetName(), Clip,
+			UE_LOG(LogTemp, Display, TEXT("Hero falling: %s, reported in %.2f s (clip %s %.2f/%.2f)"), *GetName(), ClipLeft,
 				Figure ? *Figure->CurrentClip() : TEXT("none"), Figure ? Figure->ClipTime() : 0.0f, Figure ? Figure->ClipLength() : 0.0f);
 		}
-		Mode->HeroFalling(this, Clip);
-		if (Clip <= 0.0f)
+		Mode->HeroFalling(this, ClipLeft);
+		if (ClipLeft <= 0.0f)
 		{
 			Mode->HeroDied(this);
 		}
@@ -2334,7 +2591,7 @@ void AEIUnit::Die(AEIUnit* Killer)
 				AEIPlayGameMode* Now = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
 				if (Now && !IsAlive()) Now->HeroDied(this);
 				else if (bPlayerUnit) UE_LOG(LogTemp, Display, TEXT("Hero fall not reported: %s (%s)"), *GetName(), Now ? TEXT("alive again") : TEXT("no mode"));
-			}), Clip, false);
+			}), ClipLeft, false);
 		}
 	}
 }
@@ -2372,6 +2629,7 @@ void AEIUnit::SaveState(FEISavedUnit& Out) const
 	Out.bAggressive = bAggressive;
 	Out.Side = Side;
 	Out.bControlled = bScriptControlled;
+	Out.ScriptControlId = bScriptControlled ? ScriptControlId : FGuid();
 	Out.TameStage = TameStage;
 	Out.bHasPetState = true;
 	Out.bPet = bPet;
@@ -2399,41 +2657,16 @@ void AEIUnit::SaveState(FEISavedUnit& Out) const
 	// body_state's magic: every effect the unit carries and its shown visual. AUD-c8400f1: with its signed counter as
 	// it stands; one at 0 or below is still present until the next countdown (the original decrements, then tests),
 	// and a save made before that update kept it out (campaign_state.gd saves the signed rows).
-	Out.Effects.Reset();
-	for (const std::pair<const std::string, ei::spells::Buff>& It : Buffs)
-	for (const ei::spells::Buff& B : ei::spells::buffCopies(It.second))
-	{
-		FEISavedEffect& E = Out.Effects.AddDefaulted_GetRef();
-		E.Name = UTF8_TO_TCHAR(It.first.c_str());
-		E.Ticks = B.ticks;
-		E.DmgMul = B.dmgMul;
-		E.HpMul = B.hpMul;
-		E.ActionsAdd = B.actionsAdd;
-		E.RegenMul = B.regenMul;
-		E.Armor = B.armor;
-		E.Resist = UTF8_TO_TCHAR(B.resist.c_str());
-		E.bNoCast = B.noCast;
-		E.Sense = B.sense;
-		E.SenseAdd = B.senseAdd;
-		E.Detect = B.detect;
-		E.DetectAdd = B.detectAdd;
-		E.Value = B.value;
-		E.Strength = B.strength;
-		E.bStun = B.stun;
-		E.bEnding = B.ending;
-		if (const TPair<FString, float>* Shown = BuffShown.Find(E.Name))
-		{
-			E.Code = Shown->Key;
-			E.K = Shown->Value;
-		}
-		E.bQuiet = BuffQuiet.Contains(E.Name);
-	}
+	SaveEffects(Out.Effects);
 	Out.bPocketsRolled = bPocketsRolled;
 	Out.Pockets = PocketItems;
 	Out.Experience = Experience;
 	Out.TotalExperience = TotalExperience;
 	Out.Skills = Skills;
+	Out.ExtraSkills = ExtraSkills;
+	Out.CreatureSkills = CreatureSkills;
 	Out.StartingSkills = StartingSkills;
+	Out.StartingPerks = StartingPerks;
 	Out.TrainedPerks = TrainedPerks;
 	Out.TrainingRefundCredit = TrainingRefundCredit;
 	Out.Grants = {GrantStr, GrantDex, GrantInt};
@@ -2441,10 +2674,25 @@ void AEIUnit::SaveState(FEISavedUnit& Out) const
 	Out.Build = SpawnRecord.Complexion;
 	Out.Spells = Spells;
 	Out.bSpells = HasTraining();
+	if (!Out.bSpells && SpawnRecord.bImportSpells)
+	{
+		Out.bImportSpells = true;
+		Out.ImportSpells = SpawnRecord.ImportSpells;
+	}
 	Out.ExperienceDebt = ExperienceDebt;
+	Out.LuaPartyVars = LuaPartyVars;
+	Out.bLuaServerUnit = bLuaServerUnit;
+	Out.bLuaWeapons = bLuaWeapons;
+	Out.LuaWeaponOverride = LuaWeaponOverride;
+	Out.bLuaArmor = bLuaArmor;
+	Out.LuaProtection = LuaProtection;
 	Out.PetXp = PetXp;
 	Out.MaxHP = Stats.MaxHP;
+	const float WithoutScript = MaxHPWithoutScript();
+	Out.MaxHPBeforeScript = WithoutScript != Stats.MaxHP ? WithoutScript : 0.f;
 	Out.MaxMana = Stats.MaxMana;
+	const float OriginalMana = MaxManaWithoutScript();
+	Out.MaxManaBeforeScript = OriginalMana != Stats.MaxMana ? OriginalMana : -1.f;
 	Out.Armors = Armors;
 	Out.Weapons = Weapons;
 	Out.ConstantCountdowns.Reset();
@@ -2503,6 +2751,14 @@ void AEIUnit::SaveState(FEISavedUnit& Out) const
 		// where its pool lies, instead of a new random death clip. PhaseLock stays 0: no action resumes.
 		Out.PhaseClip = Figure->CurrentClip();
 	}
+}
+
+float AEIUnit::RiseBody(ei::play::Body& Risen, float MaxHealth, float Health)
+{
+	if (Risen.empty) return FMath::Clamp(Health, 0.0f, MaxHealth);
+	if (Risen.maxHp != MaxHealth) ei::play::setBodyMaxHp(Risen, MaxHealth);
+	ei::play::riseBody(Risen, Health);
+	return ei::play::bodyHp(Risen);
 }
 
 void AEIUnit::RestoreActionPhase(float Lock, const FString& Clip, uint8 Kind, int32 CrossFrom, float ClipTime, float ClipRate)
@@ -2583,19 +2839,7 @@ void AEIUnit::RestoreState(const FEISavedUnit& In)
 	}
 	// apply_body: the effects first (strength / weakness change the maximum
 	// health), then the parts, so the health follows from them.
-	Buffs.clear();
-	BuffShown.Reset();
-	BuffQuiet.Reset();
-	for (const FEISavedEffect& E : In.Effects)
-	{
-		ei::spells::restoreBuffCopy(Buffs, TCHAR_TO_UTF8(*E.Name), EISavedEffects::Buff(E));
-		if (E.K >= 0.0f && !E.Code.IsEmpty())
-		{
-			BuffShown.Add(E.Name, {E.Code, E.K});
-		}
-		if (E.bQuiet) BuffQuiet.Add(E.Name);
-	}
-	RefreshBuffs();
+	TakeEffects(In.Effects);
 	if (!Buffs.empty())
 	{
 		if (UEISpellSubsystem* SpellSystem = UEISpellSubsystem::Get(this))
@@ -2609,44 +2853,28 @@ void AEIUnit::RestoreState(const FEISavedUnit& In)
 	const bool bSavedCharacter = !bSavedPet && (bPlayerUnit || In.Skills.Num() == 6);
 	// Older converted pets and Godot pets that have never initialized their
 	// XP-derived pools start with the prototype or authored MOB maxima.
-	const bool bRestoreSavedPools = bSavedCharacter || (bSavedPet && In.MaxHP > 0.0f);
-	if (bRestoreSavedPools || PetXp.bPresent)
-	{
-		Experience = In.Experience;
-		TotalExperience = In.TotalExperience;
-		ExperienceDebt = In.ExperienceDebt;
-		Stats.TotalExperience = In.TotalExperience;
-	}
-	if (bRestoreSavedPools)
+	CreatureSkills = !bSavedCharacter && In.CreatureSkills.Num() == ei::play::SkillCount ? In.CreatureSkills : TArray<uint8>();
+	const bool bRestoreSavedPools = bSavedCharacter || !CreatureSkills.IsEmpty() || (bSavedPet && In.MaxHP > 0.0f);
+	ExtraSkills.Reset();
+	EIUnitView::CarryCharacterFacts(*this, In, bSavedCharacter, bRestoreSavedPools || PetXp.bPresent, true);
+	// Fractions below refer to the effective limits. Keep the unmodified
+	// values separately so replay neither adds the bonus twice nor heals.
+	if (In.MaxHPBeforeScript > 0.f && FMath::IsFinite(In.MaxHPBeforeScript))
+		ScriptBaseHP = In.MaxHPBeforeScript / (BuffHpApplied * CoopHealthMul);
+	if (In.MaxManaBeforeScript >= 0.f && FMath::IsFinite(In.MaxManaBeforeScript))
+		ScriptBaseMana = In.MaxManaBeforeScript;
+	if (bRestoreSavedPools || ScriptBaseHP.IsSet() || ScriptBaseMana.IsSet())
 	{
 		if (In.MaxHP > 0.0f)
 		{
 			Stats.MaxHP = In.MaxHP;
 			ei::play::setBodyMaxHp(Body, In.MaxHP);
 		}
-		Stats.MaxMana = In.MaxMana;
+		if (bRestoreSavedPools || ScriptBaseMana.IsSet()) Stats.MaxMana = In.MaxMana;
 	}
 	if (bSavedCharacter)
 	{
-		if (In.Skills.Num() == 6)
-		{
-			Skills = In.Skills;
-			TrainedPerks = In.TrainedPerks;
-		}
-		StartingSkills = In.StartingSkills.Num() == 6 ? In.StartingSkills : TArray<int32>();
-		TrainingRefundCredit = In.TrainingRefundCredit;
-		if (In.Grants.Num() == 3)
-		{
-			GrantStr = In.Grants[0];
-			GrantDex = In.Grants[1];
-			GrantInt = In.Grants[2];
-			SpawnRecord.Complexion = In.Build;  // GiveStrength / GiveDexterity's build
-		}
-		CampChoice = UTF8_TO_TCHAR(ei::campgrants::encode(ei::campgrants::sanitize(TCHAR_TO_UTF8(*In.CampChoice))).c_str());
-		if (In.bSpells)
-		{
-			Spells = In.Spells;
-		}
+		if (In.Grants.Num() == 3) SpawnRecord.Complexion = In.Build;  // GiveStrength / GiveDexterity's build
 		Armors = In.Armors;
 		Weapons = In.Weapons;
 		// GH-313: an older save kept a unique item's raw '[spell {..}]' id; it is an enchanted item's now.
@@ -2672,12 +2900,49 @@ void AEIUnit::RestoreState(const FEISavedUnit& In)
 		WeaponWear.SetNum(Weapons.Num());
 		RefreshEquipment();
 	}
+	if (In.bLuaArmor)
+	{
+		bLuaArmor = true;
+		LuaProtection = In.LuaProtection;
+		if (LuaProtection.Num() == 7 && ScriptId < 1000000000) Stats.Armour = LuaProtection;
+		if (!bSavedCharacter)
+		{
+			SpawnRecord.bHasArmors = true;
+			SpawnRecord.Armors = Armors = In.Armors;
+			ArmorWear = In.ArmorWear;
+			ArmorWear.SetNum(Armors.Num());
+			RefreshLoad();
+			RebuildFigure(true);
+		}
+	}
+	if (In.bLuaWeapons)
+	{
+		bLuaWeapons = true;
+		LuaWeaponOverride = In.LuaWeaponOverride;
+		if (!bSavedCharacter)
+		{
+			Weapons = In.Weapons;
+			WeaponWear = In.WeaponWear;
+			WeaponWear.SetNum(Weapons.Num());
+			RestoreWeaponCellInstances(In);
+		}
+		if (!bSavedCharacter || !LuaWeaponOverride.IsEmpty()) RefreshScriptWeapon();
+	}
+	// Map units can acquire a personal spell list after they were spawned.
+	if (!HasTraining() && In.bImportSpells)
+	{
+		SpawnRecord.bImportSpells = true;
+		SpawnRecord.ImportSpells = Stats.ProtoSpells = In.ImportSpells;
+		Stats.bHasSpells = !Stats.ProtoSpells.IsEmpty();
+		if (auto* AI = Cast<AEIUnitAI>(GetController())) AI->ResetAiOptions();
+		RefreshLoad();
+	}
 	if (In.bImportPools && (bSavedCharacter || PetXp.bPresent))
 	{
 		// Combat.hero_stats / XpRules._refresh_pools: set the maxima before the saved wounds and mana.
-		Stats.MaxHP = FMath::Max(1.0f, ExperiencePool(false)) * BuffHpApplied * CoopHealthMul;  // PAR-440befb
+		Stats.MaxHP = HealthLimit(ExperiencePool(false));  // PAR-440befb
 		ei::play::setBodyMaxHp(Body, Stats.MaxHP);
-		Stats.MaxMana = ExperiencePool(true);
+		SetManaLimit(ExperiencePool(true));
 	}
 	Mana = FMath::Clamp(In.Mana, 0.0f, Stats.MaxMana);
 	if (FMath::IsFinite(In.RegenClock) && In.RegenClock >= 0.0f)
@@ -2736,6 +3001,7 @@ void AEIUnit::RestoreState(const FEISavedUnit& In)
 	TameOriginalSide = In.TameOriginalSide;
 	PeaceSides = In.PeaceSides;
 	if (In.PetId.IsValid() || !bPet) PetId = In.PetId;
+	ScriptControlId = In.bControlled ? In.ScriptControlId : FGuid();
 	if (!In.bDead && In.IsPet())
 	{
 		BecomePet();  // CampaignState.is_pet: the tamer's player commands it again
@@ -2751,14 +3017,8 @@ void AEIUnit::RestoreState(const FEISavedUnit& In)
 	if (In.bDead)
 	{
 		HP = 0.0f;
-		EnterDeath(true);
-		// AUD-c6a91b7: the saved death clip's end pose, not EnterDeath's new random pick (an older save has none).
-		if (Figure && !In.PhaseClip.IsEmpty() && Figure->HasClip(In.PhaseClip)
-			&& !Figure->CurrentClip().Equals(In.PhaseClip, ESearchCase::IgnoreCase))
-		{
-			Figure->Play(In.PhaseClip, 1.0f, 0.0f, true);
-			Figure->HoldEnd();
-		}
+		// AUD-c6a91b7: the saved death clip's end pose, not a new pick (an older save has none).
+		EnterDeath(true, Figure && !In.PhaseClip.IsEmpty() && Figure->HasClip(In.PhaseClip) ? In.PhaseClip : PickActionClip(TEXT("death")));
 		// restore_blood_pool: a pool still to come follows (the body lies in its end pose).
 		if (In.PoolLeft >= 0.0f && FMath::IsFinite(In.PoolLeft))
 		{
@@ -2793,7 +3053,7 @@ void AEIUnit::LayPool()
 	}
 }
 
-void AEIUnit::EnterDeath(bool bHoldEnd)
+void AEIUnit::EnterDeath(bool bHoldEnd, const FString& Clip)
 {
 	bDead = true;
 	PendingCrossFrom = INDEX_NONE;
@@ -2815,7 +3075,7 @@ void AEIUnit::EnterDeath(bool bHoldEnd)
 	{
 		Figure->HoldTime(false);  // SetStunned(0): the death clip plays
 	}
-	PlayAction(TEXT("death"));
+	PlayPickedAction(Clip, TEXT("death"));
 	if (bHoldEnd)
 	{
 		Figure->HoldEnd();
@@ -3255,20 +3515,23 @@ void AEIUnit::RegenPulse(float DeltaSeconds)
 		// The remake's stamina_regen: a party unit's stamina at the health rate while busy.
 		const bool bContinuous = IsPartyHero() && EIOptions::Get("stamina_regen") != 0;
 		ContinuousRegenSteps += bContinuous && !bIdle ? 1 : 0;
-		const ei::play::Regen R = ei::play::regenStep(Stats.MaxHP, Stats.MaxMana, Stats.HealthRegen, Stats.ManaRegen, bIdle, bContinuous,
-			ei::spells::buffRegenMul(Buffs),
+		const ei::play::Regen R = ei::play::regenStep(Stats.MaxHP, Stats.MaxMana, Stats.HealthRegen + ScriptHpRegen,
+			Stats.ManaRegen + ScriptManaRegen, bIdle, bContinuous,
+			ScriptStatOps ? ScriptRegenMul : ei::spells::buffRegenMul(Buffs),
 			Stats.RegenHpPercent, Stats.RegenManaPercent);
 		// unit.gd _regenerate: heal(health), the one healing path, so an Arena fighter's Venom (EIArenaHooks::Heal)
 		// cuts its regeneration too (AUD-de215e4: the pulse wrote HP or healed the body past it). Heal also refreshes
 		// healed legs' speeds.
 		const float Before = HP;
-		if (Body.empty || HP < Stats.MaxHP)
+		if ((Body.empty && R.health >= 0.f) || HP < Stats.MaxHP)
 		{
 			Heal(R.health);
 		}
 		RegenHealth += HP - Before;
 		const float ManaBefore = Mana;
-		Mana = FMath::Min(Stats.MaxMana, Mana + R.stamina);
+		// UnitVitals skips a full pool, even for a negative scripted share.
+		if (Mana < Stats.MaxMana || ScriptManaRegen >= 0.f)
+			Mana = FMath::Min(Stats.MaxMana, Mana + R.stamina);
 		RegenStamina += Mana - ManaBefore;
 		++RegenSteps;
 		// combat_update.cpp:98-101: a tick that regenerated recomputes the pools (CL-650).
@@ -3384,7 +3647,7 @@ double AEIUnit::GridMoveBase(bool bForTurn) const
 	S.raceSneak = Stats.RaceSneak;
 	S.raceCrawl = Stats.RaceCrawl;
 	const bool bRun = bForTurn || (bRunning && CanRun());
-	return ei::nav::moveBase(ei::play::stanceRaceSpeed(S, Stance, bRun), Stats.TuningMove, LegFactor());
+	return ei::nav::moveBase(ei::play::stanceRaceSpeed(S, Stance, bRun), MovementFactor(), 1.0);
 }
 
 void AEIUnit::ForgetClipForCheck()
@@ -3437,23 +3700,13 @@ void AEIUnit::Tick(float DeltaSeconds)
 	RefreshPeacefulGear();
 	// UnitWounds.update: the figure follows the part health every frame (work
 	// only when a level changes), corpses included.
-	if (Figure && !Body.empty)
-	{
-		ei::wounds::Levels Wounds = ei::wounds::levels(Body, Figure->WoundCharacter(), Figure->WoundCover());
-		// Smoke screenshots: -EIForceWounds=<1..3> shows every part at that level.
-		static const int32 Forced = [] { int32 L = 0; FParse::Value(FCommandLine::Get(), TEXT("EIForceWounds="), L); return FMath::Clamp(L, 0, 3); }();
-		if (Forced > 0)
-		{
-			Wounds.fill(uint8(Forced));
-		}
-		Figure->SetWounds(Wounds.data());
-	}
+	if (Figure && !Body.empty) Figure->ShowWounds(Body);
 	// unit_model.gd set_invisible: the screen door while the effect lasts.
 	if (Figure)
 	{
 		// GitHub #172: the fog's fade draws through the same screen door, the larger of the two.
 		// One step for the host's units and every guest's replicas (ONE-fog-fade).
-		EIUnitView::FogFadeStep(*this, Figure, FogShown, bFogged, ei::spells::figureStealth(Buffs), DeltaSeconds);
+		ShowStealth(DeltaSeconds);
 		// The selection's white figure: AEIOrderMarks::PresentSelection, the same for a guest's replicas (CL-212).
 	}
 	if (bDead)

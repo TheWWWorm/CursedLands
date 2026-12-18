@@ -268,6 +268,15 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What);
 void Record(FCoopMenuDriverState& D, const FString& Key, double Value);
 void HeroFields(FCoopMenuDriverState& D, const FString& Prefix, const AEIUnit* U, UWorld* World);
 void CharacterFields(FCoopMenuDriverState& D, const FString& Prefix, const FEICharacterView* U, UWorld* World);
+// Same probe picks on both seats. Only the approach fixture can use a foe before it comes into view.
+enum class ENearProbe { Foe, ScreenFoe, Approach, Corpse };
+struct FNearProbe
+{
+	AActor* Body = nullptr;
+	int64 Entity = 0;
+	FVector2D Pixel = FVector2D::ZeroVector;
+};
+FNearProbe NearestProbeUnit(APlayerController* Local, ENearProbe Kind);
 int64 PickEntity(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Spec, AEICoopSessionPlayerController* PC);
 bool UnitPixel(const APlayerController* PC, const AActor* A, FVector2D& Out);
 bool BodyPixel(const APlayerController* PC, const class AEIUnit* Body, FVector2D& Out);

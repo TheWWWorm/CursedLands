@@ -208,6 +208,29 @@ EI_TEST_CASE(arenaOnlineProjection, "autochess online projection restores with t
     delete t;
 }
 
+EI_TEST_CASE(arenaOnlineRoundResults, "autochess online shows a finished board's result and the health it left on every seat") {
+    // CL-982: a seat had no results and the health from before the round until the last board ended.
+    auto* t = OnlineLeague();
+    Game g = OnlineRoom(*t);
+    for (int s : {0, 4}) { Buy(g, s, 0); t->company(s).arrange(); }
+    t->wave = 4;
+    t->prepareRound();
+    CHECK(t->startBattle(true).empty());
+    const int before = t->health(4);
+    t->recordBoard(4, 1, {0, 9});
+    t->voidBoard(2);
+    CHECK(t->stage == "fight" && t->health(4) < before);
+    Tournament view(OnlineTestContent());
+    const Value p = g.project(4);
+    CHECK(view.restore(p) && view.lives == before);
+    view.showRound(p);
+    for (int server = 0; server < PlayerCount; ++server) CHECK(view.health(localOf(4, server)) == t->health(server));
+    CHECK(view.boardResults.size() == 2 && view.boardResults.at(0).winner == 1 && !view.boardResults.at(0).voided);
+    CHECK(view.boardResults.at(localOf(4, 2)).voided);
+    CHECK(t->snapshot().get("rival_health").array()[3].integer() == before);  // a save still rolls the round back
+    delete t;
+}
+
 EI_TEST_CASE(arenaOnlineEquipmentReward, "autochess online restores a guest's own equipment offers") {
     auto* t = OnlineLeague();
     Game g = OnlineRoom(*t);
@@ -389,6 +412,7 @@ EI_TEST_CASE(arenaOnlineFightEvents, "autochess online guests receive every effe
         make("fxo", 17, -1, 0, "", {6, 33, 34, 2.5, 0, 0}),
         make("snd", 0, -1, 0, "magic\\fireball\\start.wav", {2, 30, 31, 2, 10, 50}),
         make("loop", 4, -1, 0, "magic\\fireball\\circle.wav", {30, 31, 2}),
+        make("loop", 5, -1, 0, "magic\\lightning\\start.wav", {30, 31, 2, 0, 30}),
         make("loopo", 4, -1, 0, "", {1, 0, 0, 0}),
         make("bolt", 9, -1, 0, "", {30, 31, 2, 35, 36, 0, -7, 0.5, 0}),
         make("bolto", 9, -1, 0, "", {1}),
@@ -410,6 +434,8 @@ EI_TEST_CASE(arenaOnlineFightEvents, "autochess online guests receive every effe
         Value::Array{"num", 0, 0, 7, "", 5},                         // too few numbers
         Value::Array{"num", 0, 0, 7, "", 5, std::nan("")},
         Value::Array{"what", 0, 0, 7, "", 5, 0}, Value("junk"),
+        Value::Array{"loop", 5, -1, 0, "a.wav", 30, 31, 2, 0}, // missing maximum
+        Value::Array{"loop", 5, -1, 0, "a.wav", 30, 31, 2, 20, 10}, // reversed
         Value::Array{"num", 0, 0, 7, "", 5, 0}};
     out = decodeFightEvents(mixed);
     CHECK(out.size() == 1 && out[0].kind == "num" && out[0].key == 7);
@@ -504,6 +530,22 @@ EI_TEST_CASE(testArenaOnlineOutbox, "arena online: a slow peer keeps the newest 
         CHECK(merged.array().size() == size_t(MaxFightEvents));
         CHECK(merged.array().front().array()[0].text() == "loopo");
         CHECK(merged.array().back().array()[0].text() == "bolto");
+        // CL-980: a spell light's removal outlives the rush too; without it the light hung there.
+        older[0] = OutboxEvent("lighto");
+        CHECK(mergeFightEvents(older, newer).array().front().array()[0].text() == "lighto");
+    }
+    // CL-980: a spell's light and what happens to it, checked as the other effects are.
+    {
+        FightEvent light;
+        light.kind = "light"; light.id = 7; light.n = {1, .5, .1, 4, 20, 30, 1, .1, 0, 0, 1, -1, 103};
+        FightEvent placed;
+        placed.kind = "lighto"; placed.id = 7; placed.n = {2, 21, 30, 1};
+        FightEvent gone = placed;
+        gone.n = {1, 0, 0, 0};
+        const auto back = decodeFightEvents(encodeFightEvents({light, placed, gone}));
+        CHECK(back.size() == 3 && back[0].n == light.n && back[1].n == placed.n && back[2].id == 7);
+        light.n[4] = 500; placed.n[1] = -90;  // off the board
+        CHECK(decodeFightEvents(encodeFightEvents({light, placed})).empty());
     }
     // A peer that takes nothing for the silence timeout is let go; progress keeps it.
     Outbox slow;

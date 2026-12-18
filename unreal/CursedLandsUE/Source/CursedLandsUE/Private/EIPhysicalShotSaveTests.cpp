@@ -1,4 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EICoopSessionSubsystem.h"
+#include "EICoopSessionState.h"
+#include "EICoopSessionGameplayState.h"
 #include "EIDirectAim.h"
 #include "EIFormats_shops.h"
 #include "EIGameData.h"
@@ -6,6 +9,8 @@
 #include "EIMissile.h"
 #include "EIPlayGameMode.h"
 #include "EIRulesProfiles.h"
+#include "EISaveGame.h"
+#include "EIScriptSubsystem.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
 #include "Engine/Engine.h"
@@ -212,6 +217,162 @@ bool FEICampaignPhysicalShotSnapshotTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("authored guard receives its prepared damage"), Npc->HP, StartingHP - Damage);
     TestEqual(TEXT("redeployed pet receives its prepared damage"), Pet->HP, StartingHP - Damage);
     TestEqual(TEXT("unrelated mercenary takes no damage"), Merc->HP, StartingHP);
+
+    // CL-990: the host's hero and a menu session's guest's each shoot at the guard, are shot at by it and have a
+    // free-aim shot in the air. One save and one load; before, the guest's three were not in the save.
+    auto* Session = UEICoopSessionSubsystem::Get(World);
+    if (!TestTrue(TEXT("no live session"), Session && !Session->Authority)) return false;
+    Session->Authority = MakeShared<FEICoopSessionAuthority>();
+    ON_SCOPE_EXIT { Session->Authority.Reset(); };
+    TGuardValue<int32> KeepDirectLaunches(AEIMissile::DirectLaunched, AEIMissile::DirectLaunched);
+    TGuardValue<int32> KeepDirectExpiries(AEIMissile::DirectExpired, AEIMissile::DirectExpired);
+    FEICoopSessionAuthority& A = *Session->Authority;
+    A.Guests.Add(1).Name = TEXT("Zoe");
+    auto Peer = MakeUnique<FEICoopSessionAuthority::FPeer>();
+    Peer->Owner = ei::cooprost::Owner{1};
+    Peer->Admitted = true;
+    A.Peers.Add(MoveTemp(Peer));
+    const auto Enter = [&]()
+    {
+        A.Gameplay = MakeShared<FEICoopSessionGameplayState>();
+        A.Gameplay->Mode = Mode;
+    };
+    AEIUnit* Host = nullptr;
+    AEIUnit* Guest = nullptr;
+    const auto AddHost = [&]()
+    {
+        FEIUnitSpawn Zak = MercSpawn;
+        Zak.Name = TEXT("Zak");
+        Zak.Location = FVector(0.0, 600.0, 0.0);
+        Host = Mode->SpawnUnit(Zak, true);
+        if (Host) Mode->Party.Add(Host);
+    };
+    const auto AddGuest = [&]()
+    {
+        // PrepareGameplayPeer: in the session's registry, not in the host's units or party.
+        FEIUnitSpawn Zoe = MercSpawn;
+        Zoe.Name = TEXT("Zoe");
+        Zoe.Location = FVector(0.0, -600.0, 0.0);
+        Guest = AEIPlayGameMode::SpawnUnitIn(World, Zoe, true);
+        if (!Guest) return;
+        HealthFixture(Guest);
+        A.Gameplay->Entities.Add(2, Guest);
+        A.Gameplay->OwnerEntity.Add(1, 2);
+    };
+    const auto InFlight = [World]()
+    {
+        TArray<AEIMissile*> Out;
+        for (TActorIterator<AEIMissile> It(World); It; ++It)
+            if (!It->IsActorBeingDestroyed()) Out.Add(*It);
+        return Out;
+    };
+    const auto Fly = [&]()
+    {
+        for (AEIMissile* Shot : InFlight())
+            for (int32 I = 0; I < 30 && IsValid(Shot) && !Shot->IsActorBeingDestroyed(); ++I) Shot->Tick(ei::play::LogicTick);
+    };
+    const auto Clear = [&]()
+    {
+        for (AEIMissile* Shot : InFlight()) Shot->Destroy();
+        // A load starts in a world whose script registry holds none of these.
+        if (auto* Script = UEIScriptSubsystem::Get(World))
+            for (AEIUnit* Unit : {Npc, Host, Guest}) Script->ForgetRemovedUnit(Unit);
+        Mode->RemoveUnit(Npc);
+        Mode->RemoveUnit(Host);
+        Mode->RemoveUnit(Guest);
+        Npc = Host = Guest = nullptr;
+    };
+    const auto GuestRows = [](const UEISaveGame& From)
+    {
+        const FString Zoe = TEXT("guest:zoe");
+        return From.PhysicalShots.FilterByPredicate([&Zoe](const FEISavedPhysicalShot& S) { return S.Source.Guest == Zoe || S.Target.Guest == Zoe; });
+    };
+    // The same shots, not aged: each row's place, way left and launch weapon.
+    const auto Same = [](const TArray<FEISavedPhysicalShot>& One, const TArray<FEISavedPhysicalShot>& Two)
+    {
+        if (One.Num() != Two.Num()) return false;
+        for (const FEISavedPhysicalShot& X : One)
+            if (!Two.ContainsByPredicate([&X](const FEISavedPhysicalShot& Y)
+                { return X.Position == Y.Position && X.Remaining == Y.Remaining && X.bDirect == Y.bDirect && X.LaunchWeaponInstance == Y.LaunchWeaponInstance
+                    && X.Source.Kind == Y.Source.Kind && X.Source.Guest == Y.Source.Guest && X.Target.Kind == Y.Target.Kind && X.Target.Guest == Y.Target.Guest; })) return false;
+        return true;
+    };
+    Mode->RemoveUnit(Merc);
+    Mode->RemoveUnit(Pet);
+    Mode->PendingRecords.Reset();
+    Enter();
+    HealthFixture(Npc);
+    AddHost();
+    AddGuest();
+    if (!TestTrue(TEXT("both heroes"), Host && Guest)) return false;
+    HealthFixture(Host);
+    for (AEIUnit* Hero : {Host, Guest})
+    {
+        Launch(Hero, Npc);
+        Launch(Npc, Hero);
+        if (auto* Stray = World->SpawnActor<AEIMissile>(EIDirectAim::Muzzle(Hero), FRotator::ZeroRotator, Spawn))
+        {
+            Stray->LaunchDirect(Hero, FVector::UpVector, Prepared, 1800.0f);
+            Stray->Tick(0.1f);
+        }
+    }
+    auto* CoopSave = Mode->MakeSaveGame(false);
+    if (!TestTrue(TEXT("a co-op save"), CoopSave != nullptr)) return false;
+    TestEqual(TEXT("both heroes' three shots are saved (before: the host hero's alone)"), CoopSave->PhysicalShots.Num(), 6);
+    TArray<uint8> CoopBytes;
+    if (!TestTrue(TEXT("co-op save serializes"), UGameplayStatics::SaveGameToMemory(CoopSave, CoopBytes))) return false;
+    const auto* CoopLoaded = Cast<UEISaveGame>(UGameplayStatics::LoadGameFromMemory(CoopBytes));
+    if (!TestNotNull(TEXT("co-op save reads back"), CoopLoaded)) return false;
+    const TArray<FEISavedPhysicalShot> Theirs = GuestRows(*CoopLoaded);
+    if (!TestEqual(TEXT("the guest's three name its hero by its key"), Theirs.Num(), 3)) return false;
+
+    const auto Load = [&]()
+    {
+        Clear();
+        Enter();
+        Npc = AddNpc();
+        AddHost();
+        if (!Npc || !Host) return false;
+        HealthFixture(Npc);
+        HealthFixture(Host);
+        Mode->RestoreSnapshot(*CoopLoaded, {});
+        return true;
+    };
+    const auto HitsOf = [](const AEIUnit* Unit)
+    {
+        const auto* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr;
+        return AI ? AI->Hits : -1;
+    };
+    if (!TestTrue(TEXT("the loaded guard and host hero"), Load())) return false;
+    TestEqual(TEXT("every shot is back"), InFlight().Num(), 6);
+    Fly();
+    TestEqual(TEXT("the host hero's arrow lands at once"), HitsOf(Host), 1);
+    TestEqual(TEXT("and the guard's at it"), HitsOf(Npc), 1);
+    TestEqual(TEXT("only they have landed"), Npc->HP, StartingHP - Damage);
+    for (const AEIMissile* Shot : InFlight())
+        TestTrue(TEXT("a waiting shot is shown to nobody"), Shot->IsWaiting() && Shot->IsHidden() && !Shot->VisibleToCoop());
+    const auto* Between = Mode->MakeSaveGame(false);
+    TestTrue(TEXT("a save before the guest is back keeps its shots as they were"),
+        Between && Between->PhysicalShots.Num() == 3 && Same(GuestRows(*Between), Theirs));
+    AddGuest();
+    if (!TestNotNull(TEXT("the guest's loaded hero"), Guest)) return false;
+    Mode->ResumeWaitingSpells();
+    const auto* Resumed = Mode->MakeSaveGame(false);
+    TestTrue(TEXT("they go on from there with its body"), Resumed && Same(GuestRows(*Resumed), Theirs)
+        && !InFlight().ContainsByPredicate([](const AEIMissile* Shot) { return Shot->IsWaiting() || Shot->IsHidden(); }));
+    Fly();
+    TestEqual(TEXT("the guest hero's arrow lands as the host's did"), HitsOf(Guest), 1);
+    TestEqual(TEXT("and the guard's at it, too"), HitsOf(Npc), 2);
+    TestEqual(TEXT("the guard is hurt by both heroes"), Npc->HP, StartingHP - 2.0f * Damage);
+    TestEqual(TEXT("nothing stays in the air"), InFlight().Num(), 0);
+
+    // The player is not here: its arrow at the guard hits without it; its free aim and the arrow at it wait on.
+    A.Peers.Reset();
+    if (!TestTrue(TEXT("loaded again"), Load())) return false;
+    Fly();
+    TestEqual(TEXT("an absent guest's arrow still hits"), Npc->HP, StartingHP - 2.0f * Damage);
+    const auto* Away = Mode->MakeSaveGame(false);
+    TestTrue(TEXT("the shots that need its body are kept"), Away && Away->PhysicalShots.Num() == 2 && GuestRows(*Away).Num() == 2);
     return !HasAnyErrors();
 }
 

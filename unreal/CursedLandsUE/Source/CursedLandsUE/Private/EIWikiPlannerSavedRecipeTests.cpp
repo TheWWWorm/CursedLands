@@ -1,5 +1,4 @@
 #if WITH_DEV_AUTOMATION_TESTS
-#include "HAL/PlatformApplicationMisc.h"
 #include "Framework/Application/SlateApplication.h"
 #include "EIWikiPlanner.h"
 #include "EIWikiCampaign.h"
@@ -139,9 +138,10 @@ bool FEIWikiPlannerCopyLinkTest::RunTest(const FString& Parameters)
     const std::string Campaign = EIWikiReference::Campaign(EIWikiCampaign::Source(*Data));
     const ei::wiki::Catalog Pages = ei::wiki::build(Game, EIWikiCampaign::Selected(*Data) == Data->CampaignId()
         ? EISideQuests::All(World) : EISideQuests::ReadAll(EIWikiCampaign::Source(*Data)));
-    FString ClipboardWas;
-    FPlatformApplicationMisc::ClipboardPaste(ClipboardWas);
-    ON_SCOPE_EXIT { FPlatformApplicationMisc::ClipboardCopy(*ClipboardWas); };
+    // CL-924: record the actual writes. A shared desktop clipboard can change during
+    // this test, and restoring only its text would discard the user's other formats.
+    TArray<FString> Writes;
+    const auto Copy = [&Writes](const FString& Url) { Writes.Add(Url); };
 
     const auto LongEntry = [](int32 I)
     {
@@ -158,10 +158,9 @@ bool FEIWikiPlannerCopyLinkTest::RunTest(const FString& Parameters)
     if (!TestTrue(TEXT("the planner opens"), Planner->Setup(World, Pages, Plan))) return false;
 
     // Control: one long entry is inside the budget; its link carries the build.
-    FPlatformApplicationMisc::ClipboardCopy(TEXT("AUD-6bd9588 sentinel"));
-    Planner->CopyLink();
-    FString Pasted;
-    FPlatformApplicationMisc::ClipboardPaste(Pasted);
+    Planner->CopyLink(Copy);
+    if (!TestEqual(TEXT("control: one clipboard write"), Writes.Num(), 1)) return false;
+    const FString& Pasted = Writes[0];
     const int32 Hash = Pasted.Find(TEXT("#build="));
     TestEqual(TEXT("control: one export"), Planner->Exports, 1);
     TestTrue(TEXT("control: the copied link carries a build"), Hash != INDEX_NONE && Pasted.Len() > Hash + 7);
@@ -171,12 +170,9 @@ bool FEIWikiPlannerCopyLinkTest::RunTest(const FString& Parameters)
     // Thirty-two of them pass the entry limit but not the payload budget.
     for (int32 I = 1; I < int32(P::Limit); ++I) Plan.entries.push_back(LongEntry(I));
     if (!TestTrue(TEXT("the plan is past the link budget"), P::encode(Plan).empty())) return false;
-    FPlatformApplicationMisc::ClipboardCopy(TEXT("AUD-6bd9588 sentinel"));
-    Planner->CopyLink();
-    FString After;
-    FPlatformApplicationMisc::ClipboardPaste(After);
+    Planner->CopyLink(Copy);
     TestEqual(TEXT("no second export (before: counted)"), Planner->Exports, 1);
-    TestEqual(TEXT("nothing was copied (before: '...#build=' with nothing after it)"), After, FString(TEXT("AUD-6bd9588 sentinel")));
+    TestEqual(TEXT("an oversized build makes no further clipboard write"), Writes.Num(), 1);
     TestFalse(TEXT("the status is not the success line"), Planner->Status.IsEmpty() || Planner->Status == Copied);
     return !HasAnyErrors();
 }

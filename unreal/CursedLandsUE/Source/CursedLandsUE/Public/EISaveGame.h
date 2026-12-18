@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/SaveGame.h"
+#include "EIGameData.h"
 #include "EISaveGame.generated.h"
 
 // One unit of the zone snapshot (CampaignState zone "units" / hero record):
@@ -64,6 +65,9 @@ USTRUCT()
 struct FEISavedScriptFxCommand
 {
 	GENERATED_BODY()
+	// Current EI position (carrier offset for attached sources) on new replay.
+	UPROPERTY() int32 MoveLeft = -1;
+	UPROPERTY() FVector3f MoveAt = FVector3f::ZeroVector;
 	UPROPERTY() FString Name;
 	UPROPERTY() int32 Id = 0;
 	UPROPERTY() TArray<FEIScriptValue> Args;
@@ -346,6 +350,34 @@ struct FEISavedEffect
 	UPROPERTY() bool bEnding = false;
 };
 
+// Patrol data shared by map records and routes built at runtime.
+USTRUCT(BlueprintType)
+struct FEIGlance
+{
+	GENERATED_BODY()
+
+	static FEIGlance FromPatrol(float Angle, float WaitTicks, float RadiansPerTick, bool bStop = false)
+	{
+		// EI y is UE -y. A patrol think is 55 ms.
+		return {-FMath::RadiansToDegrees(Angle), WaitTicks * 0.055f, FMath::RadiansToDegrees(RadiansPerTick) / 0.055f, bStop};
+	}
+
+	UPROPERTY(BlueprintReadOnly) float Yaw = 0.0f;       // degrees, UE
+	UPROPERTY(BlueprintReadOnly) float Hold = 0.0f;      // seconds
+	UPROPERTY(BlueprintReadOnly) float TurnRate = 0.0f;  // degrees per second; 0: the unit's own
+	UPROPERTY(BlueprintReadOnly) bool bRest = false;
+};
+
+// One point of a patrol route (ei::play::patrolRoute), on the ground.
+USTRUCT(BlueprintType)
+struct FEIPatrolPoint
+{
+	GENERATED_BODY()
+
+	UPROPERTY(BlueprintReadOnly) FVector Location = FVector::ZeroVector;
+	UPROPERTY(BlueprintReadOnly) TArray<FEIGlance> Glances;
+};
+
 USTRUCT()
 struct FEISavedNpcBehavior
 {
@@ -358,6 +390,7 @@ struct FEISavedNpcBehavior
 	UPROPERTY() float Radius = -1.0f;
 	UPROPERTY() float Stay = -1.0f;
 	UPROPERTY() bool bKeepAuthoredRoute = false;
+	UPROPERTY() TArray<FEIPatrolPoint> PatrolRoute;
 	UPROPERTY() int64 FollowTarget = 0;  // script identity after all actors are restored
 	UPROPERTY() bool bFollowParty = false;
 	UPROPERTY() bool bNoMotivation = false;
@@ -405,6 +438,32 @@ struct FEISavedDirectWeapon
 	UPROPERTY() float BackstabPerk = 0.0f;
 
 	bool IsValid() const;
+};
+
+// CL-971: what the authority's unit is worth now, scripted changes included, for the camp and inventory of every seat
+// (EICharacterView::ShowSheet). A character document for a guest carries it; a save does not (bSet stays false).
+USTRUCT()
+struct FEICharacterSheet
+{
+	GENERATED_BODY()
+
+	UPROPERTY() bool bSet = false;
+	UPROPERTY() float Str = 0.0f;
+	UPROPERTY() float Dex = 0.0f;
+	UPROPERTY() float Intel = 0.0f;
+	UPROPERTY() float Actions = 0.0f;
+	UPROPERTY() float Load = 0.0f;
+	UPROPERTY() float MaxLoad = 0.0f;
+	UPROPERTY() float MaxHP = 0.0f;
+	UPROPERTY() float MaxMana = 0.0f;
+	UPROPERTY() float ToHit = 0.0f;
+	UPROPERTY() float Parry = 0.0f;
+	UPROPERTY() float DamageMin = 0.0f;
+	UPROPERTY() float DamageMax = 0.0f;
+	UPROPERTY() TArray<float> DamageTypes;
+	UPROPERTY() TArray<float> Knowledge;
+	UPROPERTY() TArray<FEIWornLayers> Worn;
+	UPROPERTY() TArray<float> SchoolSkills;  // a script's elemental, sense and astral
 };
 
 USTRUCT()
@@ -461,6 +520,7 @@ struct FEISavedUnit
 	UPROPERTY() bool bRunning = false;
 	UPROPERTY() int32 Side = -1;
 	UPROPERTY() bool bControlled = false;  // AddUnitUnderControl (the zone's "controls")
+	UPROPERTY() FGuid ScriptControlId;
 	// Taming (AEIUnit::TameStage ...; CampaignState.body_state "tame_stage", "peace").
 	UPROPERTY() int32 TameStage = 0;
 	// Explicit ownership in new native/imported snapshots. The stage alone
@@ -557,6 +617,7 @@ struct FEISavedUnit
 	UPROPERTY() TArray<float> PhaseBlowDamageTypes;
 	UPROPERTY() float PhaseBlowBackstabFactor = 1.0f;
 	UPROPERTY() bool bPhaseBlowRanged = false;
+	UPROPERTY() bool bPhaseBlowAllLocations = false;
 	// Free-aim contact or release scheduled by a swing that has already started.
 	UPROPERTY() float PhaseDirectIn = -1.0f;
 	UPROPERTY() FVector PhaseDirectDirection = FVector::ZeroVector;
@@ -645,12 +706,22 @@ struct FEISavedUnit
 	UPROPERTY() float Experience = 0.0f;
 	UPROPERTY() float TotalExperience = 0.0f;
 	UPROPERTY() float ExperienceDebt = 0.0f;
+	UPROPERTY() FEICharacterSheet Sheet;
+	UPROPERTY() TMap<FString, float> LuaPartyVars;
+	UPROPERTY() TArray<uint8> ExtraSkills;
+	UPROPERTY() TArray<uint8> CreatureSkills;
+	UPROPERTY() bool bLuaServerUnit = false;
+	UPROPERTY() bool bLuaWeapons = false;
+	UPROPERTY() FString LuaWeaponOverride;
+	UPROPERTY() bool bLuaArmor = false;
+	UPROPERTY() TArray<float> LuaProtection;
 	UPROPERTY() FEISavedPetXp PetXp;
 	// The hero's training (empty in older saves: the npcs row's).
 	UPROPERTY() TArray<int32> Skills;
 	// The skills a new co-op class hero started with (GH-310's starting preset), the baseline "Reset skills" returns to;
 	// empty: the npcs row's (CL-592).
 	UPROPERTY() TArray<int32> StartingSkills;
+	UPROPERTY() TArray<FString> StartingPerks;
 	UPROPERTY() TArray<FString> TrainedPerks;
 	// training_refund.gd "credit": the one-time reset credit a Godot hero brought (AUD-4ae3f87); 0 for the port's own.
 	UPROPERTY() double TrainingRefundCredit = 0.0;
@@ -663,6 +734,10 @@ struct FEISavedUnit
 	UPROPERTY() TArray<FString> Spells;
 	UPROPERTY() bool bSpells = false;
 	UPROPERTY() float MaxHP = 0.0f;
+	// A travelling character drops its Lua effects. Keep their contribution
+	// separate from stock multipliers, while MaxHP still sizes saved wounds.
+	UPROPERTY() float MaxHPBeforeScript = 0.0f;
+	UPROPERTY() float MaxManaBeforeScript = -1.f;  // zero is a valid unmodified limit
 	UPROPERTY() float MaxMana = 0.0f;
 	UPROPERTY() TArray<FString> Armors;
 	UPROPERTY() TArray<FString> Weapons;
@@ -691,6 +766,21 @@ struct FEISavedUnit
 	UPROPERTY() int32 PatrolPoint = -1;
 	UPROPERTY() FVector2D SupportPostFrom = FVector2D::ZeroVector;
 	UPROPERTY() FVector2D SupportPostTo = FVector2D::ZeroVector;
+};
+
+// EI-Rebuild keeps the deployed record apart from the player's field
+// inventory. Lua can edit the record without changing the deployed items.
+USTRUCT()
+struct FEILuaPartyLoot
+{
+	GENERATED_BODY()
+
+	UPROPERTY() bool bValid = false;
+	UPROPERTY() FString Name;
+	UPROPERTY() int32 Money = 0;
+	UPROPERTY() TMap<FString, int32> Bag;
+	// In single player only zone quest items return as loose loot.
+	UPROPERTY() TMap<FString, int32> Held;
 };
 
 // A party not in play (campaign_state.gd parties / party_bags): its members
@@ -730,6 +820,11 @@ struct FEISavedSpell
 	GENERATED_BODY()
 
 	UPROPERTY() int32 Kind = 0;
+	// Kinds 8..10: a Lua cast and the missiles and active effects it owns.
+	UPROPERTY() int32 LuaCast = 0;
+	// Kind 8 only. Scenery uses a map id, separate from a unit spawn or party index.
+	UPROPERTY() int64 LuaMapTarget = 0;
+	UPROPERTY() TArray<uint8> LuaCheckpoint;
 	UPROPERTY() FString Spell;
 	UPROPERTY() int32 Caster = -1;
 	UPROPERTY() int32 Target = -1;
@@ -757,6 +852,7 @@ struct FEISavedSpell
 	UPROPERTY() FString TargetParty;
 	// A pending cast (kind 3): what it still owes at its release (PAR-5f4ba87). Older saves and imports: nothing.
 	UPROPERTY() float CastCost = 0.0f;
+	UPROPERTY() FString MissileSound;  // scripted flight, kind 9
 	UPROPERTY() FString CastItem;
 	UPROPERTY() int32 CastItemSlot = -1;
 };
@@ -767,10 +863,12 @@ enum class EISavedMissileActorKind : uint8
 	None,
 	Unit,
 	Party,
-	Detached
+	Detached,
+	Guest
 };
 
-// The exact body record in this snapshot, independent of the live roster order.
+// The exact body record in this snapshot, independent of the live roster order. A menu session's guest hero has none of
+// its own here: Guest, named as in its spell rows (CL-990). An older build knows no such kind and drops the shot.
 USTRUCT()
 struct FEISavedMissileActorRef
 {
@@ -778,6 +876,7 @@ struct FEISavedMissileActorRef
 
 	UPROPERTY() EISavedMissileActorKind Kind = EISavedMissileActorKind::None;
 	UPROPERTY() int32 Index = INDEX_NONE;
+	UPROPERTY() FString Guest;  // UEICoopSessionSubsystem::SpellKeyOf
 };
 
 USTRUCT()
@@ -795,6 +894,7 @@ struct FEISavedPhysicalShot
 	UPROPERTY() int32 Aim = -1;
 	UPROPERTY() bool bDirect = false;
 	UPROPERTY() bool bHit = false;  // ordered shot's committed roll
+	UPROPERTY() bool bAllLocations = false;
 	UPROPERTY() FGuid LaunchWeaponInstance;  // free-aim contact enchantment
 	// Older free-aim arrows sampled the shooter's accuracy at contact.
 	UPROPERTY() bool bHasLaunchAccuracy = false;
@@ -824,6 +924,8 @@ struct FEISavedCoopGuest
 	UPROPERTY() TMap<FString, int32> QuestItems;
 	UPROPERTY() TArray<int32> Mercs;  // the companions and pets it hired or tamed (their player again on its return)
 	UPROPERTY() TArray<FGuid> Pets;
+	UPROPERTY() TArray<FGuid> ScriptControls;
+	UPROPERTY() uint8 GodMode = 0;
 	UPROPERTY() TMap<FString, int32> CreditedQuestItems;   // 0: used up
 	UPROPERTY() TArray<FEISavedZone> ZoneStates;
 	UPROPERTY() TMap<FString, FString> SideQuests;
@@ -918,6 +1020,7 @@ public:
 	UPROPERTY() bool bQuestBags = false;
 	UPROPERTY() FString QuestParty;
 	UPROPERTY() TMap<FString, FEIQuestBag> PartyQuestItems;
+	UPROPERTY() FEILuaPartyLoot LuaPartyLoot;
 	// Q-138: PartyQuestItems holds only the quest items not in the bag. Older saves (and Godot imports) also kept
 	// the bag owner's items there as a snapshot; their load drops that duplicate.
 	UPROPERTY() bool bQuestStoreMoves = false;
@@ -964,6 +1067,13 @@ public:
 	// (UEIScriptSubsystem::RestartZoneScripts, GH-330). bScriptState false:
 	// an older save, or a zone never run.
 	UPROPERTY() bool bScriptState = false;
+	// Only a mission which has set precipitation owns weather on restore.
+	// Older saves and unmodified zones keep the ordinary zone weather.
+	UPROPERTY() int32 MissionWeather = -1;
+	UPROPERTY() float MissionWeatherFade = 0.f;
+	UPROPERTY() int32 MissionWeatherDelay = 0;
+	// Source text and observed results needed to resume mission coroutines.
+	UPROPERTY() TArray<uint8> MissionState;
 	// Optional in older version1 saves; absence leaves legacy presentation behavior.
 	// Tornadoes.save_state: x, y, vx, vy, life, age for each running tornado.
 	UPROPERTY() TArray<float> Tornadoes;
@@ -991,6 +1101,7 @@ public:
 	UPROPERTY() TArray<FEISavedTrap> Traps;
 	// Script AddMob's .mob files in order (world meta added_mobs): loaded again
 	// before the zone's units spawn, so their units keep their record indices.
+	UPROPERTY() TArray<uint8> AddedMobModes;
 	UPROPERTY() TArray<FString> AddedMobs;
 	// CL-324: how many of AddedMobs have their unit records before the merged side quest's (0: the quest's units
 	// follow the zone's own, as at an arrival; ei::savedlayout::questUnitsAfterMobs).

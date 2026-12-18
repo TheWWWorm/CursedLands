@@ -1,4 +1,5 @@
 #include "EICoopPlayerController.h"
+#include "EICoopReplica.h"
 #include "EICameraPawn.h"
 #include "EIFigureComponent.h"
 #include "EIFormats_coop.h"
@@ -9,6 +10,7 @@
 #include "EIDirectInput.h"
 #include "EIFormats_camera.h"
 #include "EIGamepadSubsystem.h"
+#include "EIUnit.h"
 #include "EIUnitView.h"
 #include "EIDirectAim.h"
 #include "EIPlayerController.h"
@@ -88,6 +90,84 @@ AActor* AEICoopPlayerController::SeatDirectBody(uint64 Leader) const
     return EIUnitView::ReadPresentation(Subject, Shown) && Shown.Figure && Shown.Alive && Shown.Visible ? Subject : nullptr;
 }
 
+bool AEICoopPlayerController::SeatDirectSteers() const
+{
+    // The host's answer for this leader, with its pose (CL-976: a guest had sent moves the host does not take).
+    const AActor* Subject = HUDSubject(GuestDirect.Entity);
+    if (const auto* Unit = Cast<AEIUnit>(Subject)) return Unit->DirectSteeringScale() > 0;
+    const auto* Replica = Cast<AEICoopReplica>(Subject);
+    return !Replica || Replica->bSteers;
+}
+
+bool AEICoopPlayerController::SendGuestDirect(ei::coop::Command& Command, float Heading, bool bView)
+{
+    EIUnitView::Presentation Source;
+    if (!EIUnitView::ReadPresentation(HUDSubject(GuestDirect.Entity), Source)) return false;
+    const auto View = EIDirectAim::ReadCameraView(*this, EIDirectAim::Muzzle(Source));
+    const double Now = GetWorld()->GetRealTimeSeconds();
+    Command.actor = uint64(GuestDirect.Entity);
+    Command.aim = FMath::RoundToInt(FRotator::ClampAxis(Heading) * 10.f) % 3600;
+    if (Command.action == ei::coop::Action::DirectLook)
+    {
+        // step() samples look at 30 Hz. The 500 ms authority lease only needs a heartbeat while the view is still.
+        const double Age = Now - GuestDirect.LastViewTime;
+        const bool ViewChanged = Command.aim != GuestDirect.LastHeading || !View.Offset.Equals(GuestDirect.LastViewOffset, 1.)
+            || !View.Direction.Equals(GuestDirect.LastViewDirection, .001);
+        if (Age < .2 && !(ViewChanged && Age >= 1. / 30.)) return false;
+    }
+    if (bView)
+    {
+        const FVector Metres = View.Offset / 100.;
+        Command.hasView = true;
+        Command.viewOffset = {float(Metres.X), float(Metres.Y), float(Metres.Z)};
+        Command.viewDirection = {float(View.Direction.X), float(View.Direction.Y), float(View.Direction.Z)};
+    }
+    if (!DispatchHUDRequest(Command)) return false;
+    if (bView)
+    {
+        GuestDirect.LastViewTime = Now;
+        GuestDirect.LastViewOffset = View.Offset;
+        GuestDirect.LastViewDirection = View.Direction;
+        GuestDirect.LastHeading = Command.aim;
+    }
+    return true;
+}
+
+bool AEICoopPlayerController::SeatDirectSteer(const ei::direct::ControlFrame& Frame, bool bSprint, float)
+{
+    // FieldDirectLegs' guest primitive (transport). Godot's steer() refreshes a moving input at 100 ms; starting and
+    // changing direction are immediate. Between two of them the look goes on.
+    const FVector2D Steer(Frame.x, -Frame.y);
+    const bool bStarts = GuestDirect.SentSteer.IsNearlyZero();
+    const double Now = GetWorld()->GetRealTimeSeconds();
+    if (!bStarts && Now < GuestDirect.NextMoveSend && bSprint == GuestDirect.SentSprint
+        && FVector2D::DistSquared(Steer, GuestDirect.SentSteer) <= .03 * .03)
+    {
+        SeatDirectFace();
+        return false;
+    }
+    ei::coop::Command Move;
+    Move.action = ei::coop::Action::DirectMove;
+    Move.x = Steer.X;
+    Move.y = Steer.Y;
+    Move.run = bSprint;
+    if (!SendGuestDirect(Move, GuestDirect.Heading, FieldDirectAims())) return false;
+    ++GuestDirectSent[0];
+    GuestDirect.SentSteer = Steer;
+    GuestDirect.SentSprint = bSprint;
+    GuestDirect.NextMoveSend = Now + .1;
+    return bStarts;
+}
+
+void AEICoopPlayerController::SeatDirectFace()
+{
+    // FieldDirectLegs' guest primitive (transport): the heading and the view's aim in one request, the authority's lease.
+    if (!FieldDirectAims()) return;
+    ei::coop::Command Look;
+    Look.action = ei::coop::Action::DirectLook;
+    if (SendGuestDirect(Look, GuestDirect.Heading, true)) ++GuestLookSent;
+}
+
 void AEICoopPlayerController::SeatStopDirectMove()
 {
     // FieldCoverDirect's guest primitive (CL-451; transport): a walk this seat steers ends with the direct-move stop
@@ -118,12 +198,7 @@ void AEICoopPlayerController::TickGuestDirect(float DeltaSeconds)
     }
     if (GuestDirect.Keys.IsEmpty())
     {
-        for (const auto& Action : ei::options::actions())
-            if (Action.group == ei::options::DirectKeysGroup)
-            {
-                const FString Name = UTF8_TO_TCHAR(Action.name);
-                GuestDirect.Keys.Add(Name, AEIPlayerController::DirectBinding(Name));
-            }
+        FieldBuildDirectBindings(GuestDirect.Keys);
         for (const TCHAR* Action : {TEXT("camera_rotate_left"), TEXT("camera_rotate_right")})
             GuestDirect.Keys.Add(Action, AEIPlayerController::OptionKeysNow(Action));
     }
@@ -161,77 +236,19 @@ void AEICoopPlayerController::TickGuestDirect(float DeltaSeconds)
     }
     // The view takes its leader on every seat (FieldDirectTake, CL-336).
     if (GuestDirect.Entity != Entity) FieldDirectTake(HUDCamera, Subject, uint64(Entity));
-    // "direct_pointer" (Tab), as the host's DirectControl: shows the cursor and pauses mouse look.
-    if (GuestDirectPressed(TEXT("direct_pointer"))) FieldDirectTogglePointer();  // every seat's (CL-499)
+    FieldDirectPointerTick();
     // The host's cursor and look rule (FieldDirectCursor, CL-433): the click that closed the wheel gives the look back.
     bShowMouseCursor = FieldDirectCursor();
     EIDirectInput::SetMouseLook(*this, !bShowMouseCursor, GuestDirect.MouseCaptured);
-    const auto Input = EIDirectInput::Sample(*this, GuestDirect.Keys, GuestDirectProbeAxis,
-        GuestDirect.Mode, GuestDirect.Pointer, bAimWheelOpen);
-    const auto Frame = ei::direct::interpret(Input, GuestDirect.Heading, GuestDirect.Tilt, GuestDirect.WaitNeutral);
-    GuestDirect.Heading = Frame.heading; GuestDirect.Tilt = Frame.tilt;
+    const auto Frame = FieldDirectStep(EIDirectInput::Sample(*this, GuestDirect.Keys, GuestDirectProbeAxis,
+        GuestDirect.Mode, GuestDirect.Pointer, bAimWheelOpen), GuestDirect.Heading, GuestDirect.Tilt, GuestDirect.WaitNeutral);
     // view_target, every seat's (FieldDirectViewTarget, CL-500); a watched replica the camera rides by its figure.
     AActor* Viewed = FieldDirectViewTarget(Subject);
     EIUnitView::Presentation Watched;
     if (Viewed != Subject && !(EIUnitView::ReadPresentation(Viewed, Watched) && Watched.Figure)) Viewed = Subject;
     HUDCamera->SetDirectActor(Viewed, Viewed == Subject ? Presentation.Figure : Watched.Figure, GuestDirect.Mode, GuestDirect.Heading, GuestDirect.Tilt);
-    const FVector2D Steer(Frame.x, -Frame.y);
-    const double Now = GetWorld()->GetRealTimeSeconds();
-    const bool bSprint = GuestDirectHeld(TEXT("direct_sprint"));
+    FieldDirectLegs(Frame, GuestDirectHeld(TEXT("direct_sprint")), DeltaSeconds);
     const auto View = EIDirectAim::ReadCameraView(*this, EIDirectAim::Muzzle(Presentation));
-    const auto WithView = [&](ei::coop::Command& Command)
-    {
-        const FVector Metres = View.Offset / 100.;
-        Command.hasView = true;
-        Command.viewOffset = {float(Metres.X), float(Metres.Y), float(Metres.Z)};
-        Command.viewDirection = {float(View.Direction.X), float(View.Direction.Y), float(View.Direction.Z)};
-    };
-    const bool Moving = !Steer.IsNearlyZero();
-    const bool WasMoving = !GuestDirect.SentSteer.IsNearlyZero();
-    const int32 Heading = FMath::RoundToInt(FRotator::ClampAxis(GuestDirect.Heading) * 10.f) % 3600;
-    // Godot's steer() refreshes a moving input at 100 ms. Starting, stopping and changing direction are immediate.
-    const bool SendMove = Moving != WasMoving || (Moving && (Now >= GuestDirect.NextMoveSend ||
-        FVector2D::DistSquared(Steer, GuestDirect.SentSteer) > .03 * .03 || bSprint != GuestDirect.SentSprint));
-    // step() samples look at 30 Hz. The 500 ms authority lease only needs a heartbeat while the view is still.
-    const double Age = Now - GuestDirect.LastViewTime;
-    const bool ViewChanged = Heading != GuestDirect.LastHeading || !View.Offset.Equals(GuestDirect.LastViewOffset, 1.) ||
-        !View.Direction.Equals(GuestDirect.LastViewDirection, .001);
-    // Transport: the look heartbeat keeps the authority's lease while this seat steers (not the strike's gate). The
-    // screens over the field are the covered view's (FieldDirectCovered returned above: FieldPadReady asks SeatFieldOpen,
-    // CL-466); the look follows the shown cursor as the host's mouse look does (SetDirectMouseLook(!bShowMouseCursor)).
-    const bool bLookAllowed = !FieldDirectCursor() && !GuestDirect.WaitNeutral;
-    const bool SendLook = bLookAllowed &&
-        (Age >= .2 || (ViewChanged && Age >= 1. / 30.));
-    if (SendMove || SendLook)
-    {
-        ei::coop::Command Update;
-        Update.action = SendMove ? ei::coop::Action::DirectMove : ei::coop::Action::DirectLook;
-        Update.actor = uint64(Entity);
-        Update.aim = Heading;
-        WithView(Update);
-        if (SendMove)
-        {
-            Update.x = Steer.X;
-            Update.y = Steer.Y;
-            Update.run = bSprint;
-        }
-        if (DispatchHUDRequest(Update))
-        {
-            GuestDirect.LastViewTime = Now;
-            GuestDirect.LastViewOffset = View.Offset;
-            GuestDirect.LastViewDirection = View.Direction;
-            GuestDirect.LastHeading = Heading;
-            if (SendMove)
-            {
-                if (Moving && !WasMoving) FieldSteerStart(uint64(Entity));  // every seat's steer start (CL-502)
-                ++GuestDirectSent[0];
-                GuestDirect.SentSteer = Steer;
-                GuestDirect.SentSprint = bSprint;
-                GuestDirect.NextMoveSend = Now + .1;
-            }
-            else ++GuestLookSent;
-        }
-    }
     const bool Targeting = !GuestPendingSpell().empty();  // the host's PendingSpell: a spell or a belt item
     // attack(), _fire / _repeat and _process's direct_cancel: every seat's (FieldDirectStrike, CL-359), the clock's
     // pause and the click that closed the aimed-strike wheel included.
@@ -245,7 +262,10 @@ void AEICoopPlayerController::TickGuestDirect(float DeltaSeconds)
         Strike.x = Ahead.X;
         Strike.y = -Ahead.Y;
         Strike.aim = HUDDirectAim();
-        WithView(Strike);
+        const FVector Metres = View.Offset / 100.;
+        Strike.hasView = true;
+        Strike.viewOffset = {float(Metres.X), float(Metres.Y), float(Metres.Z)};
+        Strike.viewDirection = {float(View.Direction.X), float(View.Direction.Y), float(View.Direction.Z)};
         if (!DispatchHUDRequest(Strike)) return false;
         GuestDirect.bStrikeSent = true;
         ++GuestDirectSent[1];

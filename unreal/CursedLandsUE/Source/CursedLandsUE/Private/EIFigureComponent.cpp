@@ -154,6 +154,11 @@ UEIFigureComponent::UEIFigureComponent()
 	bProfilePose = FParse::Param(FCommandLine::Get(), TEXT("EIProfileFigures"));
 }
 
+FVector UEIFigureComponent::BuiltComplexion() const
+{
+	return Rig ? FVector(Rig->Complexion.x, Rig->Complexion.y, Rig->Complexion.z) : FVector(-1.);
+}
+
 bool UEIFigureComponent::Setup(const FString& Template, const FString& Texture, const FVector& Complexion, const TArray<FString>& MobParts)
 {
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
@@ -1154,6 +1159,15 @@ void UEIFigureComponent::SetWounds(const uint8* Levels)
 	ApplyWounds();
 }
 
+void UEIFigureComponent::ShowWounds(const ei::play::Body& Body)
+{
+	ei::wounds::Levels Wounds = ei::wounds::levels(Body, bWoundCharacter, WoundCoverMask);
+	// Smoke screenshots: -EIForceWounds=<1..3> shows every part at that level.
+	static const int32 Forced = [] { int32 L = 0; FParse::Value(FCommandLine::Get(), TEXT("EIForceWounds="), L); return FMath::Clamp(L, 0, 3); }();
+	if (Forced > 0 && !Body.empty) Wounds.fill(uint8(Forced));
+	SetWounds(Wounds.data());
+}
+
 void UEIFigureComponent::ApplyWounds()
 {
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
@@ -1201,9 +1215,9 @@ bool UEIFigureComponent::ThrowsSevered(const AActor* Body, bool bFresh)
 	return bFresh && Body && Body->WasRecentlyRendered(0.5f);
 }
 
-int32 UEIFigureComponent::ShowSevered(int32 Mask, bool bFresh, const FVector& Outward)
+int32 UEIFigureComponent::ShowSevered(int32 Mask, bool bFresh)
 {
-	return SetSevered(Mask, ThrowsSevered(GetOwner(), bFresh), Outward);
+	return SetSevered(Mask, ThrowsSevered(GetOwner(), bFresh), FVector::ZeroVector);
 }
 
 void UEIFigureComponent::SetupWorldFigure(USceneComponent* Parent)
@@ -1279,7 +1293,7 @@ int32 UEIFigureComponent::SetSevered(int32 Mask, bool bThrow, const FVector& Out
 	{
 		return 0;
 	}
-	ApplyPose();  // throw from the pose on screen
+	if (!bFollowsPose) ApplyPose();  // throw from the pose on screen; a doll already stands in its unit's pose (GAP-93e7eb4)
 	const int32 Added = Mask & ~ShownSevered;
 	const std::vector<bool> Was = ei::play::severedParts(*Rig->Model, Rig->Rig.parent, ShownSevered);
 	const std::vector<bool> Now = ei::play::severedParts(*Rig->Model, Rig->Rig.parent, Mask);

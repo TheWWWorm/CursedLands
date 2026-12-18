@@ -51,6 +51,7 @@ void AEIUnitAI::UpdateDirectAim(const FVector& Offset, const FVector& Direction)
 void AEIUnitAI::FaceDirectHeading(float Heading)
 {
     auto* Actor = Unit();
+    if (GetWorld()->IsPaused()) return;  // every seat's hero holds its facing with the clock (CL-554, CL-976)
     if (Actor && !DirectCombatTurning() && (Actor->IsDirectSteering() || (!Actor->bScriptBlocked && IsIdle())))
         Actor->SetActorRotation(FRotator(0, Heading, 0));
 }
@@ -243,6 +244,7 @@ void AEIUnitAI::DirectMeleeTick(float DeltaSeconds)
     {
         const FBlowDamage Damage = SampleBlowDamage(false, &Weapon);
         ei::direct::Shot Record{Damage.Raw, Damage.Types, DirectStrikeAim};
+        Record.allLocations = Damage.bAllLocations;
         if (bPreparedWeapon) Record.accuracy = ei::direct::Accuracy{Weapon.AttackRating, Weapon.HitRandom};
         FActorSpawnParameters Params; Params.SpawnCollisionHandlingOverride=ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
         if(AEIMissile* M=GetWorld()->SpawnActor<AEIMissile>(AEIMissile::StaticClass(),EIDirectAim::Muzzle(U),FRotator::ZeroRotator,Params))

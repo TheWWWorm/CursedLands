@@ -346,6 +346,7 @@ EI_TEST_CASE(testCampItemInfo, "camp item info and help") {
 		{"matshort bronze", "brz"},
 		{"camphelp 105", "Dressing\r\nPut items on\n and off."},
 	};
+	texts.push_back({"string format_item1", "%s: %s"});
 	texts.push_back({"instr sword", "Sword plan\r\n Forge it.\n\nWell. "});
 	for (const char* k : {"item_weapon", "item_armor_lower", "item_potion", "item_loot", "loot_item", "dmg_3", "dmg_4", "damage_1", "item_weapon_shape",
 			"item_armor_shape_lower", "mattype_metal", "mattype_cloth"})
@@ -389,6 +390,7 @@ EI_TEST_CASE(testCampItemInfo, "camp item info and help") {
 		"L15 4-10 [damage_1]", "L20 30", "L38 7", "L39 3"};
 	CHECK(bw.name == "Sword plan" && bw.rows == bwr && bw.desc == "Forge it. Well.");
 	CHECK(play::itemTitle(g, "bp:sword") == "[item_weapon_shape]: Sword plan" && play::itemTypeText(g, "bp:sword") == "[item_weapon_shape]");
+	CHECK(play::itemLogText(g, "bp:sword") == "[item_weapon_shape]: Sword plan");
 	const play::ItemText ba = play::itemText(g, "bp:shirt");
 	const std::vector<std::string> bar = {"L37 [item_armor_shape_lower]", "L1 [mattype_cloth] x 2", "L0 1", "L2 0", "L14 0", "L3 20",
 		"L25 20.0", "L24 [dmg_4]"};
@@ -579,6 +581,19 @@ EI_TEST_CASE(testSpellParse, "spell parsing and learning") {
 	CHECK(spells::schoolSkill(2.5) == 2 && spells::schoolSkill(3.5) == 4 && spells::schoolSkill(2.6) == 3 && spells::schoolSkill(-0.5) == 0);
 	CHECK(spells::usableBy(db, t, 23.6f, 99, "heal") && spells::unmet(db, t, 23.6f, 99, "heal").empty());
 	CHECK(!spells::usableBy(db, t, 23.5f, 99, "heal"));
+	// Lua affects the selected school before rounding, never the stamina cost.
+	{
+		const std::array<float, 3> boosts{2.25f, -3.25f, 0.5f};
+		CHECK(spells::knowledge(db, t, 25, "acid", boosts) == 2.25);
+		CHECK(spells::knowledge(db, t, 25, "divination", boosts) == -3.25);
+		CHECK(spells::knowledge(db, t, 25, "domination", boosts) == 4.5);
+		CHECK(!spells::usableBy(db, t, 23, 99, "heal", boosts));
+		CHECK(spells::usableBy(db, t, 23.1f, 99, "heal", boosts));
+		const auto need = spells::unmet(db, t, 23, 99, "heal", boosts);
+		CHECK(need.size() == 1 && need[0].skill == "astral" && need[0].have == 2);
+		CHECK(!spells::usableBy(db, t, 30, 5.9f, "heal{e1;a1}", boosts));
+		CHECK(t.skills[5] == 4);
+	}
 	{
 		const auto half = spells::unmet(db, t, 23.5f, 99, "heal");
 		CHECK(half.size() == 1 && half[0].have == 2 && half[0].need == 3);
@@ -986,6 +1001,11 @@ EI_TEST_CASE(testSpellCasting, "spell cost, cast timing, damage and slots") {
 			CHECK(near3(spells::buffComplexion(base, true, small), 0.1f, 0.1f, 0.1f));
 			CHECK(near3(spells::buffComplexion({0.2f, 0.3f, 0.1f}, true, small), 0.0f, 0.0f, 0.0f));
 			CHECK(near3(spells::buffComplexion(base, true, even), 0.5f, 0.5f, 0.5f));
+			CHECK(near3(spells::effectComplexion(base, true, 0.5f, 0), 0.5f, 0.7f, 0.5f));
+			CHECK(near3(spells::effectComplexion(base, false, 0.5f, 0), 0.5f, 0.7f, 0.7f));
+			CHECK(near3(spells::effectComplexion(base, true, 0.5f, 1), 1.1f, 1.1f, 1.1f));
+			CHECK(near3(spells::effectComplexion(base, false, 1, -1), 0.5f, 0.5f, 0.5f));
+			CHECK(near3(spells::effectComplexion(base, false, -2, 0), 0.5f, 0.f, 0.f));
 		}
 		// Invisibility at power 100: sight detectability -1 (a 1.0 unit becomes 0, unseen by sight).
 		{
@@ -1124,6 +1144,14 @@ EI_TEST_CASE(testSpellItemText, "spell, rune and enchantment item info") {
 	const play::ItemText r = play::itemText(g, "rune:E1");
 	CHECK(r.name == "Power" && (r.rows == std::vector<std::string>{"L37 [item_modifier]", "L7 2", "L14 2"}) && r.desc == "More effect. Pow" && r.lines == 8);
 	CHECK(play::itemTitle(g, "rune:e1") == "Rune: Power");
+	// CL-796: a standalone title keeps its kind. Pickup lines already have a kind slot.
+	CHECK(play::itemLogText(g, "spell:heal") == "Spell: Healing");
+	texts.push_back({"string format_item1", "%s \"%s\""});
+	texts.push_back({"string format_item2", "%s \"%s\" (%d)"});
+	g.texts = ResArchive::fromBytes(resArchive(texts));
+	CHECK(play::itemLogText(g, "spell:heal{e1;a1;e1}") == "[item_spell] \"Healing (Power x2, a1)\"");
+	CHECK(play::itemLogText(g, "keystone:bolt") == "[item_prototype] \"Bolt\"");
+	CHECK(play::itemLogText(g, "rune:e1", 3) == "[item_modifier] \"Power\" (3)");
 	// A potion's spell: Effect and Duration, then the usual gap.
 	const play::ItemText q = play::itemText(g, "potion");
 	CHECK((q.rows == std::vector<std::string>{"L37 [item_potion]", "L8 L28", "L12 1.3L27"}) && q.gap == 15 && q.lines == 8 && q.desc == "Drink.");

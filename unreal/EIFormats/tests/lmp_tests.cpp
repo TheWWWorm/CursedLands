@@ -99,6 +99,10 @@ EI_TEST_CASE(lmpQuestOrder, "lmp quests of a base sort naturally and skip other 
 
 EI_TEST_CASE(lmpOffers, "lmp offers one quest per zone and avoid the last taken") {
     auto firstPick = [](int) { return 0; };
+    const auto more = offers(sampleQuests(), "bz1mpg", "z3q1", firstPick, [](const auto&, int) { return 2; });
+    CHECK((more == std::vector<std::string>{"z10q1", "z3q2", "z3q3", "z9q1"}));
+    const auto full = offers(sampleQuests(), "bz1mpg", "z3q1", firstPick, [](const auto&, int n) { return n; });
+    CHECK((full == std::vector<std::string>{"z10q1", "z3q1", "z3q2", "z3q3", "z9q1"}));
     auto out = offers(sampleQuests(), "bz1mpg", "", firstPick);
     CHECK((out == std::vector<std::string>{"z10q1", "z3q1", "z9q1"}));  // groups sorted by mpr
     out = offers(sampleQuests(), "bz1mpg", "Z3Q1", firstPick);

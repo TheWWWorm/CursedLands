@@ -1,0 +1,50 @@
+// Keep the Lua 5.3 API separate from the existing 5.1 formula module.
+#include <assert.h>
+#include <ctype.h>
+#include <errno.h>
+#include <float.h>
+#include <limits.h>
+#include <locale.h>
+#include <math.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+// The bundled string library meters pattern operations through missionPatternStep.
+#define LUA_USE_C89
+#define LUA_CORE
+#define LUA_LIB
+namespace ei::missionlua {
+#include "../ThirdParty/lua-5.3.6/lapi.c"
+#include "../ThirdParty/lua-5.3.6/lauxlib.c"
+#include "../ThirdParty/lua-5.3.6/lbaselib.c"
+#include "../ThirdParty/lua-5.3.6/lcode.c"
+#include "../ThirdParty/lua-5.3.6/lcorolib.c"
+#include "../ThirdParty/lua-5.3.6/lctype.c"
+#include "../ThirdParty/lua-5.3.6/ldebug.c"
+#include "../ThirdParty/lua-5.3.6/ldo.c"
+#include "../ThirdParty/lua-5.3.6/ldump.c"
+#include "../ThirdParty/lua-5.3.6/lfunc.c"
+#include "../ThirdParty/lua-5.3.6/lgc.c"
+#include "../ThirdParty/lua-5.3.6/llex.c"
+#include "../ThirdParty/lua-5.3.6/lmathlib.c"
+#include "../ThirdParty/lua-5.3.6/lmem.c"
+#include "../ThirdParty/lua-5.3.6/lobject.c"
+#include "../ThirdParty/lua-5.3.6/lopcodes.c"
+#include "../ThirdParty/lua-5.3.6/lparser.c"
+#include "../ThirdParty/lua-5.3.6/lstate.c"
+#include "../ThirdParty/lua-5.3.6/lstring.c"
+#include "../ThirdParty/lua-5.3.6/lstrlib.c"
+#include "../ThirdParty/lua-5.3.6/ltable.c"
+#include "../ThirdParty/lua-5.3.6/ltablib.c"
+#include "../ThirdParty/lua-5.3.6/ltm.c"
+#include "../ThirdParty/lua-5.3.6/lundump.c"
+#include "../ThirdParty/lua-5.3.6/lutf8lib.c"
+#include "../ThirdParty/lua-5.3.6/lvm.c"
+#include "../ThirdParty/lua-5.3.6/lzio.c"
+}

@@ -174,7 +174,11 @@ class CURSEDLANDSUE_API AEICoopPlayerController : public AEICampaignViewControll
     virtual bool IsLegacyCoopLane() const {return true;}
     // FieldOrderOn's primitives this lane shares (CL-338): its view's facts, its pointer's ground, the ground move and
     // the village walk requests, the HUD selection.
-    virtual void SeatClickFacts(uint64 Unit, AActor* Body, ei::controls::Click& C) override;
+    // CL-995: a record as this seat reads it (the shared Field* code decides from it), its keys and first selection.
+    virtual void SeatUnits(TArray<uint64>& Out) const override;
+    virtual bool SeatUnit(uint64 Unit, FEISeatUnit& Out) const override;
+    virtual uint64 SeatFirstSelected() const override;
+    virtual uint64 SeatUnitAtScreen(const FVector2D& At, uint64 Skip) const override;
     virtual bool SeatPointerGround(FVector& Out) override { return HUDGround(Out); }
     virtual bool SeatGroundMove(const FVector& To, bool bRun) override;
     virtual void SeatVillageMove(uint64 Leader, const FVector& Goal, bool bRun) override;
@@ -229,13 +233,16 @@ protected:
     // The pointer for hovering and clicking: FieldPointerAt (CL-418, CL-425), the seats' one read: a placed pointer, the
     // crosshair at the screen's centre in mouse look (the hidden cursor's last position is stale), else the mouse.
     bool HUDPointer(float& X, float& Y) const;
-    bool GuestDirectPointer() const { return GuestDirect.Entity && GuestDirect.Pointer; }
     FVector2D GuestDirectProbeAxis = FVector2D::ZeroVector;  // the session probe's held direct keys
     AActor* DirectViewSubject() const override { return GuestDirect.Entity ? HUDSubject(GuestDirect.Entity) : nullptr; }
     virtual void SeatSetDirectPointer(bool bOn) override { GuestDirect.Pointer = bOn; }
     virtual void SeatCancelFieldGesture() override;
     virtual bool SeatDirectPointer() const override { return GuestDirect.Pointer; }  // Tab's pointer (FieldDirectCursor)
     virtual const TMap<FString, TArray<FKey>>* SeatDirectBindings() const override { return &GuestDirect.Keys; }
+    virtual bool SeatDirectSteers() const override;
+    virtual bool SeatDirectSteer(const ei::direct::ControlFrame& Frame, bool bSprint, float DeltaSeconds) override;
+    virtual void SeatDirectFace() override;
+    bool SendGuestDirect(ei::coop::Command& Command, float Heading, bool bView);  // the view with it, as the heartbeat
     virtual AActor* SeatDirectBody(uint64 Leader) const override;  // FieldDirectBody's: the drawn replica (CL-437)
     // FieldCoverDirect's guest primitives (CL-451): the direct-move stop for a walk this seat steers, the stick
     // waiting for neutral and the posture's hold ended.

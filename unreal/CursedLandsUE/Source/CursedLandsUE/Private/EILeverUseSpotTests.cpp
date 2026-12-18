@@ -162,6 +162,7 @@ bool FEILeverUseSpotTest::RunTest(const FString& Parameters)
 	if (!Arrive(FVector(LeverAt.X, LeverAt.Y - 80.0, 0.0))) return false;
 	TestEqual(TEXT("a walk that ends off the spot uses nothing"), AI->LeverUses, 0);
 	TestTrue(TEXT("and the order is over"), !AI->UseTarget.IsValid());
+	TestTrue(TEXT("and the hero says no path (CL-684)"), AI->OrderFailed() && AI->NoPathRefusals == 1);
 
 	// Arriving on the spot: the use.
 	AI->OrderUseLever(Lever, false);
@@ -199,6 +200,29 @@ bool FEILeverUseSpotTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("a lever without spots has none"), AI->bUseSpot);
 	for (int32 Steps = 0; AI->LeverUses == UsesBefore && Steps < 300; ++Steps) Advance(ei::play::LogicTick);
 	TestEqual(TEXT("and is used from beside it"), AI->LeverUses, UsesBefore + 1);
+
+	// AUD-3fec396: a use clip that marks no hit frame switches the lever when it ends (before: halfway through it), and
+	// a mark past its end switches it there too (before: that much later).
+	for (const int32 HitFrame : {-1, 100000})
+	{
+		const FString Label = FString::Printf(TEXT("hit frame %d"), HitFrame);
+		auto* Records = const_cast<TArray<ei::anim::AdbClip>*>(Data->AdbClips(Hero.Figure));
+		TArray<int32> Was;
+		for (ei::anim::AdbClip& Record : *Records)
+		{
+			Was.Add(Record.hitFrame);
+			Record.hitFrame = HitFrame;
+		}
+		ON_SCOPE_EXIT { for (int32 I = 0; I < Was.Num(); ++I) (*Records)[I].hitFrame = Was[I]; };
+		Lever->Restore(0, 0.0f, true);
+		if (!TestTrue(Label + TEXT(": a hero beside the lever"), SpawnHero(FVector(LeverAt.X - 60.0, LeverAt.Y, 0.0)))) return false;
+		AI->OrderUseLever(Lever, false);
+		for (int32 Steps = 0; AI->State == AEIUnitAI::EState::Looting && AI->LootPhase != 2 && Steps < 300; ++Steps) Advance(ei::play::LogicTick);
+		const float Clip = Unit->Figure->ClipLength();
+		if (!TestTrue(Label + TEXT(": the use clip has begun"), AI->LootPhase == 2 && Clip > 0.0f
+			&& Data->AdbHitFrame(Unit->Figure->Template(), Unit->Figure->CurrentClip()) == HitFrame)) return false;
+		TestEqual(Label + TEXT(": the lever switches at the clip's end"), AI->ImpactIn, Clip, 0.001f);
+	}
 	return !HasAnyErrors();
 }
 #endif

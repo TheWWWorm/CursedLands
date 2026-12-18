@@ -112,6 +112,41 @@ bool Decode(const FEICoopGuestEvent& Event, TArray<FPose>& Out)
 	}
 	return true;
 }
+
+void Show(UWorld& World, const TArray<FPose>& Poses, FShown& Shown)
+{
+	TSet<int64> Active;
+	FActorSpawnParameters Spawn;
+	Spawn.ObjectFlags |= RF_Transient;
+	Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	for (const FPose& Pose : Poses)
+	{
+		Active.Add(Pose.Id);
+		AEIMissile* Visual = Shown.FindRef(Pose.Id).Get();
+		if (Visual)
+		{
+			Visual->SetActorLocationAndRotation(Pose.At, Pose.Rotation);
+		}
+		else if ((Visual = World.SpawnActor<AEIMissile>(Pose.At, Pose.Rotation, Spawn)))
+		{
+			Visual->BeginReplicaVisual(Pose.bDirect);
+			Shown.Add(Pose.Id, Visual);
+		}
+	}
+	for (auto It = Shown.CreateIterator(); It; ++It)
+	{
+		if (Active.Contains(It.Key())) continue;
+		if (AEIMissile* Visual = It.Value().Get()) Visual->Destroy();
+		It.RemoveCurrent();
+	}
+}
+
+void Clear(FShown& Shown)
+{
+	for (const auto& Pair : Shown)
+		if (AEIMissile* Visual = Pair.Value.Get()) Visual->Destroy();
+	Shown.Reset();
+}
 }
 
 void AEICoopSessionPlayerController::ApplyProjectileVisuals(const FEICoopGuestEvent& Event)
@@ -127,38 +162,11 @@ void AEICoopSessionPlayerController::ApplyProjectileVisuals(const FEICoopGuestEv
 	}
 	ProjectileVisualBaseline = Event.Entities[0];
 	ProjectileVisualRevision = Event.Entities[1];
-	TSet<int64> Active;
-	FActorSpawnParameters Spawn;
-	Spawn.ObjectFlags |= RF_Transient;
-	Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	for (const FPose& Pose : Poses)
-	{
-		Active.Add(Pose.Id);
-		AEIMissile* Visual = ProjectileVisuals.FindRef(Pose.Id);
-		if (IsValid(Visual))
-		{
-			Visual->SetActorLocationAndRotation(Pose.At, Pose.Rotation);
-		}
-		else if ((Visual = GetWorld()->SpawnActor<AEIMissile>(Pose.At, Pose.Rotation, Spawn)))
-		{
-			Visual->BeginReplicaVisual(Pose.bDirect);
-			ProjectileVisuals.Add(Pose.Id, Visual);
-		}
-	}
-	for (auto It = ProjectileVisuals.CreateIterator(); It; ++It)
-	{
-		if (Active.Contains(It.Key())) continue;
-		if (IsValid(It.Value().Get())) It.Value()->Destroy();
-		It.RemoveCurrent();
-	}
+	Show(*GetWorld(), Poses, ProjectileVisuals);
 }
 
 void AEICoopSessionPlayerController::ResetProjectileVisuals()
 {
-	for (const auto& Pair : ProjectileVisuals)
-	{
-		if (IsValid(Pair.Value.Get())) Pair.Value->Destroy();
-	}
-	ProjectileVisuals.Reset();
+	EICoopProjectileVisuals::Clear(ProjectileVisuals);
 	ProjectileVisualBaseline = ProjectileVisualRevision = 0;
 }

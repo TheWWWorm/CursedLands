@@ -68,7 +68,7 @@ bool AEICampaignViewController::FieldCrosshairUnit(FEISeatInteractUnit& Out) con
 	GetViewportSize(W, H);
 	FieldCrosshairAt = FVector2D(W * 0.5f, H * 0.5f);
 	FieldCrosshairSkip = FieldDirectLeader();
-	return SeatInteractUnitAt(FieldCrosshairAt, FieldCrosshairSkip, Out);
+	return FieldInteractUnitAt(FieldCrosshairAt, FieldCrosshairSkip, Out);
 }
 
 FEIDirectInteraction AEICampaignViewController::FieldDirectInteractionTarget(bool bNearby) const
@@ -141,22 +141,12 @@ bool AEIPlayerController::SeatDirectSource(EIUnitView::Presentation& Out, float&
 	return EIUnitView::ReadPresentation(DirectUnit.Get(), Out);
 }
 
-bool AEIPlayerController::SeatInteractUnitAt(const FVector2D& At, uint64 Skip, FEISeatInteractUnit& Out) const
+uint64 AEIPlayerController::SeatUnitAtScreen(const FVector2D& At, uint64 Skip) const
 {
-	// FieldCrosshairUnit's host primitive (CL-460): the unit drawn at the point (UnitAtScreen), the skipped leader's unit
-	// never picked.
-	AEIUnit* Target = UnitAtScreen(At, Skip ? Cast<AEIUnit>(SeatDirectBody(Skip)) : nullptr);
-	if (!Target) return false;
-	const UEIBriefingSubsystem* Talk = UEIBriefingSubsystem::Get(this);
-	Out.Unit = uint64(Target->GetUniqueID());
-	Out.Body = Target;
-	Out.Feet = Target->GetActorLocation();
-	Out.bAlive = Target->IsAlive();
-	Out.bTalkable = Out.bAlive && Talk && Talk->CanTalkTo(Target);  // Briefings.can_talk_to: a village's
-	Out.bLootable = Target->IsLootable() && FieldMayLoot(Target->LmpBodyOwner);
-	Out.bRevivable = ReviveTarget(Target) != nullptr;
-	return true;
+	// FieldCrosshairUnit's host primitive (CL-460): the unit drawn at the point (UnitAtScreen), Skip never picked.
+	return KeyOf(UnitAtScreen(At, UnitByKey(Skip)));
 }
+
 
 void AEIPlayerController::SeatShownLoot(TArray<FEISeatInteractUnit>& Out) const
 {
@@ -226,22 +216,6 @@ bool AEIPlayerController::SeatSelfCastOk() const
 {
 	AEIUnit* Me = DirectUnit.Get();
 	return Me && const_cast<AEIPlayerController*>(this)->CastOn(Me, nullptr, true);
-}
-
-FEISeatHintTarget AEIPlayerController::SeatDirectHintTarget() const
-{
-	FEISeatHintTarget Out;
-	const FEIDirectInteraction T = FieldDirectInteractionTarget(true);  // the shared target (CL-358), a guest's too
-	if (AEIUnit* Unit = Cast<AEIUnit>(T.Body.Get()))
-	{
-		Out.bUnit = true;
-		Out.Name = Unit->DisplayName;
-		Out.bAlive = Unit->IsAlive();
-		Out.bRevivable = ReviveTarget(Unit) != nullptr;
-	}
-	Out.Lever = T.Lever.Get();
-	Out.bExit = T.Exit >= 0;
-	return Out;
 }
 
 bool AEIPlayerController::DirectInteractionHint(FString& Text, bool& bEnabled) const

@@ -10,6 +10,7 @@
 #include "Components/CapsuleComponent.h"
 #include "EIHostilitySubsystem.h"
 #include "EITravelMap.h"
+#include "EIFormats_arena_terrain.h"
 #include "EIFormats_fog.h"
 #include "EIPlayerController.h"
 #include "GameFramework/PlayerController.h"
@@ -1086,7 +1087,45 @@ bool FEITopicListGateTest::RunTest(const FString& Parameters)
     Talk->Active = TEXT("b.zone1.n1_1");
     TestTrue(TEXT("a conversation started for another player (box hidden here)"), Talk->InConversation());
     Talk->Active.Reset();
-    Talk->Panel.Reset();
+
+    // ONE-e4033fc: the host's own pick from its list is checked like a guest's (TopicBy): a conversation under way or a
+    // topic finished since the list opened is refused. Before, the host's pick played it, whatever had happened since.
+    auto* Map = World->SpawnActor<AEIMapActor>();
+    auto* Script = UEIScriptSubsystem::Get(World);
+    auto* Elder = World->SpawnActor<AEIUnit>();
+    auto* Hero = World->SpawnActor<AEIUnit>();
+    if (!TestTrue(TEXT("map, script, an elder and the host's hero"), Map && Script && Elder && Hero)) return false;
+    ei::Bytes Header(38, 0);
+    const auto Put = [&Header](int32 At, uint32 Value) { for (int32 I = 0; I < 4; ++I) Header[At + I] = uint8(Value >> (8 * I)); };
+    Put(0, ei::Terrain::MP_MAGIC); Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(28, 64);
+    ei::Mob Mob;
+    Mob.scriptText = "WorldScript()";
+    Map->InitializeQueryFixture(ei::arena::courtyardHeader(std::move(Header), false), Mob, {});
+    Elder->MobName = TEXT("one4033elder");
+    Elder->HP = Elder->Stats.MaxHP = Hero->HP = Hero->Stats.MaxHP = 100.0f;
+    Hero->bPlayerUnit = true;
+    if (!TestTrue(TEXT("the script runs with the hero"), Script->Start(Map, {Elder}, {Hero}) && Script->Hero() == Hero)) return false;
+    const char* Told = "b.one4033elder.one4033told";
+    const char* Trade = "b.one4033elder.constr_3";  // the trade row of shop 3, its title in every install
+    ON_SCOPE_EXIT { Script->SetVar(Told, 0.0f); Script->SetVar(Trade, 0.0f); Talk->Panel.Reset(); };
+    Script->SetVar(Trade, 1.0f);
+    int32 Shop = -1;
+    TestTrue(TEXT("an open row is taken (control)"), Talk->TopicBy(0, Hero, Elder, UTF8_TO_TCHAR(Trade), Shop) && Shop == 3);
+    Talk->Active = TEXT("b.zone1.n1_1");
+    TestFalse(TEXT("not while a conversation plays"), Talk->TopicBy(0, Hero, Elder, UTF8_TO_TCHAR(Trade), Shop));
+    Talk->Active.Reset();
+    Script->SetVar(Trade, 2.0f);
+    TestFalse(TEXT("nor once it is finished"), Talk->TopicBy(0, Hero, Elder, UTF8_TO_TCHAR(Trade), Shop));
+
+    // The host's click on its list: a topic another player finished meanwhile (its text is unknown, so a play of it
+    // would complete on the spot).
+    Script->SetVar(Told, 2.0f);
+    Talk->TopicVars = {UTF8_TO_TCHAR(Told)};
+    Talk->TopicUnit = Elder;
+    const int32 Plays = Talk->Missing, Ends = Talk->Completed;
+    Talk->OnTopic(0);
+    TestTrue(TEXT("the stale pick plays nothing (before: the finished topic played again)"),
+        Talk->Missing == Plays && Talk->Completed == Ends && Talk->Active.IsEmpty());
     return !HasAnyErrors();
 }
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIDialogDoneOneRuleTest, "CursedLands.Coop.Talk.DialogDoneOneRule",

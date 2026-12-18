@@ -7,6 +7,7 @@
 #include "EISpells.generated.h"
 
 struct FEISavedSpell;
+struct FEIScriptCast;
 
 class AEIUnit;
 
@@ -45,7 +46,7 @@ public:
 	void CastAfter(AEIUnit* Caster, const FString& Spell, AEIUnit* Target, const FVector& Point, float Seconds, bool bRequireTarget = false,
 		float Cost = 0.0f, const FString& Item = FString(), int32 Slot = INDEX_NONE);
 	// Spells.apply (cast_unit's direct path) for the ported spells.
-	void Apply(AEIUnit* Caster, const FString& Spell, AEIUnit* Target, const FVector& Point);
+	void Apply(AEIUnit* Caster, const FString& Spell, AEIUnit* Target, const FVector& Point, int64 MapTarget = 0);
 	// Spells.cast_unit: one unfiltered target goes straight to Apply; a spell
 	// with more targets (the t runes) or a filter (the f runes) picks them from
 	// the units within its range that the caster knows (ei::spells::castPick),
@@ -64,7 +65,7 @@ public:
 	// visuals 1 m above it.
 	// bSourceHeight: From.Z is the authored source height (a trap's terrain plus its MOB offset, as 0x4b6760 forwards
 	// it); otherwise the source stands on the terrain under From (a script's cast passes no height). AUD-cd5b691.
-	void CastFrom(const FString& Spell, const FVector& From, AEIUnit* Target, const FVector& Point, bool bSourceHeight = false);
+	void CastFrom(const FString& Spell, const FVector& From, AEIUnit* Target, const FVector& Point, bool bSourceHeight = false, int64 MapTarget = 0);
 	// PAR-b7f5d71: the zone loader's campfires (ei::spells::mapCampfire), one lasting "campfire" at each ground flame of
 	// the mob, with no caster. Quiet: the torch already draws its fire (0x2001, the campfire's own effect) and the
 	// loader plays no cast sound. The authority calls it for the zone and for a mob a script adds.
@@ -100,7 +101,7 @@ public:
 	static constexpr int32 CastStartCue = 4;
 	void CastStartFx(AEIUnit* Caster, const FString& Spell, float Seconds);
 	// Spells.apply's magic effects: the effect on the target with its visuals and sounds.
-	void ApplyBuff(const ei::spells::Spell& P, AEIUnit* Target);
+	void ApplyBuff(const ei::spells::Spell& P, AEIUnit* Target, float VisualPower = -1.f);
 	// The charm spell (EITaming.cpp): Spells.tame on the target, repeated for a
 	// player's caster until it is a pet; "Can't charm" when the last try fails.
 	bool Charm(AEIUnit* Caster, const ei::spells::Spell& P, AEIUnit* Target);
@@ -127,6 +128,9 @@ public:
 	// per-tick counters after the cast; false for any other spell.
 	bool StartTimed(AEIUnit* Caster, const ei::spells::Spell& P, const FVector& At);
 	void TimedFields(class FJsonObject& J) const;
+	void CastSoundFields(class FJsonObject& J) const;
+	// The renderer advances the one visual trajectory on both seats.
+	void MoveScriptMissile(int32 Handle, const FVector& Position);
 	// save_lasting / restore_lasting (EISpellTimed.cpp): kind 5 records with
 	// the counter last run; a load runs on from the next tick and replays the
 	// visuals, lights and sounds for the ticks left.
@@ -171,7 +175,8 @@ public:
 	// Spells.restore_lasting: they run on from their next tick; their visuals
 	// and loops come back as already running (no cast sound or flash).
 	void RestoreRunning(const TArray<FEISavedSpell>& In, TFunctionRef<AEIUnit*(int32)> UnitOf,
-		TFunctionRef<AEIUnit*(const FGuid&)> PetOf);
+		TFunctionRef<AEIUnit*(const FGuid&)> PetOf, bool bJoin = false);  // bJoin: beside the spells already running (CL-988)
+	void ReserveScriptCasts(const TArray<FEISavedSpell>& Held);  // the cast numbers of rows that wait
 	int32 RunningCount() const { return Pending.Num() + Missiles.Num() + Areas.Num() + Lastings.Num() + Timed.Num(); }
 	// ai.gd add_danger / danger_at: the cells of the lasting walls and fog
 	// (EI metres; until the duration + 2 ticks), which the AI's Fear avoids.
@@ -196,7 +201,7 @@ public:
 	void RestoreBuffs(AEIUnit* U, bool bShow);
 	// Spells._spell_damage on one unit; bOwnerOnly (a lasting spell's later
 	// strikes) names no attacker.
-	void SpellDamage(AEIUnit* Caster, const ei::spells::Spell& P, AEIUnit* Target, bool bOwnerOnly = false);
+	void SpellDamage(AEIUnit* Caster, const ei::spells::Spell& P, AEIUnit* Target, bool bOwnerOnly = false, int32 ScriptType = INDEX_NONE);
 
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UEISpellSubsystem, STATGROUP_Tickables); }
@@ -224,7 +229,7 @@ public:
 	// Spell lights made (flights, hits, stationary), the most alive at once, and
 	// the last one's colour and radius ("r,g,b@radius").
 	int32 LightsFlight = 0, LightsHit = 0, LightsStationary = 0, LightsPeak = 0, LightsRestored = 0;
-	FString LastLight;
+	FString LastLight, LastCastLight;
 	// Each light gone: "<kind> <radius> 0..<age> z=<first>..<last>" (the first 16).
 	TArray<FString> LightLog;
 	int32 LightsLive() const { return SpellLights.Num(); }
@@ -254,10 +259,12 @@ public:
 	// Spells.damage_target_allowed: the filter runes against a unit, with a caster's
 	// hostility test (a dead caster keeps its filter while its body exists).
 	bool FilterAllows(const AEIUnit* C, const ei::spells::Spell& P, const AEIUnit* U) const;
+	static bool OutOfSpellWorld(const AEIUnit& U);
 	TSharedPtr<FEIProgressSmoke> Progress;
 	void ProgressSmoke(float DeltaTime);
 	struct FVisionFogState
 	{
+		int32 ScriptHandle = 0;
 		TWeakObjectPtr<AEIUnit> Target, Caster;
 		TWeakObjectPtr<AActor> Actor;
 		TWeakObjectPtr<class UProceduralMeshComponent> Mesh;
@@ -294,6 +301,16 @@ public:
 	int32 MissilesInFlight() const { return Missiles.Num(); }
 
 private:
+	// Script hooks run on the simulation authority. Seats receive the usual unit state and damage events.
+	TArray<TSharedPtr<FEIScriptCast>> ScriptCasts;
+	friend struct FEIScriptCast;
+	TMap<TWeakObjectPtr<AEIUnit>,bool> ScriptHurtBeforeWrite;
+	int32 NextScriptCast = 1;
+	void StartScriptCast(const ei::spells::Spell& P, AEIUnit* Caster, AEIUnit* Target, const FVector& Point, int64 MapTarget = 0);
+	void TickScriptCasts();
+	void SaveScriptCasts(TArray<FEISavedSpell>& Out, TFunctionRef<int32(const AEIUnit*)> Ref) const;
+	void RestoreScriptCasts(const TArray<FEISavedSpell>& In, TFunctionRef<AEIUnit*(int32)> UnitOf,
+		TFunctionRef<AEIUnit*(const FGuid&)> PetOf, bool bJoin);
 	friend class FEIEquipmentPhaseBuffTest;  // CursedLands.Campaign.Spells.EquipmentPhaseKeepsFullCounter (AUD-044e0d8)
 	friend class FEISpellAreaCostsTest;
 	friend class FEIFlierIgnoresSpellAreaTest;
@@ -307,6 +324,7 @@ private:
 	friend class FEIAcidColumnSaveTest;  // AUD-ec4145e
 	friend class FEIInvokeLightningSaveTest;  // AUD-4584e85
 	friend class FEICastFxSaveTest;  // CursedLands.Campaign.Save.CastEffectSurvivesLoad (GitHub #320 item 4)
+	friend class FEICoopGuestSpellsSurviveLoadTest;  // CursedLands.Coop.Session.GuestSpellsSurviveLoad (CL-988)
 	friend class FEIArenaBoardLightsTest;  // CursedLands.Arena.RetiredBoardLightsGo (AUD-ad8baee)
 	friend class FEIOwnerlessAreaFilterTest;  // CursedLands.Campaign.Spells.OwnerlessAreaIgnoresRaces (AUD-6b2b134)
 	friend class FEISpellFreshOnsetTest;  // CursedLands.Campaign.Spells.FreshLastingOnset (AUD-c2e0bfb)
@@ -360,6 +378,7 @@ private:
 		bool bFresh = false;  // released in this update: its first counter step waits for the next logic tick (AUD-c2e0bfb)
 	};
 	TArray<FLasting> Lastings;
+	bool bLastingStrike = false;  // a wall's or cloud's strike is being dealt: its blows come from no side (CL-969)
 	std::vector<ei::play::Danger> Dangers;
 	// The cells the live dangers have marked on the nav grid as spell areas (ACC-92a542a), the grid they are on,
 	// the danger count and the earliest expiry they were computed for (SyncDangerMarks).
@@ -429,17 +448,21 @@ private:
 		int32 Age = 0, MoveFrom = 1, StepsLeft = -1, Life = -1;
 		const TCHAR* Kind = TEXT("flight");
 		float Radius = 0.0f, Z0 = 0.0f;
+		int32 Event = 0;  // the key it was made with, its name in an online autochess fight's events
 	};
 	TArray<FSpellLight> SpellLights;
 	int32 NextLightKey = 1;
-	// A point light of the spell's colour and `Radius` m at `At`; its key, 0 for none.
-	int32 AddSpellLight(const ei::spells::SpellLight& C, float Radius, const ei::Vec3& At, const ei::Vec3& Step, int32 MoveFrom, int32 Steps, int32 Life);
 	FSpellLight* FindSpellLight(int32 Key);
-	void RemoveSpellLight(int32 Key);
 	void LightTick();
 public:
 	// Smoke comparisons: shows or hides every spell light.
 	void ShowSpellLights(bool bShow);
+	// A point light of the spell's colour and `Radius` m at `At`; its key, 0 for none. An online autochess guest replays
+	// the host's through the same calls (CL-980).
+	int32 AddSpellLight(const ei::spells::SpellLight& C, float Radius, const ei::Vec3& At, const ei::Vec3& Step, int32 MoveFrom, int32 Steps, int32 Life);
+	void RemoveSpellLight(int32 Key);
+	void PlaceSpellLight(int32 Key, const ei::Vec3& At);
+	void SteerSpellLight(int32 Key, const ei::Vec3& Step);
 	bool bSpellLightsShown = true;
 private:
 	// _hit_light: the flight's light gone, a light of 1.5 x the radius at its
@@ -450,9 +473,13 @@ private:
 	void StationaryLight(const ei::spells::Spell& P, class AActor* Target, const FVector& At, int32 Age = 0);
 	// SpellSounds._movers (Unreal space): a missile's homing loop or the
 	// fireball's level flight; and the timed stops and end sounds (_after).
+	int32 LoopOpeners = 0, LoopClips = 0, MovingSounds = 0;
 	struct FSoundMover
 	{
+		int32 CastHandle = 0;
 		TWeakObjectPtr<class UAudioComponent> Loop;
+		bool bScriptMissile = false;
+		float TravelCm = 0;
 		bool bLine = false;
 		FVector Pos = FVector::ZeroVector, Point = FVector::ZeroVector, Step = FVector::ZeroVector;
 		TWeakObjectPtr<AActor> Target;  // a unit or a guest's replica
@@ -517,6 +544,8 @@ private:
 	void PlaySpellSound(const FString& Path, const FVector& Where, float MinM, float MaxM,
 		TWeakObjectPtr<class UAudioComponent>* OutPlaying = nullptr);
 	void SoundMoverTick();
+	void PresentCastSound(const FString& Clip, int32 Part, const FVector& Origin, const FVector& Params,
+		const FVector& Velocity, int32 Handle);
 	void SoundLaterTick(float DeltaTime);
 	// The units with effects counting down (EISpellBuffs.cpp).
 	TArray<TWeakObjectPtr<AEIUnit>> BuffedUnits;

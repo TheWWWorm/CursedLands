@@ -138,6 +138,57 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
         }
         if (Plain) Plain->Destroy();
     }
+    // ONE-2def898: a guest's lines queue under the order's own code, as the host's (SayLine): a refusal replaces the quiet
+    // move line it answers (before: GuestSayAck's own copy queued both under their quiet codes, which replace nothing).
+    {
+        auto* Audio = UEIAudioSubsystem::Get(Guest);
+        const auto& Game = Data->Game();
+        const auto Table = Game.database && Game.database->has("acks.db")
+            ? ei::acks::parse(Game.database->read("acks.db"), Game.codePage) : ei::acks::Table();
+        // A voice with a line (a sample the mixer has) for both quiet codes.
+        const auto Sure = [&](const std::string& Name, int32 Said)
+        {
+            if (const auto* Lines = ei::acks::lines(Table, {Name}, Said))
+                for (const ei::acks::Line& L : *Lines)
+                    if (L.chance >= 5 && Audio->Sfx(UTF8_TO_TCHAR(L.wav.c_str()))) return true;
+            return false;
+        };
+        std::string Speaker;
+        if (Audio)
+            for (const auto& [Section, Names] : Table.sets)
+                for (const auto& [Name, Fields] : Names)
+                    if (Speaker.empty() && Sure(Name, ei::acks::SHOP_YES) && Sure(Name, ei::acks::SHOP_NO)) Speaker = Name;
+        if (!TestFalse(TEXT("a voice with quiet move and refusal lines"), Speaker.empty())) return false;
+        constexpr int64 Quiet = 43;
+        auto* Sneaker = World->SpawnActor<AEICoopReplica>();
+        auto QuietMeta = Meta;QuietMeta.Entity = Quiet;
+        QuietMeta.Look.Prototype = UTF8_TO_TCHAR(Speaker.c_str());QuietMeta.Look.Voice.Reset();
+        EICoopTestSeat::Set(World, NM_Standalone);
+        const auto QuietRow = Wire(EICoopViewWire::CaptureMotion(*Unit, Quiet, QuietMeta.Version));
+        EICoopTestSeat::Set(World, NM_Client);
+        if (!TestTrue(TEXT("an own unit with that voice"), Sneaker && Sneaker->InitializeReadView(EICoopViewWire::Decode(QuietMeta, Epoch), QuietRow, 1))) return false;
+        Guest->Replicas.Add(Quiet, Sneaker);
+        const int32 Played = Audio->AcksPlayed, Dropped = Audio->AcksDropped, Replaced = Audio->AcksReplaced;
+        // A line has its own chance of being said: ask until it is.
+        const auto Say = [&](int32 Code)
+        {
+            for (int32 Try = 0; Try < 300; ++Try)
+            {
+                const int32 Silent = Audio->AcksSilent;
+                if (!Guest->GuestSayAck(Quiet, Code, ei::acks::quietCode(Code, true, false))) return false;
+                if (Audio->AcksSilent == Silent) return true;
+            }
+            return false;
+        };
+        TestTrue(TEXT("the guest's unit answers a move quietly"), Say(ei::acks::MOVE));
+        TestEqual(TEXT("the quiet move line plays on the guest"), Audio->AcksPlayed, Played + 1);
+        TestTrue(TEXT("and refuses the next quietly"), Say(ei::acks::NO_PATH));
+        TestEqual(TEXT("the guest's refusal replaces the move line it answers"), Audio->AcksReplaced, Replaced + 1);
+        TestEqual(TEXT("so it plays"), Audio->AcksPlayed, Played + 2);
+        TestEqual(TEXT("and no line is dropped"), Audio->AcksDropped, Dropped);
+        Guest->Replicas.Remove(Quiet);
+        Sneaker->Destroy();
+    }
     TestTrue(TEXT("a living own hero's gear is ready"), EIEquipmentView::ReadGuest(*Guest, Entity).Ready);
     // CL-356: the cast gate is one rule (Session.command_allowed) on both seats; the guest had its own village test.
     TestTrue(TEXT("outside a village both seats may cast"), Host->SeatCastAllowed() && Guest->SeatCastAllowed());

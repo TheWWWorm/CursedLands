@@ -19,7 +19,7 @@ class UStaticMesh;
 // gfx_grass (game/fx/terrain_details.gd TerrainDetails; ei::grass): grass
 // tufts on green ground, streamed in 8 m chunks within 36 m of the camera's
 // focus. Each chunk is a hierarchical instanced mesh of the 14-blade tuft
-// (6 blades beyond 18 m) whose instances carry the tuft's colour and shape;
+// (fewer curve segments beyond 18 m) whose instances carry the tuft's colour and shape;
 // M_EIGrass turns, bends and fades the blades and sways them in the world
 // wind (MPC_EIWind), two-sided foliage lit and casting the sun's shadows.
 // Worker jobs place the chunks (GrassChunkJob, 4 at once), nearest the focus
@@ -106,6 +106,12 @@ private:
     friend class FEIGrassPTNormalLifecycleTest;
 #endif
     void RetireGraphics();
+    UPROPERTY(Transient)
+    TObjectPtr<UTexture2D> GrassContact;
+    ei::grass::ContactField ContactField;
+    void UploadContact(ei::grass::ContactField::Rect Area);
+    void NearContact(FIntPoint Key, const TArray<FTransform>* Roots = nullptr);
+    void FarContact(ei::fargrass::Key Key, const std::vector<ei::fargrass::Patch>* Roots = nullptr);
     void RefreshMaterialLighting();
     void ApplyMaterialLightingMode(int32 Mode);
     float AppliedGroundNormal = -1.0f;
@@ -121,6 +127,11 @@ private:
 		TObjectPtr<UHierarchicalInstancedStaticMeshComponent> Mesh;
 		// CL-487: the chunk's tufts at a cliff lip (ei::grass::onLip), the same blades without a sun shadow.
 		TObjectPtr<UHierarchicalInstancedStaticMeshComponent> Lip;
+		// Only sampled PT uses this hidden, world-anchored shadow geometry.
+		TObjectPtr<class UInstancedStaticMeshComponent> Shadow;
+		TArray<FTransform> Roots;
+		FVector2D ShadowFocus = FVector2D(-1.e9, -1.e9);
+		bool bFading = false;
 		bool bNear = false;
 		int32 Count = 0;
 	};
@@ -168,6 +179,9 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UStaticMesh> FarMesh;
 	UPROPERTY(Transient)
+	TObjectPtr<UStaticMesh> ShadowMesh;
+	void UpdateShadow(FChunk& Chunk, const FVector& Origin, bool bWanted);
+	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> Material;
 
 	void UpdateFar(const FVector& FocusUE, bool bNearBusy);
@@ -177,6 +191,7 @@ private:
 	{
 		TObjectPtr<UHierarchicalInstancedStaticMeshComponent> Mesh;
 		int32 Count = 0;
+		std::vector<ei::fargrass::Patch> PendingRoots;
 		bool bShown = false;  // built tiles wait hidden for their publication group (ei::fargrass::publish)
 	};
 	std::map<ei::fargrass::Key, FFarTile> Far;

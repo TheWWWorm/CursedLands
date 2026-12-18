@@ -28,6 +28,10 @@ public:
 	void AwaitFirstPass() { bAwaitingPass = true; }
 	// Dark and Wet from the clock and the weather (AUD-09baf09: also during a revisit's catch-up).
 	void SampleSight();
+	// The casting player's exact additions to this tick's visible group.
+	void Reveal(class AEIUnit* Caster, class AEIUnit* Unit);
+	void ClearReveals();
+	void RevealedTo(TFunctionRef<bool(const AEIUnit*)> Owns, TArray<AEIUnit*>& Out) const;
 	// The unit's sight by the light and weather (m): the eye's reach, and the vision range a party unit reveals
 	// hidden footprints within (PAR-719e62a).
 	float SightReachOf(const class AEIUnit* U) const;
@@ -83,6 +87,7 @@ public:
 	float Dark = 0.0f, Wet = 1.0f;
 
 private:
+	TArray<TPair<TWeakObjectPtr<AEIUnit>, TWeakObjectPtr<AEIUnit>>> Reveals;
 	float Countdown = 0.0f;
 	bool bChecked = false, bOff = false;
 	bool bAwaitingPass = false;

@@ -16,6 +16,27 @@ struct QuietHost : script::Host {
 };
 }  // namespace
 
+EI_TEST_CASE(testWaitEndAnimation, "WaitEndAnimation is a known command and does not suspend a script") {
+	QuietHost host;
+	script::VM vm(script::Program::parse("WorldScript\n(\n WaitEndAnimation( )\n b = 1\n Bogus( )\n)\n"), &host);
+	vm.start();
+	vm.tick(0.055f);
+	CHECK(vm.finished() && script::VM::num(vm.globals["b"]) == 1.f);
+	CHECK(vm.unknownCalls.size() == 1 && vm.unknownCalls.count("Bogus"));
+}
+
+EI_TEST_CASE(testMissionCompatibilityCommands, "mission compatibility commands are known and do not suspend") {
+	QuietHost host;
+	script::VM vm(script::Program::parse(
+		"WorldScript\n(\n StartAnimation( 0, \"idle\" )\n SetSpellAggression( 0, 1 )\n SetDirectionToObject( 1 )\n"
+		" PlayFX( 1, 2, 3, 4, \"probe\" )\n SetCameraOrientation( 1 )\n SetCameraPosition( 1, 2, 3 )\n"
+		" ShowCredits( \"probe\" )\n ShowBitmap( 1, \"probe\" )\n b = 1\n Bogus( )\n)\n"), &host);
+	vm.start();
+	vm.tick(0.055f);
+	CHECK(vm.finished() && script::VM::num(vm.globals["b"]) == 1.f);
+	CHECK(vm.unknownCalls.size() == 1 && vm.unknownCalls.count("Bogus"));
+}
+
 EI_TEST_CASE(testScriptVmFinished, "script VM: a snippet finishes after its statements and sleeps, a trigger never") {
 	QuietHost host;
 	{

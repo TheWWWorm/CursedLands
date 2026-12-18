@@ -21,5 +21,6 @@ public class EILua : ModuleRules
 		// LUA_ANSI is defined by the two wrapper files (Private/EILuaVm.cpp, EILuaKernel.cpp).
 		// The vendored sources' notice travels with the game (Godot's NATIVE_LUA_NOTICES).
 		RuntimeDependencies.Add("$(ProjectDir)/Resources/Licenses/LUA-LICENSE.txt");
+		RuntimeDependencies.Add("$(ProjectDir)/Resources/Licenses/MISSION-LUA-LICENSE.txt");
 	}
 }

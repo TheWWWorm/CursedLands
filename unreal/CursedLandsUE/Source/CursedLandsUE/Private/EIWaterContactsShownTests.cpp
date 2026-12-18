@@ -5,6 +5,9 @@
 // row, fading ones too, stamped the wave field. Now one EIUnitView walk feeds both seats (water_interaction.gd
 // shown(), figure_radius): an unshown owner leaves at once, a new wader takes a fading row when all are used, and only
 // the admitted waders stamp the waves. Stock heroes in zone8's water.
+#include "EICoopReplica.h"
+#include "EICoopTestSeat.h"
+#include "EICoopViewWire.h"
 #include "EIFigureComponent.h"
 #include "EIFormats_waterfall.h"
 #include "EIGameData.h"
@@ -169,6 +172,27 @@ bool FEIWaterContactsShownTest::RunTest(const FString& Parameters)
 	Crowd[1]->SetActorHiddenInGame(true);
 	Map->UpdateContacts(Frame);
 	TestFalse(TEXT("a hidden wader leaves no fading row (before: it faded on)"), Map->Contacts.Contains(Crowd[1]));
+
+	// AUD-896b6f3: on a guest the waders are replicas, not characters: one disturbs the water as the host's unit does.
+	Place(Crowd[2], 2);
+	constexpr int64 Entity = 41, Epoch = 3;
+	auto Meta = EICoopViewWire::Capture(*Crowd[2], Entity, 1);
+	Meta.Version = 1;
+	Meta.Look.Prototype = Row.Prototype;
+	Meta.Look.Template = Stats.Figure;
+	Meta.Look.Complexion = Stats.Complexion;
+	const FEICoopMotion Motion = EICoopViewWire::CaptureMotion(*Crowd[2], Entity, Meta.Version);
+	Crowd[2]->SetActorLocation(Crowd[2]->GetActorLocation() + FVector(0.0, 0.0, 5000.0));
+	EICoopTestSeat::Set(World, NM_Client);
+	ON_SCOPE_EXIT { EICoopTestSeat::Set(World, NM_Standalone); };
+	auto* Replica = World->SpawnActor<AEICoopReplica>();
+	if (!TestTrue(TEXT("a guest's replica in the water"), Replica && Replica->InitializeReadView(EICoopViewWire::Decode(Meta, Epoch), Motion, 1))) return false;
+	Map->UpdateContacts(Frame);
+	TestTrue(TEXT("the replica has a contact (before: only characters did)"), Map->Contacts.Contains(Replica));
+	TestTrue(TEXT("and stamps the waves"), Map->ContactInputs.Contains(Replica));
+	Replica->SetActorHiddenInGame(true);
+	Map->UpdateContacts(Frame);
+	TestFalse(TEXT("a hidden replica leaves no fading row"), Map->Contacts.Contains(Replica));
 	return !HasAnyErrors();
 }
 // AUD-1e4212b (water_interaction.gd: a frame over 0.5 s clears the contact and wave history) and AUD-2f86e83

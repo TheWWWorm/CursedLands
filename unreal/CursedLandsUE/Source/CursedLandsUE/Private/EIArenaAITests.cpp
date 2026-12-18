@@ -4,6 +4,8 @@
 #include "EIArenaState.h"
 #include "EIArenaHooks.h"
 #include "EIDirectAim.h"
+#include "EIFormats_arena_terrain.h"
+#include "EIMapActor.h"
 #include "EIMissile.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
@@ -155,6 +157,105 @@ bool FEIArenaAIPolicyTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("caster HP protected inside area"), Caster->HP, 100.f);
     TestEqual(TEXT("owner-only allied HP protected"), Ally->HP, 100.f);
     TestEqual(TEXT("owner-only adjacent-board HP protected"), Foreign->HP, 100.f);
-    return true;
+
+    // The fighter's own decision (AiChoose): what it does with these attack and support spells beside its weapon.
+    // The board's own map, flat, with its two sides as enemies (AEIArenaGameMode::BuildBoard).
+    {
+        auto* FlatMap = World->SpawnActor<AEIMapActor>();
+        ei::Bytes Header(38, 0);
+        const auto Put = [&Header](int32 Offset, uint32 Value) { for (int32 I = 0; I < 4; ++I) Header[size_t(Offset + I)] = uint8(Value >> (I * 8)); };
+        Put(0, ei::Terrain::MP_MAGIC); Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(28, 64);
+        auto Flat = ei::arena::courtyardHeader(std::move(Header), false);
+        if (!TestTrue(TEXT("the board's flat map"), FlatMap && Flat)) return false;
+        FlatMap->InitializeQueryFixture(std::move(Flat), {}, {});
+        FlatMap->SetRelation(1, 2, 2); FlatMap->SetRelation(2, 1, 2);
+        Board->Map = FlatMap;
+    }
+    Caster->SetActorLocation(FVector(1000,-1500,200));
+    Durable->SetActorLocation(FVector(1300,-1500,200));
+    Foe->SetActorLocation(FVector(2000,-1500,200));
+    Ally->SetActorLocation(FVector(1200,-1400,200));
+    for (auto U : {Caster, Durable, Foe, Ally}) { U->HP = 100; U->Buffs.clear(); U->Stats.ProtoSpells.Reset(); U->Stats.DamageTypes.Reset(); }
+    Caster->Stats.DamageMax = 10;
+    AI->Noticed.Reset(); AI->Noticed.Add(Durable); AI->Noticed.Add(Foe);
+    if (!TestTrue(TEXT("two enemies within the bow's range"), AI->IsHostile(Durable) && AI->IsHostile(Foe))) return false;
+    auto Spelled = [&](int32 Type, const char* Slot, int32 Damage) {
+        ei::aiopts::Option O; O.type = Type; O.slot = O.key = Slot; O.range = 12; O.v[3] = Damage; return O;
+    };
+    auto Decide = [&](const std::vector<ei::aiopts::Option>& Attacks, const std::vector<ei::aiopts::Option>& Support) -> FString {
+        AI->State = AEIUnitAI::EState::Idle; AI->bAiCast = false; AI->CastTarget.Reset(); AI->Target.Reset(); AI->AiIgnored.Reset();
+        AI->ResetAiOptions(); AI->HasAiSpells();  // the weapon alone, for this unit
+        AI->AiOpts.a.insert(AI->AiOpts.a.end(), Attacks.begin(), Attacks.end());
+        AI->AiOpts.b = Support;
+        if (!AI->AiChoose(AEIUnitAI::EAiFrom::Fight)) return TEXT("nothing");
+        return AI->State == AEIUnitAI::EState::Casting ? AI->CastSpell : FString(TEXT("weapon"));
+    };
+    for (const char* Code : {"lightning", "fireball", "infravision", "prot_fire", "healing"})
+        if (!TestTrue(*FString::Printf(TEXT("stock spell %s"), UTF8_TO_TCHAR(Code)), ei::spells::parse(*Data->Game().db, Code).proto != nullptr)) return false;
+
+    // AUD-b8d7909: a fighter that cannot cast uses its weapon. Before, the refused bolt stayed its best choice on every
+    // decision and it did nothing.
+    const auto Bolt = Spelled(1, "lightning", 30);
+    TestEqual(TEXT("a fighter that can cast prefers its bolt"), Decide({Bolt}, {}), FString(TEXT("lightning")));
+    ei::spells::Buff Feeble; Feeble.ticks = 100; Feeble.noCast = true;
+    Caster->AddBuff("feeblemind", Feeble);
+    if (!TestTrue(TEXT("the fighter is feebleminded"), Caster->CannotCast())) return false;
+    const int32 Refused = AI->CastRefusals;
+    TestEqual(TEXT("a feebleminded one takes its weapon (before: nothing)"), Decide({Bolt}, {}), FString(TEXT("weapon")));
+    TestEqual(TEXT("and orders no cast to be refused"), AI->CastRefusals, Refused);
+    Caster->Buffs.clear();
+
+    // AUD-7dde3af: the Trials priorities of walls, sight, protections and light wounds. Before, the campaign's.
+    auto Wall = Spelled(3, "fireball", 20); Wall.radius = 1; Wall.dur = 80;
+    TestEqual(TEXT("a weak wall does not beat the bolt (before: its whole life was counted)"), Decide({Bolt, Wall}, {}), FString(TEXT("lightning")));
+    const auto Infravision = Spelled(6, "infravision", 0), Protection = Spelled(5, "prot_fire", 0), Heal = Spelled(7, "healing", 0);
+    TestEqual(TEXT("no night sight in an open fight (before: cast first)"), Decide({}, {Infravision}), FString(TEXT("weapon")));
+    TestEqual(TEXT("no fire protection when no opponent deals fire (before: cast first)"), Decide({}, {Protection}), FString(TEXT("weapon")));
+    Foe->Stats.DamageTypes.Init(0.f, 7); Foe->Stats.DamageTypes[3] = 1;
+    TestEqual(TEXT("it is cast against one that does"), Decide({}, {Protection}), FString(TEXT("prot_fire")));
+    Foe->Stats.DamageTypes.Reset();
+    Caster->HP = 75;
+    TestEqual(TEXT("a light wound of its own is left (before: healed)"), Decide({}, {Heal}), FString(TEXT("weapon")));
+    Caster->HP = 40;
+    TestEqual(TEXT("a deep one is healed"), Decide({}, {Heal}), FString(TEXT("healing")));
+    Caster->HP = 100; Ally->HP = 75;
+    TestEqual(TEXT("and an ally's light one"), Decide({}, {Heal}), FString(TEXT("healing")));
+
+    // AUD-ef4aaeb: a spell's sound lies on the ground of the board it is cast on. Before, the first board's map gave
+    // the height wherever the spell was, so on another board the sound ended above or under its point.
+    const auto BoardMap = [&](int32 Player, double Z) -> AEIMapActor*
+    {
+        const auto Corner = ei::arena::boardOrigin(Player);
+        auto Placed = World->SpawnActor<AEIMapActor>(FVector(Corner.x * 100, -Corner.y * 100, Z), FRotator::ZeroRotator, Spawn);
+        if (!Placed) return nullptr;
+        Placed->bArenaCoordinates = true;
+        ei::Bytes Header(38, 0);
+        const auto Put = [&Header](int32 At, uint32 Value) { for (int32 I = 0; I < 4; ++I) Header[At + I] = uint8(Value >> (8 * I)); };
+        Put(0, ei::Terrain::MP_MAGIC); Put(8, 2); Put(12, 2); Put(16, 2); Put(20, 256); Put(28, 64);
+        auto Terrain = ei::arena::courtyardHeader(std::move(Header), false);
+        if (!Terrain) return nullptr;
+        std::fill(Terrain->heights.begin(), Terrain->heights.end(), 0.0f);
+        std::fill(Terrain->heightSamples.begin(), Terrain->heightSamples.end(), 0);
+        Placed->InitializeQueryFixture(std::move(Terrain), ei::Mob(), {});
+        Mode->ArenaMaps.Add(Placed);
+        return Placed;
+    };
+    AEIMapActor* Home = BoardMap(0, 0.0);
+    AEIMapActor* Away = BoardMap(1, 300.0);  // a board whose ground lies 3 m higher
+    if (!TestTrue(TEXT("two boards' maps"), Home && Away)) return false;
+    const auto Ball = ei::spells::parse(*Data->Game().db, "fireball");
+    if (!TestTrue(TEXT("stock fireball"), Ball.proto != nullptr)) return false;
+    for (const int32 Player : {0, 1})
+    {
+        const auto Middle = ei::arena::boardWorld(Player, {32, 32});
+        const FVector Spot(Middle.x * 100, -Middle.y * 100, 150.0);
+        Spells->SoundsLater.Reset();
+        Spells->CastSound(Caster, Ball, nullptr, Spot);
+        if (!TestTrue(FString::Printf(TEXT("board %d: the fireball's end is due"), Player), Spells->SoundsLater.Num() == 1)) return false;
+        TestEqual(FString::Printf(TEXT("board %d: it sounds on that board's ground%s"), Player, Player == 1 ? TEXT(" (before: at the first board's height, 0)") : TEXT("")),
+            Spells->SoundsLater[0].At.Z, Player == 1 ? 300.0 : 0.0, 1.0);
+    }
+    Spells->SoundsLater.Reset();
+    return !HasAnyErrors();
 }
 #endif

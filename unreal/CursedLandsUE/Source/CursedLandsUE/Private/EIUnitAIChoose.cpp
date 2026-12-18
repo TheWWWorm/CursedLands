@@ -3,6 +3,7 @@
 // candidates and checks come from the world, the scoring from ei::aiopts.
 #include "EIUnitAI.h"
 #include "EIArenaHooks.h"
+#include "EIBriefings.h"
 
 #include "EIGameData.h"
 #include "EIGridNav.h"
@@ -46,10 +47,12 @@ ei::aiopts::Options OptionsNow(const ei::Database& Db, const AEIUnit* U, const e
 ei::aiopts::UnitInfo InfoOf(const AEIUnit* U)
 {
 	ei::aiopts::UnitInfo I;
-	// Heroes and the script's party members get the weapon option alone.
-	I.hero = I.scripted = U->bPlayerUnit;
+	// GH-336: 0x5cef21 checks the script ID too. Village mercenaries keep their
+	// equipped spells but never autonomously cast them (ai.gd _spell_list).
+	I.hero = U->bPlayerUnit;
+	I.scripted = ei::play::namedUnit(U->ScriptId, I.hero);
 	I.weaponTypeId = U->Stats.WeaponTypeId;
-	I.weaponDamage = FMath::Max(1.0f, U->Stats.DamageMax * U->BuffDamageMul());
+	I.weaponDamage = U->ScaleBlowDamage(U->Stats.DamageMax);
 	I.attackRange = U->Stats.Range / 100.0f;
 	for (int32 T = 0; T < 7 && T < U->Stats.DamageTypes.Num(); ++T)
 	{
@@ -349,9 +352,19 @@ bool AEIUnitAI::AiChoose(EAiFrom From)
 		return false;
 	}
 	const bool bFriendly = From != EAiFrom::Fight;
+	// GH-336: CastUnit rejects every village spell. Do not start a cast that
+	// can never apply its effect, or the AI immediately tries the same buff again.
+	const bool bVillage = UEIBriefingSubsystem::IsVillage(this);
+	if (bVillage && bFriendly) return false;
 	// The weapon option follows the damage factor of the moment.
 	// (AUD-c872bfe: the whole list was built again, its spells parsed, for each choice.)
-	const ei::aiopts::Options Os = OptionsNow(*D, U, &AiOpts);
+	ei::aiopts::Options Os = OptionsNow(*D, U, &AiOpts);
+	if (bVillage)
+	{
+		// Keep the cached spell list intact and allow physical attacks.
+		Os.b.clear();
+		std::erase_if(Os.a, [](const ei::aiopts::Option& O) { return O.type != 0; });
+	}
 	TArray<AEIUnit*> Pool;
 	std::vector<ei::aiopts::Candidate> Foes, Friends;
 	if (!bFriendly)
@@ -387,7 +400,7 @@ bool AEIUnitAI::AiChoose(EAiFrom From)
 		TArray<AEIUnit*> List;
 		if (EIArenaHooks::IsArena(U))
 		{
-			const float R = FMath::Max(U->Stats.Sight, U->Stats.LifeSense * 100.0f);
+			const float R = FMath::Max(U->SightCm(), U->LifeSense() * 100.0f);
 			for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
 			{
 				if (*It != U && It->IsAlive() && !It->bScriptHidden && EIArenaHooks::Scope(U, *It, true) && U->RelationToSide(It->Side) == 0 && !IsAiIgnored(*It)

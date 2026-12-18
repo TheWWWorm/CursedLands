@@ -1,4 +1,6 @@
 #include "../EIFormats_hud.h"
+#include "../EIFormats_camera.h"
+#include <limits>
 #include "../EIFormats_options.h"
 #include "ei_test.h"
 
@@ -49,6 +51,56 @@ EI_TEST_CASE(testSameTickFlyingGlyphsRemainDistinct, "simultaneous numbers and d
 			}
 		}
 	}
+}
+
+EI_TEST_CASE(testMissionCameraRecording, "Lua camera recording replays bounded keys and rotates the default file") {
+	camera::Recordings files;
+	CHECK(!files.open("../outside.cam") && !files.open("nul.cam") && !files.open("blank"));
+	CHECK(files.open("Camera0007.cam"));
+	CHECK(files.open("CAMERA.CAM"));
+	files.append(1.5, {10, 2, 3}, {1, 0, 0, 0});
+	CHECK(!files.open("z:/bad.cam") && files.recording());
+	files.append(0, {}, {});
+	files.append(2, {16, 8, 3}, {0, 1, 0, 0});
+	CHECK(files.close() == "camera.cam" && files.close().empty());
+	files.append(2, {}, {});
+	CHECK(files.open("new.cam") && !files.find("camera.cam"));
+	const auto* data = files.find("camera0008.CAM");
+	CHECK(data && data->size() == 72);
+	camera::MissionPath path;
+	CHECK(path.start(*data));
+	path.advance(0.75);
+	CHECK(near(path.pos.x, 13) && near(path.pos.y, 5) && near(path.rot.x, std::sqrt(0.5f)));
+	for (int i = 0; i < 13; ++i) CHECK(files.open("new.cam"));
+	CHECK(!files.open("overflow.cam"));
+	for (int i = 0; i < 66000; ++i) files.append(0.25, {}, {1, 0, 0, 0});
+	CHECK(files.find("new.cam")->size() == camera::MissionPath::MaxBytes - 72);
+}
+
+EI_TEST_CASE(testMissionCameraPath, "Lua camera path starts at the first key and plays through the final time") {
+	const float record[][9] = {{500, 33, 1, 2, 3, 1, 0, 0, 0}, {510, 0, 5, 6, 9, 0, 0, 0, 1}, {515, 0, 7, 8, 10, 0, 0, 0, 1}};
+	Bytes bytes(sizeof record);
+	std::memcpy(bytes.data(), record, sizeof record);
+	camera::MissionPath path;
+	CHECK(!path.playing() && path.start(bytes));
+	CHECK(path.playing() && near(path.pos.x, 1));
+	path.advance(5);
+	CHECK(near(path.pos.x, 3) && near(path.pos.y, 4) && near(path.pos.z, 6));
+	CHECK(near(path.rot.w, std::sqrt(0.5f)) && near(path.rot.z, std::sqrt(0.5f)));
+	CHECK(!path.start(Bytes{0}) && path.playing() && near(path.pos.x, 3));
+	path.advance(10);
+	CHECK(path.playing() && near(path.pos.x, 7));
+	path.advance(0.125f);
+	CHECK(!path.playing() && near(path.pos.z, 10));
+	bytes.resize(36);
+	CHECK(path.start(bytes));
+	path.advance(200);
+	CHECK(path.playing() && near(path.pos.x, 1));
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	std::memcpy(bytes.data()+8, &nan, 4);
+	CHECK(!path.start(bytes));
+	CHECK(camera::pathName("Camera01.CAM") && !camera::pathName("x") && !camera::pathName("../x.cam"));
+	CHECK(!camera::pathName("C:x.cam") && !camera::pathName("a\\x.cam") && !camera::pathName("NUL.cam"));
 }
 
 EI_TEST_CASE(testMenuCameraQuaternionIsUnit, "the menu camera pose is normalised as EISpace.quat does: LiA first key is not unit length") {

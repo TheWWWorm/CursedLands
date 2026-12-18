@@ -53,7 +53,15 @@ float Capability(const char* Binding);
 // its write. A failure is Session.stop_mod_script: the log line MOD_FORMULA_STOP, the
 // world held by a pause nothing lifts, every player told, saves refused until the menu.
 bool HasFormula(const char* Hook);
-bool Formula(const UObject* Context, const char* Hook, float& Value, const std::map<std::string, double>& Numbers = {}, const char* Source = nullptr);
+bool Formula(const UObject* Context, const char* Hook, float& Value, const std::map<std::string, double>& Numbers = {}, const char* Source = nullptr,
+	const std::string& Prototype = {}, const std::map<std::string, std::string>& Strings = {});
+uint64 FormulaRevision();
+// Apply the optional solo companion total after all records or reward shares have settled.
+void CompanionExperience(const UObject* Context, const char* Source, int32 OnlyMerc = -1);
+float ExperienceShare(const UObject* Context, const std::string& Prototype, bool bPlayer, bool bCompanion,
+	float Share, float Total, int32 Count, const char* Source);
+bool TableFormula(const UObject* Context, const char* Hook, ei::modlua::Value& Value, ei::modlua::Value Input,
+	const char* Mode, const ei::modlua::Validate& Validate);
 bool FormulaStopped();
 void StopFormulas(const UObject* Context, const FString& Diagnostic);
 void ClearFormulaStop();

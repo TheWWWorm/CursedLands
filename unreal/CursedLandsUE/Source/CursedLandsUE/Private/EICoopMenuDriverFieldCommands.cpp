@@ -57,14 +57,16 @@ bool RunPadPageCommand(FCoopMenuDriverState& D, UGameInstance* Instance, const F
 	{
 		TArray<FEIPadWorldLabel> Labels;
 		Field->FieldPadWorldLabels(Labels);
-		TArray<FString> Texts, Colours;
+		TArray<FString> Texts, Colours, Cursors;
 		for (const FEIPadWorldLabel& L : Labels)
 		{
 			Texts.Add(L.Text);
 			Colours.Add(L.Colour.ToFColor(true).ToHex());
+			Cursors.Add(FString::FromInt(L.Cursor));  // CL-995: the talk or use icon beside the name
 		}
 		Strings(TEXT("_labels"), Texts);
 		Strings(TEXT("_colours"), Colours);
+		Strings(TEXT("_cursors"), Cursors);
 		// The guest's records near its own hero, as the label rule receives them (name, visible, alive, party).
 		if (auto* Guest = Cast<AEICoopSessionPlayerController>(Field))
 		{
@@ -1594,7 +1596,8 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		if (!Rest.Split(TEXT(" "), &Spec, &Metres)) {Spec = Rest;Metres = TEXT("8");}
 		const int64 Self = OwnHeroEntity(PC);
 		const AActor* Hero = PC->HUDSubject(Self);
-		const AActor* Unit = PC->HUDSubject(PickEntity(D, nullptr, Spec, PC));
+		const int64 Target = Spec == TEXT("nearest") ? NearestProbeUnit(PC, ENearProbe::Approach).Entity : PickEntity(D, nullptr, Spec, PC);
+		const AActor* Unit = PC->HUDSubject(Target);
 		if (!Hero || !Unit) {Result = TEXT("no unit");return true;}
 		const FVector From = Hero->GetActorLocation(), To = Unit->GetActorLocation();
 		const double Short = FMath::Max(0.0, FCString::Atod(*Metres)) * 100;
@@ -1664,7 +1667,7 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 			if (Guests.IsEmpty()) { Result = TEXT("no guest"); return true; }
 			const FVector Offset(270, 0, 0);
 			Merc->SetActorLocation(Guests[0]->GetActorLocation() + Offset);
-			Merc->Kill();
+			Merc->Kill(ei::anim::BlowSide::Front);
 			const int64 Id = Session->EntityOf(Merc);
 			Record(D, TEXT("fallen_entity"), double(Id));
 			// "downmerc quiet": the body falls unannounced (hostrevivereport TAG say names it later).
@@ -1761,7 +1764,7 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		if (!Local || (!Host && !PC)) { Result = TEXT("no field player"); return true; }
 		const auto* Hud = Cast<AEIHUD>(Local->GetHUD());
 		D.Report->SetNumberField(Rest + TEXT("_mode"), Host ? Host->DirectViewMode() : PC->GuestDirectMode());
-		D.Report->SetBoolField(Rest + TEXT("_pointer"), Host ? Host->GamepadPointer() : PC->GuestPadPointer());
+		D.Report->SetBoolField(Rest + TEXT("_pointer"), CastChecked<AEICampaignViewController>(Local)->GamepadPointer());
 		D.Report->SetBoolField(Rest + TEXT("_cursor"), Local->bShowMouseCursor);
 		D.Report->SetBoolField(Rest + TEXT("_direct"), Host ? Host->DirectSelected() : PC->GuestPadDirect());
 		auto* Pad = UEIGamepadSubsystem::Get(Local);

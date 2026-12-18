@@ -43,6 +43,10 @@ public:
 	// Weather.on_event on a seat that shows another's weather (a guest the host's): the host's precipitation with
 	// the fade its change took (CL-384: host_tick's 20 / 40 ticks, none for forced weather), once per change.
 	void ShowWeather(int32 Mode, float FadeTicks) { if (State() != Mode) Precipitate(Mode, FadeTicks); }
+	// Authority: a script sets the target and postpones the next host roll.
+	void SetMissionWeather(int32 Mode, float FadeTicks, int32 Delay);
+	int32 WeatherDelay() const;
+	bool bMissionWeather = false;
 	// The fade (ticks) of the last change: host_tick's, Force's none, or the one Precipitate was given.
 	float ChangeFade = 0.0f;
 	float ShownFade() const { return View.fade; }
@@ -73,6 +77,7 @@ public:
 	// gfx_weather_surfaces: the surface wetness (ei::surface::advanceWetness),
 	// to MPC_EIWeather with the rain each frame.
 	float Wetness = 0.0f, Rain = 0.0f;
+	FLinearColor DrawnWind = FLinearColor::Transparent;
 	int32 Density = 0;  // the last frame's 0..64
 	int32 Shown() const { return View.shown; }
 	// weather_wind.gd precipitation (ei::weather::precipitation) at the last

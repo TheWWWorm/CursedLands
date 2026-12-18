@@ -11,6 +11,7 @@
 #include "EIFormats_rule_profiles.h"
 #include "EIFormats_script_identity.h"
 #include "EIFormats_script_world_fx.h"
+#include "EIFormats_tame.h"
 #include "EIScript.h"
 
 #include <algorithm>
@@ -640,7 +641,8 @@ void Mapper::pets() {
 		bodyInto(u, pet.find("body"), zone);
 		if (u.tameStage < 3) u.tameStage = 3;
 		if (u.tameSide < 0) u.tameSide = 0;
-		if (u.petParty == a_.currentParty) index_.pets[str(pet.find("id"))] = int(a_.party.size());
+		// pet_party_active: by the party's pet key, which Lost in Astral's temporary parties share (AUD-934b5a2).
+		if (u.petParty == spells::petParty(a_.campaignId, a_.currentParty)) index_.pets[str(pet.find("id"))] = int(a_.party.size());
 		a_.party.push_back(std::move(u));
 	}
 }

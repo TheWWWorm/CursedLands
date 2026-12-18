@@ -49,6 +49,16 @@ bool FEIArenaBoardLightsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("and its component is released"), !RetiredLight.IsValid() || RetiredLight->IsBeingDestroyed());
 	TestNotNull(TEXT("the other board's light stays"), Spells->FindSpellLight(Other));
 	TestEqual(TEXT("one light left"), Spells->LightsLive(), 1);
+	// CL-980: an online guest replays the host's lights through these same calls.
+	const auto Lit = [&] { const auto* S = Spells->FindSpellLight(Other); return S && S->L.IsValid() ? S->L->GetComponentLocation() : FVector::ZeroVector; };
+	const ei::Vec3 Next{On(2).x + 3.0f, On(2).y, 2.0f};
+	Spells->PlaceSpellLight(Other, Next);
+	TestTrue(TEXT("a flight's light follows it"), Lit().Equals(FVector(Next.x * 100, -Next.y * 100, Next.z * 100), 0.1));
+	Spells->SteerSpellLight(Other, {1.0f, 0.0f, 0.0f});
+	Spells->LightTick();
+	TestTrue(TEXT("and moves on by its step"), Lit().Equals(FVector((Next.x + 1) * 100, -Next.y * 100, Next.z * 100), 0.1));
+	Spells->RemoveSpellLight(Other);
+	TestEqual(TEXT("gone with its effect"), Spells->LightsLive(), 0);
 	return !HasAnyErrors();
 }
 #endif

@@ -229,12 +229,17 @@ void AEIPlayGameMode::RestoreDetached(const UEISaveGame& Save,TFunction<void(AEI
 		M.bImportSpells = P.bImportSpells;
 		M.ImportSpells = P.ImportSpells;
 		M.Location = P.Location;
-		AEIUnit* U = SpawnUnit(M, false);
+		if (P.bLuaServerUnit)
+		{
+			M.Nid = P.ScriptIdentity;
+			M.Home = M.Location;
+		}
+		AEIUnit* U = P.bLuaServerUnit ? SpawnScriptUnit(M) : SpawnUnit(M, false);
 		if (!U)
 		{
 			continue;
 		}
-		const int64 Id = ei::script::nameId(TCHAR_TO_UTF8(*P.MobName));
+		const int64 Id = P.bLuaServerUnit ? P.ScriptIdentity : ei::script::nameId(TCHAR_TO_UTF8(*P.MobName));
 		U->ScriptId = Units.ContainsByPredicate([Id, U](const AEIUnit* X) { return X && X != U && X->ScriptId == Id; }) ? 0 : Id;
 		U->RestoreState(P);
 		U->bDetachedNpc = true;

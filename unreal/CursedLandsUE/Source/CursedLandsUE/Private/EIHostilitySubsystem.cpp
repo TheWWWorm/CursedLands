@@ -1,4 +1,5 @@
 #include "EIHostilitySubsystem.h"
+#include "EIMods.h"
 #include "Kismet/GameplayStatics.h"
 #include "GameFramework/WorldSettings.h"
 #include "Components/CapsuleComponent.h"
@@ -449,7 +450,7 @@ std::vector<ei::play::Listener> UEIHostilitySubsystem::Listeners() const
 		const double Feet = P.Z - (Body ? Body->GetScaledCapsuleHalfHeight() : 0.0);
 		L.pos = {float(P.X / 100.0), float(-P.Y / 100.0), float(Feet / 100.0)};
 		const bool bRunning = U->bRunning && U->GetVelocity().Size2D() > 10.0f;
-		L.hearing = ei::play::hearFactor(bRunning, U->Stance) * U->Stats.Hearing;
+		L.hearing = ei::play::hearFactor(bRunning, U->Stance) * U->HearingRange();
 		const AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController());
 		L.suspicion = AI ? AI->SuspicionLevel() : -1e30f;
 	}
@@ -585,7 +586,10 @@ void UEIHostilitySubsystem::Deinitialize()
 void UEIHostilitySubsystem::SetFieldSpeed(const UObject* Context, int32 Speed)
 {
 	const float Old = UGameplayStatics::GetGlobalTimeDilation(Context);
-	UGameplayStatics::SetGlobalTimeDilation(Context, Speed == 1 ? 55.0f / 27.0f : 1.0f);
+	float Multiplier = Speed == 1 ? 55.0f / 27.0f : 1.0f;
+	if (EIMods::HasFormula("game_speed_multiplier")
+		&& !EIMods::Formula(Context, "game_speed_multiplier", Multiplier, {{"speed_mode", double(Speed)}})) return;
+	UGameplayStatics::SetGlobalTimeDilation(Context, Multiplier);
 	const float Rate = UGameplayStatics::GetGlobalTimeDilation(Context);
 	if (Old > 0.f && Rate > 0.f && Old != Rate)
 	{

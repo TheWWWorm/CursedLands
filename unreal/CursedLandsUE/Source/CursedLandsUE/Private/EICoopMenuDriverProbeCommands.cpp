@@ -5,6 +5,9 @@
 #include "EIQuestLights.h"
 #include "EILoadingScreen.h"
 #include "EIUnitFog.h"
+#include "EIEquipmentView.h"
+#include "EIFigureComponent.h"
+#include "EIUnitView.h"
 #include "EIOptions.h"
 #include "HAL/IConsoleManager.h"
 #include "EILightRadius.h"
@@ -12,6 +15,11 @@
 #include "EICoopSessionSubsystem.h"
 #include "EIGrass.h"
 #include "EIHeroLights.h"
+#include "EILightning.h"
+#include "EISpellScriptCue.h"
+#include "EIParticles.h"
+#include "EIRainSnow.h"
+#include "EIFormats_particle_data.h"
 #include "EIMusicSubsystem.h"
 #include "EIPlayerSwap.h"
 #include "EIWindSubsystem.h"
@@ -75,6 +83,43 @@ bool RunOverlayCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld*
 		int32 Marks = 0, Steps = 0, Pools = 0;
 		for (TActorIterator<AEIGroundMarks> It(World); It; ++It) { ++Marks; Steps += It->Steps; Pools += It->Pools; }
 		auto State = MakeShared<FJsonObject>();
+		TArray<TSharedPtr<FJsonValue>> Cells;
+		for (const FString& Code : Hud->SpellCells) Cells.Add(MakeShared<FJsonValueString>(Code));
+		State->SetArrayField(TEXT("spell_cells"), Cells);
+		const auto Gear = EIEquipmentView::Read(Instance->GetFirstLocalPlayerController(World));
+		TArray<TSharedPtr<FJsonValue>> Weapons;
+		for (const FString& Id : Gear.Weapons) Weapons.Add(MakeShared<FJsonValueString>(Id));
+		State->SetArrayField(TEXT("weapon_cells"), Weapons);
+		State->SetNumberField(TEXT("weapon_active"), Gear.Active);
+		State->SetNumberField(TEXT("weapon_hud"), Hud->WeaponActive);
+		int32 FoggedUnits = 0, DrawnInFog = 0;
+		auto CountFog = [&](const AActor& Body, float Shown)
+		{
+			++FoggedUnits;
+			if (!Body.IsHidden() && Shown >= 1.f) ++DrawnInFog;
+		};
+		for (TActorIterator<AEIUnit> It(World); It; ++It)
+			if (It->bFogged && !It->bScriptHidden && !It->bShotHidden) CountFog(**It, It->FogShown);
+		for (TActorIterator<AEICoopReplica> It(World); It; ++It)
+			if (It->bFogShownFogged) CountFog(**It, It->FogShown);
+		State->SetNumberField(TEXT("fogged_units"), FoggedUnits);
+		State->SetNumberField(TEXT("drawn_in_fog"), DrawnInFog);
+		if (const AEIMapActor* Terrain = AEIMapActor::Find(World))
+		{
+			State->SetNumberField(TEXT("wave_force"), Terrain->Waves.force);
+			State->SetNumberField(TEXT("wave_x"), Terrain->Waves.gradX);
+			State->SetNumberField(TEXT("wave_y"), Terrain->Waves.gradY);
+		}
+		if (const AEIRainSnow* Rain = AEIRainSnow::Find(World))
+		{
+			State->SetNumberField(TEXT("weather"), Rain->State());
+			State->SetNumberField(TEXT("weather_fade"), Rain->ChangeFade);
+			State->SetNumberField(TEXT("precipitation"), Rain->Shown());
+			State->SetNumberField(TEXT("density"), Rain->Density);
+			State->SetNumberField(TEXT("drift_x"), Rain->DrawnWind.R);
+			State->SetNumberField(TEXT("drift_y"), Rain->DrawnWind.G);
+			State->SetNumberField(TEXT("drift_z"), Rain->DrawnWind.B);
+		}
 		State->SetNumberField(TEXT("marks"), Marks);
 		State->SetNumberField(TEXT("steps"), Steps);
 		State->SetNumberField(TEXT("pools"), Pools);
@@ -108,6 +153,23 @@ bool RunOverlayCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld*
 		State->SetArrayField(TEXT("pings"), Pings);
 		State->SetNumberField(TEXT("faces"), Hud->FacesDrawn);
 		State->SetNumberField(TEXT("faces_own"), Hud->FaceOwn);
+#if !UE_BUILD_SHIPPING
+		State->SetNumberField(TEXT("face_health_limit"), Hud->FaceHealthLimit);
+		State->SetNumberField(TEXT("face_mana_limit"), Hud->FaceManaLimit);
+#endif
+		if (const auto* Seat = Cast<AEICampaignViewController>(PC))
+		{
+			TArray<float> Skills;
+			Seat->FieldLeverActors(Skills);
+			if (Skills.Num() == 1) State->SetNumberField(TEXT("lever_skill"), Skills[0]);
+		}
+		double Widest = -1.;
+		EIUnitView::ForEachPresentation(*World, [&](const EIUnitView::Presentation& Body)
+		{
+			if (Body.Alive && !Body.PlayerUnit && Body.Figure)
+				Widest = FMath::Max(Widest, Body.Figure->BuiltComplexion().Y);
+		});
+		State->SetNumberField(TEXT("figure_width"), Widest);
 		if (const auto* Host = Cast<AEIPlayerController>(PC))
 		{
 			// The host's strip shows each guest's hero, and no command of the host's takes one (AUD-99429b5, AUD-acda38f).
@@ -118,8 +180,40 @@ bool RunOverlayCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld*
 			State->SetNumberField(TEXT("guest_heroes"), Guests);
 			State->SetNumberField(TEXT("guest_heroes_commanded"), Commanded);
 		}
+		if (const auto* Fx = AEIParticles::Find(World))
+		{
+			State->SetNumberField(TEXT("spark_distance"), Fx->FlightDistance);
+			State->SetNumberField(TEXT("spark_peak"), Fx->PeakCastParticles.FindRef(TEXT("chainspark")));
+			State->SetNumberField(TEXT("hit_peak"), Fx->PeakCastParticles.FindRef(TEXT("chainsparkhit")));
+			State->SetNumberField(TEXT("shock_peak"), Fx->PeakCastParticles.FindRef(TEXT("chainsparkshock")));
+			State->SetNumberField(TEXT("spark_live"), Fx->OwnedParticles(true));
+			State->SetNumberField(TEXT("spark_hits"), Fx->AttachedCasts);
+			if (const auto* Aura = Fx->DataByName("showcase_aura"))
+			{
+				State->SetNumberField(TEXT("velocity"), Aura->motion.x);
+				State->SetNumberField(TEXT("wind_x"), Aura->windDirection.x);
+				State->SetNumberField(TEXT("wind_y"), Aura->windDirection.y);
+				State->SetNumberField(TEXT("wind_z"), Aura->windDirection.z);
+				State->SetNumberField(TEXT("wind_strength"), Aura->windStrength);
+				const auto& Data = Aura->data;
+				for (const char* Key : {"charge","mode"})
+					if (const auto* Input = Data.record->FindInput(Key))
+						State->SetNumberField(UTF8_TO_TCHAR(Key),Data.inputs[Input->slot]);
+				for (const auto& Var : Data.record->vars)
+					if (Var.name == "pulses") State->SetNumberField(TEXT("pulses"),Data.vars[Var.slot]);
+			}
+		}
 		if (const auto* Spells = UEISpellSubsystem::Get(World))
 		{
+			State->SetNumberField(TEXT("spark_bolts"), Spells->FxBolts);
+			EIReportCastLights(World, *State);
+			Spells->CastSoundFields(*State);
+			int32 VisionMeshes = 0;
+			for (TActorIterator<AActor> It(World); It; ++It)
+				if (It->ActorHasTag(TEXT("EIVisionFog"))) ++VisionMeshes;
+			State->SetNumberField(TEXT("visionMeshes"),VisionMeshes);
+			State->SetStringField(TEXT("castColor"), Spells->LastCastLight);
+			if (const auto* Arcs = AEILightning::Get(World)) State->SetNumberField(TEXT("owned_bolts"), Arcs->OwnedBoltCount());
 			State->SetNumberField(TEXT("fx_spawns"), Spells->FxSpawns);
 			State->SetNumberField(TEXT("fx_replayed"), Spells->RunningFxReplayed);
 			State->SetStringField(TEXT("fx_code"), Spells->LastFxCode);

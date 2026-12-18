@@ -77,8 +77,7 @@ void WorldLoaded(UWorld* World)
 	FString Error;
 	// The same load and checks as the guest's baseline install (InstallGameplayActors).
 	const bool bLoaded = Map && Map->LoadMap(UEIGameDataSubsystem::DefaultRoot(), Names.Map, Names.Mob, false, false, Error)
-		&& Map->TerrainData() && Map->GetTerrainMaterial() && Map->Stats.FindRef(TEXT("quantized_height_cells")) > 0
-		&& Map->Stats.FindRef(TEXT("mob_objects")) > 0 && Map->Stats.FindRef(TEXT("placed_parts")) > 0;
+		&& EIWorldPresentation::CampaignMapReady(*Map, Error);
 	if (!bLoaded)
 	{
 		if (Map) Map->Destroy();

@@ -375,6 +375,18 @@ bool FEICampaignSavedStrikeTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("strength already active at commitment changes the blow"), StartingHP - EarlyStrength.Victim->HP,
         Damage * EarlyStrength.Attacker->BuffDamageMul(), .001f);
 
+    // The effect changes the rolled damage before the strength multiplier.
+    // The blow keeps that sample even when the effect expires before impact.
+    const FFight Enhanced = NewFight(false);
+    if (!TestTrue(TEXT("scripted damage combatants"), Enhanced.IsValid())) return false;
+    Enhanced.Attacker->AddBuff(StrengthName, Strength);
+    Enhanced.Attacker->ScriptBlowBonus = 2.5f;
+    if (!Commit(Enhanced)) return false;
+    Enhanced.Attacker->ScriptBlowBonus = 0.f;
+    Enhanced.AI->FightTick(Enhanced.AI->ImpactIn);
+    TestEqual(TEXT("flat damage before strength, sampled once"), StartingHP - Enhanced.Victim->HP,
+        (Damage + 2.5f) * 1.3f, .001f);
+
     // PAR-f6bed84 (Q-172), game.exe DeliverAttack 0x54f450: a natural ranged attack (a sling, a spit: no bow or
     // crossbow item) lands at the hit frame like a blow, and no stone or dart is drawn (only the clip).
     {
@@ -1326,11 +1338,12 @@ bool FEICampaignSavedPhysicalShotTest::RunTest(const FString& Parameters)
     Damage.types[0] = 1.0f;
     Damage.aim = 1;
 
-    for (int32 Case = 0; Case < 4; ++Case)
+    for (int32 Case = 0; Case < 6; ++Case)
     {
-        const bool bDirect = Case == 1 || Case == 2;
+        const bool bDirect = Case == 1 || Case == 2 || Case == 5;
         const bool bShort = Case == 2;
         const bool bSourceGone = Case == 3;
+        Damage.allLocations = Case >= 4;  // scripted attack, ordered and free aim
         const FVector TargetAt(bShort ? 200.0 : 1400.0, 0.0, 200.0);
         const FVector SourceAt(0.0, 0.0, 200.0);
         auto* Source = NewUnit(SourceAt, false);
@@ -1351,12 +1364,13 @@ bool FEICampaignSavedPhysicalShotTest::RunTest(const FString& Parameters)
         Save->Party[0].bPending = true;
         Pet->SaveState(Save->Party[2]);
         Save->Party[2].bPetRecord = true;
-        AEIMissile::SaveRunning(World, Save->PhysicalShots, [&](const AEIUnit* Unit)
+        const auto RefOf = [&](const AEIUnit* Unit)
         {
             if (Unit == Source) return SourceRef;
             if (Unit == Pet) return PetRef;
             return FEISavedMissileActorRef();
-        });
+        };
+        AEIMissile::SaveRunning(World, Save->PhysicalShots, RefOf);
         if (!TestEqual(TEXT("one in-flight shot captured"), Save->PhysicalShots.Num(), 1)) return false;
         auto* Back = RoundTrip(Save);
         if (!Back || !TestEqual(TEXT("one in-flight shot persisted"), Back->PhysicalShots.Num(), 1)) return false;
@@ -1406,6 +1420,10 @@ bool FEICampaignSavedPhysicalShotTest::RunTest(const FString& Parameters)
         if (!TestEqual(TEXT("one projectile restored without issuing a new attack"), Restored.Num(), 1)) return false;
         TestEqual(TEXT("restored actor starts at exact saved in-flight position"), Restored[0]->GetActorLocation(), SavedAt);
         TestEqual(TEXT("restoration does not count as a new launch"), AEIMissile::Launched, BeforeRestore);
+        TArray<FEISavedPhysicalShot> Resaved;
+        AEIMissile::SaveRunning(World, Resaved, RefOf);
+        TestTrue(TEXT("restored shot keeps the launch-time hit locations"),
+            Resaved.Num() == 1 && Resaved[0].bAllLocations == Damage.allLocations);
         if (!Finish(Restored[0])) return false;
         TestEqual(TEXT("restored contact or expiry matches uninterrupted play"), Pet->HP, ControlHP, .001f);
         TestEqual(TEXT("restored shot contacts at most once"), Pet->FlyingNumbers.Num(), bShort ? 0 : 1);
@@ -2819,6 +2837,39 @@ bool FEICampaignBackstabReloadTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("as a backstab"), AI->bDetachedBackstab);
     TestEqual(TEXT("with its committed factor"), AI->DetachedBlowDamage.BackstabFactor, 3.5f);
     TestEqual(TEXT("and raw damage"), AI->DetachedBlowDamage.Raw, 12.0f);
+    // BuildAttackHit fixes the mode when the swing begins. Changing it
+    // while the swing is pending, including over a load, cannot reroll it.
+    auto* Mode = World->GetAuthGameMode<AEIPlayGameMode>();
+    TGuardValue<int32> ModeGuard(Mode->GodMode, 2);
+    U->bPlayerUnit = true;
+    AI->bBlowCommitted = true; AI->ImpactIn = 0.3f; AI->BlowTarget = T;
+    AI->bBlowBackstab = false; AI->BlowAim = -1;
+    AI->BlowReach2 = FMath::Square(300.f);
+    AI->bBlowLands = AI->RollBlow(T, AI->BlowAim, false);
+    TestTrue(TEXT("the scripted attack committed a hit"), AI->bBlowLands);
+    AI->BlowDamage = AI->SampleBlowDamage(false);
+    AI->DrawCommittedPart(T);
+    TestTrue(TEXT("a protected attack uses all locations and types"), AI->BlowDamage.bAllLocations
+        && AI->BlowDamage.Raw > 1.e35f && AI->BlowDamage.Types[5] == 1.f && AI->BlowDamage.Part == -1);
+    AI->SaveActionState(Saved);
+    Mode->GodMode = 1;
+    TestFalse(TEXT("byte one protects without changing attacks"), AI->SampleBlowDamage(false).bAllLocations);
+    AI->bBlowCommitted = false; AI->ImpactIn = -1.0f;
+    AI->DetachedBlowIn = -1.0f; AI->DetachedBlowDamage = {};
+    AI->ResumeSavedAction(Saved, nullptr, T);
+    TestTrue(TEXT("the saved attack keeps its original mode"), AI->DetachedBlowDamage.bAllLocations);
+    T->HP = T->Stats.MaxHP = 100.f;
+    // Advance the actual detached action. Calling LandBlow directly
+    // would omit its saved hit roll and roll again at the new mode.
+    T->bPlayerUnit = true;
+    AI->Tick(Saved.PhaseBlowIn);
+    TestEqual(TEXT("the restored hit reached its target"), AI->Hits, 1);
+    TestEqual(TEXT("the target's own protection still applies"), T->HP, 100.f);
+    T->bPlayerUnit = false;
+    AI->ResumeSavedAction(Saved, nullptr, T);
+    AI->Tick(Saved.PhaseBlowIn);
+    TestEqual(TEXT("the same hit reached a mortal target"), AI->Hits, 2);
+    TestFalse(TEXT("the same hit defeats a mortal target"), T->IsAlive());
     return true;
 }
 #endif

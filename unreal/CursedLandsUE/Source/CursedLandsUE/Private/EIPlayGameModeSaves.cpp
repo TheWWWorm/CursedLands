@@ -1,18 +1,23 @@
 // AEIPlayGameMode: saves, snapshots, party records, travel and restoring a save.
 #include "EIPlayGameMode.h"
+#include "EIFormats_training.h"
 #include "EITextKeyed.h"
 #include "EISavedSpawnIndex.h"
 #include "EIPlayerController.h"
 #include "EIPlayGameModeInternal.h"
 #include "EICoopSessionPlayGameMode.h"
 #include "EISavedEffects.h"
+#include "EILmp.h"
+#include "EICoopSessionSubsystem.h"
+#include "EIMods.h"
 
 bool AEIPlayGameMode::QuickSave()
 {
 	// GitHub #314 stage 2 (owner, Q-86): no save while a guest is away at the base on its own; every seat is told.
-	if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this); Session && !Session->AwayAtBase().IsEmpty())
+	const FEIQuickFacts Facts = UEICoopSessionSubsystem::QuickFacts(this, 0);
+	if (const TCHAR* Refusal = AEICampaignViewController::FieldQuickRefusal(true, Facts))
 	{
-		Session->NoticeAll(EIText::Keyed(TEXT("The game cannot be saved while a player is away at the base.")));
+		if (Facts.bSplit) UEICoopSessionSubsystem::Get(this)->NoticeAll(EIText::Keyed(Refusal));
 		return false;
 	}
 	return SaveToSlot(UEISaveGame::QuickSlot);
@@ -190,6 +195,7 @@ UEISaveGame* AEIPlayGameMode::MakeSnapshot(bool bCancelSwaps, bool bSaveShots, T
 	Save->Mob = CurrentMob;
 	Save->Zone = CurrentZone;
 	Save->AddedMobs = Map->AddedMobs;
+	Save->AddedMobModes = Map->AddedMobModes;
 	Save->QuestUnitsAfterMobs = Map->SideQuest().IsEmpty() ? 0 : Map->QuestUnitsAfterMobs;  // CL-324
 	Save->QuestOverlays = Map->QuestOverlays;  // CL-730
 	Save->Diplomacy.Reserve(1024);
@@ -325,6 +331,10 @@ UEISaveGame* AEIPlayGameMode::MakeSnapshot(bool bCancelSwaps, bool bSaveShots, T
 				if (UnitShotRows.IsValidIndex(Spawn) && UnitShotRows[Spawn] == U)
 					return {EISavedMissileActorKind::Unit, Spawn};
 				if (const int32* I = PartyShotRows.Find(U)) return {EISavedMissileActorKind::Party, *I};
+				// CL-990: a menu session's guest hero has no row of these; its shots and those at it were not saved.
+				const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
+				const FString Key = Session ? Session->SpellKeyOf(Session->SpellOwnerOf(*this, U)) : FString();
+				if (!Key.IsEmpty()) return {EISavedMissileActorKind::Guest, INDEX_NONE, Key};
 				return {};
 			});
 	}
@@ -343,6 +353,12 @@ UEISaveGame* AEIPlayGameMode::MakeSnapshot(bool bCancelSwaps, bool bSaveShots, T
 	Save->bQuestBags = true;
 	Save->QuestParty = QuestParty;
 	Save->PartyQuestItems = PartyQuestItems;
+	// Saving a field does not collect it. The edge map and a pending
+	// party handoff instead save the requested party (GameFlow::SaveGame).
+	if (LuaPartyLoot.bValid && (bPartySwapped || QuestItemZoneHere().type == "edge"))
+		CaptureLuaPartyLoot(Save->LuaPartyLoot);
+	else
+		Save->LuaPartyLoot = LuaPartyLoot;
 	Save->bQuestStoreMoves = true;
 	Save->bQuestHeld = true;
 	Save->HeldQuestItems = HeldQuestItems;
@@ -353,13 +369,19 @@ UEISaveGame* AEIPlayGameMode::MakeSnapshot(bool bCancelSwaps, bool bSaveShots, T
 	{
 		Save->WaterLevels = Script->WaterLevels;
 	}
+	SaveSpells(Save);
+	return Save;
+}
+
+void AEIPlayGameMode::SaveSpells(UEISaveGame* Save) const
+{
 	// Spells.save_lasting: the spells on their way or running.
 	if (const UEISpellSubsystem* SpellSystem = UEISpellSubsystem::Get(this))
 	{
 		SpellSystem->SaveRunning(Save->RunningSpells, [this](const AEIUnit* U) { return SpellRef(U); });
 		KeySpellParty(Save->RunningSpells);
+		Save->RunningSpells.Append(WaitingSpells);  // a loaded spell whose guest is not back yet is still this save's
 	}
-	return Save;
 }
 
 void AEIPlayGameMode::WritePartyRecords(TArray<FEISavedUnit>& Out, TMap<const AEIUnit*, int32>* ShotRows) const
@@ -488,6 +510,9 @@ void AEIPlayGameMode::WritePartyRecord(const AEIUnit* U, FEISavedUnit& S) const
 void AEIPlayGameMode::ArrivalPartyRecord(FEISavedUnit& P)
 {
 	P.FollowSpawn = -1;
+	// Lua posts, routes and target ids belong to the previous zone.
+	P.ScriptNpc = {};
+	P.PatrolPoint = -1;
 	// StoreRecord (rebuild world/world_quests.cpp:275-302): a member that leaves a zone alive arrives whole (its
 	// body slots restored, so at full health) and without spell effects, as PartyUnitRecord keeps none
 	// (ACC-4e79f64), and with full mana (PAR-ea95b6a: the party's deployment sets each unit's stats through
@@ -738,6 +763,7 @@ bool AEIPlayGameMode::TravelTo(const FString& To, int32 Entrance, float Hours)
 	// objects of the zone left behind (campaign_state.gd body/magic notes, the original's hero records). A
 	// scene's long buff (bz1h's detect_life d2 x60, 363000 ticks) ended with that scene. Saves keep them.
 	for (FEISavedUnit& Row : Snapshot->Party) EISavedEffects::Drop(Row);
+	// The guests' heroes: CarryGuestHeroes.
 	if (Hours != 0.0f)
 	{
 		Snapshot->GameHours += double(Hours);
@@ -831,7 +857,7 @@ void EIAddControlledMembers(const TArray<TObjectPtr<AEIUnit>>& Units, AEIPlayerC
 	for (AEIUnit* U : Units)
 	{
 		if (!U) continue;
-		if (U->bScriptControlled || U->MercNumber >= 0)
+		if ((U->bScriptControlled || U->MercNumber >= 0) && PC.CommandsUnit(U))
 		{
 			PC.AddMember(U);  // restored AddUnitUnderControl units and mercenaries
 		}
@@ -944,11 +970,14 @@ int32 EIRestoreStoredLayout(AEIMapActor& Map, const UEISaveGame* Save)
 		}
 	}
 	int32 Restored = 0;
-	for (const FString& File : Save ? Save->AddedMobs : TArray<FString>())
+	for (int32 I = 0; Save && I < Save->AddedMobs.Num(); ++I)
 	{
+		const FString& File = Save->AddedMobs[I];
+		EEIMobLoad LoadMode;
+		if (!EIReadMobLoad(Save->AddedMobModes, Save->AddedMobs.Num(), I, LoadMode)) break;
 		Map.PlaceQuestUnits(Restored);  // CL-324, CL-730: the overlays recorded after this many files
 		ei::Mob Added;
-		Restored += Map.AddMob(File, Added) != INDEX_NONE ? 1 : 0;
+		Restored += Map.AddMob(File, Added, LoadMode) != INDEX_NONE ? 1 : 0;
 	}
 	Map.PlaceQuestUnits();
 	return Restored;
@@ -1053,7 +1082,9 @@ void AEIPlayGameMode::RestoreSnapshot(const UEISaveGame& Save, const FDeployedPe
 		// Q-138: the arriving party gets back the quest items this zone takes (RestorePlayerItems, the levers above
 		// in place). A plain load keeps the live list it saved.
 		if (bArrival) ArriveQuestItems();
-		GS->Shops = Save.Shops;
+		// Rebirth fixshops rebuilds the traders on a disk load. A trip carries the current stock.
+		if (!bArrival && EIMods::Current().fourMixedShops && !EILmp::Active(this)) GS->Shops.Reset();
+		else GS->Shops = Save.Shops;
 		GS->RestoreLog(Save.LogLines, Save.LogColors, Save.TrophyIds, Save.TrophyCounts);
 	}
 	auto Check = [this](const AEIUnit* U, const FEISavedUnit& S)
@@ -1309,13 +1340,16 @@ void AEIPlayGameMode::RestoreSnapshot(const UEISaveGame& Save, const FDeployedPe
 				}
 				return Rows->IsValidIndex(Ref.Index) ? ByRecord.FindRef(&(*Rows)[Ref.Index]) : nullptr;
 			});
+		ResumeWaitingShots();
 	}
 	// Spells.restore_lasting, once every unit is back.
 	if (UEISpellSubsystem* SpellSystem = UEISpellSubsystem::Get(this))
 	{
 		const auto PetById = IndexRestoredPets(Units);
+		WaitingSpells.Reset();
 		SpellSystem->RestoreRunning(SpellRowsForParty(Save.RunningSpells), [this](int32 Ref) { return UnitOfRef(Ref); },
 			[&PetById](const FGuid& Id) { return PetById.FindRef(Id); });
+		SpellSystem->ReserveScriptCasts(WaitingSpells);
 	}
 	// Session._replay_local: restore persistent script sources after all actor IDs exist.
 	if (!FParse::Param(FCommandLine::Get(),TEXT("EINoScriptRestore")) && !FParse::Param(FCommandLine::Get(),TEXT("EINoScripts")))
@@ -1435,7 +1469,12 @@ int32 AEIPlayGameMode::SpellRef(const AEIUnit* U) const
 		return -1;
 	}
 	const int32 P = Party.IndexOfByKey(U);
-	return P != INDEX_NONE ? -2 - P : U->SpawnIndex >= 0 ? U->SpawnIndex : -1;
+	if (P != INDEX_NONE) return -2 - P;
+	if (U->SpawnIndex >= 0) return U->SpawnIndex;
+	// CL-988: a menu session's guest hero is in neither list; it was saved as nobody.
+	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
+	const int64 Player = Session ? Session->SpellOwnerOf(*this, U) : -1;
+	return Player > 0 && Player < 1000000 ? GuestSpellRef - int32(Player) : -1;
 }
 
 FString AEIPlayGameMode::SpellPartyKey(const AEIUnit* U)
@@ -1448,14 +1487,23 @@ FString AEIPlayGameMode::SpellPartyKey(const AEIUnit* U)
 
 void AEIPlayGameMode::KeySpellParty(TArray<FEISavedSpell>& Rows) const
 {
+	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
+	const auto KeyOf = [&](int32& Ref) -> FString
+	{
+		if (Ref > GuestSpellRef) return Ref <= -2 ? SpellPartyKey(UnitOfRef(Ref)) : FString();
+		// The owner number is a seat of this session: the save keeps the key alone, and an older build reads nobody.
+		const FString Key = Session ? Session->SpellKeyOf(GuestSpellRef - Ref) : FString();
+		Ref = -1;
+		return Key;
+	};
 	for (FEISavedSpell& S : Rows)
 	{
-		S.CasterParty = S.Caster <= -2 ? SpellPartyKey(UnitOfRef(S.Caster)) : FString();
-		S.TargetParty = S.Target <= -2 ? SpellPartyKey(UnitOfRef(S.Target)) : FString();
+		S.CasterParty = KeyOf(S.Caster);
+		S.TargetParty = KeyOf(S.Target);
 	}
 }
 
-TArray<FEISavedSpell> AEIPlayGameMode::SpellRowsForParty(const TArray<FEISavedSpell>& Rows) const
+TArray<FEISavedSpell> AEIPlayGameMode::SpellRowsForParty(const TArray<FEISavedSpell>& Rows)
 {
 	// The party unit with this key, unless two share it (then nobody: never a guess).
 	const auto Find = [this](const FString& Key) -> const AEIUnit*
@@ -1471,28 +1519,94 @@ TArray<FEISavedSpell> AEIPlayGameMode::SpellRowsForParty(const TArray<FEISavedSp
 		}
 		return Found;
 	};
+	const ei::Database* Db = UEIGameDataSubsystem::Db(this);
+	struct FRow
+	{
+		FEISavedSpell S;
+		bool bNoCaster = false, bNoTarget = false;  // a guest's hero not standing here
+		bool bComing = false;                       // whose player is here: its body is on its way
+		bool Waits() const { return bNoCaster || bNoTarget; }
+	};
 	TArray<FEISavedSpell> Out;
 	Out.Reserve(Rows.Num());
-	for (const FEISavedSpell& Row : Rows)
+	for (int32 I = 0; I < Rows.Num();)
 	{
-		FEISavedSpell S = Row;
-		bool bHere = true;
-		const auto Repoint = [&](int32& Ref, const FString& Key)
+		// A Lua cast (kind 8) and the rows it owns are one spell.
+		int32 End = I + 1;
+		while (Rows[I].Kind == 8 && End < Rows.Num() && Rows[End].Kind > 8 && Rows[End].Kind <= 17 && Rows[End].LuaCast == Rows[I].LuaCast) ++End;
+		TArray<FRow> Spell;
+		for (; I < End; ++I)
 		{
-			if (Ref > -2 || Key.IsEmpty()) return;
-			const AEIUnit* U = Find(Key);
-			if (U) Ref = SpellRef(U);
-			else bHere = false;  // the actor who cast it, or was its target, left the party
-		};
-		Repoint(S.Caster, S.CasterParty);
-		Repoint(S.Target, S.TargetParty);
-		if (bHere) Out.Add(MoveTemp(S));
+			FRow Row;
+			Row.S = Rows[I];
+			bool bHere = true;
+			const auto Repoint = [&](int32& Ref, const FString& Key, bool& bMissing)
+			{
+				if (Key.StartsWith(UEICoopSessionSubsystem::SpellKeyPrefix))
+				{
+					bool bOnWay = false;
+					const AEIUnit* Hero = GuestHeroOfKey(Key, bOnWay);
+					Ref = SpellRef(Hero);
+					bMissing = !Hero;
+					Row.bComing |= bOnWay;
+					return;
+				}
+				if (Ref > -2 || Key.IsEmpty()) return;
+				const AEIUnit* U = Find(Key);
+				if (U) Ref = SpellRef(U);
+				else bHere = false;  // the actor who cast it, or was its target, left the party
+			};
+			Repoint(Row.S.Caster, Row.S.CasterParty, Row.bNoCaster);
+			Repoint(Row.S.Target, Row.S.TargetParty, Row.bNoTarget);
+			if (bHere) Spell.Add(MoveTemp(Row));
+		}
+		if (Spell.IsEmpty()) continue;
+		const FRow& Head = Spell[0];
+		if (Head.S.Kind != 8)
+		{
+			for (FRow& Row : Spell)
+			{
+				// A guest that is here gets its spells with its body. An absent one's fire, wall or missile burns on
+				// without it (spells.gd restore_lasting, a caster that does not resolve); what only its body can cast
+				// or receive waits with that body (CheckpointBodies).
+				const int32 Kind = Row.S.Kind;
+				const bool bOnBody = Kind == 3 || Kind == 7 || (Kind == 2 && Row.bNoTarget)
+					|| (Kind == 5 && !(Db && ei::spells::parse(*Db, TCHAR_TO_UTF8(*Row.S.Spell)).code == "fireworks"));
+				(Row.Waits() && (Row.bComing || bOnBody) ? WaitingSpells : Out).Add(MoveTemp(Row.S));
+			}
+			continue;
+		}
+		// An effect on a unit standing here runs on now: its share of that unit's maxima is the cast's to take back.
+		const bool bOthers = Spell.ContainsByPredicate([](const FRow& R) { return R.S.Kind == 10 && !R.bNoTarget; });
+		// A caster on its way brings the cast with it, whoever stands here already (CL-992: it ran on as nobody's).
+		if (Head.Waits() && (Head.bComing || !bOthers))
+		{
+			for (FRow& Row : Spell) WaitingSpells.Add(MoveTemp(Row.S));
+			continue;
+		}
+		// The cast runs on; the guest hero's own effects wait under an ended copy of it.
+		FEISavedSpell Ended = Head.S;
+		Ended.bHit = true;
+		Ended.Counter = 0;
+		bool bKept = false;
+		for (FRow& Row : Spell)
+		{
+			const bool bWait = Row.S.Kind == 10 && Row.bNoTarget;
+			if (bWait && !bKept) WaitingSpells.Add(Ended);
+			bKept |= bWait;
+			(bWait ? WaitingSpells : Out).Add(MoveTemp(Row.S));
+		}
 	}
 	return Out;
 }
 
 AEIUnit* AEIPlayGameMode::UnitOfRef(int32 Ref) const
 {
+	if (Ref <= GuestSpellRef)
+	{
+		const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
+		return Session ? Session->SpellHeroOf(*this, GuestSpellRef - Ref) : nullptr;
+	}
 	if (Ref <= -2)
 	{
 		return Party.IsValidIndex(-2 - Ref) ? Party[-2 - Ref].Get() : nullptr;
@@ -1507,8 +1621,56 @@ AEIUnit* AEIPlayGameMode::UnitOfRef(int32 Ref) const
 	return nullptr;
 }
 
+AEIUnit* AEIPlayGameMode::GuestHeroOfKey(const FString& Key, bool& bOnWay) const
+{
+	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
+	AEIUnit* Hero = Session ? Session->SpellHeroOf(*this, Session->SpellKeyOwner(Key)) : nullptr;
+	bOnWay = !Hero && Session && Session->SpellHeroComes(*this, Key);
+	return Hero;
+}
+
+void AEIPlayGameMode::ResumeWaitingShots()
+{
+	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
+	AEIMissile::ResumeWaiting(GetWorld(), [this](const FString& Key, bool& bOnWay) { return GuestHeroOfKey(Key, bOnWay); },
+		[Session](const FString& Key) { return Session && Session->SpellKeyReplaced(Key); });
+}
+
+void AEIPlayGameMode::ResumeWaitingSpells()
+{
+	ResumeWaitingShots();  // before the spells, as a load restores them
+	UEISpellSubsystem* SpellSystem = WaitingSpells.IsEmpty() ? nullptr : UEISpellSubsystem::Get(this);
+	if (!SpellSystem) return;
+	const TArray<FEISavedSpell> Held = MoveTemp(WaitingSpells);
+	WaitingSpells.Reset();  // SpellRowsForParty keeps back what still waits for another guest
+	const auto PetById = IndexRestoredPets(Units);
+	TArray<FEISavedSpell> Run = SpellRowsForParty(Held);
+	SpellSystem->RestoreRunning(Run, [this](int32 Ref) { return UnitOfRef(Ref); },
+		[&PetById](const FGuid& Id) { return PetById.FindRef(Id); }, true);
+	UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
+	if (!Session) return;
+	// What only a replaced hero's body could cast or receive is not the new hero's of that name.
+	WaitingSpells.RemoveAll([Session](const FEISavedSpell& S) { return Session->SpellKeyReplaced(S.CasterParty) || Session->SpellKeyReplaced(S.TargetParty); });
+	TArray<const AEIUnit*> Seen;
+	for (FEISavedSpell& S : Run)
+		for (int32* Ref : {&S.Caster, &S.Target})
+		{
+			const AEIUnit* Unit = UnitOfRef(*Ref);
+			*Ref = Unit ? Seen.AddUnique(Unit) : INDEX_NONE;
+		}
+	Session->ShowResumedSpells(GetWorld(), Run, Seen);
+}
+
+bool AEIPlayGameMode::ScriptEffectWaits(int64 Player) const
+{
+	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
+	return Session && Player > 0 && WaitingSpells.ContainsByPredicate([&](const FEISavedSpell& S)
+		{ return S.Kind == 10 && S.Counter == 0 && Session->SpellKeyOwner(S.TargetParty) == Player; });
+}
+
 void AEIPlayGameMode::FinishPartyEntry()
 {
+	EIMods::CompanionExperience(this, "entry");
 	// Revisit simulation runs with the party absent before the VM's first step.
 	if (bArrival)
 	{

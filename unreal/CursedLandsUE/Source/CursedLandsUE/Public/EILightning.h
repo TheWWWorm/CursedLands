@@ -30,6 +30,9 @@ public:
 	// (-7 the weather's); Secs < 0 lasts until Remove. Returns its id. bSpell: a spell's bolt, fogged.
 	int32 Add(const ei::Vec3& A, const ei::Vec3& B, double Param, float Secs = -1.0f, bool bDemon = false, bool bSpell = false);
 	void Remove(int32 Id);
+	// The same world handle resolves to a seat-local lightning id.
+	void SetCastBolt(int32 Handle, int32 Id);
+	int32 OwnedBoltCount() const { return CastBolts.Num(); }
 	// AUD-784610d: lightning.gd update_tick: a spell bolt's ends follow their units each tick, the caster's cast point
 	// and the target's bone 0 (one rule for a unit and a guest's replica, EIUnitView). A gone actor leaves its end.
 	void Follow(int32 Id, const AActor* From, const AActor* To);
@@ -72,6 +75,7 @@ private:
 	ei::lightning::NoiseTables Tables{};
 	TMap<int32, ei::lightning::Lightning> Bolts;
 	TSet<int32> SpellBolts;
+	TMap<int32, int32> CastBolts;
 	struct FFollow { TWeakObjectPtr<const AActor> From, To; };
 	TMap<int32, FFollow> Follows;
 	int32 NextId = 1;

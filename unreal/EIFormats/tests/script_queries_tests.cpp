@@ -207,6 +207,30 @@ WorldScript ( GSSetVar( 0, "q", 2 ) Wait( NULL ) Timer( NULL ) )
 )q";
 }  // namespace
 
+EI_TEST_CASE(testNamedPartyPlayer, "named party operations resolve the player before changing records") {
+	const auto program = script::Program::parse(R"q(WorldScript (
+		CreateParty( 1, "reserve" )
+		AddUnitToParty( 1, "reserve::Hero", "Human Hero" )
+		CopyStats( 1, "Hero", "reserve::Hero" )
+		CopyItems( 1, "Hero", "reserve::Hero" )
+		CopyLoot( 1, "", "reserve" )
+		AddLoot( 1, "", "reserve" )
+		RemoveUnitFromParty( 1, "reserve::Hero" )
+		SetCurrentParty( 1, "reserve" )
+		RedeployParty( 1 )
+	))q");
+	for (int seats : {0, 1, 2}) {
+		AwayHost host;
+		host.seats = seats;
+		script::VM vm(program, &host);
+		vm.start();
+		vm.tick(0.055f);
+		if (seats < 2) CHECK(host.calls.empty());
+		else CHECK((host.calls == std::vector<std::string>{"CreateParty", "AddUnitToParty", "CopyStats", "CopyItems",
+			"CopyLoot", "AddLoot", "RemoveUnitFromParty", "SetCurrentParty", "RedeployParty"}));
+	}
+}
+
 EI_TEST_CASE(testScriptPartyAwayCatchUp, "script queries: with the party away a revisit's catch-up reads nothing of it") {
 	// ACC-53f4846: game.exe runs the zone script through a revisit's catch-up with the party's record out of the world
 	// (0x5957e0 before 0x57a060). Every builtin naming the player resolves none (0x594180): GSGetVar reads 0, so a

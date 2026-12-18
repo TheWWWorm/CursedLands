@@ -201,6 +201,7 @@ bool UEILmpSubsystem::SwapData(bool bOn, FString& Error)
 	if (ModsRevision != EIMods::MountRevision())
 	{
 		ModsRevision = EIMods::MountRevision();
+		CachedTitles.Reset();
 		LmpDatabase.reset();
 		TextsLmp.reset();
 		MergedMapBytes.clear();
@@ -232,12 +233,8 @@ bool UEILmpSubsystem::SwapData(bool bOn, FString& Error)
 		// CampaignMap.load_lmp: map-LMP.txt and every quest map's own, the original's bytes.
 		const ei::Bytes Base = TextsLmp->read("map-lmp.txt");
 		std::vector<std::string> Quests;
-		TArray<FString> Files;
-		IFileManager::Get().FindFiles(Files, *FPaths::Combine(UTF8_TO_TCHAR(Game.root.c_str()), TEXT("maps")), TEXT("*.mq"));
-		Files.Sort([](const FString& A, const FString& B) {return A.ToLower() < B.ToLower();});
-		for (const FString& F : Files)
+		for (const std::string& Id : Game.fileStems("maps", ".mq"))
 		{
-			const std::string Id = LmpNarrow(FPaths::GetBaseFilename(F).ToLower());
 			// Only map.txt: the archive's index, not the whole .mq (load audit, third sweep).
 			if (const std::unique_ptr<ei::ResArchive> Arc = EISideQuests::OpenArchive(Game, Id))
 			{
@@ -290,15 +287,53 @@ bool UEILmpSubsystem::UseCharacterData(bool bOn, FString* Error)
 	if (Error) *Error = Why;
 	return bOk;
 }
+const TArray<FString>& UEILmpSubsystem::Bases() const
+{
+	auto* Data = LmpData(GetGameInstance());
+	if (!Data || !Data->IsOpen()) { BaseIds.Reset(); BaseGeneration = 0; return BaseIds; }
+	if (BaseGeneration != Data->DataGeneration() || BaseRevision != EIMods::MountRevision() || BaseOptions != EIMods::FormulaRevision())
+	{
+		BaseGeneration = Data->DataGeneration();
+		BaseRevision = EIMods::MountRevision();
+		BaseOptions = EIMods::FormulaRevision();
+		BaseIds.Reset();
+		BaseConfigs.clear();
+		CachedTitles.Reset();
+		const auto& Game = Data->Game();
+		const auto Map = Game.textsLmp ? ei::text::toUtf8(Game.textsLmp->read("map-lmp.txt"), Game.codePage) : Game.text("map-lmp.txt");
+		for (const auto& Id : ei::lmp::networkBases(ei::daylight::parseCampaign(Map))) BaseIds.Add(LmpWide(Id));
+		if (!BaseIds.Contains(BaseChoice)) BaseChoice = BaseIds.IsEmpty() ? FString() : BaseIds[0];
+	}
+	return BaseIds;
+}
+
+ei::lmp::BaseConfig UEILmpSubsystem::ConfigFor(const FString& Base) const
+{
+	const auto Id = ei::lmp::lowerOf(LmpNarrow(Base));
+	ei::lmp::BaseConfig Config(Id);
+	if (!Bases().Contains(Base)) return Config;
+	if (const auto It = BaseConfigs.find(Id); It != BaseConfigs.end()) return It->second;
+	if (EIMods::HasFormula("lmp_base_config"))
+	{
+		auto Input = ei::modjson::Value::makeObject();
+		Input.object["base"] = ei::modjson::Value::makeString(Id);
+		auto Value = Config.table();
+		if (!EIMods::TableFormula(this, "lmp_base_config", Value, Input, "original_multiplayer",
+			[&](auto& V) { return ei::lmp::BaseConfig(Id).read(V); })) return Config;
+		Config.read(Value);
+	}
+	BaseConfigs.emplace(Id, Config);
+	return Config;
+}
+
 FString UEILmpSubsystem::BaseTitle(const FString& Base) const
 {
+	if (!Bases().Contains(Base)) return Base;
 	if (const FString* Known = CachedTitles.Find(Base)) return *Known;
-	const int32 I = ei::lmp::baseIndex(LmpNarrow(Base));
-	auto* Data = LmpData(GetGameInstance());
-	if (I < 0 || !Data || !Data->IsOpen()) return Base;
-	const std::unique_ptr<ei::ResArchive> Arc = ei::ResArchive::fromBytes(Data->Game().readFile("res/textslmp.res"));
-	const ei::Bytes Bytes = Arc ? Arc->read("string lmp_allod_name_" + std::to_string(I)) : ei::Bytes();
-	const FString Title = LmpWide(ei::text::toUtf8(Bytes, Data->Game().codePage)).TrimStartAndEnd();
+	const auto Config = ConfigFor(Base);
+	auto& Game = LmpData(GetGameInstance())->Game();
+	const auto Bytes = Game.textsLmp ? Game.textsLmp->read(Config.title) : ei::Bytes{};
+	const FString Title = LmpWide(Bytes.empty() ? Game.text(Config.title) : ei::text::toUtf8(Bytes, Game.codePage)).TrimStartAndEnd();
 	CachedTitles.Add(Base, Title.IsEmpty() ? Base : Title);
 	return CachedTitles[Base];
 }
@@ -330,7 +365,7 @@ std::vector<ei::lmp::QuestZone> UEILmpSubsystem::QuestZones(const UObject* Conte
 bool UEILmpSubsystem::BeginGame(const FString& Base, FString& Error)
 {
 	if (!Enter(Error)) return false;
-	if (ei::lmp::baseIndex(LmpNarrow(Base)) < 0) {Error = TEXT("base"); return false;}
+	if (!Bases().Contains(Base)) {Error = TEXT("base"); return false;}
 	HostFile = SelectedFile();
 	if (HostFile.IsEmpty() || !SelectedCharacter(HostCharacter)) {Error = EIText::T(TEXT("No character selected")); return false;}
 	Cycle.reset(LmpNarrow(Base));
@@ -347,15 +382,23 @@ bool UEILmpSubsystem::BeginGame(const FString& Base, FString& Error)
 		const auto* S = Self.Get();
 		if (!S) return std::vector<std::string>();
 		const std::vector<ei::lmp::QuestZone> Zones = S->QuestZones(S->GetGameInstance()->GetWorld());
-		std::vector<std::string> Offered = ei::lmp::offers(Zones, S->Cycle.base, S->Cycle.last, [](int N) {return FMath::RandHelper(N);});
+		std::vector<std::string> Offered = ei::lmp::offers(Zones, S->Cycle.base, S->Cycle.last, [](int N) {return FMath::RandHelper(N);},
+			[S](const std::string& Mpr, int Count)
+			{
+				float N = 1;
+				if (EIMods::HasFormula("lmp_quests_per_location"))
+					EIMods::Formula(S, "lmp_quests_per_location", N, {{"quest_count", double(Count)}}, nullptr, {},
+						{{"base", S->Cycle.base}, {"mpr", Mpr}});
+				return int(N);
+			});
 		// Test runs may name the quest its group offers, as new_lmp_game's `quest` does (tests).
 		FString Wanted;
 		if (FParse::Value(FCommandLine::Get(), TEXT("EILmpOffer="), Wanted))
 			for (const ei::lmp::QuestZone& W : Zones)
-				if (W.id == LmpNarrow(Wanted))
+				if (W.id == LmpNarrow(Wanted) && std::find(Offered.begin(), Offered.end(), W.id) == Offered.end())
 					for (std::string& Offer : Offered)
 						for (const ei::lmp::QuestZone& Z : Zones)
-							if (Z.id == Offer && Z.mpr == W.mpr) {Offer = W.id;break;}
+							if (Z.id == Offer && Z.mpr == W.mpr) {Offer = W.id;return Offered;}
 		return Offered;
 	};
 	bWorldBegun = false;
@@ -426,15 +469,14 @@ void UEILmpSubsystem::WorldReady(AEIPlayGameMode& Mode)
 		auto* Data = UEIGameDataSubsystem::Get(&Mode);
 		UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(&Mode);
 		// LmpMode.base_vars, SideQuests.lmp_offer: a new server.
-		const int32 I = ei::lmp::baseIndex(Cycle.base);
+		const auto Config = ConfigFor(LmpWide(Cycle.base));
 		std::vector<std::string> Intros;
-		for (const char* Kind : {"q", "k"})
+		for (const std::string& Name : Config.intros)
 		{
-			const std::string Name = "intro_" + std::to_string(I + 1) + Kind;
 			const std::string Text = Data ? Data->Game().text("briefing " + Name) : std::string();
 			Intros.push_back("b." + ei::lmp::speaker(Text) + "." + Name);
 		}
-		Apply(&Mode, Cycle.baseVars(Intros, [Script](const std::string& Key) {return Script ? Script->Var(Key) : 0.0f;}));
+		Apply(&Mode, Cycle.baseVars(Intros, [Script](const std::string& Key) {return Script ? Script->Var(Key) : 0.0f;}, &Config));
 		// A guest's own base offers nothing: its way to the quest is open (SideQuests.take_lmp's erase).
 		if (Away.IsSet()) Apply(&Mode, {{ei::lmp::GameZoneVar, 0, true}});
 		else Apply(&Mode, Cycle.offer());
@@ -528,13 +570,14 @@ void UEILmpSubsystem::PayAll(AEIPlayGameMode& Mode, int32 Money, float Experienc
 		for (const int64 Owner : AtPrivateBase) AtBase.push_back(Owner);
 		Payees = ei::lmp::handInPayees(Cached, Connected, AtBase);
 	}
-	const ei::lmp::HandInShare Share = ei::lmp::handInShare(Money, Experience, 1 + Payees.live.size() + Payees.atBase.size());
+	const int32 Count = int32(1 + Payees.live.size() + Payees.atBase.size());
+	const ei::lmp::HandInShare Share = ei::lmp::handInShare(Money, Experience, Count);
 	LastHandInShare = Share.money;
 	LastHandInWhole = Money;
 	LastHandInExpShare = Share.exp;
 	LastHandInExpWhole = Experience;
 	if (auto* GS = Mode.GetWorld()->GetGameState<AEIPlayGameState>()) GS->Money += Share.money;
-	if (AEIUnit* Hero = AEIPlayGameMode::MainHero(&Mode)) Hero->GainExperience(Share.exp);
+	if (AEIUnit* Hero = AEIPlayGameMode::MainHero(&Mode)) Hero->AwardShare(Share.exp, Experience, Count, "quest");
 	if (Session)
 	{
 		for (const long long Owner : Payees.live) GuestPurse(Owner) += Share.money;
@@ -542,10 +585,12 @@ void UEILmpSubsystem::PayAll(AEIPlayGameMode& Mode, int32 Money, float Experienc
 		{
 			ei::lmp::HandInCredit& Credit = BaseCredits.FindOrAdd(Owner);
 			Credit.money += Share.money;
-			Credit.exp += Share.exp;
+			// Store the final share once. applyCredit on return must not invoke the hook again.
+			Credit.exp += EIMods::ExperienceShare(&Mode, GuestCharacters.FindChecked(Owner).prototype, true, false,
+				Share.exp, Experience, Count, "quest");
 		}
 		for (AEIUnit* Guest : Session->ConnectedGuestHeroes())
-			if (Guest) Guest->GainExperience(Share.exp);
+			if (Guest) Guest->AwardShare(Share.exp, Experience, Count, "quest");
 		HandInsPaid += int32(Payees.live.size());
 		HandInsHeld += int32(Payees.atBase.size());
 	}
@@ -966,6 +1011,15 @@ bool UEILmpSubsystem::NewCharacter(const FString& Prototype, ei::lmp::Character&
 	const std::string P = LmpNarrow(Prototype);
 	const ei::Database& Db = *Data->Game().db;
 	if (!ei::lmp::create(P, Db.find("monster_prototypes", P), Db.find("npcs", P), Out)) return false;
+	if (EIMods::HasFormula("lmp_character_attributes"))
+	{
+		auto Rules = Out.attributes.table();
+		if (!EIMods::TableFormula(this, "lmp_character_attributes", Rules, {}, "original_multiplayer",
+			[](auto& V) { return ei::lmp::AttributeRules{}.read(V); })) return false;
+		Out.attributes.read(Rules);
+		Out.str = Out.dex = Out.intel = Out.attributes.initial;
+		ei::lmp::reshape(Out);
+	}
 	const TArray<FString> V = Voices(Faces(true).Contains(Prototype));
 	Out.voice = V.IsEmpty() ? std::string() : LmpNarrow(V[0]);
 	return true;
@@ -997,6 +1051,12 @@ FString UEILmpSubsystem::ToJson(const ei::lmp::Character& C)
 	TArray<TSharedPtr<FJsonValue>> Skills;
 	for (int32 V : C.skills) Skills.Add(MakeShared<FJsonValueNumber>(V));
 	J->SetArrayField(TEXT("skills"), Skills);
+	if (C.extraSkills.size() == 3)
+	{
+		TArray<TSharedPtr<FJsonValue>> Extra;
+		for (uint8 V : C.extraSkills) Extra.Add(MakeShared<FJsonValueNumber>(V));
+		J->SetArrayField(TEXT("extra_skills"), Extra);
+	}
 	J->SetNumberField(TEXT("str"), C.str);
 	J->SetNumberField(TEXT("dex"), C.dex);
 	J->SetNumberField(TEXT("int"), C.intel);
@@ -1042,6 +1102,17 @@ bool UEILmpSubsystem::FromJson(const FString& Text, ei::lmp::Character& Out)
 	const TArray<TSharedPtr<FJsonValue>>* Skills = nullptr;
 	if (J->TryGetArrayField(TEXT("skills"), Skills))
 		for (int32 I = 0; I < Skills->Num() && I < int32(C.skills.size()); ++I) C.skills[size_t(I)] = FMath::Clamp(int32((*Skills)[I]->AsNumber()), 0, 1000);
+	if (J->TryGetArrayField(TEXT("extra_skills"), Skills) && Skills->Num() == 3)
+		for (const auto& Value : *Skills)
+		{
+			double Level = 0;
+			if (!Value.IsValid() || !Value->TryGetNumber(Level) || !(Level >= 0 && Level <= 255) || Level != int32(Level))
+			{
+				C.extraSkills.clear();
+				break;
+			}
+			C.extraSkills.push_back(uint8(Level));
+		}
 	double N = 0;
 	if (J->TryGetNumberField(TEXT("str"), N)) C.str = int32(N);
 	if (J->TryGetNumberField(TEXT("dex"), N)) C.dex = int32(N);
@@ -1092,6 +1163,7 @@ bool UEILmpSubsystem::MakeRecord(const ei::lmp::Character& C, FEISavedUnit& Out,
 	R.Spells = Strings(C.spells);
 	R.bSpells = true;
 	for (int32 Skill : T.skills) R.Skills.Add(Skill);
+	if (C.extraSkills.size() == 3) R.ExtraSkills.Append(C.extraSkills.data(), 3);
 	R.TrainedPerks = Strings(C.perks);
 	R.Grants = {T.str, T.dex, T.intel};
 	R.Experience = C.exp;
@@ -1116,6 +1188,8 @@ void UEILmpSubsystem::ReadRecord(const FEISavedUnit& Saved, int32 Money, ei::lmp
 	C.spells = Strings(Saved.Spells);
 	C.perks = Strings(Saved.TrainedPerks);
 	for (int32 I = 0; I < Saved.Skills.Num() && I < int32(C.skills.size()); ++I) C.skills[size_t(I)] = Saved.Skills[I];
+	C.extraSkills.clear();
+	if (Saved.ExtraSkills.Num() == 3) C.extraSkills.assign(Saved.ExtraSkills.GetData(), Saved.ExtraSkills.GetData() + 3);
 	auto* Data = LmpData(GetGameInstance());
 	const ei::DbRow* Npc = Data && Data->IsOpen() && Data->Game().db ? Data->Game().db->find("npcs", C.prototype) : nullptr;
 	if (Npc && Saved.Grants.Num() == 3)
@@ -1267,7 +1341,7 @@ bool UEILmpSubsystem::TakeDeparted(int64 Owner)
 void UEILmpSubsystem::ReceiveAway(const FString& Base, const FString& Quest)
 {
 	auto* Frontend = GetGameInstance()->GetSubsystem<UEICoopFrontend>();
-	if (!bActive || !Frontend || ei::lmp::baseIndex(LmpNarrow(Base)) < 0) return;
+	if (!bActive || !Frontend || !Bases().Contains(Base)) return;
 	Away = FAway{Frontend->Address, Frontend->JoinPassword, Base, Quest};
 	BaseChoice = Base;
 	++AwayBegun;
@@ -1541,10 +1615,14 @@ bool FEILmpBagKeptTest::RunTest(const FString& Parameters)
 	// GitHub #123: the multiplayer character's bag, through its file and the next session's first spawn.
 	ei::lmp::Character C;
 	C.prototype = "test hero";
+	C.extraSkills = {0, 17, 255};
 	C.bag = {{"test leggings", 1}, {"test potion", 3}};
 	ei::lmp::Character Back;
 	TestTrue(TEXT("the file reads back"), UEILmpSubsystem::FromJson(UEILmpSubsystem::ToJson(C), Back));
 	TestTrue(TEXT("the bag is in the file"), Back.bag == C.bag);
+	TestTrue(TEXT("the three script-only skills survive an LMP roundtrip"), Back.extraSkills == C.extraSkills);
+	TestTrue(TEXT("an invalid skill byte discards the optional list"), UEILmpSubsystem::FromJson(
+		TEXT("{\"magic\":\"EIMP\",\"prototype\":\"x\",\"extra_skills\":[1,2,256]}"), Back) && Back.extraSkills.empty());
 	// A file's (or a guest's) bag is bounded: no empty ids, no counts under 1, at most 1000000.
 	ei::lmp::Character Odd;
 	TestTrue(TEXT("an odd bag reads"), UEILmpSubsystem::FromJson(TEXT("{\"magic\":\"EIMP\",\"prototype\":\"x\",\"bag\":[{\"id\":\"a\",\"count\":0},")
@@ -1777,7 +1855,7 @@ bool FEILmpDepartureProjectionTest::RunTest(const FString& Parameters)
 		Mode->LmpBodiesLeft.Reset();
 		GS->Money = 533;
 		GS->Bag = {{TEXT("test find"), 2}};
-		Hero->Kill();
+		Hero->Kill(ei::anim::BlowSide::Front);
 		constexpr float UnbuffedHP = 100.0f;
 		constexpr float MaxMana = 40.0f;
 		const float Multiplier = bWithBody ? 2.0f / 3.0f : 2.0f;
@@ -1867,7 +1945,7 @@ bool FEILmpDepartureProjectionTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("150 gold loses 7.5: 8"), Lost(150), 8);
 	TestEqual(TEXT("guest body contains its own finds"), GuestBody.Body.Loot, TArray<FString>{TEXT("money[10]"), TEXT("guest find[3]")});
 	TestEqual(TEXT("preparing guest body leaves its bag"), GuestBag.FindRef(TEXT("guest find")), 3);
-	Hero->Kill();
+	Hero->Kill(ei::anim::BlowSide::Front);
 	Hero->Mana = 0.0f;
 	Hero->Rise(1.0f);
 	TestEqual(TEXT("manual field rise retains its limited health"), Hero->HP, 1.0f);
@@ -1901,7 +1979,7 @@ bool FEILmpDepartureProjectionTest::RunTest(const FString& Parameters)
 	Helper->bPlayerUnit = true;
 	AI->Possess(Helper);
 	Hero->SetActorLocation(FVector(25.0, 0.0, 0.0));
-	Hero->Kill();
+	Hero->Kill(ei::anim::BlowSide::Front);
 	Host->SetParty({Helper, Hero});
 	Host->SelectOnly(Helper);
 	Helper->bPet = true;

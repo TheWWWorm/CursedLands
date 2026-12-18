@@ -69,8 +69,15 @@ bool FEICoopOneUnderMenusTest::RunTest(const FString& Parameters)
 
     TestFalse(TEXT("host: no menu over the field"), Host->SeatMenusOver());
     TestFalse(TEXT("guest: no menu over the field"), Guest->SeatMenusOver());
+    // CL-932: sharing the rule must not let one seat's pending request cover the other's field.
     Mode->bObjectivesPending = true;
+    TestTrue(TEXT("host alone requested objectives"), Host->SeatMenusOver());
+    TestFalse(TEXT("guest still sees the field"), Guest->SeatMenusOver());
+    Mode->bObjectivesPending = false;
     Guest->bGuestObjectivesPending = true;
+    TestTrue(TEXT("guest alone requested objectives"), Guest->SeatMenusOver());
+    TestFalse(TEXT("host still sees the field"), Host->SeatMenusOver());
+    Mode->bObjectivesPending = true;
     ON_SCOPE_EXIT {Mode->bObjectivesPending = false; Guest->bGuestObjectivesPending = false;};
     TestTrue(TEXT("host: the objectives screen covers the field"), Host->SeatMenusOver());
     TestTrue(TEXT("guest: the objectives screen covers the field (before: the guest drew its strip under it)"), Guest->SeatMenusOver());

@@ -126,6 +126,7 @@ struct FEICoopGuestScenery
 	UPROPERTY() int64 LeverRevision = -1;
 	UPROPERTY() int64 ObjectRevision = -1;
 	UPROPERTY() FString QuestMob;           // AEIMapActor::SideQuest(): the quest .mob merged at load
+	UPROPERTY() TArray<uint8> AddedMobModes;
 	UPROPERTY() TArray<FString> AddedMobs;  // AEIMapActor::AddedMobs, in order
 	UPROPERTY() TArray<FEISavedLever> Levers;
 	UPROPERTY() TArray<FEISavedScriptObject> Objects;

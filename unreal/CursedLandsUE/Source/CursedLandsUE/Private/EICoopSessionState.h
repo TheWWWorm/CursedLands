@@ -73,6 +73,7 @@ struct FEICoopSessionGuest
     ei::coopguest::Joiner Joiner;
     FString Tally;
     int64 Sequence=0;
+    uint8 GodMode = 0;
     // coop_checkpoint.gd: the host's story and world at this tally's last complete package; a shared
     // resume makes every later package replace the guest's story (Checkpoint.adopt replace_checkpoint).
     FString CheckpointHost,CheckpointWorld;
@@ -101,6 +102,7 @@ struct FEICoopSessionPeerRef
     // Session._send_world_state: the world epoch whose story events this peer was given at its
     // activation, and the movie serial it was sent (EICoopBroadcast.cpp ReplayStoryEvents).
     uint64 StoryEpoch=0;
+    TArray<FEICoopGuestEvent> ResumedSpells;  // for a guest already playing, once its current baseline is up
     int64 MovieSeen=-1;
     FString CharacterPrototype;
     FGuid ResumeKey;
@@ -213,11 +215,14 @@ struct FEICoopSessionAuthority
     // at the load, or taken by its claim).
     std::vector<ei::coopguest::SavedHero> SavedHeroRows;
     TMap<FString,int64> HeroHolders;
+    // Whose hero this session's zones name by a guest key (UEICoopSessionSubsystem::TakeSpellName, CL-993).
+    TMap<FString,int64> SpellNames;
     bool bLobbyHeroRowsRead=false;
     int32 HeroClaims=0,HeroClaimsRefused=0;
     // Followers' players (session.gd's controller of a hired companion or tamed pet), by companion number and pet id.
     TMap<int32,int64> MercOwners;
     TMap<FGuid,int64> PetOwners;
+    TMap<FGuid,int64> ScriptControlOwners;
     int32 FollowersAssigned=0,FollowerGrants=0,FollowersLent=0;
     int32 GuestsRestored=0,GuestsResumed=0,ProgressParts=0;
     bool bGuestLoad=false;  // CoopProgress._loading: the next zone entry follows a load

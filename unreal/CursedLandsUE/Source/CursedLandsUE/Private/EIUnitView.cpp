@@ -1,4 +1,6 @@
 #include "EIUnitView.h"
+#include "EIFormats_campgrants.h"
+#include "EIFormats_ambient.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
 #include "EIFigureComponent.h"
@@ -7,6 +9,7 @@
 #include "EIGameData.h"
 #include "EIFormats_fog.h"
 #include "EIUnitFog.h"
+#include "EIScriptSubsystem.h"
 #include "EIFormats_wounds.h"
 #include "Components/CapsuleComponent.h"
 #include "EngineUtils.h"
@@ -28,7 +31,6 @@ int32 ApplyWoundLevels(const ei::unitview::Record& View, UEIFigureComponent& Fig
     ei::play::Body Body{};
     Body.empty = !View.hasBody;
     Body.maxHp = View.maxHealth;
-    int32 Severed = 0;
     if (View.hasBody)
     {
         for (size_t I = 0; I < View.body.size(); ++I)
@@ -41,27 +43,58 @@ int32 ApplyWoundLevels(const ei::unitview::Record& View, UEIFigureComponent& Fig
             Out.cur = In.current;
             Out.max = In.maximum;
             Out.state = In.state;
-            if (In.state == 1) Severed |= int32(In.sever);
         }
     }
-    const auto Levels = ei::wounds::levels(Body, Figure.WoundCharacter(), Figure.WoundCover());
-    Figure.SetWounds(Levels.data());
-    return Severed;
+    Figure.ShowWounds(Body);  // the unit's own function (CL-972)
+    return ei::play::severedMask(Body);  // the host's rule (CL-967); a part's `sever` names the damage that cuts it
+}
+
+void CarryCharacterFacts(AEIUnit& Unit, const FEISavedUnit& Record, bool bCharacter, bool bExperience, bool bAuthority)
+{
+    if (Record.ExtraSkills.Num() == 3) Unit.ExtraSkills = Record.ExtraSkills;
+    else if (bCharacter) Unit.ExtraSkills.Reset();
+    if (bExperience)
+    {
+        Unit.Experience = Record.Experience;
+        Unit.TotalExperience = Unit.Stats.TotalExperience = Record.TotalExperience;
+        Unit.ExperienceDebt = Record.ExperienceDebt;
+        if (bAuthority) Unit.LuaPartyVars = Record.LuaPartyVars;
+    }
+    if (!bCharacter) return;
+    if (Record.bSpells) Unit.Spells = Record.Spells;
+    if (Record.Skills.Num() == ei::play::SkillCount)
+    {
+        Unit.Skills = Record.Skills;
+        Unit.TrainedPerks = Record.TrainedPerks;
+        // CL-592: the record's reset baseline (a GH-310 preset hero's starting skills) goes with its training.
+        Unit.StartingPerks = Record.StartingPerks;
+        Unit.StartingSkills = Record.StartingSkills.Num() == ei::play::SkillCount ? Record.StartingSkills : TArray<int32>();
+    }
+    if (Record.Grants.Num() == 3)
+    {
+        Unit.GrantStr = Record.Grants[0];
+        Unit.GrantDex = Record.Grants[1];
+        Unit.GrantInt = Record.Grants[2];
+    }
+    Unit.TrainingRefundCredit = Record.TrainingRefundCredit;  // AUD-4ae3f87
+    // The clerk's receipt. A guest's hero deployed from its record had lost it, and EICampGrants::CatchUp reads it.
+    if (bAuthority) Unit.CampChoice = UTF8_TO_TCHAR(ei::campgrants::encode(ei::campgrants::sanitize(TCHAR_TO_UTF8(*Record.CampChoice))).c_str());
 }
 
 bool ApplyCharacterRecord(AEIUnit& Unit, const FEISavedUnit& Record, bool Incremental)
 {
-    bool Changed = false;
+    // Full deployments build a fresh hero before applying its saved wounds.
+    // Incremental view snapshots carry no authority over party script state.
+    bool Changed = Record.bSpells && (!Incremental || Unit.Spells != Record.Spells);
+    const bool HasSkills = Record.Skills.Num() == ei::play::SkillCount;
+    if (Record.bSpells) Unit.Spells = Record.Spells;
+    if (!Incremental) Unit.LuaPartyVars = Record.LuaPartyVars;
     // A record's voice is the character's (AUD-5a0db2b); a record without one keeps the unit's.
     if (!Record.Voice.IsEmpty() && Unit.SpawnRecord.Voice != Record.Voice) {Unit.SpawnRecord.Voice = Record.Voice;Changed = true;}
     if (!Record.DisplayName.IsEmpty())
     {
         Changed |= Unit.DisplayName != Record.DisplayName;
         RestoreName(Unit, Record);
-    }
-    if (Record.bSpells && (!Incremental || Unit.Spells != Record.Spells))
-    {
-        Unit.Spells = Record.Spells;Changed = true;
     }
     const bool Items = Record.bItems && (!Incremental || Unit.QuickItems != Record.QuickItems || Unit.QuestItems != Record.QuestItems);
     if (Items)
@@ -84,38 +117,20 @@ bool ApplyCharacterRecord(AEIUnit& Unit, const FEISavedUnit& Record, bool Increm
             Unit.WeaponSlots = Record.WeaponSlots;Unit.EnsureWeaponCellInstances();
         }
     }
-    const bool HasSkills = Record.Skills.Num() == ei::play::SkillCount;
     const bool HasGrants = Record.Grants.Num() == 3;
-    // CL-592: the record's reset baseline (a GH-310 preset hero's starting skills) goes with its training.
-    if (HasSkills) Unit.StartingSkills = Record.StartingSkills.Num() == ei::play::SkillCount ? Record.StartingSkills : TArray<int32>();
     const bool Training = (HasSkills || HasGrants) && (!Incremental
         || (HasSkills && (Unit.Skills != Record.Skills || Unit.TrainedPerks != Record.TrainedPerks || Unit.TrainingRefundCredit != Record.TrainingRefundCredit))
         || (HasGrants && (Unit.GrantStr != Record.Grants[0] || Unit.GrantDex != Record.Grants[1] || Unit.GrantInt != Record.Grants[2]))
         || Unit.TotalExperience != Record.TotalExperience);
-    if (Training)
+    if (HasSkills || HasGrants)
     {
-        ei::play::Training Value;
-        const auto& Skills = HasSkills ? Record.Skills : Unit.Skills;
-        const auto& Perks = HasSkills ? Record.TrainedPerks : Unit.TrainedPerks;
-        for (int32 I = 0; I < ei::play::SkillCount && I < Skills.Num(); ++I) Value.skills[size_t(I)] = Skills[I];
-        for (const FString& Perk : Perks) Value.perks.emplace_back(TCHAR_TO_UTF8(*Perk));
-        if (HasGrants) {Value.str = Record.Grants[0];Value.dex = Record.Grants[1];Value.intel = Record.Grants[2];}
-        Value.refundCredit = Record.TrainingRefundCredit;  // AUD-4ae3f87
-        Unit.TotalExperience = Record.TotalExperience;Unit.Stats.TotalExperience = Record.TotalExperience;
-        Unit.ExperienceDebt = Record.ExperienceDebt;
-        // Training recomputes equipment too. Apply both domains exactly once.
-        Unit.ApplyTraining(Value, Record.Experience);Changed = true;
+        Changed |= Training || Unit.Experience != Record.Experience || Unit.ExperienceDebt != Record.ExperienceDebt;
+        CarryCharacterFacts(Unit, Record, true, true, !Incremental);
     }
-    else
-    {
-        if (Gear) Unit.RefreshEquipment();
-        else if (Items) Unit.RefreshLoad();
-        if (HasSkills || HasGrants)
-        {
-            Changed |= Unit.Experience != Record.Experience || Unit.ExperienceDebt != Record.ExperienceDebt;
-            Unit.Experience = Record.Experience;Unit.ExperienceDebt = Record.ExperienceDebt;
-        }
-    }
+    // Training recomputes equipment too. Apply both domains exactly once.
+    if (Training) Unit.RefitTraining();
+    else if (Gear) Unit.RefreshEquipment();
+    else if (Items) Unit.RefreshLoad();
     if (Incremental) {Unit.HP = Record.HP;Unit.Mana = Record.Mana;}
     return Changed;
 }
@@ -239,8 +254,28 @@ FVector FeetOf(const AActor* Actor)
     return Actor ? Actor->GetActorLocation() : FVector::ZeroVector;
 }
 
+bool DrawAll(const AActor& Body)
+{
+    const auto* Script = UEIScriptSubsystem::Get(&Body);
+    return Script && Script->ShowAllUnits();
+}
+
+void RefreshFogDrawing(UWorld* World)
+{
+    // A stationary unit may never get another pose. Refresh the existing fogged bodies now.
+    auto Refresh = [](AActor& Body, UEIFigureComponent* Figure, float& Shown, bool bHidden, const ei::spells::Buffs& Effects)
+    {
+        SetFogVisibility(Body, Figure, Shown, true, bHidden, true, false, ei::spells::figureStealth(Effects));
+    };
+    for (TActorIterator<AEIUnit> It(World); It; ++It)
+        if (It->bFogged) Refresh(**It, It->Figure, It->FogShown, It->bScriptHidden || It->bShotHidden, It->Buffs);
+    for (TActorIterator<AEICoopReplica> It(World); It; ++It)
+        if (It->bFogShownFogged) Refresh(**It, It->Figure, It->FogShown, false, It->Effects);
+}
+
 void FogFadeStep(AActor& Body, UEIFigureComponent* Figure, float& Shown, bool bFogged, float SpellStealth, float Dt)
 {
+    if (bFogged && DrawAll(Body)) bFogged = false;
     const float Was = Shown;
     Shown = ei::fog::fadeStep(Shown, bFogged, Dt);
     if (bFogged && Shown <= 0.0f && Was > 0.0f && !Body.IsHidden()) Body.SetActorHiddenInGame(true);
@@ -252,6 +287,11 @@ void FogFadeStep(AActor& Body, UEIFigureComponent* Figure, float& Shown, bool bF
 void SetFogVisibility(AActor& Body, UEIFigureComponent* Figure, float& Shown, bool bFogged,
     bool bScriptHidden, bool bWasFogged, bool bCanFade, float SpellStealth)
 {
+    if (bFogged && DrawAll(Body))
+    {
+        bFogged = false;
+        bCanFade = false;
+    }
     if (bScriptHidden || !bCanFade)
     {
         Shown = bFogged ? 0.f : 1.f;
@@ -321,7 +361,7 @@ bool ReadPresentation(AActor* Actor, Presentation& Out)
         Out.Visible = !Unit->IsHidden() && !Unit->bScriptHidden && !Unit->bFogged;
         Out.PlayerUnit = Unit->bPlayerUnit;
         Out.Radius = Unit->BodyRadius();Out.Stance = uint8(Unit->Stance);
-        Out.Moving = Unit->GetVelocity().Size2D() > 10.0;
+        Out.Moving = ei::ambient::shownMoving(Unit->GetVelocity().Size2D());
         Out.Silenced = ei::spells::buffSilenced(Unit->Buffs);
         Out.BodyOwner = Unit->LmpBodyOwner;
         Out.FogHidden = Unit->IsHidden() && Unit->bFogged && !Unit->bScriptHidden;

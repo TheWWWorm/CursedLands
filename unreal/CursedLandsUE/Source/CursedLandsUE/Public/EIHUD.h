@@ -260,6 +260,9 @@ public:
 	int32 SpellTiles = 0, SpellGlows = 0, SpellCellClicks = 0, SpellDimmed = 0, SpellRunes = 0;
 	FString SpellTip;
 	int32 FacesDrawn = 0, FaceTiles = 0, FaceClicks = 0, FaceFollows = 0;
+#if !UE_BUILD_SHIPPING
+	float FaceHealthLimit = 0.f, FaceManaLimit = 0.f;
+#endif
 	int32 FaceOwn = 0;  // FaceUnits before the other players' heroes (PartyFaces' read-only cells)
 	// The strip drawn last (ei::hud::faceStrip, a guest's layout too: ONE-c51fa46): a cell, the cell under a point.
 	ei::hud::Rect FaceCellAt(int32 I) const;

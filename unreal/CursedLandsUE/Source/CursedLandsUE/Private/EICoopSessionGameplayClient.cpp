@@ -224,6 +224,7 @@ bool AEICoopSessionPlayerController::InstallGameplayActors() {
     const bool bReplaceMap=ReplicaMap && bBaselineNewWorld && !ReplicaMapKey.IsEmpty() && ReplicaMapKey!=MapKey;
     if(!ReplicaMap || bReplaceMap) {
         // Load audit LDP: the map built when the host announced this zone, when the header names the same one.
+        FString Error;
         bool bEnvironment=false;
         NewMap = EICoopZoneAhead::Take(*GetWorld(),PendingGameplay.Map,PendingGameplay.Mob,RenderMode,bEnvironment);
         if (!NewMap) {
@@ -231,12 +232,9 @@ bool AEICoopSessionPlayerController::InstallGameplayActors() {
             if (!bEnvironment && !bReplaceMap) RenderMode = EIWorldPresentation::SpawnCampaignEnvironment(*GetWorld());
             NewMap = EIWorldPresentation::SpawnCampaignMap(*GetWorld(), false);
             if (!NewMap) return false;
-            FString Error;
             if(!NewMap->LoadMap(UEIGameDataSubsystem::DefaultRoot(),PendingGameplay.Map,PendingGameplay.Mob,false,false,Error))return false;
         }
-        if(!NewMap->TerrainData() || !NewMap->GetTerrainMaterial() || NewMap->Stats.FindRef(TEXT("quantized_height_cells"))<=0 ||
-            NewMap->Stats.FindRef(TEXT("mob_objects"))<=0 || NewMap->Stats.FindRef(TEXT("placed_parts"))<=0)return false;
-
+        if (!EIWorldPresentation::CampaignMapReady(*NewMap, Error)) return false;
     }
     for(const auto& Row:PendingRows) {
         // A held unit keeps its actor (and figure, and playback): only the read view restarts.

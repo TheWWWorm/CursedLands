@@ -80,6 +80,23 @@ bool FEIScriptIdentityAcceptance::RunTest(const FString& Parameters) {
  TestFalse(TEXT("two party rows cannot masquerade as one map actor"),EIScriptIdentity::ValidateArchive(*Alias));
  auto* Redeploy=NewObject<UEISaveGame>();Redeploy->bRedeploy=true;Redeploy->Party.Add(MapRecord);
  TestTrue(TEXT("redeployed party descriptor is not a locator in the current map"),EIScriptIdentity::ValidateArchive(*Redeploy));
+ // CL-319: a party record is a live actor here only under the host's deploy rule (ei::training::partyRecordOnField). One
+ // that waits off the field may keep an identity this zone uses again; one that deploys here may not.
+ auto* Field=NewObject<UEISaveGame>();Field->Zone=TEXT("gz1g");Field->CurrentParty=TEXT("merchants");
+ Field->Party.Add(Disk->Party[0]);Field->Party.Add(Disk->Party[0]);
+ TestFalse(TEXT("two deployed party records cannot share an identity"),EIScriptIdentity::ValidateArchive(*Field));
+ FEISavedUnit& Waits=Field->Party[1];
+ Waits.bTravelWaiting=true;Waits.TravelWaitingZone=TEXT("GZ1G");
+ TestTrue(TEXT("a mercenary waiting in this zone is not deployed here: its identity may repeat"),EIScriptIdentity::ValidateArchive(*Field));
+ Waits.TravelWaitingZone=TEXT("bz7g");
+ TestFalse(TEXT("one whose farewell was in another zone deploys here: the duplicate is refused"),EIScriptIdentity::ValidateArchive(*Field));
+ Waits.bTravelWaiting=false;Waits.TravelWaitingZone.Reset();Waits.bPetRecord=true;Waits.PetParty=TEXT("merchants");
+ TestFalse(TEXT("the current party's pet deploys here: the duplicate is refused"),EIScriptIdentity::ValidateArchive(*Field));
+ Waits.PetParty=TEXT("hunters");
+ TestTrue(TEXT("another party's pet waits: its identity may repeat"),EIScriptIdentity::ValidateArchive(*Field));
+ // The host compares the party keys exactly. The validator's own copy ignored case, so it refused this save.
+ Waits.PetParty=TEXT("Merchants");
+ TestTrue(TEXT("a party key that differs by case is another party, as in the host's deploy"),EIScriptIdentity::ValidateArchive(*Field));
  auto* Merc=Loaded.Unit();auto* Rehired=Loaded.Unit();
  if(!TestTrue(TEXT("mercenary fixtures"),Merc&&Rehired))return false;
  const int64 Named=ei::script::nameId("merc1");Merc->MercNumber=1;Merc->ScriptId=Named;After->AddUnit(Merc);After->OnUnitRemoved(Merc);Merc->Destroy();

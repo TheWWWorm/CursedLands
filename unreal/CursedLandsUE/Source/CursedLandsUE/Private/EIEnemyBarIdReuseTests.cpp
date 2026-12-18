@@ -48,6 +48,23 @@ bool FEIEnemyBarIdReuseTest::RunTest(const FString& Parameters)
 	// The same object read again keeps its rows.
 	Hud->EnemyBarUnit(Newcomer);
 	TestTrue(TEXT("the same unit read again keeps its bar"), Hud->EnemyBarState.alpha.count(Id) == 1);
+
+	// AUD-7161977: a candidate whose bar never showed (healthy, not fighting) leaves no health row behind when it goes out
+	// of range; back at a quarter of its health its bar starts there (before: the kept row eased it down from full).
+	AEIUnit* Idle = World->SpawnActor<AEIUnit>(Spawn);
+	if (!TestNotNull(TEXT("an idle enemy"), Idle)) return false;
+	Idle->Stats.MaxHP = Idle->HP = 100.0f;
+	const Unit Healthy = Hud->EnemyBarUnit(Idle);
+	Hud->EnemyBarState.step({{Healthy, 0, 0}}, 0.05);
+	TestTrue(TEXT("an idle candidate has a health row and no bar"),
+		Hud->EnemyBarState.health.count(Healthy.id) == 1 && Hud->EnemyBarState.alpha.count(Healthy.id) == 0);
+	Hud->EnemyBarState.step({}, 0.05);
+	TestTrue(TEXT("out of range: its health row goes too"), Hud->EnemyBarState.health.count(Healthy.id) == 0);
+	Idle->HP = 25.0f;
+	const Unit Hurt = Hud->EnemyBarUnit(Idle);
+	TestTrue(TEXT("the unit is read at a quarter of its health"), FMath::IsNearlyEqual(fraction(Hurt), 0.25, 1e-6));
+	Hud->EnemyBarState.step({{Hurt, 1, 0}}, 0.03);
+	TestTrue(TEXT("back in range: the bar starts at a quarter"), FMath::IsNearlyEqual(Hud->EnemyBarState.health[Healthy.id].value, 0.25, 1e-6));
 	return !HasAnyErrors();
 }
 #endif

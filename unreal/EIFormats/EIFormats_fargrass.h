@@ -5,11 +5,11 @@
 // its level's grid. A coarse cell keeps one of its four children's roots (a
 // hashed choice per level), so every coarse root is also a fine root with
 // the same placement, colour and wind: a root's membership is the highest
-// level that keeps it. Each root is a six-triangle patch on allowed green
+// level that keeps it. Each root is a low-poly patch on allowed green
 // ground whose 0.36 m support ring is allowed and on its plane, clear of the
 // scenery. Tiles nearer than 96 m are level 0, farther ones level 1, one
 // level coarser everywhere while the plan exceeds 128 tiles. The material
-// fades the patches in from 28 to 36 m (the near tufts collapse there),
+// fades the patches in from 20 to 36 m (the near tufts collapse there),
 // fine-only roots out from 80 to 96 m and all of them before the fog's end.
 // The remake hashes Godot strings and draws Godot's RNG and FastNoiseLite;
 // this port's streams are its own, with the same ranges and nesting.
@@ -24,9 +24,9 @@
 namespace ei {
 namespace fargrass {
 constexpr float Tile = 24.0f, Spacing = Tile / 40.0f, Footprint = 0.36f, CoarseDepth = 96.0f;
-constexpr float NearFadeStart = 28.0f, NearFadeEnd = 36.0f, FineFadeStart = 80.0f, FineFadeEnd = 96.0f;
+constexpr float NearFadeStart = grass::FadeStart, NearFadeEnd = grass::Range, FineFadeStart = 80.0f, FineFadeEnd = 96.0f;
 constexpr float SceneryRadius = 0.56f, SceneryHeight = 0.88f;
-constexpr int Cells = 40, MaxTiles = 128, Triangles = 6, MaxLevel = 12;
+constexpr int Cells = 40, MaxTiles = 128, CoreBlades = 6, Triangles = CoreBlades + 12, MaxLevel = 12;
 
 struct Key {
 	int x = 0, y = 0, z = 0;
@@ -78,7 +78,7 @@ struct Publication {
 };
 Publication publish(const std::vector<Key>& plan, const std::map<Key, bool>& built);
 
-// mesh(): the six turned blades (EI, z up); UV (blade, tip 0 / 1).
+// mesh(): the core tuft and outer blades (EI, z up); UV (blade, tip 0 / 1).
 struct Mesh {
 	std::vector<Vec3> positions, normals;
 	std::vector<Vec2> uv;
@@ -87,7 +87,7 @@ struct Mesh {
 Mesh mesh();
 
 // The vertex program's visibility (for tests): near fade from the focus,
-// fine-only roots by the depth, and the fog end.
+// fine-only roots by ground distance, fog by eye distance.
 float fade(float focusDistance, float depth, int member, float fogStart, float fogEnd);
 }  // namespace fargrass
 }  // namespace ei

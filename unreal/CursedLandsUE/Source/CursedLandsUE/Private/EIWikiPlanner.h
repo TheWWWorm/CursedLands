@@ -128,6 +128,7 @@ private:
  void AddPicked();
  void Import();
  void CopyLink();
+ void CopyLink(TFunctionRef<void(const FString&)> Write);
  FString Summary()const;
  FString SlotTitle(const std::string&)const;
  FString SkillTitle(size_t)const;

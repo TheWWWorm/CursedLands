@@ -998,21 +998,8 @@ bool StepImportRun(const TSharedPtr<FRun>& Run)
 	TSharedPtr<FRun> Self = Run;
 	Run->Work = Async(EAsyncExecution::ThreadPool, [Item, Self]()
 	{
-		try
-		{
-			Prepare(*Item, ContextFor(*Self, Item->Source.Campaign));
-		}
-		catch (const std::exception& E)
-		{
+		if (!EIGodotImport::PrepareGuarded([&Item, &Self]() { Prepare(*Item, ContextFor(*Self, Item->Source.Campaign)); }, Item->Cause, Item->Error))
 			Item->bDamaged = true;
-			Item->Error = ImportWide(E.what());
-		}
-		catch (...)
-		{
-			Item->bDamaged = true;
-			Item->Cause = DamageCause::Unreadable;
-			Item->Error = TEXT("the file could not be read");
-		}
 	});
 	return true;
 }
@@ -1108,6 +1095,25 @@ void ShowNotice(UWorld* World, const FReport& Report)
 	});
 }
 }  // namespace
+
+bool PrepareGuarded(TFunctionRef<void()> Work, DamageCause& Cause, FString& Error)
+{
+	try
+	{
+		Work();
+		return true;
+	}
+	catch (const std::exception& E)
+	{
+		Error = ImportWide(E.what());
+	}
+	catch (...)
+	{
+		Error = TEXT("the file could not be read");
+	}
+	Cause = DamageCause::Unreadable;
+	return false;
+}
 
 void FillSave(UEISaveGame& Save, const Archive& A, const FString& Root)
 {

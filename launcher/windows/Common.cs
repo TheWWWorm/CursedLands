@@ -233,7 +233,7 @@ namespace CursedLands.Launcher
         {
             ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             var client = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("CursedLands-Launcher/1.0.0");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("CursedLands-Launcher/1.0.1");
             return client;
         }
         public static async Task<Release> Check(CancellationToken token)

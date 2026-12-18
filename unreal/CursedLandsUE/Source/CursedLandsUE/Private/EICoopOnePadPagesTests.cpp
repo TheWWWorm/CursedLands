@@ -16,6 +16,7 @@
 #include "EICoopViewWire.h"
 #include "EIGameData.h"
 #include "EIGamepadRing.h"
+#include "EILmp.h"
 #include "EIGamepadSubsystem.h"
 #include "EIHostilitySubsystem.h"
 #include "EIMapActor.h"
@@ -259,8 +260,8 @@ bool FEICoopOnePadPageStateTest::RunTest(const FString& Parameters)
         Seat.FieldPadPageState(TEXT("system"), 0, State);
         TestEqual(Say(TEXT("chat in a network game only (a guest's seat always is one; the isolated host is none)")), State.bChat, P.bGuest);
         TestFalse(Say(TEXT("no players list: the host is in no network game, a guest manages none")), State.bPlayers);
-        TestEqual(Say(TEXT("quick save as the keys allow")), State.bSave, Seat.SeatQuickAllowed(true));
-        TestEqual(Say(TEXT("quick load as the keys allow")), State.bLoad, Seat.SeatQuickAllowed(false));
+        TestEqual(Say(TEXT("quick save as the keys allow")), State.bSave, Seat.FieldQuickAllowed(true));
+        TestEqual(Say(TEXT("quick load as the keys allow")), State.bLoad, Seat.FieldQuickAllowed(false));
     }
     TestTrue(TEXT("one actions page on both seats"), Pages.Num() == 2 && Pages[0] == Pages[1]);
     {
@@ -600,13 +601,55 @@ bool FEICoopOnePadQuickLmpTest::RunTest(const FString& Parameters)
     S.Guest->FieldPadPageState(TEXT("system"), 0, State);
     TestFalse(TEXT("LMP: the ring's Quick save is off (before: the permission alone)"), State.bSave);
     TestFalse(TEXT("LMP: the ring's Quick load is off"), State.bLoad);
-    TestEqual(TEXT("the ring's save is the keys' rule"), State.bSave, S.Guest->SeatQuickAllowed(true));
-    TestEqual(TEXT("the ring's load is the keys' rule"), State.bLoad, S.Guest->SeatQuickAllowed(false));
+    TestEqual(TEXT("the ring's save is the keys' rule"), State.bSave, S.Guest->FieldQuickAllowed(true));
+    TestEqual(TEXT("the ring's load is the keys' rule"), State.bLoad, S.Guest->FieldQuickAllowed(false));
     S.GuestLmp(false);
     S.GuestSplit(true);  // a split party (PAR-7727972) refuses on both
     S.Guest->FieldPadPageState(TEXT("system"), 0, State);
     TestFalse(TEXT("a split party: the ring greys Quick save"), State.bSave);
+    TestTrue(TEXT("but not Quick load, which brings that player back (owner Q-154)"), State.bLoad);
     S.GuestSplit(false);
+    return !HasAnyErrors();
+}
+
+// CL-994: the host's ring, keys and Esc menu offered a save in LMP that its own game then refused without a word, while
+// a guest was told why. Both seats ask one rule: in an LMP game each refuses, names the same reason and asks no save of
+// its game, and the Esc menu's Save and Load are locked on both.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneQuickRuleTest, "CursedLands.Coop.Architecture.OneQuickRule",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneQuickRuleTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePageSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    auto* Lmp = UEILmpSubsystem::Get(S.Host);
+    if (!TestNotNull(TEXT("the game's LMP state"), Lmp) || !TestFalse(TEXT("no LMP game yet"), Lmp->Active())) return false;
+    TGuardValue<bool> Restore(Lmp->bActive, false);
+    S.GuestPermissions(4 | 8);
+    for (const bool bLmp : {false, true})
+    {
+        Lmp->bActive = bLmp;
+        S.GuestLmp(bLmp);
+        for (const bool bSave : {true, false})
+        {
+            const FString Case = FString::Printf(TEXT("%s, %s"), bLmp ? TEXT("LMP") : TEXT("campaign"), bSave ? TEXT("save") : TEXT("load"));
+            for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(S.Host), static_cast<AEICampaignViewController*>(S.Guest)})
+            {
+                const FString Say = Case + (Seat == S.Host ? TEXT(", host") : TEXT(", guest"));
+                Seat == S.Host ? S.AsHost() : S.AsGuest();
+                EIGamepadRing::FPageState State;
+                Seat->FieldPadPageState(TEXT("system"), 0, State);
+                TestEqual(Say + TEXT(": the ring"), bSave ? State.bSave : State.bLoad, !bLmp);
+                TestEqual(Say + TEXT(": the Esc menu"), Seat->FieldEscCampaignAllows(bSave), !bLmp);
+                if (!bLmp) continue;
+                const int32 Refused = Seat->FieldQuicksRefused;
+                Seat->FieldQuick(bSave);
+                TestEqual(Say + TEXT(": refused once"), Seat->FieldQuicksRefused, Refused + 1);
+                TestEqual(Say + TEXT(": the reason"), Seat->LastQuickRefusal, FString(bSave
+                    ? TEXT("The original multiplayer campaign keeps no saves.") : TEXT("The original multiplayer campaign has no saves to load.")));
+            }
+        }
+    }
     return !HasAnyErrors();
 }
 

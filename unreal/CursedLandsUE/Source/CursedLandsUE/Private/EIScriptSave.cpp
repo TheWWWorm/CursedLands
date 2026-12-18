@@ -2,6 +2,8 @@
 // _restore, CampaignState zone "vm"): ei::script::VM::SavedState to and from
 // the save's UPROPERTY structs.
 #include "EIScript.h"
+#include "EIFormats_missionlua.h"
+#include "EIMods.h"
 #include "EIScriptSubsystem.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
@@ -11,6 +13,9 @@
 #include "EISaveGame.h"
 #include "EIMapActor.h"
 #include "EIParticles.h"
+#include "EIUnrealConvert.h"
+#include "Components/PointLightComponent.h"
+#include "EIRainSnow.h"
 #include "EITraps.h"
 #include "Misc/CommandLine.h"
 
@@ -79,6 +84,14 @@ void UEIScriptSubsystem::SaveThreads(UEISaveGame& Save) const
 		if (Change.position) Object.Position = FVector(Change.position->x,Change.position->y,Change.position->z);
 	}
 	Save.bScriptState = false;
+	Save.MissionWeather = -1;
+	if (const AEIRainSnow* Rain = AEIRainSnow::Find(this); Rain && Rain->bMissionWeather)
+	{
+		Save.MissionWeather = Rain->State();
+		Save.MissionWeatherFade = Rain->ChangeFade;
+		Save.MissionWeatherDelay = Rain->WeatherDelay();
+	}
+	Save.MissionState.Reset();
 	Save.bScriptLiaPatch = false;
 	Save.ScriptLiaPatchRevision = 0;
 	Save.ScriptLiaPatchScript.Reset();
@@ -92,6 +105,11 @@ void UEIScriptSubsystem::SaveThreads(UEISaveGame& Save) const
 	}
 	const VM::SavedState S = Machine->saveState();
 	Save.bScriptState = true;
+	if (Mission)
+	{
+		const std::string Checkpoint = Mission->checkpoint();
+		Save.MissionState.Append(reinterpret_cast<const uint8*>(Checkpoint.data()), int32(Checkpoint.size()));
+	}
 	Save.bScriptLiaPatch = S.hasLiaPatch;
 	Save.ScriptLiaPatchRevision = int32(S.liaRevision);
 	Save.ScriptLiaPatchScript = UTF8_TO_TCHAR(S.liaScript.c_str());
@@ -254,6 +272,13 @@ bool UEIScriptSubsystem::RestoreThreads(const UEISaveGame& Save, bool bDeferOrde
 		S.instances.push_back(std::move(I));
 	}
 	ThreadsDropped = Machine->restoreState(S);
+	if (!Save.MissionState.IsEmpty())
+	{
+		if (EIMods::Current().missions.empty()) return false;
+		EnsureMission();
+		if (!Mission->restore(std::string(reinterpret_cast<const char*>(Save.MissionState.GetData()), Save.MissionState.Num()))) return false;
+		MissionSources.Reset();
+	}
 	// A save that ran the side quest keeps its levers; one made without it starts them (AUD-94c3446).
 	bQuestLeversPending = !SideQuestId.IsEmpty() && S.questSource != "q:" + std::string(TCHAR_TO_UTF8(*SideQuestId))
 		&& Map.IsValid() && Map->QuestLeverStarts().Num() > 0;
@@ -268,6 +293,19 @@ bool UEIScriptSubsystem::RestoreThreads(const UEISaveGame& Save, bool bDeferOrde
 
 // Restore presentation only after the game mode restored detached actors and
 // party order. AttachParticleSource carries the original script object ID.
+static ei::scriptworldfx::Command ReadWorldFx(const FEISavedScriptFxCommand& Record)
+{
+	ei::scriptworldfx::Command Command;
+	Command.name = TCHAR_TO_UTF8(*Record.Name);
+	Command.id = Record.Id;
+	Command.left = Record.MoveLeft;
+	Command.x = Record.MoveAt.X;
+	Command.y = Record.MoveAt.Y;
+	Command.z = Record.MoveAt.Z;
+	for (const FEIScriptValue& Arg : Record.Args) Command.args.push_back(FromSave(Arg));
+	return Command;
+}
+
 bool UEIScriptSubsystem::RestoreWorldFx(const UEISaveGame& Save)
 {
  if (!Save.bScriptWorldFx) return true; // old version1 archive: no implicit new WorldScript
@@ -275,8 +313,7 @@ bool UEIScriptSubsystem::RestoreWorldFx(const UEISaveGame& Save)
  std::vector<ei::scriptworldfx::Command> Commands;
  for (const FEISavedScriptFxCommand& Record : Save.ScriptWorldFx)
  {
-  ei::scriptworldfx::Command Command; Command.name=TCHAR_TO_UTF8(*Record.Name);Command.id=Record.Id;
-  for (const FEIScriptValue& Arg : Record.Args) Command.args.push_back(FromSave(Arg));
+  auto Command = ReadWorldFx(Record);
   Commands.push_back(std::move(Command));
  }
  ei::scriptworldfx::PreparedRestore Restored;
@@ -291,27 +328,59 @@ bool UEIScriptSubsystem::RestoreWorldFx(const UEISaveGame& Save)
  const TGuardValue<bool> ReplayGuard(bReplayingWorldFx,true);
  for (const auto& Command : WorldFx.commands())
   if (ei::scriptworldfx::localReplay(Command)) ReplayWorldFxCommand(Command);
+ // RestoreThreads precedes scene creation. The weather actor exists here, after Spawn.
+ if (Save.MissionWeather >= 0 && Save.MissionWeather <= 2 && FMath::IsFinite(Save.MissionWeatherFade))
+  if (AEIRainSnow* Rain = AEIRainSnow::Find(this))
+   Rain->SetMissionWeather(Save.MissionWeather, FMath::Clamp(Save.MissionWeatherFade, 0.f, 40.f), Save.MissionWeatherDelay);
  return true;
 }
 
 void UEIScriptSubsystem::WorldFxRecords(TArray<FEISavedScriptFxCommand>& Out, bool bSettleMotion) const
 {
 	Out.Reset();
-	const AEIParticles* Particles = bSettleMotion ? AEIParticles::Find(this) : nullptr;
+	const AEIParticles* Particles = AEIParticles::Find(this);
 	for (const ei::scriptworldfx::Source& Source : WorldFx.sources())
 	{
 		std::vector<ei::scriptworldfx::Command> Commands = Source.commands;
-		ei::Vec3 At;
+		ei::Vec3 At{};
 		int32 Left = 0;
-		if (const int32* Fx = Particles && Source.family == 'p' ? ParticleSources.Find(Source.id) : nullptr;
-			Fx && Particles->EffectMotion(*Fx, At, Left))
+		// Only the latest move after attachment acts on the carrier offset.
+		auto Motion = std::find_if(Commands.rbegin(), Commands.rend(), [](const auto& C) {
+			return C.name == "MoveParticleSource" || C.name == "MovePointLight" ||
+				C.name == "AttachParticleSource" || C.name == "AttachParticles";
+		});
+		bool bSampled = false;
+		if (Motion != Commands.rend() && Motion->args.size() >= 5)
 		{
-			MotionsSettled += ei::scriptworldfx::settleMotion(Commands, At.x, At.y, At.z, Left) ? 1 : 0;
+			if (Motion->name == "MoveParticleSource" && Particles)
+			{
+				if (const int32* Fx = ParticleSources.Find(Source.id))
+					bSampled = Particles->EffectMotion(*Fx, At, Left, true);
+			}
+			else if (Motion->name == "MovePointLight")
+			{
+				if (const auto* Light = Lights.FindRef(Source.id).Get())
+				{
+					At = EIUnreal::ToEI(Light->GetComponentLocation());
+					if (const auto* Move = LightMoves.Find(Source.id)) Left = Move->Left;
+					bSampled = true;
+				}
+			}
+		}
+		if (bSampled && bSettleMotion && ei::scriptworldfx::settleMotion(Commands, At.x, At.y, At.z, Left))
+		{
+			++MotionsSettled;
+			bSampled = false;
 		}
 		for (const auto& Command : Commands)
 		{
 			FEISavedScriptFxCommand& Record = Out.AddDefaulted_GetRef();
 			Record.Name = UTF8_TO_TCHAR(Command.name.c_str()); Record.Id = Command.id;
+			if (bSampled && &Command == &*Motion)
+			{
+				Record.MoveLeft = Left;
+				Record.MoveAt = FVector3f(At.x, At.y, At.z);
+			}
 			for (const auto& Arg : Command.args) Record.Args.Add(ToSave(Arg));
 		}
 	}
@@ -330,11 +399,11 @@ bool UEIScriptSubsystem::ApplyReplicaWorldFx(const TArray<FEISavedScriptFxComman
 	ei::scriptworldfx::Journal Wanted;
 	for (const FEISavedScriptFxCommand& Record : Records)
 	{
-		ei::scriptworldfx::Command Command; Command.name=TCHAR_TO_UTF8(*Record.Name); Command.id=Record.Id;
-		for (const FEIScriptValue& Arg : Record.Args) Command.args.push_back(FromSave(Arg));
+		auto Command = ReadWorldFx(Record);
 		if (!Wanted.track(std::move(Command))) return false;  // a malformed journal changes nothing
 	}
 	const std::vector<ei::scriptworldfx::Command> Steps = ei::scriptworldfx::replicaSteps(WorldFx, Wanted);
+	bReplicaWorldFx = true;
 	if (Steps.empty()) return true;
 	const TGuardValue<bool> ReplayGuard(bReplayingWorldFx, true);
 	for (const auto& Command : Steps) ReplayWorldFxCommand(Command);  // the sound sources too: a guest has none of its own
@@ -424,6 +493,7 @@ void UEIScriptSubsystem::RestartZoneScripts()
 {
 	if (!Machine.IsValid()) return;
 	Machine->resetZone();
+	if (Mission && !Mission->reset()) EIMods::StopFormulas(this, TEXT("Mission Lua reset failed"));
 	ClearWorldFxRuntime();
 	WorldFx.clear();
 	bStarted = true;

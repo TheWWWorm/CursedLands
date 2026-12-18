@@ -139,6 +139,34 @@ bool FEIGuestCarrierGeometryTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("the acid ray lands"), Spells->FxFlightsLanded, Landed + 1);
         TestTrue(*FString::Printf(TEXT("its last flight point is at the replica's middle (%s; middle %s)"), *Last.ToString(), *Middle.ToString()),
             FVector::Dist(Last, Middle) < 120.0);
+
+        // ONE-1a21d9d: a lasting effect is carried on the same bone point on both seats, and a joiner's replay starts
+        // warm. Before, a replica's followed its root with no bone and no prewarm: the glow stood at its feet.
+        for (const TCHAR* Code : {TEXT("prot_fire"), TEXT("regeneration"), TEXT("silence"), TEXT("eagle_sight"), TEXT("speed")})
+        {
+            const int32 Type = ei::spells::magicFxType(TCHAR_TO_UTF8(Code));
+            const auto Shown = [&](AActor* Carrier, int32& OutWarm) -> const AEIParticles::FEffect*
+            {
+                const int32 Warm = Fx->PrewarmUpdates;
+                Spells->PresentMagicFx(Carrier, Code, 20.0f, 1.0f, true, false, false);
+                OutWarm = Fx->PrewarmUpdates - Warm;
+                const AEIParticles::FEffect* Newest = nullptr;  // the bodies may still carry one from above
+                for (const AEIParticles::FEffect& E : Fx->Effects)
+                    if (E.Emitter.type == Type && E.Carrier.Get() == Carrier && E.StopTick > Fx->Ticks + 200) Newest = &E;
+                return Newest;
+            };
+            int32 HostWarm = 0, GuestWarm = 0;
+            const AEIParticles::FEffect* OnUnit = Shown(Unit, HostWarm);
+            if (!TestNotNull(*FString::Printf(TEXT("%s on the host unit"), Code), OnUnit)) continue;
+            const int32 Bone = OnUnit->Emitter.bone;
+            const double Above = EIUnreal::ToUnreal(OnUnit->At).Z - Unit->FeetLocation().Z;
+            const AEIParticles::FEffect* OnReplica = Shown(Replica, GuestWarm);
+            if (!TestNotNull(*FString::Printf(TEXT("%s is carried by the guest's replica (before: it followed its root)"), Code), OnReplica)) continue;
+            TestEqual(*FString::Printf(TEXT("%s: on the same bone"), Code), OnReplica->Emitter.bone, Bone);
+            TestEqual(*FString::Printf(TEXT("%s: as high above the feet"), Code), EIUnreal::ToUnreal(OnReplica->At).Z - Replica->GetActorLocation().Z, Above, 25.0);
+            TestTrue(*FString::Printf(TEXT("%s: the replay is warmed alike (%d, %d; before: none on the replica)"), Code, HostWarm, GuestWarm),
+                HostWarm == 30 && GuestWarm == 30);
+        }
     }
     return !HasAnyErrors();
 }

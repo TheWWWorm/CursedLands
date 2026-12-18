@@ -261,13 +261,6 @@ void AEIPlayerController::SeatForcedAttack(const FEIForcedTarget& On, bool bRun,
 	OrderTime = GetWorld()->GetRealTimeSeconds();
 }
 
-void AEIPlayerController::SeatClickFacts(uint64 Unit, AActor* Body, ei::controls::Click& C)
-{
-	AEIUnit* Clicked = Cast<AEIUnit>(Body);
-	C = EICoopCommand::UnitClick(this, Clicked, FirstSelected(), 0);
-	C.revivable = Clicked && ReviveTarget(Clicked);
-}
-
 AEILever* AEIPlayerController::SeatPointerLever()
 {
 	float X = 0.0f, Y = 0.0f;
@@ -652,7 +645,7 @@ AEIUnit* AEIPlayerController::LeverOperator(const TArray<TWeakObjectPtr<AEIUnit>
 			continue;
 		}
 		ei::controls::LeverActor A;
-		A.capable = ei::play::leverScienceOk(Lever->Rules.science, U->Stats.StealValue, Ids);
+		A.capable = ei::play::leverScienceOk(Lever->Rules.science, U->ScienceValue(), Ids);
 		const float Reach = AI->OrderUseReach(Lever);
 		A.reaches = FVector::Dist2D(U->GetActorLocation(), Lever->GetActorLocation()) < Reach;
 		if (A.capable && !A.reaches && Selection.Num() > 1)
@@ -716,7 +709,7 @@ bool AEIPlayerController::SeatLeverSkill(uint64 Unit, float& Out) const
 	for (const TWeakObjectPtr<AEIUnit>& U : Selected)
 		if (U.IsValid() && uint64(U->GetUniqueID()) == Unit)
 		{
-			Out = U->Stats.StealValue;
+			Out = U->ScienceValue();
 			return true;
 		}
 	return false;
@@ -1913,7 +1906,7 @@ void AEIPlayerController::ControlsSmoke()
 			Second->SetActorLocation(Spot, false, nullptr, ETeleportType::TeleportPhysics);
 			if (UEIGridNav* Grid = UEIGridNav::Get(this)) Grid->SyncPlacedUnit(Second);
 			PointAt(Second);
-			Second->Kill();
+			Second->Kill(ei::anim::BlowSide::Front);
 		}
 		break;
 	case 13:

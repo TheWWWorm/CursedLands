@@ -61,9 +61,24 @@ EI_TEST_CASE(testFarGrassPlan, "far grass plan, mesh and fade") {
 	// Beyond the range nothing is planned.
 	CHECK(plan({100, 100}, 384, 384, 30.0f).tiles.size() < p.tiles.size());
 	const Mesh m = mesh();
-	CHECK(m.positions.size() == 18 && m.indices.size() == 18 && near(m.positions[2].z, 0.66f) && m.uv[2].y == 1.0f && m.uv[0].y == 0.0f);
+	CHECK(m.positions.size() == 54 && m.indices.size() == 54 && near(m.positions[2].z, 0.66f) && m.uv[2].y == 1.0f && m.uv[0].y == 0.0f);
 	CHECK(near(std::hypot(m.positions[2].x, m.positions[2].y), 0.26f) && std::fabs(m.normals[0].z) < 0.5f);
+	// CL-989: cover at least half the cell in top-down projected blade
+	// area, with all vertices inside the patch's tested support ring.
+	float areaXY = 0;
+	for (size_t i = 0; i < m.positions.size(); i += 3) {
+		const auto& a = m.positions[i];
+		const auto& b = m.positions[i + 1];
+		const auto& c = m.positions[i + 2];
+		areaXY += 0.5f * std::fabs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+	}
+	for (const auto& v : m.positions) CHECK(std::hypot(v.x, v.y) <= Footprint);
+	CHECK(areaXY >= 0.5f * Spacing * Spacing);
 	// Visible from 36 m, fine-only roots gone from 96 m, everything at the fog end.
+	// CL-989: the high tactical eye must not thin the top of the field.
+	CHECK(fade(48.0f, 98.0f, 0, 100.0f, 300.0f) == 1.0f);
+	const float half = fade(28.0f, 88.0f, 0, 100.0f, 300.0f);
+	CHECK(std::fabs(half * half - 0.5f) < 0.0001f);
 	CHECK(fade(20.0f, 20.0f, 3, 100.0f, 300.0f) == 0.0f && fade(40.0f, 40.0f, 0, 100.0f, 300.0f) == 1.0f);
 	CHECK(fade(100.0f, 100.0f, 0, 100.0f, 300.0f) == 0.0f && fade(100.0f, 100.0f, 1, 100.0f, 300.0f) == 1.0f);
 	CHECK(fade(300.0f, 300.0f, 2, 100.0f, 300.0f) == 0.0f && fade(280.0f, 280.0f, 2, 100.0f, 300.0f) == 1.0f);

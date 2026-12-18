@@ -1,6 +1,7 @@
 // The Multiplayer screen's state and the normal player route into a session:
 // MainMenu's _host / _join / _start_coop / _leave_net / _stop_net.
 #include "EICoopFrontend.h"
+#include "EICoopSessionCharacter.h"
 #include "EIAtomicFile.h"
 #include "Misc/ScopeExit.h"
 #include "EIMods.h"
@@ -197,11 +198,7 @@ TArray<FString> UEICoopFrontend::ClassChoices() const
 	TArray<FString> Out;
 	const UWorld* World = CurrentWorld(GetGameInstance());
 	auto* Data = World ? UEIGameDataSubsystem::Get(World) : nullptr;
-	for (const std::string& Proto : ei::netmenu::coopClasses())
-	{
-		if (Data && Data->IsOpen() && Data->Game().db && Data->Game().db->find("monster_prototypes", Proto) == nullptr) continue;
-		Out.Add(UTF8_TO_TCHAR(Proto.c_str()));
-	}
+	for (const auto& Entry : EICoopSessionCharacter::Classes(Data)) Out.Add(Entry.Key);
 	if (Out.IsEmpty()) Out.Add(TEXT("Human Hero"));  // Session.coop_classes' fallback
 	return Out;
 }
@@ -1227,6 +1224,12 @@ void UEICoopFrontend::Say(const FString& Text)
 }
 void UEICoopFrontend::ChatReceived(int32 Seat, const FString& Name, const FString& Text)
 {
+	// ChatOverlay shows server lines verbatim, without a name or field-log copy.
+	if (Seat == UEICoopSessionSubsystem::ScriptSender)
+	{
+		OverlayNotice(Text);
+		return;
+	}
 	if (OverlayWidget.IsValid()) OverlayWidget->AddChat(Seat, Name, Text);
 	EICoopMenuDriver::Chat(Name, Text);
 }

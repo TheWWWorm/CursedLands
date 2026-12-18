@@ -165,6 +165,7 @@ public:
         peer->second.readyEpoch=0;return true; // ordered input sequence survives rebaseline.
     }
     void grant(Entity entity, Player player) { if (entity && player>=0) owners_[entity]=player; }
+    void revoke(Entity entity) { owners_.erase(entity); }
     // Read only the authoritative current-world grant, never a presentation
     // flag or a transport peer ID. Missing is distinct from host player0.
     bool owner(Entity entity, Player& player) const {

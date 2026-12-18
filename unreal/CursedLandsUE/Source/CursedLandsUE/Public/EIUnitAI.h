@@ -158,8 +158,9 @@ public:
 	// so a swing under way lands on nobody (Port audit AUD-2fc85fc: the detached blow struck the tamer).
 	void DropPendingBlow();
 	int32 BlowsDropped = 0;
-	// ResetTarget reapplies the current descriptor when the unit has one.
-	bool ScriptResetTarget();
+	// The Lua command only resets memory if there is no alarm record.
+	// Existing callers also use this to cancel a party unit's orders.
+	bool ScriptResetTarget(bool bKeepOrdersWithoutLogic = false);
 	void OnGridDisplaced();
 	// The script's calm motivation (vm.gd _mode): 0 none, 1 guard (radius cm,
 	// stay < 0: ai.reg), 3 sentry at the point, 6 follow the leader (2 m). The
@@ -636,6 +637,7 @@ private:
 		float Raw = 0.0f;  // zero when damage is sampled at impact
 		std::array<float, 7> Types{};
 		float BackstabFactor = 1.0f;
+		bool bAllLocations = false;
 		bool bRanged = false;
 		bool bShotFlies = false;  // PAR-f6bed84: a held bow / crossbow (or a direct weapon) at the commit
 		// PAR-0d7af67: an unaimed melee blow's part, drawn when the swing is planned (0x54f970 from the plan builders,
@@ -994,8 +996,8 @@ private:
 public:
 	// The current logic descriptor's flag; an alarm switches it (object_activity.gd).
 	bool AlwaysActive() const { return Logics.IsValidIndex(LogicIdx) && Logics[LogicIdx].bAlwaysActive; }
-	// The noticed units still alive (scripts' UnitSee and tests).
-	void NoticedUnits(TArray<AEIUnit*>& Out) const;
+	// Lua reads the last AI update. A new corpse leaves that list on the next think.
+	void NoticedUnits(TArray<AEIUnit*>& Out, bool bIncludePendingDeaths = false) const;
 	bool HasNoticed(const AEIUnit* Other) const;
 	void ForgetNoticed() { Noticed.Reset(); NoticeCandidatesDue = -1.0; }
 	// CorpsePools.prepare_restore: the saved list as it was, no call for help.
@@ -1009,7 +1011,7 @@ public:
 	// event. Self null is a missile whose shooter is gone (553f40 with no attacker): no weapon wears, no instigator,
 	// no counters (Port audit AUD-4589d6e: that shot took natural armour and a torso hit).
 	static void ApplyLandedHit(AEIUnitAI* Self, AEIUnit* T, float Raw, const std::array<float, 7>& Types, int32 Aim,
-		bool bBackstab, float BackstabFactor, const FVector& Direction, bool bPlannedPart = false);
+		bool bBackstab, float BackstabFactor, const FVector& Direction, bool bPlannedPart = false, bool bAllLocations = false);
 	int32 AttackWaysFailed = 0;
 	int32 BlowsEscaped = 0;
 	int32 StrikesPredicted = 0;  // melee strikes begun before the target was in reach (54ca40, GitHub #252)

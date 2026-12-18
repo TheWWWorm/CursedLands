@@ -126,6 +126,26 @@ void UEIUnitFogSubsystem::SampleSight()
 	Wet = ei::fog::weatherFactor(Weather && Weather->State() != 0);
 }
 
+void UEIUnitFogSubsystem::Reveal(AEIUnit* Caster, AEIUnit* Unit)
+{
+	if (!Caster || !Caster->bPlayerUnit || !Unit || Unit->bAbsent) return;
+	Reveals.AddUnique(TPair<TWeakObjectPtr<AEIUnit>, TWeakObjectPtr<AEIUnit>>(Caster, Unit));
+	Countdown = 0.0f; // A spell tick can be shorter than the usual fog refresh.
+}
+
+void UEIUnitFogSubsystem::ClearReveals()
+{
+	if (Reveals.IsEmpty()) return;
+	Reveals.Reset();
+	Countdown = 0.0f;
+}
+
+void UEIUnitFogSubsystem::RevealedTo(TFunctionRef<bool(const AEIUnit*)> Owns, TArray<AEIUnit*>& Out) const
+{
+	for (const auto& Pair : Reveals)
+		if (Pair.Key.IsValid() && Pair.Value.IsValid() && Owns(Pair.Key.Get())) Out.AddUnique(Pair.Value.Get());
+}
+
 void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 {
 	if (bAwaitingPass && HoldFirstFogPass.GetValueOnGameThread() != 0) return;
@@ -214,6 +234,11 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 	// casting player's visible group (0x682610 case 0x14 -> +0x50f8, read by PlayerSee and IsUnitVisible), so those
 	// units show with no line of sight; and its circle is seen ground, where the spell's ring and light are drawn
 	// (PointSeen, also on a guest, which receives these circles with the eyes).
+	// A reveal contributes only that unit, never a sight circle or a nearby body.
+	TMap<AEIUnit*, uint64> Revealed;
+	for (const auto& Pair : Reveals)
+		if (Pair.Key.IsValid() && Pair.Value.IsValid())
+			Revealed.FindOrAdd(Pair.Value.Get()) |= PlayerBit(bLmp ? EyeOwner(Pair.Key.Get()) : 0);
 	TArray<FVector> Clairvoyance;
 	if (const UEISpellSubsystem* Spells = UEISpellSubsystem::Get(this))
 		Spells->ClairvoyanceAreas([](const AEIUnit* C) { return C->bPlayerUnit; }, Clairvoyance);
@@ -280,12 +305,13 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 			bNoticed |= AI && (AI->HasNoticed(U) || AI->SeenCorpses.Contains(TWeakObjectPtr<AEIUnit>(U)));
 		}
 		const float TX = float(Feet.X / 100.0), TY = float(-Feet.Y / 100.0);
-		bool bSeen = false, bNear = false;
+		const uint64 RevealMask = Revealed.FindRef(U);
+		bool bSeen = RevealMask != 0, bNear = false;
 		if (bLmp)
 		{
 			// unit_fog.gd sees under LMP: a player's eye within its reach sees it, with no ray (the original's
 			// radial relevance); a player's Clairvoyance shows what stands in it.
-			uint64 Seen = 0;
+			uint64 Seen = RevealMask;
 			for (const auto& [Owner, Areas] : LmpClairvoyance)
 				for (const FVector& A : Areas)
 					if (FVector::DistSquared2D(U->GetActorLocation(), FVector(A.X, A.Y, 0.0)) < A.Z * A.Z) Seen |= PlayerBit(Owner);

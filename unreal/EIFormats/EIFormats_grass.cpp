@@ -77,13 +77,47 @@ bool grassType(int type) { return type == 0 || type == 5 || type == 11; }
 
 bool greenColour(float r, float g, float b) { return g > 0.075f && g > r * 1.035f + 0.008f && g > b * 1.10f + 0.008f; }
 
-BladeMesh bladeMesh(bool detailed) {
+void ContactField::init(int extent) {
+    // At most 16 MiB even on the largest maps. Integer texels per metre
+    // keep the edges of independently rebuilt chunks on texel boundaries.
+    density = extent > 0 ? std::min(4, 2048 / extent) : 0;
+    side = density * extent;
+    pixels.assign(size_t(side) * side * 4, 0);
+}
+
+ContactField::Rect ContactField::clear(int x, int y, int metres, bool far) {
+    const auto at = [this](int m) { return std::clamp(m * density, 0, side); };
+    const int left = at(x), top = at(y), right = at(x + metres), bottom = at(y + metres);
+    for (int j = top; j < bottom; ++j)
+        for (int i = left; i < right; ++i) {
+            auto* p = &pixels[4 * (j * side + i)];
+            if (far) p[1] = p[2] = 0;
+            else p[0] = 0;
+        }
+    return {left, top, right - left, bottom - top};
+}
+
+void ContactField::stamp(Rect area, float x, float y, int channel) {
+    // Bilinear splat followed by the GPU's bilinear reconstruction. Conserve
+    // weight at a tile edge without writing into a neighbouring job's square.
+    if (!area.w || !area.h) return;
+    const float u = x * density - 0.5f, v = y * density - 0.5f;
+    const int ix = int(std::floor(u)), iy = int(std::floor(v));
+    for (int j = iy; j <= iy + 1; ++j)
+        for (int i = ix; i <= ix + 1; ++i) {
+            const int px = std::clamp(i, area.x, area.x + area.w - 1);
+            const int py = std::clamp(j, area.y, area.y + area.h - 1);
+            auto& p = pixels[4 * (py * side + px) + channel];
+            const float weight = (1 - std::abs(u - i)) * (1 - std::abs(v - j));
+            p = uint8_t(std::min(255, p + int(255 * weight + 0.5f)));
+        }
+}
+
+static BladeMesh makeBlades(int count, int rows) {
 	static constexpr float Heights[Blades] = {0.68f, 0.57f, 0.64f, 0.61f, 0.70f, 0.58f, 0.66f, 0.55f, 0.63f, 0.69f, 0.59f, 0.65f, 0.56f, 0.62f};
 	BladeMesh m;
-	const int count = detailed ? Blades : 6;
-	const int rows = detailed ? BladeRows : 4;
 	for (int i = 0; i < count; ++i) {
-		const int blade = detailed ? i : int(float(i) * Blades / float(count));
+		const int blade = count == Blades ? i : int(float(i) * Blades / float(count));
 		const float turn = float(blade) * 2.39996f + std::sin(float(blade) * 2.1f) * 0.24f;
 		const float c = std::cos(turn), s = std::sin(turn);
 		// Godot Basis(UP, a) on (x, y, z): x' = x c + z s, z' = -x s + z c; EI = (x', -z', y).
@@ -110,6 +144,14 @@ BladeMesh bladeMesh(bool detailed) {
 		}
 	}
 	return m;
+}
+
+BladeMesh bladeMesh(bool detailed) {
+	return makeBlades(detailed ? Blades : 6, detailed ? BladeRows : 4);
+}
+
+BladeMesh meadowMesh(bool detailed) {
+	return makeBlades(Blades, detailed ? BladeRows : 3);
 }
 
 Field::Field(const Terrain& t) : terrain_(&t) {
@@ -278,20 +320,20 @@ Vec2 lead(Vec2 velocity) {
 	return l;
 }
 
-std::vector<std::pair<int, int>> buildOrder(Vec2 focus, Vec2 lead, float width, float height) {
+std::vector<std::pair<int, int>> buildOrder(Vec2 focus, Vec2 lead, float width, float height, float radius) {
 	struct Entry {
 		int x, y;
 		float rank, gap;
 	};
 	std::vector<Entry> wanted;
-	const int r = int(std::ceil(Range / Chunk)) + 1;
+	const int r = int(std::ceil(radius / Chunk)) + 1;
 	const int kx = int(std::floor(focus.x / Chunk)), ky = int(std::floor(focus.y / Chunk));
 	const Vec2 ahead{focus.x + lead.x, focus.y + lead.y};
 	for (int y = ky - r; y <= ky + r; ++y)
 		for (int x = kx - r; x <= kx + r; ++x) {
 			if (x < 0 || y < 0 || (width > 0.0f && float(x) * Chunk >= width) || (height > 0.0f && float(y) * Chunk >= height)) continue;
 			const float gap = reach(x, y, focus);
-			if (gap > Range) continue;
+			if (gap > radius) continue;
 			wanted.push_back({x, y, std::min(gap, reach(x, y, ahead)), gap});
 		}
 	std::sort(wanted.begin(), wanted.end(), [](const Entry& a, const Entry& b) {

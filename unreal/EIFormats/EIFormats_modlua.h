@@ -11,6 +11,7 @@
 // in ThirdParty/lua-5.1.5 (Godot's mod_lua vendor), their execution meter kept).
 #include "EIFormats_modjson.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -46,7 +47,7 @@ public:
 	// configure: the named module sources and the entry module, run once.
 	Result configure(const std::map<std::string, std::string>& sources, const std::string& entry);
 	// invoke: a global function with plain arguments (at most 32).
-	Result invoke(const std::string& name, const std::vector<Value>& arguments);
+	Result invoke(const std::string& name, const std::vector<Value>& arguments, bool arrays = false);
 	bool hasFunction(const std::string& name);
 	size_t memoryUsed() const;
 	struct Impl;  // opaque; public for lstrlib.c's budget hook
@@ -59,9 +60,18 @@ private:
 struct Hook {
 	const char* name;
 	double min, max;
+	bool structured = false;
+	bool integral = false;
 };
 inline const std::vector<Hook>& hooks() {
-	static const std::vector<Hook> h{{"experience_reward", 0.0, 1000000000.0}, {"revival_seconds", 1.0, 30.0}, {"revival_health", 1.0, 1000000.0}};
+	static const std::vector<Hook> h{{"experience_reward", 0.0, 1000000000.0}, {"revival_seconds", 1.0, 30.0}, {"revival_health", 1.0, 1000000.0},
+		{"max_skill_level", 1, 150, false, true}, {"coop_starting_experience", 0, 1000000000},
+		{"coop_starting_skill_weights", 0, 0, true}, {"coop_starting_gear", 0, 0, true},
+		{"coop_starting_perks", 0, 0, true}, {"coop_starting_quick_items", 0, 0, true}, {"coop_classes", 0, 0, true},
+		{"unit_actions", 1, 1000}, {"armor_minimum_fraction", 0, 1}, {"friendly_fire_allowed", 0, 1, false, true},
+		{"friendly_fire_damage_multiplier", 0, 100}, {"coop_health_multiplier", 0.01, 100}, {"coop_damage_multiplier", 0, 100},
+		{"experience_share", 0, 1000000000}, {"companion_experience", 0, 1000000000}, {"lmp_quests_per_location", 1, 1000000, false, true}, {"lmp_base_config", 0, 0, true},
+		{"game_speed_multiplier", 0.1, 5.0}, {"lmp_character_attributes", 0, 0, true}};
 	return h;
 }
 inline const Hook* hook(const std::string& name) {
@@ -117,6 +127,18 @@ struct Transform {
 // the bundles that run. The mounted bundles are read in place; nothing of a package that does not declare the hook is
 // copied (AUD-e382fbb).
 using OptionOverrides = std::map<std::string, std::map<std::string, double>>;
+// Validate each package before passing its result on. Empty Lua tables are
+// ambiguous; the schema may normalize them to arrays at known list fields.
+using Validate = std::function<bool(Value&)>;
+struct DataTransform {
+	bool ok = true;
+	Value value;
+	std::string error;
+	int invocations = 0;
+};
+EI_MODLUA_API DataTransform transformData(const std::vector<Bundle>& bundles, const std::string& hookName,
+	const Value& value, Value context, const std::string& campaign, const std::string& mode,
+	const Validate& validate, const OptionOverrides* overrides = nullptr);
 EI_MODLUA_API Transform transform(const std::vector<Bundle>& bundles, const std::string& hookName, double value, Value context,
 	const std::string& campaign, const std::string& mode, const OptionOverrides* overrides = nullptr);
 // ModFormula._kernel: the bundle configures and declares every hook it names.

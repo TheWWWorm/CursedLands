@@ -11,9 +11,11 @@
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
+#include "Misc/AutomationTest.h"
 #include "Misc/CommandLine.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "Misc/Parse.h"
+#include "RHIGlobals.h"
 
 namespace
 {
@@ -35,6 +37,23 @@ const FDelayedAutoRegisterHelper RunTestsWhenReady(EDelayedRegisterRunPhase::End
 		const double Waited = FPlatformTime::Seconds() - Started;
 		if (Quiet < QuietTicks && Waited < LongestWaitSeconds) return true;
 		UE_LOG(LogTemp, Display, TEXT("EIRunTests: starting after %.1f s (warmup %s)"), Waited, bWarm ? TEXT("still up") : TEXT("over"));
+		// CL-867: DestroyWorld unroots isolated test worlds, but their renderer scenes
+		// keep reserved GPU address space until FinishDestroy. Request a full collection
+		// at the next safe engine tick, leaving half of UE's 256 GiB warning budget free.
+		auto& Framework = FAutomationTestFramework::Get();
+		const FDelegateHandle Cleanup = Framework.OnTestEndEvent.AddLambda([](FAutomationTestBase*)
+		{
+			const int64 Reserved = FPlatformAtomics::AtomicRead(&GRHIGlobals.ReservedResources.VirtualSize);
+			if (GEngine && Reserved >= (128LL << 30))
+			{
+				UE_LOG(LogTemp, Display, TEXT("EIRunTests: collecting finished worlds at %lld GiB reserved"), Reserved >> 30);
+				GEngine->ForceGarbageCollection(true);
+			}
+		});
+		Framework.OnAfterAllTestsEvent.AddLambda([Cleanup]
+		{
+			FAutomationTestFramework::Get().OnTestEndEvent.Remove(Cleanup);
+		});
 		GEngine->Exec(nullptr, *(TEXT("Automation RunTests ") + Tests));
 		return false;
 	});

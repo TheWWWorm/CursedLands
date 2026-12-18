@@ -218,6 +218,35 @@ bool FEITacticalVillageExitTest::RunTest(const FString& Parameters)
 	PC->Selected.Add(Companion);
 	Steer(-90);
 	TestTrue(TEXT("steering starts the companion following"), Follower->PartyLeaderUnit() == Hero);
+	// ONE-e3fb252: the stick's walk takes the camera to its leader once, and only in the modern style with cam_follow on
+	// (pad_field.gd). Before, the host's camera was locked to the walker on every issue, in every style.
+	{
+		const int32 OldStyle = EIOptions::Get("camera_style"), OldFollow = EIOptions::Get("cam_follow");
+		ON_SCOPE_EXIT { EIOptions::Set("camera_style", OldStyle); EIOptions::Set("cam_follow", OldFollow); };
+		const FVector CameraAt = Camera->GetActorLocation();
+		for (const int32 Case : {0, 1, 2})  // the original's camera; modern without following; modern with it
+		{
+			PC->GamepadStopSteering();
+			Camera->Follow(nullptr);
+			EIOptions::Set("camera_style", Case > 0 ? 1 : 0);
+			EIOptions::Set("cam_follow", Case == 1 ? 0 : 1);
+			const FVector Away = Hero->GetActorLocation() + FVector(900, 700, 400);
+			Camera->SetActorLocation(Away);
+			PC->GamepadStep(*Pad, 0.01f);
+			TestFalse(FString::Printf(TEXT("camera case %d: the stick's walk does not lock the camera to the walker"), Case), Camera->IsFollowing());
+			const FVector Expected = Case == 2 ? Hero->GetActorLocation() : Away;
+			TestTrue(FString::Printf(TEXT("camera case %d: %s"), Case, Case == 2 ? TEXT("it is centred on the walker") : TEXT("it stays where the player left it")),
+				FVector::Dist2D(Camera->GetActorLocation(), Expected) < 1.0);
+			Camera->SetActorLocation(Away);
+			Camera->SetYaw(0);
+			PC->GamepadStep(*Pad, 0.01f);
+			Camera->SetYaw(-90);
+			PC->GamepadStep(*Pad, 0.01f);
+			TestTrue(FString::Printf(TEXT("camera case %d: a turned walk leaves the camera alone"), Case),
+				!Camera->IsFollowing() && FVector::Dist2D(Camera->GetActorLocation(), Away) < 1.0);
+		}
+		Camera->SetActorLocation(CameraAt);
+	}
 	Follower->OrderMove(Approach + FVector(400, 0, 0), false);
 	const uint32 BeforeTurn = AI->MoveOrderSerial();
 	Camera->SetYaw(0);

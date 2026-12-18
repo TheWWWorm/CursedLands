@@ -184,10 +184,10 @@ bool GCommitFailsForTest = false;
 bool GWriteFailsForTest = false;
 // Scoped renderer substitute for failure injection. Exercise the actual transition sequence.
 TFunction<bool(bool, int32, int32)> ApplyForTest;
+TFunction<void(int32)> ApplyWindowForTest;
 #endif
 int32 UpscalerRestores = 0;  // PAR-139de0d: the previous upscaler put back after a failed Apply
 int32 UpscalerRefusals = 0;  // UPS-a4ac929: Applies a refused upscaler failed
-int32 DisplayModeApplies = 0;  // display mode applications (options tests)
 FString Path()
 {
 	FString File;
@@ -233,6 +233,35 @@ void Override(const char* Name, int32& Value)
 	}
 }
 
+namespace
+{
+// The window rule's frame generation input (ei::options::windowMode): the option, or generation that already ran
+// this session (CL-163: Fullscreen stays borderless until the next launch once the Streamline proxy presented).
+bool HoldsBorderless(int32 FrameGeneration)
+{
+	return ei::options::holdsBorderless(FrameGeneration, FrameGeneration > 0 && EIDlssFG::CanGenerate(), EIDlssFG::GeneratedThisSession());
+}
+
+// CL-919: frame generation can only change how a live Fullscreen window is presented.
+// A windowed launch can have a different mode stored for next time.
+bool ApplyWindowChange(bool bModePicked, bool bFramesChanged, int32 LiveModeBefore)
+{
+	if (!bModePicked && !(bFramesChanged && LiveModeBefore == 1)) return false;
+	const int32 Mode = bModePicked ? Get("display_mode") : LiveModeBefore;
+	if (ei::options::windowMode(Mode, HoldsBorderless(Get("rtx_frame_generation"))) == ActualWindowMode()) return false;
+#if WITH_DEV_AUTOMATION_TESTS
+	if (ApplyWindowForTest)
+	{
+		ApplyWindowForTest(Mode);
+		return true;
+	}
+#endif
+	ApplyDisplayMode(Mode);
+	ApplyResolution();
+	return true;
+}
+}
+
 bool Set(const char* Name, int32 Value)
 {
  if(EIRulesProfiles::Running() && EIRulesProfiles::PerGame(Name)) {
@@ -253,6 +282,7 @@ bool Set(const char* Name, int32 Value)
 	if (N == "fsr_quality" && Get("fsr_upscaling") > 0 && !EIFsr::ApplyUpscaling(Get("fsr_upscaling"), Value)) return false;
 	FStore& S = Store();
 	const int32 Was = Get(Name);
+	const int32 LiveModeBefore = N == "rtx_frame_generation" ? CurrentDisplayMode() : 0;
 	S.Values[Name] = Value;
 	if (Was == Value || !ei::options::live(Name))
 	{
@@ -262,10 +292,9 @@ bool Set(const char* Name, int32 Value)
 	{
 		ApplyVolumes();
 	}
-	else if (N == "display_mode" || (N == "rtx_frame_generation" && Get("display_mode") == 1))
+	else if (N == "display_mode" || N == "rtx_frame_generation")
 	{
-		ApplyDisplayMode(Get("display_mode"));
-		ApplyResolution();
+		ApplyWindowChange(N == "display_mode", N == "rtx_frame_generation", LiveModeBefore);
 	}
 	else if (N == "resolution")
 	{
@@ -364,17 +393,7 @@ const ei::options::KeyMap& Keys()
 	return Store().Keys;
 }
 
-namespace
-{
-// The window rule's frame generation input (ei::options::windowMode): the option, or generation that already ran
-// this session (CL-163: Fullscreen stays borderless until the next launch once the Streamline proxy presented).
-bool HoldsBorderless(int32 FrameGeneration)
-{
-	return ei::options::holdsBorderless(FrameGeneration, FrameGeneration > 0 && EIDlssFG::CanGenerate(), EIDlssFG::GeneratedThisSession());
-}
-}
-
-bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys, bool ExplicitPreset, bool ExplicitLegacyLighting = false)
+bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys, bool bDisplayModePicked, bool ExplicitPreset, bool ExplicitLegacyLighting = false)
 {
 	FStore& S = Store();
  S.LastCommitError.Reset();
@@ -412,6 +431,7 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
 		S.Keys = *ChangedKeys;
 	}
 	const ei::options::Values Old = S.Values;
+	const int32 LiveModeBefore = CurrentDisplayMode();
 	for (const auto& [Name, Value] : InValues)
 	{
   if(RunDraft && EIRulesProfiles::PerGame(Name))continue;
@@ -524,21 +544,12 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
 		S.bScreenPreviewed = false;
 		ApplyScreen();
 	}
-	const bool bModeChanged = S.Values["display_mode"] != Old.at("display_mode")
-		|| S.Values["rtx_frame_generation"] != Old.at("rtx_frame_generation");
-	if (bModeChanged && (S.Values["display_mode"] != CurrentDisplayMode()
-		|| ei::options::windowMode(S.Values["display_mode"], HoldsBorderless(S.Values["rtx_frame_generation"])) != ActualWindowMode()))
+	const bool bModeChanged = bDisplayModePicked || S.Values["display_mode"] != Old.at("display_mode");
+	const bool bFramesChanged = S.Values["rtx_frame_generation"] != Old.at("rtx_frame_generation");
+	if (!ApplyWindowChange(bModeChanged, bFramesChanged, LiveModeBefore))
 	{
-		ApplyDisplayMode(S.Values["display_mode"]);
-		ApplyResolution();
-	}
-	else if (S.Values["resolution"] != Old.at("resolution"))
-	{
-		ApplyResolution();
-	}
-	else if (S.Values["render_scale"] != Old.at("render_scale"))
-	{
-		ApplyRenderScale();
+		if (S.Values["resolution"] != Old.at("resolution")) ApplyResolution();
+		else if (S.Values["render_scale"] != Old.at("render_scale")) ApplyRenderScale();
 	}
     if(Saved&&RunDraft)EIRulesProfiles::ApplyRun(*RunDraft,World);
     if(Saved)EIGraphicsSettings::ApplySaved(GEngine && GEngine->GameViewport?GEngine->GameViewport->GetWorld():nullptr);
@@ -574,11 +585,17 @@ bool Keep(const char* Name, int32 Value)
 	return FFileHelper::SaveStringToFile(FString(UTF8_TO_TCHAR(Text.c_str())), *Path(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
 }
 
-bool Commit(const ei::options::Values& InValues,const ei::options::KeyMap* ChangedKeys){return CommitImpl(InValues,ChangedKeys,false);}
-bool CommitPreset(const ei::options::Values& InValues,const ei::options::KeyMap* ChangedKeys){return CommitImpl(InValues,ChangedKeys,true);}
-bool CommitLegacyLighting(const ei::options::Values& InValues,const ei::options::KeyMap* ChangedKeys)
+bool Commit(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys, bool bDisplayModePicked)
 {
- return EIPTPresets::SavedOff() && InValues.count("lighting_mode") && CommitImpl(InValues,ChangedKeys,false,true);
+	return CommitImpl(InValues, ChangedKeys, bDisplayModePicked, false);
+}
+bool CommitPreset(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys, bool bDisplayModePicked)
+{
+	return CommitImpl(InValues, ChangedKeys, bDisplayModePicked, true);
+}
+bool CommitLegacyLighting(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys, bool bDisplayModePicked)
+{
+	return EIPTPresets::SavedOff() && InValues.count("lighting_mode") && CommitImpl(InValues, ChangedKeys, bDisplayModePicked, false, true);
 }
 FString CommitError(){return Store().LastCommitError;}
 
@@ -660,7 +677,6 @@ void ApplyDisplayMode(int32 Mode)
 	{
 		return;
 	}
-	++DisplayModeApplies;
 	EIDlssFG::SuspendForViewportChange();
 	U->SetFullscreenMode(M);
 	if (M != EWindowMode::Windowed)

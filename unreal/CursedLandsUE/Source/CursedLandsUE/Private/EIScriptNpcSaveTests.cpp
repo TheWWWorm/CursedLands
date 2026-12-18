@@ -861,7 +861,23 @@ bool FEIScriptResetTargetTest::RunTest(const FString& Parameters)
 	}
 	if (!Run(TEXT("RotateTo(GetObject(101),0,10) RotateTo(GetObject(106),50,10) RotateTo(GetObject(102),10,10)"))) return false;
 	TestEqual(TEXT("all three turns wait behind the held actions"), Script->TurnsDone, Turns);
+	AI->Suspect(AlarmAt, 350, -1);
+	ei::Vec2 Suspected;
+	if (!TestTrue(TEXT("NPC remembers a suspected point"), AI->SuspicionPoint(Suspected))) return false;
+	for (AEIUnitAI* Brain : {AI, Fixture.AI(5), Fixture.AI(1)})
+	{
+		Brain->PendingCorpses.Add(Fixture.Actors[2]);
+		Brain->SeenCorpses.Add(Fixture.Actors[2]);
+	}
 	if (!Run(TEXT("ResetTarget(GetObject(101)) ResetTarget(GetObject(106))"))) return false;
+	TestFalse(TEXT("ResetTarget clears the suspected point"), AI->SuspicionPoint(Suspected));
+	for (AEIUnitAI* Brain : {AI, Fixture.AI(5)})
+	{
+		TestTrue(TEXT("even without a descriptor both corpse lists are forgotten"),
+			Brain->PendingCorpses.IsEmpty() && Brain->SeenCorpses.IsEmpty());
+	}
+	TestTrue(TEXT("another unit keeps its memory"),
+		Fixture.AI(1)->PendingCorpses.Num() == 1 && Fixture.AI(1)->SeenCorpses.Num() == 1);
 	TestEqual(TEXT("ResetTarget keeps the current descriptor index"), AI->LogicIdx, 1);
 	TestEqual(TEXT("ResetTarget restores that descriptor's model"), AI->CalmModel(), 5);
 	TestTrue(TEXT("ResetTarget restores the descriptor's exact motivation set"),
@@ -1400,6 +1416,15 @@ bool FEIPartyDangerPerOwnerTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("minds"), HostAI && FoeAI && FoeAI->IsHostile(Guest))) return false;
 	TestFalse(TEXT("calm: the host's party is safe"), AEIUnitAI::PartyInDanger(Host));
 	TestFalse(TEXT("calm: the guest's party is safe"), AEIUnitAI::PartyInDanger(Guest));
+
+	// IsFighting also reads the spell's fighting flag, before a hit or target lock.
+	HostAI->State = AEIUnitAI::EState::Casting;
+	HostAI->bHostileCast = false;
+	TestFalse(TEXT("a healing cast leaves the party safe"), AEIUnitAI::PartyInDanger(Host));
+	HostAI->bHostileCast = true;
+	TestTrue(TEXT("an offensive cast puts its own party in danger"), AEIUnitAI::PartyInDanger(Host));
+	TestFalse(TEXT("the guest is still safe during the host cast"), AEIUnitAI::PartyInDanger(Guest));
+	HostAI->bHostileCast = false;
 
 	// The host's hero fights: its party is in danger, the guest's is not.
 	HostAI->State = AEIUnitAI::EState::Fighting;

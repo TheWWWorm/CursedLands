@@ -117,7 +117,10 @@ bool FEICoopOneAimWheelGateTest::RunTest(const FString& Parameters)
             Seat->AimWheel->Selected = Part;
             TestEqual(*FString::Printf(TEXT("%s: the pick is read from the wheel"), Name), Seat->FieldAimWheelPart(), Part);
             Seat->WheelAim = 5;
+            // AUD-f3664dc: a touch Force armed before the wheel would send the click as a forced move or attack.
+            Seat->TouchForce = Part < 0 ? 2 : 1;
             Seat->FieldFinishAimWheel();
+            TestEqual(*FString::Printf(TEXT("%s: the finish drops the touch force (before: the click stayed forced)"), Name), Seat->TouchForce, 0);
             TestEqual(*FString::Printf(TEXT("%s: the finish spends the pick (-1: Default)"), Name), Seat->WheelAim, Part);
             TestFalse(*FString::Printf(TEXT("%s: the finish closes the wheel"), Name), Seat->bAimWheelOpen);
         }

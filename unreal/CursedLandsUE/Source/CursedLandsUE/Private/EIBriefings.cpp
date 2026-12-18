@@ -1758,6 +1758,7 @@ void UEIBriefingSubsystem::AimCamera(const ei::talk::Phrase& Phrase, bool bFirst
 		GameView = View;
 		if (const UCameraComponent* Lens = View ? View->FindComponentByClass<UCameraComponent>() : nullptr)
 		{
+			ShotCamera->GetCameraComponent()->SetAspectRatio(Lens->AspectRatio);
 			ShotCamera->GetCameraComponent()->SetFieldOfView(Lens->FieldOfView);
 		}
 	}

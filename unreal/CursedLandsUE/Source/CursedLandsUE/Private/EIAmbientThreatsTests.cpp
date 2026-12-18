@@ -4,6 +4,9 @@
 // _threats keeps the units near the screen and gives 9 m only to attack, hit and cast actions. The shared rule (both
 // seats read a unit or a replica through EIUnitView) now reads the playing clip's .adb action and this seat's view.
 #include "EIAmbientLife.h"
+#include "EICoopReplica.h"
+#include "EICoopTestSeat.h"
+#include "EICoopViewWire.h"
 #include "EIFigureComponent.h"
 #include "EIGameData.h"
 #include "EIPlayGameMode.h"
@@ -94,6 +97,48 @@ bool FEIAmbientThreatsTest::RunTest(const FString& Parameters)
 	AddInfo(FString::Printf(TEXT("%s %.1f m, %s %.1f m, in view %.1f m, behind the camera %d threats"), *Special, Scripted, *Attack, Striking, Seen, Behind));
 	TestEqual(TEXT("in view it counts"), Seen, 9.0f);
 	TestEqual(TEXT("behind the camera it does not (before: counted)"), Behind, 0);
+
+	// ONE-0a97ea5: a guest reads its replicas by the same rule (before: never as fighting, so critters stayed beside a
+	// strike). The hero itself is hidden here: only its replica is shown.
+	constexpr int64 Entity = 41, Epoch = 3;
+	auto Meta = EICoopViewWire::Capture(*Unit, Entity, 1);
+	Meta.Version = 1;
+	Meta.Look.Prototype = Row.Prototype;
+	Meta.Look.Template = Stats.Figure;
+	Meta.Look.Complexion = Stats.Complexion;
+	FEICoopMotion Motion = EICoopViewWire::CaptureMotion(*Unit, Entity, Meta.Version);
+	Motion.HostTime = 10.0;
+	EICoopTestSeat::Set(World, NM_Client);
+	ON_SCOPE_EXIT { EICoopTestSeat::Set(World, NM_Standalone); };
+	auto* Replica = World->SpawnActor<AEICoopReplica>();
+	if (!TestTrue(TEXT("a guest's replica of the hero"), Replica && Replica->InitializeReadView(EICoopViewWire::Decode(Meta, Epoch), Motion, 1))) return false;
+	Unit->SetActorHiddenInGame(true);
+	Replica->Figure->Resume(Special, 1.0f, 0.1f);
+	TestEqual(TEXT("a replica's script animation keeps the still radius"), Radius(nullptr), 1.4f);
+	Replica->Figure->Resume(Attack, 1.0f, 0.1f);
+	TestEqual(TEXT("a replica's strike scares from 9 m too (before: 1.4 m)"), Radius(nullptr), 9.0f);
+	TestEqual(TEXT("only the replica is counted"), int32(Life->LifeThreats.size()), 1);
+	// A walk: 2 m/s of host poses played back, then the same place held (before: a guest's unit never counted as moving).
+	FEICoopMotion Walk = Motion;
+	Walk.Clip = Special;
+	int64 Serial = 1;
+	const auto Play = [&](int32 Poses, double Step)
+	{
+		for (int32 I = 0; I < Poses; ++I)
+		{
+			Walk.HostTime += 0.1;
+			Walk.Feet.X += Step;
+			Replica->ApplyViewMotion(Epoch, ++Serial, Walk);
+			Replica->Tick(0.1f);
+		}
+	};
+	Play(12, 20.0);
+	TestTrue(TEXT("a walking replica is moving"), Replica->IsMoving());
+	const float Walking = Radius(nullptr);
+	TestTrue(FString::Printf(TEXT("and scares from further than a still one (%.1f m)"), Walking), Walking > 1.4f && Walking < 9.0f);
+	Play(12, 0.0);
+	TestFalse(TEXT("a replica that stopped is not"), Replica->IsMoving());
+	TestEqual(TEXT("and has the still radius again"), Radius(nullptr), 1.4f);
 	return !HasAnyErrors();
 }
 #endif

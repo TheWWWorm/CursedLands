@@ -1,4 +1,5 @@
 #pragma once
+#include "EIFormats_spells.h"
 #include "CoreMinimal.h"
 #include "Engine/DamageEvents.h"
 class AEIUnit;
@@ -48,6 +49,8 @@ void Sound(const UObject* Context,int32 Kind,const FString& Path,const FVector& 
 bool BoltLocal(const UObject* Context,const ei::Vec3& A);
 void BoltAdded(const UObject* Context,int32 Id,const ei::Vec3& A,const ei::Vec3& B,double Param,float Secs,bool bDemon);
 void BoltRemoved(const UObject* Context,int32 Id);
+void LightAdded(const UObject* Context,int32 Id,const ei::spells::SpellLight& C,float Radius,const ei::Vec3& At,const ei::Vec3& Step,int32 MoveFrom,int32 Steps,int32 Life);
+void LightChanged(const UObject* Context,int32 Id,int32 Op,const ei::Vec3& V);
 bool MarkLocal(const AEIUnit* Unit);
 void Mark(const AEIUnit* Unit,int32 Kind,int32 Part,float Loss);  // 1 a hit's splatter, 2 a death pool
 float SpellPower(AEIUnit* Unit,float Power);

@@ -15,8 +15,7 @@
 #include "EISaveGame.h"
 #include "EIUnrealConvert.h"
 #include "Engine/World.h"
-#include "HAL/FileManager.h"
-#include "Misc/Paths.h"
+#include "EIMods.h"
 #include "UObject/ObjectKey.h"
 
 namespace EISideQuests
@@ -25,7 +24,7 @@ namespace
 {
 struct FQuestCache
 {
-	std::string Root;
+	uint64 Revision = 0;
 	std::vector<ei::sidequests::Quest> Quests;
 	ei::daylight::Campaign Campaign;
 	std::map<std::string, std::string> QuestZones;
@@ -59,7 +58,7 @@ std::unique_ptr<ei::ResArchive> OpenQuest(const ei::GameData& Game, const std::s
 
 FQuestCache& Cache(const UObject* Context)
 {
-	// One per game folder, so a campaign switch and back keeps both (load audit LDP).
+	// One slot per game folder. Remounts replace its contents, including previously cached zone names.
 	static std::map<std::string, FQuestCache> Kept;
 	static FQuestCache None;
 	UEIGameDataSubsystem* Data = Context ? UEIGameDataSubsystem::Get(Context) : nullptr;
@@ -68,32 +67,18 @@ FQuestCache& Cache(const UObject* Context)
 		return None;
 	}
 	ei::GameData& Game = Data->Game();
-	if (const auto Found = Kept.find(Game.root); Found != Kept.end())
-	{
-		return Found->second;
-	}
 	FQuestCache& C = Kept[Game.root];
-	C.Root = Game.root;
-	C.Campaign = ei::daylight::parseCampaign(Game.text("map.txt"));
-	// SideQuests.all: every maps/*.mq, in file name order.
-	TArray<FString> Files;
-	IFileManager::Get().FindFiles(Files, *FPaths::Combine(UTF8_TO_TCHAR(Game.root.c_str()), TEXT("maps")), TEXT("*.mq"));
-	Files.Sort([](const FString& A, const FString& B) { return A.ToLower() < B.ToLower(); });
-	for (const FString& F : Files)
+	if (C.Revision == EIMods::MountRevision()) return C;
+	C.Revision = EIMods::MountRevision();
+	C.QuestZones.clear();
+	// Even when the first lookup happens in LMP, ground titles come from the campaign.
+	C.Campaign = ei::daylight::parseCampaign(Game.texts && Game.texts->entryFilter
+		? ei::text::toUtf8(Game.texts->readMounted("map.txt"), Game.codePage) : Game.text("map.txt"));
+	C.Quests = ReadAll(Game);
+	for (const auto& Q : C.Quests)
 	{
-		const std::string Id = EIUnreal::Utf8(FPaths::GetBaseFilename(F).ToLower());
-		std::unique_ptr<ei::ResArchive> Arc = OpenQuest(Game, Id);
-		if (!Arc)
-		{
-			continue;
-		}
-		C.Quests.push_back(ei::sidequests::makeQuest(Id, ei::text::toUtf8(Arc->read("quest " + Id), Game.codePage),
-			ei::text::toUtf8(Arc->read(Id + "/map.txt"), Game.codePage), ei::reg::parse(Arc->read(Id + "/quest.reg"))));
-		const std::string Zone = ZoneOfMpr(C, C.Quests.back().mpr);
-		if (!Zone.empty())
-		{
-			C.QuestZones.emplace(Id, Zone);
-		}
+		const std::string Zone = ZoneOfMpr(C, Q.mpr);
+		if (!Zone.empty()) C.QuestZones.emplace(Q.id, Zone);
 	}
 	return C;
 }
@@ -146,16 +131,11 @@ std::unique_ptr<ei::ResArchive> OpenArchive(const ei::GameData& Game, const std:
 std::vector<ei::sidequests::Quest> ReadAll(const ei::GameData& Game)
 {
 	std::vector<ei::sidequests::Quest> Out;
-	TArray<FString> Files;
-	IFileManager::Get().FindFiles(Files, *FPaths::Combine(UTF8_TO_TCHAR(Game.root.c_str()), TEXT("maps")), TEXT("*.mq"));
-	Files.Sort([](const FString& A, const FString& B) { return A.ToLower() < B.ToLower(); });
-	for (const FString& F : Files)
+	for (const std::string& Id : Game.fileStems("maps", ".mq"))
 	{
-		const std::string Id = EIUnreal::Utf8(FPaths::GetBaseFilename(F).ToLower());
 		if (std::unique_ptr<ei::ResArchive> Arc = OpenQuest(Game, Id))
 		{
-			Out.push_back(ei::sidequests::makeQuest(Id, ei::text::toUtf8(Arc->read("quest " + Id), Game.codePage),
-				ei::text::toUtf8(Arc->read(Id + "/map.txt"), Game.codePage), ei::reg::parse(Arc->read(Id + "/quest.reg"))));
+			Out.push_back(ei::sidequests::readQuest(*Arc, Id, Game.codePage));
 		}
 	}
 	return Out;
@@ -201,11 +181,18 @@ const std::map<std::string, std::string>& CampaignZones(const UObject* Context)
 	return Cache(Context).QuestZones;
 }
 
-FString GroundZone(const UObject* Context, const FString& Archive)
+FString GroundZone(const UObject* Context, const ei::daylight::Zone& Zone)
 {
-	const auto& Zones = Cache(Context).QuestZones;
-	const auto It = Zones.find(EIUnreal::Utf8(Archive.ToLower()));
-	return It == Zones.end() ? FString() : EIUnreal::Wide(It->second);
+	const FQuestCache& C = Cache(Context);
+	// CL-960: QEdit can install a different map under an existing terrain filename.
+	// In the LMP journal prefer the unique minimap, allod and sector match for that quest.
+	if (EILmp::Active(Context) && Find(Context, EIUnreal::Wide(Zone.id)))
+	{
+		const std::string Ground = ei::sidequests::journalMapZone(C.Campaign, Zone);
+		if (!Ground.empty()) return EIUnreal::Wide(Ground);
+	}
+	const auto It = C.QuestZones.find(ei::sidequests::lowerOf(Zone.id));
+	return It != C.QuestZones.end() ? EIUnreal::Wide(It->second) : FString();
 }
 
 void ObjectiveReward(const UObject* Context, const FString& Id, float& Exp, float& Money)
@@ -427,7 +414,8 @@ std::string BriefingText(const UObject* Context, const FString& Id)
 	}
 	const std::string Brief = EIUnreal::Utf8(Id.ToLower());
 	const std::string Quest = ei::sidequests::questOfBriefing(Brief);
-	if (!Find(Context, EIUnreal::Wide(Quest)))
+	const auto* Record = Find(Context, EIUnreal::Wide(Quest));
+	if (!Record)
 	{
 		return {};
 	}
@@ -436,7 +424,7 @@ std::string BriefingText(const UObject* Context, const FString& Id)
 	{
 		return {};
 	}
-	std::string T = ei::text::toUtf8(Arc->read("briefing " + Brief), Data->Game().codePage);
+	std::string T = ei::text::toUtf8(Arc->read("briefing " + Brief), Record->codePage);
 	T.erase(std::remove(T.begin(), T.end(), '\r'), T.end());
 	return T;
 }

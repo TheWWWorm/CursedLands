@@ -70,7 +70,8 @@ bool FEICoopMotion::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& Success)
     // The stance (0..2) takes the low bits of its byte; bit 7 is the fog's hide (ONE-7f913f9), so a guest fades the
     // unit out as the host does instead of popping it (unit_fog.gd sets visible the same way on every peer).
     // Bits 5 and 6 are the gait run and a Defensive unit (unit.gd snapshot bits 23 and 13, CL-36).
-    uint8 Posture = uint8((Stance & 0x1f) | uint8(Run) << 5 | uint8(!Aggressive) << 6 | uint8(Fogged) << 7);
+    // Bit 4: the stick may not walk it (CL-976).
+    uint8 Posture = uint8((Stance & 0x0f) | uint8(!Steers) << 4 | uint8(Run) << 5 | uint8(!Aggressive) << 6 | uint8(Fogged) << 7);
     Ar << Point.X << Point.Y << Point.Z << Yaw << Posture << HP << Mana;
     SerializeShortString(Ar, Clip);
     Ar << Pose;
@@ -107,7 +108,7 @@ bool FEICoopMotion::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& Success)
         Entity = int64(Id); MetadataVersion = int64(Version);
         Visible = Flags & 1; HasBody = Flags & 2; Dead = Flags & 4; InActionClip = Flags & 8; AttackReady = Flags & 16;
         // Undefined stance bits are kept, so ValidPose still refuses a hostile posture.
-        Stance = Posture & 0x1f; Run = (Posture & 0x20) != 0; Aggressive = !(Posture & 0x40); Fogged = (Posture & 0x80) != 0;
+        Stance = Posture & 0x0f; Steers = !(Posture & 0x10); Run = (Posture & 0x20) != 0; Aggressive = !(Posture & 0x40); Fogged = (Posture & 0x80) != 0;
         if (Flags & 64) Rate = 1.f;
         if (Flags & 128) EyeIdleClip.Reset();
         if (!(Flags & 32)) for (auto& Part : Body) Part = FEICoopPartMotion();
@@ -200,7 +201,7 @@ FEICoopMotion CaptureMotion(const AEIUnit& Unit,int64 Entity,int64 MetadataVersi
         Out.Gait=Unit.Figure->CaptureDirectGait();
         Out.Gait.ClockScale=ClockScale;
     }
-    Out.EyeIdleClip=Unit.EyeIdleClip();Out.InActionClip=Unit.InActionClip();
+    Out.EyeIdleClip=Unit.EyeIdleClip();Out.InActionClip=Unit.InActionClip();Out.Steers=Unit.DirectSteeringScale()>0;
     Out.HostTime=UEIGameEngine::MotionTime(Unit.GetWorld());
     const AEIUnitAI* AI=Cast<AEIUnitAI>(Unit.GetController());
     Out.ReviveStep=ei::play::reviveWire(AI?AI->ReviveProgress():-1.0f);
@@ -246,7 +247,7 @@ bool SameLook(const FEICoopLook& A,const FEICoopLook& B) { return FEICoopLook::S
 bool SameMotionState(const FEICoopMotion& A,const FEICoopMotion& B) {
     // HostTime and idle phase advance even for a stationary actor. Active action
     // phases remain sampled so repeated attacks in one clip are not suppressed.
-    if(A.Stance!=B.Stance || A.Run!=B.Run || A.Aggressive!=B.Aggressive || A.Entity!=B.Entity || A.MetadataVersion!=B.MetadataVersion || A.Visible!=B.Visible || A.Fogged!=B.Fogged || A.HasBody!=B.HasBody ||
+    if(A.Stance!=B.Stance || A.Steers!=B.Steers || A.Run!=B.Run || A.Aggressive!=B.Aggressive || A.Entity!=B.Entity || A.MetadataVersion!=B.MetadataVersion || A.Visible!=B.Visible || A.Fogged!=B.Fogged || A.HasBody!=B.HasBody ||
        !A.Feet.Equals(B.Feet,.01) || FMath::Abs(FMath::FindDeltaAngleDegrees(A.Yaw,B.Yaw))>.01f ||
        A.HP!=B.HP || A.Mana!=B.Mana || A.Dead!=B.Dead || A.Clip!=B.Clip || A.Rate!=B.Rate ||
        A.EyeIdleClip!=B.EyeIdleClip || A.InActionClip!=B.InActionClip || A.ReviveStep!=B.ReviveStep || A.AttackReady!=B.AttackReady || A.DirectContacts!=B.DirectContacts ||

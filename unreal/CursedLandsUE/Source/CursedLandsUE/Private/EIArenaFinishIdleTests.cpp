@@ -10,10 +10,13 @@
 #include "Misc/Paths.h"
 #include "EIArenaState.h"
 #include "EIFormats_arena_content.h"
+#include "EIFormats_arena_ui.h"
 #include "EIAudioSubsystem.h"
 #include "EIFigureComponent.h"
 #include "EIGameData.h"
 #include "EIUnit.h"
+#include "EIUnitAI.h"
+#include "Engine/DamageEvents.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -126,6 +129,17 @@ bool FEIArenaFinishIdleTest::RunTest(const FString& Parameters)
     TestNotEqual(TEXT("the striker's swing clip is over"), Striker->Figure->CurrentClip(), StrikeClip);
     TestFalse(TEXT("the striker's swing is over"), Striker->InAction());
     TestEqual(TEXT("a corpse keeps its death"), Fallen->Figure->CurrentClip(), DeathClip);
+
+    // AUD-fcc56dc: a walking unit sent to the spot it stands on has arrived there. Before, the old walk stayed
+    // registered, so it went on to the slot it was first sent to.
+    if (!Runner->GetController()) Runner->SpawnDefaultController();
+    if (!TestNotNull(TEXT("the runner's AI"), Cast<AEIUnitAI>(Runner->GetController()))) return false;
+    Board->PreparationMoves.Add(Runner, Runner->FeetLocation() + FVector(900, 0, 0));
+    Runner->CustomTimeDilation = 7.0f;  // a preparation walk's haste
+    TestTrue(TEXT("the runner walks to a slot"), Mode->PreparationWalking(Runner));
+    Mode->PrepareMove(*Board, Runner, Runner->FeetLocation(), false);
+    TestFalse(TEXT("sent to where it stands, its old walk is over (before: it walked on)"), Mode->PreparationWalking(Runner));
+    TestEqual(TEXT("and it is back to its own pace (before: still hurrying)"), Runner->CustomTimeDilation, 1.0f);
     return !HasAnyErrors();
 }
 
@@ -176,6 +190,24 @@ bool FEIArenaOnlineRoomSpeedTest::RunTest(const FString& Parameters)
     if (!TestTrue(TEXT("the host's room"), Mode->Arena->Room.IsValid())) return false;
     TestEqual(TEXT("the room starts at 1x"), Mode->Arena->Room->battleSpeed, 1);
     TestEqual(TEXT("the host fights at the room's speed (before: its own 2x)"), Mode->Arena->Speed, 1.0f);
+
+    // PAR-708d5bb: a person's skin keeps its character off the computer seats. The host plays another character and Ann
+    // the hero's jun skin.
+    const std::vector<std::string> Others = ei::arena::opponentCommanders("hero", false);
+    if (!TestTrue(TEXT("other commanders"), !Others.empty() && Others[0] != "hero")) return false;
+    std::vector<ei::arena::online::Member> Humans(2);
+    Humans[0].seat = 0; Humans[0].name = "Host"; Humans[0].commander = Others[0];
+    Humans[1].seat = 4; Humans[1].name = "Ann"; Humans[1].commander = "hero:jun";
+    Mode->OnlineSeatRoom(Humans);
+    if (!TestTrue(TEXT("the host's second room"), Mode->Arena->Room.IsValid())) return false;
+    for (int32 Seat = 0; Seat < ei::arena::online::Seats; ++Seat)
+    {
+        const std::string& Commander = Mode->Arena->Room->run.company(Seat).commander;
+        TestFalse(FString::Printf(TEXT("seat %d has a commander"), Seat), Commander.empty());
+        if (Seat != 4) TestTrue(FString::Printf(TEXT("seat %d is not Ann's character (%hs; before: a computer was the hero too)"), Seat, Commander.c_str()),
+            Commander.substr(0, Commander.find(':')) != "hero");
+    }
+    TestTrue(TEXT("Ann keeps her skin"), Mode->Arena->Room->run.company(4).commander == "hero:jun");
     return !HasAnyErrors();
 }
 
@@ -289,6 +321,34 @@ bool FEIArenaResultSettleTest::RunTest(const FString& Parameters)
     // A board this seat does not show gives no settle.
     Mode->PresentBoardEnd(3, 0);
     TestTrue(TEXT("an unshown battle does not settle"), Mode->Arena->SettleLeft <= 0);
+
+    // CL-923: the last fight's ledger is still on screen during preparation.
+    // Rejecting Start must keep the numbers together with their fighting army.
+    auto& State = *Mode->Arena;
+    auto& Match = *static_cast<ei::arena::Tournament*>(Mode->Run());
+    Match.stage = "prepare";
+    Match.army.clear();
+    for (auto& Plan : Match.botPlans) Plan.done = true;  // no bot decisions in this fixture
+    const int32 Starts = State.RoundStarts;
+    State.DamageByPlayer.FindOrAdd(0).Add(42, 19.0);
+    State.DamageArmyByPlayer.FindOrAdd(0).emplace_back().uid = 42;
+    Mode->StartRound(false);
+    TestEqual(TEXT("an empty company stays in preparation"), Match.stage, std::string("prepare"));
+    TestFalse(TEXT("the rejected start explains why"), State.Message.IsEmpty());
+    TestEqual(TEXT("a rejection starts no fight"), State.RoundStarts, Starts);
+    TestEqual(TEXT("a rejected start keeps the previous damage"), State.DamageByPlayer.FindRef(0).FindRef(42), 19.0);
+    const auto* Previous = State.DamageArmyByPlayer.Find(0);
+    TestTrue(TEXT("the previous fighter is still shown"), Previous && Previous->size() == 1 && Previous->front().uid == 42);
+
+    // Advance the same match without building rendered boards in this isolated world.
+    if (!TestTrue(TEXT("a fresh fighter"), Match.buy(0).empty() && !Match.army.empty())) return false;
+    Match.arrangeForStart();
+    if (!TestTrue(TEXT("the prepared company starts"), Match.startBattle(false).empty())) return false;
+    Mode->RoundFightBegins();
+    TestEqual(TEXT("one successful start"), State.RoundStarts, Starts + 1);
+    TestTrue(TEXT("a real fight clears last round's damage"), State.DamageByPlayer.IsEmpty());
+    const auto* Current = State.DamageArmyByPlayer.Find(0);
+    TestTrue(TEXT("the ledger now shows the new fighter"), Current && Current->size() == 1 && Current->front().uid == Match.army.front().uid);
     return !HasAnyErrors();
 }
 
@@ -364,6 +424,90 @@ bool FEIArenaTerminalSpeedTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("still one win (before: two)"), int32(EIArenaProfile::Read().get("wins").integer()), 1);
     TestEqual(TEXT("the 2x last life lost: speed back to 1 (before: stayed 2)"), Resolve(12, 1, 1, TEXT("last life")), 1.0f);
     TestTrue(TEXT("the run is lost"), Mode->Run()->stage == "lost");
+
+    // CL-476: a creature combined during preparation gets a new body at its new rank. The hyenas keep one prototype id
+    // at every rank, so before, the standing fighter was kept with its old rank's stats for its home round, while its
+    // copy on the opponent's board was spawned at the new rank.
+    int32 Hyenas = INDEX_NONE;
+    for (size_t F = 0; F < ei::arena::families().size(); ++F)
+        if (ei::arena::prototype(int(F), 0) == ei::arena::prototype(int(F), 1) && Hyenas == INDEX_NONE) Hyenas = int32(F);
+    if (!TestTrue(TEXT("a family with one prototype for two ranks"), Hyenas != INDEX_NONE)) return false;
+    Mode->Arena->Rules = std::make_unique<ei::arena::ContentRules>(*Mode->Arena->Content);
+    Mode->Arena->Watched = 5;  // this seat shows another board: its fighters take their slots at once
+    {
+        auto Expedition = std::make_unique<ei::arena::Run>(Mode->Arena->Content->stateContent());
+        Expedition->begin(4242, 0, 0);
+        Expedition->army.clear();
+        ei::arena::Entry* Entry = Expedition->unit(Expedition->recruit(Hyenas, 0, 1));
+        if (!TestNotNull(TEXT("a recruited hyena"), Entry)) return false;
+        Entry->deployed = true;
+        Entry->point = {25, 32};
+        Mode->Arena->Run = std::move(Expedition);
+        auto& Board = Mode->Arena->Boards[0];
+        Board = std::make_unique<FEIArenaBoard>();
+        Board->Player = 0;
+        const auto Standing = [&Board]() -> AEIUnit*
+        {
+            for (const auto& A : Board->Actors) if (A->Placement.Core.team == 0) return A->Unit.Get();
+            return nullptr;
+        };
+        Mode->ReconcileBoard(*Board, false);
+        AEIUnit* First = Standing();
+        if (!TestNotNull(TEXT("the hyena stands on the board"), First)) return false;
+        const TWeakObjectPtr<AEIUnit> Old(First);
+        const float OldHealth = First->Stats.MaxHP;
+        Mode->ReconcileBoard(*Board, false);
+        TestTrue(TEXT("an unchanged hyena keeps its body"), Standing() == First);
+        Entry->rank = 1;  // the merge: the same unit and prototype, a rank up
+        Mode->ReconcileBoard(*Board, false);
+        AEIUnit* Raised = Standing();
+        if (!TestNotNull(TEXT("the combined hyena stands there"), Raised)) return false;
+        TestTrue(TEXT("with a new body (before: the old one was kept)"), Raised != First && !Old.IsValid());
+        TestTrue(FString::Printf(TEXT("and its new rank's health, %.1f after %.1f (before: the old rank's)"), Raised->Stats.MaxHP, OldHealth),
+            Raised->Stats.MaxHP > OldHealth);
+
+        // AUD-eb57673: the hit that kills it still shows its number over the corpse, whose marker is gone. Before, the
+        // overlay left a dead fighter out altogether (overlayParts is what SEIArenaHealth::OnPaint draws by).
+        Board->bFighting = true;
+        const int32 Numbers = Raised->FlyingNumbersAdded;
+        const auto Before = ei::arena::ui::overlayParts(!Raised->IsHidden(), Raised->IsAlive(), Raised->HP);
+        TestTrue(TEXT("alive: the marker and the numbers"), Before.marker && Before.numbers);
+        Raised->TakeDamage(Raised->Stats.MaxHP * 100.0f, FDamageEvent(), nullptr, nullptr);
+        if (!TestFalse(TEXT("the hit kills it"), Raised->IsAlive())) return false;
+        TestTrue(TEXT("its number is added"), Raised->FlyingNumbersAdded > Numbers && !Raised->FlyingNumbers.IsEmpty());
+        const auto After = ei::arena::ui::overlayParts(!Raised->IsHidden(), Raised->IsAlive(), Raised->HP);
+        TestTrue(TEXT("the shown corpse keeps its numbers (before: none)"), After.numbers);
+        TestFalse(TEXT("and has no marker"), After.marker);
+        Board->bFighting = false;
+        Board->bFinished = true;
+    }
+
+    // AUD-5888554: the timed autosave runs only while the run prepares. Before, a fight or a finished run was written
+    // again every five seconds.
+    const FString SaveFile = EIArenaSave::Path(0);
+    TArray<uint8> KeptSave;
+    const bool bHadSave = FFileHelper::LoadFileToArray(KeptSave, *SaveFile);
+    ON_SCOPE_EXIT
+    {
+        if (bHadSave) FFileHelper::SaveArrayToFile(KeptSave, *SaveFile); else IFileManager::Get().Delete(*SaveFile);
+    };
+    Mode->Arena->bLanding = false;
+    Mode->Arena->SaveWait = 0;
+    const auto Seconds = [&](const char* Stage, int32 Quarters) -> int32
+    {
+        Mode->Run()->stage = Stage;
+        const int32 Saves = Mode->Arena->Saves;
+        for (int32 I = 0; I < Quarters; ++I)
+        {
+            Mode->Arena->LastReal = FPlatformTime::Seconds() - 1.0;  // a quarter of a second, the most a frame counts
+            Mode->Tick(0.25f);
+        }
+        return Mode->Arena->Saves - Saves;
+    };
+    TestEqual(TEXT("a won run is not saved again in 12 seconds (before: twice)"), Seconds("won", 48), 0);
+    TestEqual(TEXT("nor is a fight"), Seconds("fight", 48), 0);
+    TestEqual(TEXT("a preparing run is saved once in 6 seconds"), Seconds("prepare", 24), 1);
+    Mode->Arena->bLanding = true;
     return !HasAnyErrors();
 }
 

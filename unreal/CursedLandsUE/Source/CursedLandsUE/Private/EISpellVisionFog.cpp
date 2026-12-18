@@ -87,6 +87,7 @@ UProceduralMeshComponent* UEISpellSubsystem::SpawnVisionMesh(UWorld& World, AAct
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Mesh->SetCanEverAffectNavigation(false);
 	Mesh->SetCastShadow(false);
+	OutActor->Tags.Add(TEXT("EIVisionFog"));
 	OutActor->SetRootComponent(Mesh);
 	Mesh->RegisterComponent();
 	// The marker's material: unshaded, two-sided, the vertex colour and alpha.

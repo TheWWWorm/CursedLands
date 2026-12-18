@@ -18,10 +18,12 @@
 #include "EIPlayGameState.h"
 #include "EISaveGame.h"
 #include "EIScriptSubsystem.h"
+#include "EISpells.h"
 #include "EIUnit.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -129,6 +131,11 @@ bool FEIFixItemsEveryoneTest::RunTest(const FString& Parameters)
 	Fix.Mode->WaitingMercs = {WornRecord()};
 	Fix.Mode->DismissedMercs = {WornRecord()};
 	Fix.GS->Bag.Add(Worn, 1);  // the active bag: the one the old code did mend
+	auto& Record = Fix.Mode->LuaPartyLoot;
+	Record.bValid = true;
+	Record.Bag.Add(Worn, 2);
+	Record.Bag.Add(Whole, 1);
+	Record.Held.Add(Worn, 1);
 	// Guest 2: a private purse, its own hero record and bag waiting behind a role, a role's record and bag, a carried hero.
 	auto& A = Fix.Auth();
 	A.Guests.FindOrAdd(2);
@@ -146,6 +153,8 @@ bool FEIFixItemsEveryoneTest::RunTest(const FString& Parameters)
 	// Control: what the old code mended.
 	TestFalse(TEXT("the active bag is mended"), Fix.GS->Bag.Contains(Worn));
 	TestEqual(TEXT("and its stack is whole"), Fix.GS->Bag.FindRef(Whole), 1);
+	TestTrue(TEXT("the deployed Lua record merges repaired stacks"), !Record.Bag.Contains(Worn) && Record.Bag.FindRef(Whole) == 3);
+	TestTrue(TEXT("the live bow remains collected"), !Record.Held.Contains(Worn) && Record.Held.FindRef(Whole) == 1);
 	// Everything the old code skipped.
 	const FEISavedUnit& Incoming = Fix.Mode->SwappedRecords[0];
 	TestTrue(TEXT("the incoming party's staged record is mended (before: worn)"),
@@ -193,10 +202,17 @@ bool FEIGuestBagRechargeTest::RunTest(const FString& Parameters)
 	A.Guests.FindChecked(3).bOwnPurse = true;
 	A.Guests.FindChecked(3).Bag.Add(Spent, 1);
 	Fix.GS->Bag.Add(Spent, 1);  // the host's own bag
+	auto& Record = Fix.Mode->LuaPartyLoot;
+	Record.bValid = true;
+	Record.Name = Fix.Mode->CurrentParty;
+	Record.Bag.Add(Spent, 1);
+	Record.Held.Add(Spent, 1);
 
 	const int32 StepsBefore = A.GuestBagSteps, MovedBefore = A.GuestRecharges;
 	Fix.GS->RechargeBag(0.2f);  // three 0.055 s steps
 	TestFalse(TEXT("control: the active bag recharged"), Fix.GS->Bag.Contains(Spent));
+	TestTrue(TEXT("a recharged item stays collected"), Record.Held.OrderIndependentCompareEqual(Fix.GS->Bag));
+	TestEqual(TEXT("the stored party remains at deployment charge"), Record.Bag.FindRef(Spent), 1);
 	TestTrue(TEXT("the present guest's private bag recharged (before: untouched)"), !A.Guests.FindChecked(2).Bag.Contains(Spent));
 	TestTrue(TEXT("and it was counted"), A.GuestBagSteps > StepsBefore && A.GuestRecharges > MovedBefore);
 	TestTrue(TEXT("a guest in no world is not stepped"), A.Guests.FindChecked(3).Bag.Contains(Spent));
@@ -265,6 +281,56 @@ bool FEIGuestBrokenGearTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("control: the host hero's broken piece is in the host's bag"), Holds(Fix.GS->Bag, Pieces[1]));
 	TestFalse(TEXT("and not in the guest's"), Holds(A.Guests.FindChecked(2).Bag, Pieces[1]));
 	TestEqual(TEXT("the host's purse stands again"), A.ActivePurse, int64(-1));
+	return !HasAnyErrors();
+}
+
+// AUD-bba1c6f: the Field of Vision a guest's hero casts opens on that guest's seat. Before, every cast opened the host's
+// and drew there.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGuestVisionSeatTest, "CursedLands.Coop.Guest.VisionOpensOnTheCastersSeat",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIGuestVisionSeatTest::RunTest(const FString& Parameters)
+{
+	FEIGuestPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this)) return false;
+	UEISpellSubsystem* Spells = UEISpellSubsystem::Get(Fix.World);
+	if (!TestNotNull(TEXT("the spells"), Spells)) return false;
+	const auto Spawn = [&Fix](double X, bool bParty)
+	{
+		const FTransform At(FVector(X, 0.0, 200.0));
+		AEIUnit* Unit = Fix.World->SpawnActorDeferred<AEIUnit>(AEIUnit::StaticClass(), At, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+		if (!Unit) return (AEIUnit*)nullptr;
+		Unit->AutoPossessAI = EAutoPossessAI::Disabled;
+		Unit->bPlayerUnit = bParty;
+		Unit->Side = bParty ? 0 : 1;
+		Unit->FinishSpawning(At);
+		Unit->Body.empty = true;
+		Unit->HP = Unit->Stats.MaxHP = 1000.0f;
+		return Unit;
+	};
+	AEIUnit* HostHero = Spawn(0.0, true);
+	AEIUnit* GuestHero = Spawn(500.0, true);
+	AEIUnit* Target = Spawn(2000.0, false);
+	if (!TestTrue(TEXT("two heroes and a target"), HostHero && GuestHero && Target)) return false;
+	auto& A = Fix.Auth();
+	A.Guests.FindOrAdd(2);
+	A.Gameplay->Entities.Add(7, TWeakObjectPtr<AEIUnit>(GuestHero));
+	A.Gameplay->EntityForUnit.Add(TWeakObjectPtr<AEIUnit>(GuestHero), 7);
+	A.Gameplay->OwnerEntity.Add(2, 7);
+	const auto DrawnHere = [&Fix]
+	{
+		int32 Found = 0;
+		for (TActorIterator<AActor> It(Fix.World); It; ++It) Found += It->Tags.Contains(TEXT("EIVisionFog")) ? 1 : 0;
+		return Found;
+	};
+	Spells->Apply(GuestHero, TEXT("vision_fog"), Target, Target->GetActorLocation());
+	TestTrue(TEXT("the guest's cast opens the guest's"), Spells->VisionFogOpenFor(2));
+	TestFalse(TEXT("and not the host's (before: it did)"), Spells->VisionFogOpenFor(0));
+	TestEqual(TEXT("nothing is drawn on the host's map"), DrawnHere(), 0);
+	Spells->Apply(HostHero, TEXT("vision_fog"), Target, Target->GetActorLocation());
+	TestTrue(TEXT("the host's cast opens the host's"), Spells->VisionFogOpenFor(0));
+	TestEqual(TEXT("which is drawn there"), DrawnHere(), 1);
+	TestTrue(TEXT("beside the guest's"), Spells->VisionFogOpenFor(2));
 	return !HasAnyErrors();
 }
 

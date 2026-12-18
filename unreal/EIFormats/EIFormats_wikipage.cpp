@@ -348,8 +348,7 @@ std::vector<sidequests::Quest> readSideQuests(const GameData& game) {
 	std::vector<sidequests::Quest> out;
 	for (const std::string& id : names)
 		if (const auto archive = ResArchive::fromBytes(game.readFile("maps/" + id + ".mq")))
-			out.push_back(sidequests::makeQuest(id, text::toUtf8(archive->read("quest " + id), game.codePage),
-				text::toUtf8(archive->read(id + "/map.txt"), game.codePage), reg::parse(archive->read(id + "/quest.reg"))));
+			out.push_back(sidequests::readQuest(*archive, id, game.codePage));
 	return out;
 }
 

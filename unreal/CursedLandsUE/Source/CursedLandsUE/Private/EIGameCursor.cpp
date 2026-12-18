@@ -344,19 +344,8 @@ bool AEIPlayerController::SeatCursorFacts(ei::cursor::FieldHover& F, ei::cursor:
 	// and its own lever, exit and cast tests.
 	float X = 0, Y = 0;
 	if (!CursorPosition(X, Y)) return false;
-	const UEIBriefingSubsystem* Briefings = UEIBriefingSubsystem::Get(this);
 	AEIUnit* Unit = UnitUnderCursor();
-	if (Unit)
-	{
-		F.unit = true;
-		F.unitDead = !Unit->IsAlive();
-		F.unitOwn = Unit->bPlayerUnit;
-		F.unitSelected = Selected.ContainsByPredicate([Unit](const TWeakObjectPtr<AEIUnit>& S) { return S.Get() == Unit; });
-		// world.is_enemy(selected[0], u): the rule a guest's view carries for its own first selected unit (CL-422).
-		F.unitHostile = FieldEnemyOf(Selected.IsEmpty() ? nullptr : Selected[0].Get(), Unit);
-		F.revive = ReviveTarget(Unit) != nullptr;
-		F.talkable = Briefings && Briefings->CanTalkTo(Unit);
-	}
+	FieldCursorUnit(KeyOf(Unit), F);  // the unit's facts, a guest's the same way (CL-995)
 	auto ExitUnder = [this](bool bOpenOnly)
 	{
 		FVector Ground;
@@ -528,7 +517,7 @@ void AEIPlayerController::ProbeGameCursor(int32 W, int32 H)
 	}
 	case 3: SetScienceMode(false); SetFollowMode(true); break;
 	case 4: SetFollowMode(false); AimKeyPressed(0); break;
-	case 5: AimKeyPressed(0); Target->Kill(); break;
+	case 5: AimKeyPressed(0); Target->Kill(ei::anim::BlowSide::Front); break;
 	case 6: SetFollowMode(true); break;
 	case 7: SetFollowMode(false); PendingSpell = TEXT("invalid"); break;
 	case 8: PendingSpell.Reset(); PlaceCursor(FMath::RoundToInt(10.0f * H / 600), FMath::RoundToInt(145.0f * H / 600)); break;

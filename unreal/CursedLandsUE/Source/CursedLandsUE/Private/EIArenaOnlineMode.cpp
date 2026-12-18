@@ -12,6 +12,9 @@
 #include "EIArenaText.h"
 #include "EIFigureComponent.h"
 #include "EIMissile.h"
+#include "EISaveGame.h"
+#include "EICoopProjectileVisuals.h"
+#include "GameFramework/WorldSettings.h"
 #include "EIParticles.h"
 #include "EISpells.h"
 #include "EIAudioSubsystem.h"
@@ -46,6 +49,38 @@ int64 OnlineRowKey(const FEIArenaActor& A)
 {
 	if (A.OnlineKey) return A.OnlineKey;
 	return A.Placement.Core.team == 0 ? A.Placement.Core.uid : A.Placement.EnemySlot;
+}
+// A fighter's magic effects as a save holds them (AEIUnit::SaveEffects), for a guest's TakeEffects. The counters
+// stay on the host, which ends them; a row without one means it is over.
+Value OnlineEffects(const AEIUnit& U)
+{
+	TArray<FEISavedEffect> Effects;
+	U.SaveEffects(Effects);
+	Value::Array Out;
+	for (const FEISavedEffect& E : Effects)
+		Out.push_back(Value::Array{OnlineNarrow(E.Name), double(E.HpMul), double(E.Value), double(E.Strength), E.bStun, E.bEnding, double(E.DmgMul)});
+	return Out;
+}
+TArray<FEISavedEffect> OnlineEffects(const Value& Rows)
+{
+	TArray<FEISavedEffect> Out;
+	if (!Rows.isArray()) return Out;
+	for (const Value& Row : Rows.array())
+	{
+		if (!Row.isArray() || Row.array().size() != 7 || !Row.array()[0].isString()) continue;
+		const Value::Array& N = Row.array();
+		if (!N[1].isNumber() || !(N[1].number() > 0 && N[1].number() < 100)) continue;
+		FEISavedEffect& E = Out.AddDefaulted_GetRef();
+		E.Name = OnlineWide(N[0].text());
+		E.Ticks = 1 << 24;  // the host's count ends it, not this seat's
+		E.HpMul = float(N[1].number());
+		E.Value = float(N[2].number());
+		E.Strength = float(N[3].number());
+		E.bStun = N[4].boolean();
+		E.bEnding = N[5].boolean();
+		E.DmgMul = float(N[6].number());
+	}
+	return Out;
 }
 const FEIArenaActor* OnlineActor(const FEIArenaBoard& B, int64 Team, int64 Key)
 {
@@ -115,13 +150,24 @@ void AEIArenaGameMode::OnlineEnded()
 	}
 	if (Arena) {OnlineClearMissiles(-1);for (auto& Pair : Arena->Boards) if (Pair.second) OnlineDropReplays(*Pair.second);Arena->Room.Reset();Arena->Online = nullptr;}
 }
+void AEIArenaGameMode::HoldFighter(AEIUnit& U)
+{
+	U.SetActorTickEnabled(false);
+	U.GetCharacterMovement()->StopMovementImmediately();
+	U.GetCharacterMovement()->DisableMovement();
+	if (auto* AI = Cast<AEIUnitAI>(U.GetController()))
+	{
+		AI->ScriptStop();
+		AI->SetActorTickEnabled(false);
+	}
+}
 void AEIArenaGameMode::OnlineClearMissiles(int32 Local)
 {
 	if (!Arena) return;
 	for (auto It = Arena->OnlineMissiles.CreateIterator(); It; ++It)
 	{
 		if (Local >= 0 && It.Key() != Local) continue;
-		for (auto& Shown : It.Value()) if (auto* V = Shown.Value.Get()) V->Destroy();
+		EICoopProjectileVisuals::Clear(It.Value());
 		Arena->OnlineMissileSeen.Remove(It.Key());
 		It.RemoveCurrent();
 	}
@@ -226,6 +272,12 @@ void AEIArenaGameMode::OnlineHostTick(float Real)
 	Arena->Room->resultLeft = Arena->ResultLeft;
 	Arena->OnlineStateLeft -= Real;
 	Arena->OnlineSendLeft -= Real;
+	// The frames first: the last blow of a board reaches a guest before the state with its result, also when that
+	// result settles the round (CL-981: no frame was sent once the stage had left "fight").
+	bool bEnded = false;
+	for (auto& Pair : Arena->Boards)
+		if (Pair.second && Pair.second->bFinished && !Pair.second->bOnlineEndSent) bEnded = Pair.second->bOnlineEndSent = true;
+	if (bEnded || (Run()->stage == "fight" && Arena->OnlineSendLeft <= 0)) OnlineSendBoards();
 	if (Arena->OnlineDirty || Arena->OnlineStateLeft <= 0)
 	{
 		Arena->OnlineDirty = false;
@@ -239,14 +291,20 @@ void AEIArenaGameMode::OnlineHostTick(float Real)
 	}
 	if (Run()->stage != "fight")
 	{
+		ApplyBattleSpeed();  // the round has settled: 1x here as on every guest (arena_online_screen.gd:61, CL-986)
 		Arena->OnlineEvents.clear();
 		Arena->OnlineFxBoard.Reset();
 		Arena->OnlineFxFollow.Reset();
 		Arena->OnlineFxPlaced.Reset();
 		Arena->OnlineLoopTrack.Reset();
 		Arena->OnlineBoltBoard.Reset();
+		Arena->OnlineLightBoard.Reset();
+		Arena->OnlineLightPlaced.Reset();
 	}
-	if (Arena->OnlineSendLeft > 0 || Run()->stage != "fight") return;
+}
+void AEIArenaGameMode::OnlineSendBoards()
+{
+	auto* Online = Arena->Online.Get();
 	Arena->OnlineSendLeft = 0.1f;
 	OnlinePollCaptured();
 	// Each board's presentation since the last frames goes to the seats watching it, once.
@@ -277,12 +335,10 @@ void AEIArenaGameMode::OnlineHostTick(float Real)
 					double(U->GetActorRotation().Yaw), double(U->HP), double(U->Mana), !U->IsAlive(),
 					U->Figure ? OnlineNarrow(U->Figure->CurrentClip()) : std::string(), U->Figure ? double(U->Figure->ClipTime()) : 0.0, U->Figure ? double(U->Figure->ClipRate()) : 1.0, Parts, States};
 				// A fighter spawned in the fight carries its placement, so a guest builds it too.
+				R.push_back(OnlineEffects(*U));
 				if (A->OnlineKey) R.push_back(ei::arena::online::encodeSpawn(A->Placement.Core, A->bOnlineEcho, A->bOnlineEcho ? A->View.stats.maxHp : 0.0));
 				Rows.push_back(std::move(R));
 			}
-			// The board's own phase: a guest cannot tell a finished board from a fighting one (AUD-a761373).
-			const auto* Results = static_cast<const ei::arena::Tournament*>(Run());
-			const auto Result = Results->boardResults.find(B.Player);
 			// The board's weapon missiles in flight: a guest saw no arrows (AUD-0b0bdbe).
 			std::vector<ei::arena::online::MissilePose> Flying;
 			for (TActorIterator<AEIMissile> It(GetWorld()); It; ++It)
@@ -307,8 +363,8 @@ void AEIArenaGameMode::OnlineHostTick(float Real)
 				Arena->OnlineEventsSent += int32(Shown->second.size());
 				for (const auto& E : Shown->second) ++Arena->OnlineSentKinds.FindOrAdd(OnlineWide(E.kind + (E.kind == "snd" ? std::to_string(int(E.n[0])) : std::string())));
 			}
-			Online->DeliverSnapshot(Seat, "board:" + std::to_string(B.Player), Value::Object{{"t", "board"}, {"seat", B.Player}, {"round", Run()->wave}, {"time", B.Time}, {"rows", Rows},
-				{"done", B.bFinished}, {"winner", Result != Results->boardResults.end() ? Result->second.winner : -2}, {"damage", Damage},
+			Online->DeliverSnapshot(Seat, "board:" + std::to_string(B.Player), Value::Object{{"t", "board"}, {"seat", B.Player}, {"round", Run()->wave}, {"time", B.Time}, {"clock", FPlatformTime::Seconds()}, {"rows", Rows},
+				{"damage", Damage},
 				{"missiles", ei::arena::online::encodeMissiles(std::move(Flying))}, {"events", std::move(Effects)}});
 			++Online->BoardsSent;
 		}
@@ -434,6 +490,7 @@ void AEIArenaGameMode::OnlineRecordSound(int32 Kind, const FString& Path, const 
 		E.kind = "loop";
 		E.id = Arena->OnlineLoopNext++;
 		E.n = {L.x, L.y, At.Z / 100};
+		if (MinM != 10.f || MaxM != 50.f) E.n.insert(E.n.end(), {MinM, MaxM});
 		Arena->OnlineLoopTrack.Add(Loop, {E.id, B->Player, At});
 	}
 	else
@@ -467,6 +524,33 @@ void AEIArenaGameMode::OnlineRecordBoltRemoved(int32 Id)
 	E.n = {1};
 	OnlineQueueEvent(Player, std::move(E));
 }
+void AEIArenaGameMode::OnlineRecordLight(int32 Id, const ei::spells::SpellLight& C, float Radius, const ei::Vec3& At, const ei::Vec3& Step, int32 MoveFrom, int32 Steps, int32 Life)
+{
+	FEIArenaBoard* B = OnlineRecording() ? OnlineBoardAt(At.x, At.y) : nullptr;
+	if (!B) return;
+	const ei::arena::Point L = ei::arena::boardLocal(B->Player, {At.x, At.y});
+	ei::arena::online::FightEvent E;
+	E.kind = "light";
+	E.id = Id;
+	E.n = {C.r, C.g, C.b, Radius, L.x, L.y, At.z, Step.x, Step.y, Step.z, double(FMath::Min(MoveFrom, 1000000)), double(Steps), double(Life)};
+	Arena->OnlineLightBoard.Add(Id, B->Player);
+	OnlineQueueEvent(B->Player, std::move(E));
+}
+void AEIArenaGameMode::OnlineRecordLightChange(int32 Id, int32 Op, const ei::Vec3& V)
+{
+	const int32* Board = Arena ? Arena->OnlineLightBoard.Find(Id) : nullptr;
+	if (!Board) return;
+	const int32 Player = *Board;
+	if (Op == 2) {Arena->OnlineLightPlaced.Add(Id, FVector(V.x, V.y, V.z));return;}  // the frame sends the latest place
+	Arena->OnlineLightPlaced.Remove(Id);
+	if (Op == 1) Arena->OnlineLightBoard.Remove(Id);
+	if (!OnlineRecording()) return;
+	ei::arena::online::FightEvent E;
+	E.kind = "lighto";
+	E.id = Id;
+	E.n = {double(Op), V.x, V.y, V.z};
+	OnlineQueueEvent(Player, std::move(E));
+}
 void AEIArenaGameMode::OnlineRecordMark(const AEIUnit* Unit, int32 Kind, int32 Part, float Loss)
 {
 	FEIArenaBoard* B = OnlineRecording() ? BoardFor(Unit) : nullptr;
@@ -481,6 +565,17 @@ void AEIArenaGameMode::OnlinePollCaptured()
 	// What moves without a call: places since the last frames, effects following a non-fighter (a missile's trail),
 	// and spell loops the spell code moves and stops.
 	AEIParticles* Fx = AEIParticles::Find(this);
+	for (const auto& Moved : Arena->OnlineLightPlaced)
+		if (const int32* Player = Arena->OnlineLightBoard.Find(Moved.Key))
+		{
+			const ei::arena::Point L = ei::arena::boardLocal(*Player, {Moved.Value.X, Moved.Value.Y});
+			ei::arena::online::FightEvent E;
+			E.kind = "lighto";
+			E.id = Moved.Key;
+			E.n = {2, L.x, L.y, Moved.Value.Z};
+			OnlineQueueEvent(*Player, std::move(E));
+		}
+	Arena->OnlineLightPlaced.Reset();
 	const auto Place = [&](int32 Id, int32 Player, const FVector& EI)
 	{
 		const ei::arena::Point L = ei::arena::boardLocal(Player, {EI.X, EI.Y});
@@ -605,7 +700,9 @@ void AEIArenaGameMode::OnlineFightEvents(int32 Local, const Value& Events)
 		}
 		else if (E.kind == "loop")
 		{
-			if (UAudioComponent* Loop = UEIAudioSubsystem::SpellLoop(this, OnlineWide(E.text), Unreal(World(n[0], n[1], n[2]))))
+			const float MinM = n.size() == 5 ? float(n[3]) : 10.f;
+			const float MaxM = n.size() == 5 ? float(n[4]) : 50.f;
+			if (UAudioComponent* Loop = UEIAudioSubsystem::SpellLoop(this, OnlineWide(E.text), Unreal(World(n[0], n[1], n[2])), MinM, MaxM))
 			{
 				B.OnlineLoops.Add(E.id, Loop);
 				bShown = true;
@@ -635,6 +732,27 @@ void AEIArenaGameMode::OnlineFightEvents(int32 Local, const Value& Events)
 			if (B.OnlineBolts.RemoveAndCopyValue(E.id, Id))
 				if (AEILightning* Bolts = AEILightning::Get(GetWorld())) {Bolts->Remove(Id);bShown = true;}
 		}
+		else if (E.kind == "light")
+		{
+			if (UEISpellSubsystem* Spells = UEISpellSubsystem::Get(this))
+			{
+				const int32 Id = Spells->AddSpellLight({float(n[0]), float(n[1]), float(n[2]), float(n[3])}, float(n[3]), World(n[4], n[5], n[6]),
+					{float(n[7]), float(n[8]), float(n[9])}, int32(n[10]), int32(n[11]), int32(n[12]));
+				if (Id) B.OnlineLights.Add(E.id, Id);
+				bShown = true;  // none with this seat's own lights option off
+			}
+		}
+		else if (E.kind == "lighto")
+		{
+			UEISpellSubsystem* Spells = UEISpellSubsystem::Get(this);
+			if (const int32 Id = B.OnlineLights.FindRef(E.id); Spells && Id)
+			{
+				if (n[0] == 1) {Spells->RemoveSpellLight(Id);B.OnlineLights.Remove(E.id);}
+				else if (n[0] == 2) Spells->PlaceSpellLight(Id, World(n[1], n[2], n[3]));
+				else if (n[0] == 3) Spells->SteerSpellLight(Id, {float(n[1]), float(n[2]), float(n[3])});
+			}
+			bShown = true;
+		}
 		else if (E.kind == "mark")
 		{
 			if (U)
@@ -652,11 +770,13 @@ void AEIArenaGameMode::OnlineFightEvents(int32 Local, const Value& Events)
 void AEIArenaGameMode::OnlineDropReplays(FEIArenaBoard& B)
 {
 	// A board no longer shown (a board switch, the fight's end, a new battle): its host effects end here too.
-	if (B.OnlineFx.IsEmpty() && B.OnlineLoops.IsEmpty() && B.OnlineBolts.IsEmpty()) return;
+	if (B.OnlineFx.IsEmpty() && B.OnlineLoops.IsEmpty() && B.OnlineBolts.IsEmpty() && B.OnlineLights.IsEmpty()) return;
 	TGuardValue<bool> Replaying(Arena->bOnlineReplaying, true);
 	if (AEIParticles* Fx = AEIParticles::Find(this)) for (const auto& P : B.OnlineFx) Fx->Release(P.Value);
 	for (const auto& P : B.OnlineLoops) if (UAudioComponent* Loop = P.Value.Get()) Loop->Stop();
 	if (AEILightning* Bolts = AEILightning::Get(GetWorld())) for (const auto& P : B.OnlineBolts) Bolts->Remove(P.Value);
+	if (UEISpellSubsystem* Spells = UEISpellSubsystem::Get(this)) for (const auto& P : B.OnlineLights) Spells->RemoveSpellLight(P.Value);
+	B.OnlineLights.Reset();
 	B.OnlineFx.Reset();
 	B.OnlineLoops.Reset();
 	B.OnlineBolts.Reset();
@@ -681,14 +801,6 @@ AEIUnit* AEIArenaGameMode::OnlineSpawnReplica(FEIArenaBoard& B, int64 Key, const
 		ei::arena::echoLook(*Arena->Rules, EchoHealth, Stats, Proto);
 		ArenaShowEcho(U, Stats, Proto);
 	}
-	if (auto* AI = Cast<AEIUnitAI>(U->GetController()))
-	{
-		AI->ScriptStop();
-		AI->SetActorTickEnabled(false);
-	}
-	U->GetCharacterMovement()->StopMovementImmediately();
-	U->GetCharacterMovement()->SetMovementMode(MOVE_None);
-	U->SetActorTickEnabled(false);
 	++Arena->OnlineReplicasSpawned;
 	if (bEcho) ++Arena->OnlineEchoReplicas;
 	return U;
@@ -713,6 +825,7 @@ void AEIArenaGameMode::OnlineFrame(const Value& Row)
 		const int64 Seed = Row.get("seed").integer(League->runSeed);
 		if (Seed >= 1 && Seed <= 99999999) League->runSeed = Seed;
 		League->stage = Project.get("stage").text();  // restore turns a saved fight back into preparation
+		League->showRound(Project);  // the finished boards and the health they left, as the host's own (CL-982)
 		League->preparationLeft = Row.get("left").number();
 		League->preparingBattle = Row.get("staging").boolean();
 		Arena->OnlineReady = Row.get("own_ready").boolean();
@@ -721,6 +834,23 @@ void AEIArenaGameMode::OnlineFrame(const Value& Row)
 		Arena->OnlineGlobalStage = OnlineWide(Row.get("global_stage").text());
 		// An eliminated seat keeps watching the room's rounds (AUD-afd10ae).
 		const std::string Stage = ei::arena::online::combatStage(League->stage, Row.get("global_stage").text());
+		// Each board the host has decided ends here as it does there (CL-981); a board that did not count has no end.
+		const auto EndBoards = [&]
+		{
+			for (const auto& [Player, Result] : League->boardResults)
+				if (const auto Found = Arena->Boards.find(Player); Found != Arena->Boards.end() && Found->second
+					&& Found->second->OnlineBoardDone.IsSet() && !Found->second->OnlineBoardDone.GetValue())
+				{
+					Found->second->OnlineBoardDone = true;
+					// The last poses received stand; a clip still on its way would end the idle EndBoard starts.
+					for (auto& A : Found->second->Actors)
+						if (AEIUnit* U = A->Unit.Get())
+							if (FEIReplicaPlayback Last; Arena->OnlinePlayback.RemoveAndCopyValue(U, Last) && !Last.Empty())
+								U->SetActorLocationAndRotation(Last.LastPoseFeet, FRotator(0, Last.LastPoseYaw, 0), false, nullptr, ETeleportType::TeleportPhysics);
+					if (!Result.voided) EndBoard(*Found->second, Result.winner);
+				}
+		};
+		if (OldWave == League->wave) EndBoards();
 		if (OldStage == "fight" && (Stage != "fight" || OldWave != League->wave))
 			for (auto& Pair : Arena->Boards)
 				if (Pair.second) Pair.second->OnlineBoardDone.Reset();
@@ -752,17 +882,17 @@ void AEIArenaGameMode::OnlineFrame(const Value& Row)
 		{
 			// ArenaOnlineScreen: the frozen armies, shown only; the frames move them.
 			for (int P : League->alivePlayers()) OnlineBuildFighters(P);
-			Arena->DamageByPlayer.Reset();
 			RoundFightBegins();
+			EndBoards();  // a board that could not be set up
 		}
-		else if (bRoster && Stage != "fight")
+		// The fought boards stand through the result, as the host's, which builds again for the next preparation (CL-981).
+		else if (bRoster && Stage == "prepare")
 		{
-			if (OldStage == "fight" || OldWave != League->wave) ApplyBattleSpeed();
 			for (int P : League->alivePlayers()) BuildBoard(P, false);
 			Watch(Arena->Watched, Arena->bOverview, false);
 		}
 		// The host's 1x/2x reaches the guest's clocks at once, also mid-fight (ONE-059611d).
-		if (bSpeedChanged) ApplyBattleSpeed();
+		if (bSpeedChanged || Stage != "fight") ApplyBattleSpeed();
 		PresentDefeat();  // an elimination delivered by the host's state (arena_pve_screen.gd:2623-2624)
 		if (bUi) RefreshScreen();
 		return;
@@ -778,29 +908,17 @@ void AEIArenaGameMode::OnlineFrame(const Value& Row)
 		B.OnlineSeen = FPlatformTime::Seconds();
 		B.Time = Row.get("time").number();
 		if (!B.OnlineBoardDone.IsSet()) return;
-		const bool bWasDone = B.OnlineBoardDone.GetValue();
-		B.OnlineBoardDone = Row.get("done").boolean();
-		B.OnlineWinner = int32(Row.get("winner").integer(-2));
-		if (!bWasDone && B.OnlineBoardDone.GetValue()) PresentBoardEnd(Local, B.OnlineWinner);  // as the host's FinishBoard
 		std::vector<ei::arena::online::MissilePose> Flying;
 		if ((Arena->bOverview || Local == Arena->Watched) && ei::arena::online::decodeMissiles(Row.get("missiles"), Flying))
 		{
 			auto& Shown = Arena->OnlineMissiles.FindOrAdd(Local);
-			TSet<int64> Live;
-			FActorSpawnParameters Spawn;
-			Spawn.ObjectFlags |= RF_Transient;
-			Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			TArray<EICoopProjectileVisuals::FPose> Poses;
 			for (const auto& P : Flying)
 			{
-				Live.Add(P.id);
 				const auto W = ei::arena::boardWorld(B.Player, {P.x, P.y});
-				const FVector At(W.x * 100, -W.y * 100, P.z);
-				const FRotator Rot(P.pitch, P.yaw, P.roll);
-				AEIMissile* Visual = Shown.FindRef(P.id).Get();
-				if (Visual) Visual->SetActorLocationAndRotation(At, Rot);
-				else if ((Visual = GetWorld()->SpawnActor<AEIMissile>(At, Rot, Spawn))) {Visual->BeginReplicaVisual(P.direct);Shown.Add(P.id, Visual);}
+				Poses.Add({P.id, P.direct, FVector(W.x * 100, -W.y * 100, P.z), FRotator(P.pitch, P.yaw, P.roll)});
 			}
-			for (auto Old = Shown.CreateIterator(); Old; ++Old) if (!Live.Contains(Old.Key())) {if (auto* V = Old.Value().Get()) V->Destroy();Old.RemoveCurrent();}
+			EICoopProjectileVisuals::Show(*GetWorld(), Poses, Shown);
 			Arena->OnlineMissileSeen.Add(Local, FPlatformTime::Seconds());
 		}
 		if (Row.get("damage").isArray())
@@ -815,44 +933,55 @@ void AEIArenaGameMode::OnlineFrame(const Value& Row)
 		for (const Value& Rows : Row.get("rows").array())
 		{
 			const Value::Array& R = Rows.array();
-			if (R.size() < 14) continue;
+			if (R.size() < 15) continue;
 			const FEIArenaActor* A = OnlineActor(B, R[0].integer(), R[1].integer());
 			AEIUnit* U = A ? A->Unit.Get() : nullptr;
-			const bool bSpawned = !U && R.size() >= 15;
-			if (bSpawned) U = OnlineSpawnReplica(B, R[1].integer(), R[14], int32(R[0].integer()));
+			const bool bSpawned = !U && R.size() >= 16;
+			if (bSpawned) U = OnlineSpawnReplica(B, R[1].integer(), R[15], int32(R[0].integer()));
 			if (!U) continue;
 			const auto World = ei::arena::boardWorld(B.Player, {R[2].number(), R[3].number()});
 			const FVector Feet(World.x * 100, -World.y * 100, R[4].number());
-			const FVector Centre(Feet.X, Feet.Y, Feet.Z + U->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
-			if (bSpawned) U->SetActorLocation(Centre, false, nullptr, ETeleportType::TeleportPhysics);  // appears where the host has it
-			Arena->OnlineTargets.Add(U, Centre);
-			U->SetActorRotation(FRotator(0, float(R[5].number()), 0));
+			// The co-op replica's playback (CL-984); the fighter's pivot is its capsule's centre.
+			FEICoopMotion Motion;
+			Motion.Feet = FVector(Feet.X, Feet.Y, Feet.Z + U->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+			Motion.Yaw = float(R[5].number());
+			Motion.HostTime = Row.get("clock").number();
+			Motion.Clip = OnlineWide(R[9].text());
+			Motion.Pose = float(R[10].number());
+			Motion.Rate = float(R[11].number());
+			const bool bFalls = R[8].boolean() && U->IsAlive();
+			FEIReplicaPlayback& Playback = Arena->OnlinePlayback.FindOrAdd(U);
+			const double Now = FPlatformTime::Seconds();
+			const bool bFirst = Playback.Empty();
+			const bool bStale = Playback.LastSnapshotTime >= 0 && Now - Playback.LastSnapshotTime > .5;  // a board watched again
+			Playback.Arrived(Now);
+			const bool bPlace = bFirst || bStale || bFalls
+				|| FEIReplicaPlayback::Jumps(U->GetActorLocation(), Motion.Feet, GetWorld()->GetWorldSettings()->GetEffectiveTimeDilation());
+			if (bPlace)
+			{
+				U->SetActorLocationAndRotation(Motion.Feet, FRotator(0, Motion.Yaw, 0), false, nullptr, ETeleportType::TeleportPhysics);
+				Playback.Restart(Motion, true);
+			}
+			else Playback.Push(Motion, true);
+			// Its magic first: the maximum, the build and the stun hold follow from it as on the host (CL-983).
+			if (U->IsAlive()) U->TakeEffects(OnlineEffects(R[14]));
 			U->HP = float(R[6].number());
 			U->Mana = float(R[7].number());
 			const Value::Array& Parts = R[12].array();
 			const Value::Array& States = R[13].array();
-			int32 N = 0;
-			for (auto& Part : U->Body.parts)
-			{
-				if (N < int32(Parts.size())) {Part.cur = float(Parts[size_t(N)].number());Part.state = decltype(Part.state)(States[size_t(N)].integer());}
-				++N;
-			}
-			// A part the host's blow cut off leaves the guest's figure too, thrown when in view, as AEIUnit::TakeDamage
-			// does there (the blow comes from the front the fighter faces).
-			if (const int32 Severed = ei::play::severedMask(U->Body); U->Figure && Severed != U->Figure->SeveredMask())
-			{
-				const int32 Fresh = Severed & ~U->Figure->SeveredMask();
-				U->PartsSevered += FMath::CountBits(uint32(Fresh));
-				Arena->OnlineSeveredShown += FMath::CountBits(uint32(Fresh));
-				U->LimbsThrown += U->Figure->ShowSevered(Severed, Fresh != 0, -U->GetActorForwardVector());  // CL-396
-			}
+			TArray<float> Health;
+			TArray<int32> PartStates;
+			for (const Value& Part : Parts) Health.Add(float(Part.number()));
+			for (const Value& State : States) PartStates.Add(int32(State.integer()));
+			// CL-970: the host decided the wound, the death and its fall; AEIUnit shows them as it does the host's own.
+			Arena->OnlineSeveredShown += FMath::CountBits(uint32(U->TakeDecidedBody(Health, PartStates)));
 			if (R[8].boolean())
 			{
-				if (U->IsAlive()) U->Kill();
-				continue;
+				U->DieInClip(Motion.Clip);
+				// A corpse of a board just opened lies in the host's phase, it does not fall again; a death seen blends in.
+				if (!bFalls || !(bFirst || bStale)) continue;
 			}
-			const FString Clip = OnlineWide(R[9].text());
-			if (U->Figure && !Clip.IsEmpty() && U->Figure->CurrentClip() != Clip) U->Figure->Resume(Clip, float(R[11].number()), float(R[10].number()));
+			if (bPlace && U->Figure && !Motion.Clip.IsEmpty()) U->Figure->Resume(Motion.Clip, Motion.Rate, Motion.Pose);
 		}
 		if (Arena->bOverview || Local == Arena->Watched) OnlineFightEvents(Local, Row.get("events"));
 	}
@@ -866,21 +995,10 @@ void AEIArenaGameMode::OnlineBuildFighters(int32 Local)
 	OnlineDropReplays(B);  // a new battle generation
 	B.bFighting = false;
 	B.OnlineBoardDone = false;
-	B.OnlineWinner = -2;
 	OnlineClearMissiles(Local);  // a new battle generation
 	B.Effects.reset();
 	for (auto& A : B.Actors)
-		if (AEIUnit* U = A->Unit.Get())
-		{
-			if (auto* AI = Cast<AEIUnitAI>(U->GetController()))
-			{
-				AI->ScriptStop();
-				AI->SetActorTickEnabled(false);
-			}
-			U->GetCharacterMovement()->StopMovementImmediately();
-			U->GetCharacterMovement()->SetMovementMode(MOVE_None);
-			U->SetActorTickEnabled(false);
-		}
+		if (AEIUnit* U = A->Unit.Get()) HoldFighter(*U);
 }
 void AEIArenaGameMode::OnlineGuestTick(float Real)
 {
@@ -890,24 +1008,33 @@ void AEIArenaGameMode::OnlineGuestTick(float Real)
 	// The host's countdowns between its snapshots (Run::elapseStage, CL-347: this had been the guest's own copy); the
 	// host's snapshot ends the stage, so a guest acts on no expiry.
 	League->elapseStage(Real, Arena->ResultLeft);
+	for (auto& Pair : Arena->Boards)  // the screen door of an invisible fighter, as AEIUnit::Tick does for the host's
+		if (Pair.second)
+			for (auto& A : Pair.second->Actors)
+				if (AEIUnit* U = A->Unit.Get(); U && U->Figure && !U->IsActorTickEnabled()) U->ShowStealth(Real);
 	// Between the host's ten frames a second.
-	const float Blend = FMath::Clamp(Real * 14.f, 0.f, 1.f);
-	for (auto It = Arena->OnlineTargets.CreateIterator(); It; ++It)
+	const double Dilation = GetWorld()->GetWorldSettings()->GetEffectiveTimeDilation();
+	for (auto It = Arena->OnlinePlayback.CreateIterator(); It; ++It)
 	{
 		AEIUnit* U = It.Key().Get();
 		if (!U) {It.RemoveCurrent();continue;}
-		U->SetActorLocation(FMath::Lerp(U->GetActorLocation(), It.Value(), Blend), false, nullptr, ETeleportType::TeleportPhysics);
+		double Frame = 0;
+		const auto Pose = It.Value().Advance(Real, 1., Frame);
+		U->SetActorLocationAndRotation(FVector(Pose.x, Pose.y, Pose.z), FRotator(0, Pose.yaw, 0), false, nullptr, ETeleportType::TeleportPhysics);
+		FEIReplicaPlayback::FTimedClip Clip;
+		float Ahead = 0;
+		if (It.Value().Reach(Clip, Ahead) && U->IsAlive() && U->Figure && !Clip.Clip.IsEmpty()) It.Value().Show(*U->Figure, Clip, Ahead, Dilation);
 	}
 	if (!OnlineGuestCombat())
 	{
-		Arena->OnlineTargets.Reset();
+		Arena->OnlinePlayback.Reset();
 		OnlineClearMissiles(-1);
-		for (auto& Pair : Arena->Boards) if (Pair.second) OnlineDropReplays(*Pair.second);
+		for (auto& Pair : Arena->Boards) if (Pair.second && Pair.second->FxFinishRemaining <= 0) OnlineDropReplays(*Pair.second);
 	}
 	else
 	{
 		for (auto& Pair : Arena->Boards)
-			if (Pair.second && FPlatformTime::Seconds() - Pair.second->OnlineSeen > .5) OnlineDropReplays(*Pair.second);
+			if (Pair.second && Pair.second->FxFinishRemaining <= 0 && FPlatformTime::Seconds() - Pair.second->OnlineSeen > .5) OnlineDropReplays(*Pair.second);
 		// A board the host stopped sending (a board switch): no queued arrow lands in the next view.
 		const double Now = FPlatformTime::Seconds();
 		TArray<int32> Stale;
@@ -954,6 +1081,7 @@ void AEIArenaGameMode::PresentBoardEnd(int32 Board, int32 Winner)
 {
 	// Only the battle this seat shows (ArenaPveScreen's battle.finished).
 	if (!Arena || Board != Arena->Watched) return;
+	BoardEnds.Add(FString::Printf(TEXT("%d:%d"), Run() ? Run()->wave : 0, Winner));
 	Arena->SettleLeft = 1.6;  // arena_pve_match.gd _resolved: settle_remaining = 1.6 for a rendered battle (PAR-529d868)
 	const ei::arena::Run* R = Run();
 	if (const char* Cue = ei::arena::ui::roundCue(Arena->Cues, Winner, ArenaRunDefeated(*this, *Arena), Arena->bLanding, R ? R->wave : 0))
@@ -971,6 +1099,8 @@ void AEIArenaGameMode::RoundFightBegins()
 	if (!Arena) return;
 	++Arena->RoundStarts;
 	// The fighting armies, kept with this round's damage until the next fight (AUD-e66d1a7).
+	// CL-923: a rejected start must leave both the old army and its totals visible.
+	Arena->DamageByPlayer.Reset();
 	Arena->DamageArmyByPlayer.Reset();
 	if (auto* Fight = Run())
 	{

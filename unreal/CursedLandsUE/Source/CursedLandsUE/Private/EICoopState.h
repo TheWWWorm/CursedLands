@@ -58,6 +58,7 @@ struct FEICoopAuthorityState
           CombatCastsStart = 0, CombatStrikeStart = 0;
     float CombatStageAge = 0, AttackHpBefore = 0, AttackHpDelta = 0, HealHpBefore = 0, HealHpDelta = 0,
           PaidHpBefore = 0, PaidHpDelta = 0, OrdinaryManaBefore = 0, OrdinaryCost = 0, PaidManaBefore = 0, PaidCost = 0;
+    float ScheduledCost = 0, PaidAtStart = -1, PaidAtStop = -1;
     float AttackTravel = 0, HealTravel = 0;
     FVector CombatAttackFrom, CombatHealFrom;
     bool CombatScreenshot = false;

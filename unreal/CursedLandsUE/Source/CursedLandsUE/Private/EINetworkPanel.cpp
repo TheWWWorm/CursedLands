@@ -325,7 +325,7 @@ FString SEINetworkPanel::ModeDesc(Page P) const
 	case Page::HostLmp:
 	{
 		TArray<FString> Titles;
-		if (const auto* L = Lmp()) for (const char* Base : ei::lmp::bases()) Titles.Add(L->BaseTitle(UTF8_TO_TCHAR(Base)));
+		if (const auto* L = Lmp()) for (const auto& Base : L->Bases()) Titles.Add(L->BaseTitle(Base));
 		return EIText::T(TEXT("Pick a base (%s), take quests with network characters. No saving.")).Replace(TEXT("%s"), *FString::Join(Titles, TEXT(", ")));
 	}
 	case Page::JoinLmp: return EIText::T(TEXT("Join such a game with your network character."));
@@ -477,7 +477,7 @@ bool SEINetworkPanel::OkEnabled() const
 	const auto* Fe = Frontend.Get();
 	if (!Fe) return false;
 	if (CharMode == 1) return Lmp() && Lmp()->Characters().IsValidIndex(CharSelected);
-	if (CharMode == 2) return !CharName.TrimStartAndEnd().IsEmpty() && ei::lmp::pointsLeft(Draft) == 0;
+	if (CharMode == 2) return !CharName.TrimStartAndEnd().IsEmpty() && ei::lmp::validAttributes(Draft);
 	if (Fe->Page == Page::Modes) return Selected >= 0 && ModeOff(Page(Selected + 1)).IsEmpty();
 	if (Fe->Page == Page::HostChess) {const auto* C = Chess();return !C || !C->IsHost() || C->AllReady();}
 	if (Fe->Page == Page::JoinChess) {const auto* C = Chess();return !ChessActive() || (C && C->Admitted());}
@@ -1062,8 +1062,9 @@ void SEINetworkPanel::Activate(const FString& Id, int32 Dir)
 	{
 		if (auto* L = Lmp())
 		{
-			const int32 N = int32(ei::lmp::bases().size());
-			L->BaseChoice = UTF8_TO_TCHAR(ei::lmp::bases()[size_t((FMath::Max(0, ei::lmp::baseIndex(TCHAR_TO_UTF8(*L->BaseChoice))) + Step + N) % N)]);
+			const auto& Bases = L->Bases();
+			const int32 N = Bases.Num();
+			if (N) L->BaseChoice = Bases[(FMath::Max(0, Bases.IndexOfByKey(L->BaseChoice)) + Step + N) % N];
 		}
 		return;
 	}
@@ -1332,8 +1333,8 @@ bool SEINetworkPanel::ChoiceItems(const FString& Id, TArray<FString>& Titles, in
 	{
 		const auto* L = Lmp();
 		if (!L) return false;
-		for (const auto& B : ei::lmp::bases()) Titles.Add(L->BaseTitle(UTF8_TO_TCHAR(B)));
-		Index = FMath::Max(0, ei::lmp::baseIndex(TCHAR_TO_UTF8(*L->BaseChoice)));
+		for (const auto& B : L->Bases()) Titles.Add(L->BaseTitle(B));
+		Index = FMath::Max(0, L->Bases().IndexOfByKey(L->BaseChoice));
 	}
 	else if (Id == TEXT("scale"))
 	{

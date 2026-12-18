@@ -95,6 +95,7 @@ struct FEIUnitStats
 	UPROPERTY(BlueprintReadOnly) float TotalExperience = 0.0f;
 	UPROPERTY(BlueprintReadOnly) float ToHit = 5.0f;
 	UPROPERTY(BlueprintReadOnly) float Parry = 5.0f;
+	float HitFraction = 0.f, ParryFraction = 0.f;
 	UPROPERTY(BlueprintReadOnly) float DamageMin = 1.0f;
 	UPROPERTY(BlueprintReadOnly) float DamageMax = 1.0f;
 	UPROPERTY(BlueprintReadOnly) float HitRandom = 40.0f;

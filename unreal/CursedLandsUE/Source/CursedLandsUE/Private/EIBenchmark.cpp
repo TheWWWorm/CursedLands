@@ -266,7 +266,7 @@ void AEIBenchmark::Place(double Time)
 		// identical to ei_bench_route.gd --bench-focus. -EIFocusView=<back>,<up>
 		// (--bench-focus-view) moves the eye, e.g. low across a fire (CL-149). A third value, port only, is the eye's
 		// own back along EI y (<back x>,<up>,<back y>), for a view off the diagonal (CL-414: over a fire onto a lake).
-		static const FVector View = []
+		static const FVector StartView = []
 		{
 			FString Text;
 			TArray<FString> Parts;
@@ -277,10 +277,19 @@ void AEIBenchmark::Place(double Time)
 			}
 			return FVector(4.0, 7.0, 4.0);
 		}();
-		const float H = Map->HeightAtEI(float(FocusEI.X), float(FocusEI.Y));
-		const float EyeH = FMath::Max(H, Map->HeightAtEI(float(FocusEI.X - View.X), float(FocusEI.Y - View.Z)));
-		const FVector EyeUE((FocusEI.X - View.X) * 100.0, -(FocusEI.Y - View.Z) * 100.0, (EyeH + View.Y) * 100.0);
-		const FVector TargetUE(FocusEI.X * 100.0, -FocusEI.Y * 100.0, (H + 0.8) * 100.0);
+		FVector View = StartView;
+		FVector2D TargetEI = FocusEI;
+		// Scroll over several tile boundaries, return, then zoom down and back.
+		if (FParse::Param(FCommandLine::Get(), TEXT("EIGrassSweep")))
+		{
+			const double Phase = FMath::Clamp(Time / Seconds, 0.0, 1.0);
+			TargetEI.X += 48.0 * FMath::Max(0.0, 1.0 - FMath::Abs(4.0 * Phase - 1.0));
+			View *= 1.0 - 0.8 * FMath::Max(0.0, 1.0 - FMath::Abs(4.0 * Phase - 3.0));
+		}
+		const float H = Map->HeightAtEI(float(TargetEI.X), float(TargetEI.Y));
+		const float EyeH = FMath::Max(H, Map->HeightAtEI(float(TargetEI.X - View.X), float(TargetEI.Y - View.Z)));
+		const FVector EyeUE((TargetEI.X - View.X) * 100.0, -(TargetEI.Y - View.Z) * 100.0, (EyeH + View.Y) * 100.0);
+		const FVector TargetUE(TargetEI.X * 100.0, -TargetEI.Y * 100.0, (H + 0.8) * 100.0);
 		SetActorLocationAndRotation(EyeUE, (TargetUE - EyeUE).Rotation());
 		if (OnTarget)
 		{
@@ -484,7 +493,8 @@ void AEIBenchmark::Tick(float DeltaSeconds)
 		FScreenshotRequest::RequestScreenshot(false);
 	}
 	WallMs += FrameMs;
-	if (!ShotPath.IsEmpty() && ShotsTaken < 3 && Elapsed >= ShotsTaken * Seconds / 3.0)
+	const int32 ShotCount = FParse::Param(FCommandLine::Get(), TEXT("EIGrassSweep")) ? 64 : 3;
+	if (!ShotPath.IsEmpty() && ShotsTaken < ShotCount && Elapsed >= ShotsTaken * Seconds / ShotCount)
 	{
 		FScreenshotRequest::RequestScreenshot(FPaths::ChangeExtension(ShotPath, TEXT("")) + FString::Printf(TEXT("_%d.png"), ShotsTaken), false, false);
 		const UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(this);

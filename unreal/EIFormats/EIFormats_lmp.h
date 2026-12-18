@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "EIFormats_controls.h"
+#include "EIFormats_modjson.h"
 #include "EIFormats_coopcharacter.h"
 
 namespace ei::lmp {
@@ -41,6 +42,44 @@ inline std::string traderVar(int base) {
     static const std::array<const char*, 4> value{{"b.smith.constr_1", "b.Shopper.constr_3", "b.kuzn.constr_4", "b.golem.constr_5"}};
     return base >= 0 && base < 4 ? value[size_t(base)] : "";
 }
+inline std::vector<std::string> networkBases(const daylight::Campaign& map) {
+    std::vector<std::string> out;
+    for (const auto& z : map.zones) {
+        const auto id = lowerOf(z.id);
+        if (z.type != "brief" || id.empty() || id.size() > 16 || std::find(out.begin(), out.end(), id) != out.end()) continue;
+        for (const auto& exit : z.exits)
+            if (lowerOf(exit.to) == GameZone) { out.push_back(id); break; }
+    }
+    return out;
+}
+struct BaseConfig {
+    std::string title;
+    std::vector<std::string> traders, intros;
+    explicit BaseConfig(const std::string& base) {
+        const int n = baseIndex(base);
+        title = n < 0 ? "zone " + base : "string lmp_allod_name_" + std::to_string(n);
+        if (n >= 0) {
+            traders.push_back(traderVar(n));
+            for (auto k : {"q", "k"}) intros.push_back("intro_" + std::to_string(n+1) + k);
+        }
+    }
+    modjson::Value table() const {
+        auto v = modjson::Value::makeObject();
+        v.object = {{"title_key", modjson::Value::makeString(title)}, {"trader_vars", modjson::strings(traders)},
+            {"intro_briefings", modjson::strings(intros)}};
+        return v;
+    }
+    bool read(modjson::Value& v) {
+        if (!v.isObject() || v.object.size() != 3 || !v.has("title_key") || !v.has("trader_vars") || !v.has("intro_briefings")) return false;
+        const auto& key = *v.get("title_key");
+        if (!key.isString() || key.string.empty() || key.string.size() > 128 || key.string.find('\0') != std::string::npos) return false;
+        title = key.string;
+        if (!modjson::stringList(v.object["trader_vars"], traders, 32) || !modjson::stringList(v.object["intro_briefings"], intros, 32)) return false;
+        for (const auto& name : traders)
+            if (name.rfind("b.", 0) != 0 || name.find(".constr_") == std::string::npos) return false;
+        return true;
+    }
+};
 // LmpMode.exit_var: what closes an exit to `target`.
 inline std::string exitVar(const std::string& target) {
     const std::string low = lowerOf(target);
@@ -93,15 +132,25 @@ inline std::vector<std::string> questsOf(const std::vector<QuestZone>& all, cons
 // LmpMode.offers: the base's quests grouped by .mpr (sorted), one per group by
 // `pick(n)` (randi() % n), the last quest taken left out of a group that has others.
 inline std::vector<std::string> offers(const std::vector<QuestZone>& all, const std::string& base, const std::string& last,
-        const std::function<int(int)>& pick) {
+        const std::function<int(int)>& pick,
+        const std::function<int(const std::string&, int)>& count = {}) {
     std::map<std::string, std::vector<std::string>> groups;
     for (const std::string& id : questsOf(all, base))
         for (const QuestZone& z : all) if (z.id == id) groups[z.mpr.empty() ? id : z.mpr].push_back(id);
     std::vector<std::string> out;
     const std::string previous = lowerOf(last);
     for (auto& [mpr, quests] : groups) {
+        const int n = count ? count(mpr, int(quests.size())) : 1;
+        if (n > 1 && n >= int(quests.size())) {
+            out.insert(out.end(), quests.begin(), quests.end());
+            continue;
+        }
         if (quests.size() > 1) quests.erase(std::remove(quests.begin(), quests.end(), previous), quests.end());
-        out.push_back(quests[size_t(pick(int(quests.size())))]);
+        for (int i = 0; i < n && !quests.empty(); ++i) {
+            auto chosen = quests.begin() + pick(int(quests.size()));
+            out.push_back(*chosen);
+            quests.erase(chosen);
+        }
     }
     return out;
 }
@@ -138,9 +187,10 @@ public:
     std::function<std::vector<std::string>()> nextOffers;     // LmpMode.offers now
     void reset(const std::string& newBase) { base = lowerOf(newBase); quest.clear(); last.clear(); topics.clear(); }
     // LmpMode.base_vars: the trader, the intro conversations raised to at least 1, the exit closed.
-    std::vector<VarOp> baseVars(const std::vector<std::string>& introKeys, const std::function<float(const std::string&)>& get) const {
+    std::vector<VarOp> baseVars(const std::vector<std::string>& introKeys, const std::function<float(const std::string&)>& get,
+            const BaseConfig* config = nullptr) const {
         std::vector<VarOp> ops;
-        ops.push_back({traderVar(baseIndex(base)), 1});
+        for (const auto& trader : (config ? *config : BaseConfig(base)).traders) ops.push_back({trader, 1});
         for (const std::string& key : introKeys) ops.push_back({key, std::max(get(key), 1.0f)});
         ops.push_back({GameZoneVar, 1});
         return ops;
@@ -385,26 +435,55 @@ inline Toll toll(int money, float lostMoney, float lostXp, float base) {
 }
 
 // ---------------------------------------------------------------- network characters
+struct AttributeRules {
+    int minimum = AttrMin, maximum = AttrMax, initial = AttrStart, total = AttrSum;
+    modjson::Value table() const {
+        using V = modjson::Value;
+        V v = V::makeObject();
+        v.object = {{"min", V::makeNumber(minimum)}, {"max", V::makeNumber(maximum)},
+            {"default", V::makeNumber(initial)}, {"total", V::makeNumber(total)}};
+        return v;
+    }
+    bool read(const modjson::Value& v) {
+        if (!v.isObject() || v.object.size() != 4) return false;
+        for (auto k : {"min", "max", "default", "total"})
+            if (!v.has(k) || !v.get(k)->isWhole() || v.get(k)->number < 1 || v.get(k)->number > 300) return false;
+        AttributeRules r{int(v.get("min")->number), int(v.get("max")->number),
+            int(v.get("default")->number), int(v.get("total")->number)};
+        if (r.minimum > r.initial || r.initial > r.maximum || r.maximum > 100
+            || 3 * r.initial > r.total || r.total > 3 * r.maximum) return false;
+        *this = r;
+        return true;
+    }
+};
 struct Character {
     std::string prototype, name, clan, voice;
     std::vector<std::string> armors, weapons, quick, spells, perks;
     // The bag, kept between sessions (GitHub #123; the remake and the original's file keep none): item id, count.
     std::vector<std::pair<std::string, int>> bag;
     std::array<int, play::SkillCount> skills{};
+    std::vector<uint8_t> extraSkills;  // empty in old files, else three script-only levels
     int str = AttrStart, dex = AttrStart, intel = AttrStart, money = 0;
     float exp = 0, expTotal = 0, debt = 0, fat = 0.5f, muscle = 0.5f, height = HeightStart;
+    AttributeRules attributes;  // creation only, never persisted in .mp
 };
 // MpCharacter.reshape: the build from Strength and Dexterity, height kept.
 inline void reshape(Character& c) {
-    const float a = (float(c.str) - 15.0f) / 20.0f, b = 1.0f - (float(c.dex) - 15.0f) / 20.0f;
+    const float a = std::clamp((float(c.str) - 15.0f) / 20.0f, 0.f, 1.f);
+    const float b = 1.0f - std::clamp((float(c.dex) - 15.0f) / 20.0f, 0.f, 1.f);
     c.fat = (a * 0.2f + b * 0.8f) * 0.8f + 0.2f;
     c.muscle = a * 0.7f + b * 0.3f;
 }
-inline int pointsLeft(const Character& c) { return AttrSum - (c.str + c.dex + c.intel); }
-// MpCharacter.step_attr: - while above 15; + while below 35 and points remain.
+inline int pointsLeft(const Character& c) { return c.attributes.total - (c.str + c.dex + c.intel); }
+inline bool validAttributes(const Character& c) {
+    for (int n : {c.str, c.dex, c.intel})
+        if (n < c.attributes.minimum || n > c.attributes.maximum) return false;
+    return pointsLeft(c) == 0;
+}
 inline bool stepAttr(Character& c, int which, int delta) {
     int* value = which == 0 ? &c.str : which == 1 ? &c.dex : which == 2 ? &c.intel : nullptr;
-    if (!value || (delta < 0 && *value <= AttrMin) || (delta > 0 && (*value >= AttrMax || pointsLeft(c) < 1))) return false;
+    if (!value || (delta != -1 && delta != 1) || (delta < 0 && *value <= c.attributes.minimum)
+        || (delta > 0 && (*value >= c.attributes.maximum || pointsLeft(c) < 1))) return false;
     *value += delta;
     reshape(c);
     return true;
@@ -446,7 +525,7 @@ inline void finish(Character& c, const std::string& weapon, const std::string& b
     keep(c.spells, spell);
 }
 // Ready to leave the creation screen: the balance spent and a name typed.
-inline bool complete(const Character& c) { return pointsLeft(c) == 0 && !c.name.empty(); }
+inline bool complete(const Character& c) { return validAttributes(c) && !c.name.empty(); }
 // MpCharacter.name_char_ok: digits, letters and the space (mask 3).
 inline bool nameCharOk(char32_t c) {
     if (c == U' ') return true;

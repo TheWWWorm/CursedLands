@@ -873,7 +873,7 @@ bool AEIMenuGameMode::OfferPreviousCrash(TFunction<void()> OnClosed)
 	UEIDiagnostics* Diagnostics = UEIDiagnostics::Get(this);
 	UGameViewportClient* Viewport = GetWorld()->GetGameViewport();
 	static bool bOffered = false;
-	if (!Viewport || !Diagnostics || Diagnostics->Previous.IsEmpty() || bOffered)
+	if (!Viewport || !Diagnostics || !Diagnostics->HasPrevious() || bOffered)
 	{
 		return false;
 	}
@@ -888,16 +888,26 @@ bool AEIMenuGameMode::OfferPreviousCrash(TFunction<void()> OnClosed)
 		Shown->Reset();
 		if (OnClosed) OnClosed();
 	};
-	TSharedRef<SWidget> Box = Diagnostics->MakeBox(GetWorld(), true, Close);
+	// The player and the menu driver acknowledge the same group. Merely tearing down the viewport does not.
+	CrashBoxClose = [Diagnostics, Close]
+	{
+		Diagnostics->AcknowledgePrevious(UEIDiagnostics::EReport::AllCrashes);
+		Close();
+	};
+	TSharedRef<SWidget> Box = Diagnostics->MakeBox(GetWorld(), true, CrashBoxClose);
 	*Shown = Box;
-	CrashBoxClose = Close;
 	Viewport->AddViewportWidgetContent(Box, 1500);
 	FString SaveDir;
 	const bool bSave = FParse::Value(FCommandLine::Get(), TEXT("EICrashSaveDir="), SaveDir);
-	if (bSave) Diagnostics->SaveReport(true);  // smoke: the box's first row
+	if (bSave)
+	{
+		// Preserve single-session diagnostic exports. The dialog saves all pending sessions in one report.
+		Diagnostics->SaveReport(FParse::Param(FCommandLine::Get(), TEXT("EICrashSaveAll")) ?
+			UEIDiagnostics::EReport::AllCrashes : UEIDiagnostics::EReport::LatestCrash);
+	}
 	if (bSave || !PlayLog.IsEmpty())
 	{
-		// A smoke then presses OK once the box has been drawn, and the startup continues.
+		// Let unattended startup continue after drawing the box, without simulating an acknowledgement.
 		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Close, Frames = 0](float) mutable
 		{
 			if (++Frames < 3) return true;

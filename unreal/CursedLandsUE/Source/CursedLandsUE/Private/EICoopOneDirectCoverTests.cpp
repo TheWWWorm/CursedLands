@@ -102,6 +102,10 @@ bool FEICoopOneDirectCoverTest::RunTest(const FString& Parameters)
     AEICoopSessionPlayerController* Guest = S.Guest;
     AEIUnit* Leader = S.Leader;
     ON_SCOPE_EXIT {Host->DirectMode = 1;Host->DirectUnit.Reset();Host->Selected.Reset();};
+    // The view driven is the option's: Auto would want its input's.
+    const int32 SavedView = EIOptions::Get("control_mode");
+    ON_SCOPE_EXIT {EIOptions::Keep("control_mode", SavedView);};
+    EIOptions::Keep("control_mode", 3);
 
     // The field's pause is one rule: a guest's is the host's clock.
     Guest->GuestState.Clock = 0;
@@ -133,6 +137,13 @@ bool FEICoopOneDirectCoverTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("host: the tick keeps the direct view"), Host->TickDirectView(0.0f));
     TestTrue(TEXT("host: the covered view keeps its leader"), Host->DirectUnit.Get() == Leader);
     TestTrue(TEXT("host: and waits for neutral"), Host->bDirectWaitNeutral);
+    // CL-976: a view set in Options, which covers the field, is taken under the cover as on a guest.
+    EIOptions::Keep("control_mode", 2);
+    Host->ApplyControlMode();
+    Host->TickDirectView(0.0f);
+    TestEqual(TEXT("host: the Options' view is taken under the cover (before: lost)"), Host->DirectMode, 2);
+    EIOptions::Keep("control_mode", 3);
+    Host->DirectMode = 3;
     S.Mode->bEscLoading = false;
     // Q-56: the host's paused world keeps its held view and mouse look (before: the pause covered it).
     Host->SetPause(true);
@@ -142,6 +153,38 @@ bool FEICoopOneDirectCoverTest::RunTest(const FString& Parameters)
         TestFalse(TEXT("host: no strike or use in the pause"), Host->FieldDirectControlAllowed());
     }
     Host->SetPause(false);
+
+    // CL-976: one step and one walk. A leader that takes no steering, or a stopped clock, turns the view and walks
+    // nowhere; before, only the host asked, and a guest kept ordering the walk.
+    {
+        const auto Step = [&](AEICampaignViewController& Seat, bool& bWait) {
+            ei::direct::ControlInput Stick;
+            Stick.forward = 1.0f;
+            float Heading = 0.0f, Tilt = 0.0f;
+            bWait = false;
+            return Seat.FieldDirectStep(Stick, Heading, Tilt, bWait).moving;
+        };
+        bool bWait = false;
+        Guest->GuestState.Clock = 1;
+        TestTrue(TEXT("guest: the stick walks"), Step(*Guest, bWait));
+        Guest->GuestState.Clock = 0;
+        TestFalse(TEXT("guest: not under the host's pause (before: it did)"), Step(*Guest, bWait));
+        Guest->GuestState.Clock = 1;
+        Host->DirectUnit = Leader;
+        TestTrue(TEXT("host: the stick walks"), Step(*Host, bWait));
+        Leader->bScriptBlocked = true;
+        TestFalse(TEXT("host: not a leader a script holds"), Step(*Host, bWait));
+        Leader->bScriptBlocked = false;
+        Host->SetPause(true);
+        TestFalse(TEXT("host: not under its pause"), Step(*Host, bWait));
+        if (auto* AI = Cast<AEIUnitAI>(Leader->GetController()))
+        {
+            const FRotator Was = Leader->GetActorRotation();
+            AI->FaceDirectHeading(Was.Yaw + 90.0f);
+            TestTrue(TEXT("no seat turns a hero under the stopped clock (before: a guest did)"), Leader->GetActorRotation().Equals(Was, 0.1f));
+        }
+        Host->SetPause(false);
+    }
 
     // A guest without its leader drawn holds no view to cover; its covered control is the same function.
     TestNull(TEXT("guest without a drawn leader: no body"), Guest->FieldDirectBody());
@@ -623,6 +666,38 @@ bool FEICoopOneDirectKeysTest::RunTest(const FString& Parameters)
         TestEqual(Who + TEXT(": a second toggle hides it again"), Pointer(Seat), bWas);
     }
 
+    // CL-956. A pad press belongs to the direct tick so simultaneous keyboard and pad input can toggle only once.
+    Host->DirectMode = Guest->GuestDirect.Mode = 2;
+    for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
+    {
+        const FString Who = Seat == Host ? TEXT("host") : TEXT("guest");
+        const int32 Toggles = Seat->FieldDirectPointerToggles;
+        Seat->FieldPadAction(TEXT("pointer"), 0, false);
+        TestFalse(Who + TEXT(": a queued pad press waits for the direct tick"), Pointer(Seat));
+        TestEqual(Who + TEXT(": dispatch leaves the toggle count unchanged"), Seat->FieldDirectPointerToggles, Toggles);
+        Seat->FieldDirectPointerTick();
+        TestTrue(Who + TEXT(": the direct tick shows the pad pointer"), Pointer(Seat) && Seat->GamepadPointer());
+        Seat->FieldDirectPointerTick();
+        TestEqual(Who + TEXT(": one pad press toggles exactly once"), Seat->FieldDirectPointerToggles, Toggles + 1);
+        Seat->FieldPadAction(TEXT("pointer"), 0, false);
+        Seat->FieldDirectPointerTick();
+        TestFalse(Who + TEXT(": the second pad tap hides the pointer"), Seat->GamepadPointer());
+    }
+    // CL-957. Each seat owns its tactical pointer. The direct view reads its own pointer instead.
+    Host->DirectMode = Guest->GuestDirect.Mode = 1;
+    Host->FieldPadAction(TEXT("pointer"), 0, false);
+    TestTrue(TEXT("host: tactical pointer toggles immediately"), Host->GamepadPointer());
+    TestFalse(TEXT("guest: a host tap leaves this pointer off"), Guest->GamepadPointer());
+    Guest->FieldPadAction(TEXT("pointer"), 0, false);
+    TestTrue(TEXT("guest: tactical pointer toggles immediately"), Guest->GamepadPointer());
+    Host->DirectMode = Guest->GuestDirect.Mode = 3;
+    TestFalse(TEXT("host: tactical pointer stays out of first person"), Host->GamepadPointer());
+    TestFalse(TEXT("guest: tactical pointer stays out of first person"), Guest->GamepadPointer());
+    Host->DirectMode = Guest->GuestDirect.Mode = 1;
+    TestTrue(TEXT("both tactical pointers are retained"), Host->GamepadPointer() && Guest->GamepadPointer());
+    Host->FieldPadAction(TEXT("pointer"), 0, false);
+    Guest->FieldPadAction(TEXT("pointer"), 0, false);
+
     // handle_input in a direct view: Tab is the pointer's only while direct_pointer is bound to it. Before, the host
     // took the literal Tab whatever the binding, and a guest only while it drove a unit.
     const ei::options::KeyMap Before = EIOptions::Keys();
@@ -655,6 +730,9 @@ bool FEICoopOneDirectKeysTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("guest: the wheel up: Tab is not the pointer's (before: it was)"), Guest->FieldTabIsPointer());
     Host->bAimWheelOpen = Guest->bAimWheelOpen = false;
     Guest->GuestDirect.Entity = 0;  // the direct view chosen, its leader not taken yet
+    Guest->GuestDirect.Pointer = true;
+    TestTrue(TEXT("guest: a missing body does not change the direct pointer read"), Guest->GamepadPointer());
+    Guest->GuestDirect.Pointer = false;
     TestEqual(TEXT("guest: a direct view's Tab is the pointer's before it drives, when the view can switch (before: only while driving)"),
         Guest->FieldTabIsPointer(), Guest->FieldDirectSwitchReady());
     // PAR-3b189a7: the pointer on another key (Q) takes that key, not the literal Tab: "obj" on Q stays out.

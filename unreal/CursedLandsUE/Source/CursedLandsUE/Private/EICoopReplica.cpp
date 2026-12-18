@@ -2,6 +2,7 @@
 #include "EIParticles.h"
 #include "EISpells.h"
 #include "EIUnitView.h"
+#include "EIFormats_ambient.h"
 #include "EICoopViewWire.h"
 #include "EIFigureComponent.h"
 #include "Components/SceneComponent.h"
@@ -171,45 +172,18 @@ bool AEICoopReplica::ChasePlayback()
     return bChase;
 }
 
-double AEICoopReplica::ArrivalClock() const
-{
-    // A pose stamped with the last tick's clock in the frame after a long one counted that
-    // frame as lateness the timeline learnt as its base: playback then ran ahead of every
-    // later pose by the frame's length and drew each as it came (2026-11-15).
-    return Clock+(LastApp>0?FMath::Max(0.,FApp::GetCurrentTime()-LastApp):0.);
-}
-
-ei::coop::TimedPose AEICoopReplica::TimedPose(const FEICoopMotion& Motion)
-{
-    // A replica not ticking (installed, teleported or hidden) catches its clock up
-    // by the frames it missed before this one; this frame's tick adds this frame.
-    const double App=FApp::GetCurrentTime();
-    if(!IsActorTickEnabled() && LastApp>0)
-    {
-        Clock+=FMath::Max(0.,App-FApp::GetDeltaTime()-LastApp);
-        LastApp=App-FApp::GetDeltaTime();
-    }
-    ei::coop::TimedPose Out;
-    Out.x=Motion.Feet.X;Out.y=Motion.Feet.Y;Out.z=Motion.Feet.Z;Out.yaw=Motion.Yaw;Out.id=++NextPoseId;
-    // A sender without a clock: the pose is taken as captured on arrival, and
-    // never at or before the last one (two poses can arrive in one frame).
-    Out.host=Motion.HostTime>0?Motion.HostTime:ArrivalClock();
-    if(Motion.HostTime<=0 && !Line.empty() && Out.host<=LastPoseHost)Out.host=LastPoseHost+SnapshotInterval;
-    return Out;
-}
-
 void AEICoopReplica::Apply(const FEICoopMotion& Motion)
 {
-    LastSnapshotTime=GetWorld()->GetRealTimeSeconds();
+    Playback.LastSnapshotTime=GetWorld()->GetRealTimeSeconds();
     SetActorLocationAndRotation(Motion.Feet,FRotator(0,Motion.Yaw,0),false,nullptr,ETeleportType::TeleportPhysics);
     ApplySnapshotState(Motion, true);
     // A hidden replica is not drawn: its clip waits for the snapshot that shows it (AUD-c6c5224).
     if (Motion.Visible || Figure->CurrentClip() != Motion.Clip) Figure->Resume(Motion.Clip,Motion.Rate,Motion.Pose);
     Figure->RestoreDirectGait(Motion.Gait);
     // Playback starts again at this pose; the next pose to arrive resumes ticking.
-    const auto Pose=TimedPose(Motion);
-    Line.reset(ArrivalClock(),Pose);LastPoseHost=Pose.host;LastPoseFeet=Motion.Feet;Clips.Reset();ShownPoseId=Pose.id;
+    Playback.Restart(Motion,IsActorTickEnabled());
     PresentationStart = PresentationGoal = Motion.Feet;
+    bShownMoving = false;
     StartYaw = GoalYaw = Motion.Yaw;
     bTickOnlyForFog = true;
     SetActorTickEnabled(FogFadePending());
@@ -217,28 +191,18 @@ void AEICoopReplica::Apply(const FEICoopMotion& Motion)
 
 void AEICoopReplica::ApplySnapshot(const FEICoopMotion& Motion)
 {
-    // Match Godot NetSmooth's six-metre teleport threshold and measured arrival interval. The drawn unit trails
-    // the newest pose by the playback delay, which covers twice the ground at 2x: the threshold is game distance,
-    // so it scales with the clock and a fast fight no longer snaps its runners (2026-11-19 battle check).
     const FVector Feet=GetActorLocation();
-    const double Snap=600.*FMath::Max(1.,double(GetWorld()->GetWorldSettings()->GetEffectiveTimeDilation()));
-    if ((!Motion.Visible && (!Motion.Fogged || !bEverShown)) || IsHidden() || Dead!=Motion.Dead || FVector::DistSquared(Feet,Motion.Feet)>FMath::Square(Snap))
+    if ((!Motion.Visible && (!Motion.Fogged || !bEverShown)) || IsHidden() || Dead!=Motion.Dead || FEIReplicaPlayback::Jumps(Feet,Motion.Feet,GetWorld()->GetWorldSettings()->GetEffectiveTimeDilation()))
     {
         Apply(Motion);
         return;
     }
-    const double Now=GetWorld()->GetRealTimeSeconds();
-    const double Gap=Now-LastSnapshotTime;
-    if (LastSnapshotTime>=0 && Gap>.001)
-        SnapshotInterval=FMath::Clamp(FMath::Lerp(SnapshotInterval,float(Gap),.25f),.05f,.4f);
-    LastSnapshotTime=Now;
+    Playback.Arrived(GetWorld()->GetRealTimeSeconds());
     if (!ChasePlayback())
     {
-        const auto Pose=TimedPose(Motion);
+        const bool bTicking=IsActorTickEnabled();
         ApplySnapshotState(Motion, false);
-        // A long frame of this guest's (a screenshot, a hitch) held these poses back: not the path's jitter.
-        const double Since=LastApp>0?FMath::Max(0.,FApp::GetCurrentTime()-LastApp):0.;
-        if (!Line.push(ArrivalClock(),Pose,ei::coop::PoseTimeline::localLateness(Since)))
+        if (!Playback.Push(Motion,bTicking))
         {
             // The pose was already buffered, but its new visibility state still takes effect.
             if (FogFadePending() && !IsActorTickEnabled())
@@ -249,39 +213,29 @@ void AEICoopReplica::ApplySnapshot(const FEICoopMotion& Motion)
             return;
         }
         bTickOnlyForFog = false;
-        LastPoseHost=Pose.host;LastPoseFeet=Motion.Feet;
-        Clips.Add({Pose.id,Pose.host,Motion.Clip,Motion.Rate,Motion.Pose,Motion.EyeIdleClip,Motion.InActionClip,Motion.Gait});
-        if (Clips.Num()>int32(ei::coop::PoseTimeline::Capacity)) Clips.RemoveAt(0);
         SetActorTickEnabled(true);
         return;
     }
     bTickOnlyForFog = false;
     PresentationStart=Feet;
     PresentationGoal=Motion.Feet;
+    bShownMoving=ei::ambient::shownMoving(FVector::Dist2D(PresentationStart,PresentationGoal)/Playback.SnapshotInterval);
     StartYaw=GetActorRotation().Yaw;
     GoalYaw=StartYaw+FMath::FindDeltaAngleDegrees(StartYaw,Motion.Yaw);
     PresentationAge=0.f;
     ApplySnapshotState(Motion, true);
     SetActorTickEnabled(FogFadePending() || !PresentationStart.Equals(PresentationGoal,.01) || !FMath::IsNearlyEqual(StartYaw,GoalYaw,.01f));
-    Figure->SyncReplicaClip(Motion.Clip,Motion.Rate,Motion.Pose,SnapshotInterval);
+    Figure->SyncReplicaClip(Motion.Clip,Motion.Rate,Motion.Pose,Playback.SnapshotInterval);
     Figure->RestoreDirectGait(Motion.Gait);
 }
 
 void AEICoopReplica::ShowReachedClip()
 {
-    const auto& Reached=Line.reached();
-    if (Reached.id==ShownPoseId) return;
-    ShownPoseId=Reached.id;
-    const int32 Index=Clips.IndexOfByPredicate([&](const FTimedClip& Row){return Row.Id==Reached.id;});
-    if (Index==INDEX_NONE) return;
-    const auto& Row=Clips[Index];
+    FEIReplicaPlayback::FTimedClip Row;float Ahead=0;
+    if (!Playback.Reach(Row,Ahead)) return;
     EyeIdleClip=Row.EyeIdleClip;
     bInActionClip=Row.InActionClip;
-    // The host's phase at this pose, carried on to where playback now stands.
-    const float Ahead=float(FMath::Max(0.,Line.render()-Row.Host));
-    Figure->SyncReplicaClip(Row.Clip,Row.Rate,Row.Pose+Ahead*Row.Rate,FMath::Max(SnapshotInterval,float(Line.delay())));
-    Figure->RestoreDirectGait(Row.Gait,Ahead);
-    Clips.RemoveAt(0,Index+1);
+    Playback.Show(*Figure,Row,Ahead,GetWorld()->GetWorldSettings()->GetEffectiveTimeDilation());
 }
 
 void AEICoopReplica::Tick(float DeltaSeconds)
@@ -296,13 +250,11 @@ void AEICoopReplica::Tick(float DeltaSeconds)
     if (bFogShownFogged && IsHidden()) { SetActorTickEnabled(false); return; }
     if (!ChasePlayback())
     {
-        // The frame's time, or the real time since the last tick when longer: the world clamps
-        // a long frame (a screenshot, a hitch) to MaxUndilatedFrameTime. Poses are stamped on
-        // arrival with ArrivalClock, so both run on the same time.
-        const double App=FApp::GetCurrentTime();
-        Clock+=ei::coop::presentationFrame(DeltaSeconds,GetWorld()->GetWorldSettings()->GetEffectiveTimeDilation(),
-            LastApp>0?App-LastApp:0.);LastApp=App;
-        const auto Pose=Line.sample(Clock);
+        double Frame=0;
+        const auto Pose=Playback.Advance(DeltaSeconds,GetWorld()->GetWorldSettings()->GetEffectiveTimeDilation(),Frame);
+        // Frame is real time; the rule's speed is the game's, as a host unit's velocity is (CL-977).
+        if (Frame>0.) bShownMoving=ei::ambient::shownMoving(FVector::Dist2D(GetActorLocation(),FVector(Pose.x,Pose.y,Pose.z))
+            /(Frame*FMath::Max(.0001,double(GetWorld()->GetWorldSettings()->GetEffectiveTimeDilation()))));
         SetActorLocationAndRotation(FVector(Pose.x,Pose.y,Pose.z),FRotator(0,Pose.yaw,0),false,nullptr,ETeleportType::TeleportPhysics);
         // Ticking on while holding the newest pose keeps the clock in step with
         // the frames; a clock caught up later counted a frame twice.
@@ -310,7 +262,7 @@ void AEICoopReplica::Tick(float DeltaSeconds)
         return;
     }
     PresentationAge+=DeltaSeconds;
-    const float Alpha=FMath::Min(PresentationAge/SnapshotInterval,1.f);
+    const float Alpha=FMath::Min(PresentationAge/Playback.SnapshotInterval,1.f);
     SetActorLocationAndRotation(FMath::Lerp(PresentationStart,PresentationGoal,Alpha),
         FRotator(0,FMath::Lerp(StartYaw,GoalYaw,Alpha),0),false,nullptr,ETeleportType::TeleportPhysics);
     if (Alpha>=1.f && !FogFadePending()) SetActorTickEnabled(false);
@@ -318,6 +270,7 @@ void AEICoopReplica::Tick(float DeltaSeconds)
 
 void AEICoopReplica::ApplySnapshotState(const FEICoopMotion& Motion, bool bShowClipNow)
 {
+    bSteers=Motion.Steers;
     // The direct camera reads the action flag and eye clip of the displayed figure.
     // Buffered motion supplies both when playback reaches that pose.
     if (bShowClipNow)
@@ -350,6 +303,6 @@ void AEICoopReplica::ApplyViewWounds(bool bLive)
     const auto Record=View.read();if(!Record || !Record->hasBody || !Figure)return;
     const int32 Severed = EIUnitView::ApplyWoundLevels(*Record, *Figure);
     // A live update throws newly severed chains from a figure on screen, as the host's (unit.gd _show_severed);
-    // a baseline is quiet. The limb is a local presentation actor; the guest has no causer, so it flies forward.
+    // a baseline is quiet. The limb is a local presentation actor.
     Figure->ShowSevered(Severed,bLive);  // outward from the body, the host's rule (ONE-severed, CL-396)
 }

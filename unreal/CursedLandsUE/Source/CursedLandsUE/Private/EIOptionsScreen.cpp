@@ -759,7 +759,34 @@ void SEIOptions::ShowGroup(int32 G)
 		const TCHAR* Label = nullptr;
 		const TCHAR* Help = nullptr;
 		FString L, H;
-		if (GameplayTexts(R.Name, L, H, R.Choices))
+		if (R.Name == TEXT("difficulty"))
+		{
+			// CL-934: German texts.res omits this row. Keep each label or tip
+			// supplied by the edition or a mod, filling gaps from the setup screen.
+			EIOptionsRuleTexts(R.Name, R.Label, H, R.Choices);
+			UEIGameDataSubsystem* Data = World.IsValid() ? UEIGameDataSubsystem::Get(World.Get()) : nullptr;
+			if (Data && Data->IsOpen())
+			{
+				auto Original = [Data](const TCHAR* Key, FString& Value)
+				{
+					const FString Line = Data->TextLine(Key);
+					if (!Line.IsEmpty()) Value = Line;
+				};
+				Original(TEXT("string option_difficulty"), R.Label);
+				Original(TEXT("string difficulty_hard"), R.Choices[0]);
+				Original(TEXT("string difficulty_easy"), R.Choices[1]);
+				R.Label.TrimEndInline();
+				R.Label.RemoveFromEnd(TEXT(":"));
+				R.Label.TrimStartAndEndInline();
+			}
+			R.Tip = TipText(TEXT("tip option_difficulty"));
+			if (R.Tip.IsEmpty())
+			{
+				R.Tip = R.Label + TEXT("\n") + R.Choices[0] + TEXT(" — ") + H + TEXT("\n") +
+					R.Choices[1] + TEXT(" — ") + EIText::T(TEXT("A gentler challenge for exploring the story."));
+			}
+		}
+		else if (GameplayTexts(R.Name, L, H, R.Choices))
 		{
 			R.Label = L;
 			R.Tip = RemakeTip(L, H);
@@ -1215,11 +1242,6 @@ FString SEIOptions::SwitchText(const FRow& Row) const
 	if (!Row.Choices.IsEmpty())
 	{
 		return Row.Choices[FMath::Clamp(ChoiceIndex(Row), 0, Row.Choices.Num() - 1)];
-	}
-	if (Row.Name == TEXT("difficulty"))
-	{
-		// Row 0x19: difficulty_hard ("Normal") / difficulty_easy ("Novice").
-		return V == 1 ? Text(TEXT("string difficulty_easy"), TEXT("Novice")) : Text(TEXT("string difficulty_hard"), TEXT("Normal"));
 	}
 	return V == 1 ? Text(TEXT("string option_on"), TEXT("On")) : Text(TEXT("string option_off"), TEXT("Off"));
 }
@@ -1732,11 +1754,9 @@ bool SEIOptions::Finish()
 {
 	const ei::options::KeyMap Changed = ei::options::changedKeys(Keys, KeyDefaults);
 	ei::options::Values ToFile = Values;
-	const int32 SavedDisplayMode = EIOptions::Get("display_mode");
-	// Snapshot["display_mode"] comes from the window (Open), unlike the saved rows: an unrelated save keeps the
-	// stored display mode instead of writing the window's current one over it.
-	if (Values.at("display_mode") == Snapshot.at("display_mode")) ToFile["display_mode"] = SavedDisplayMode;
+	// The screen initially shows the live window even when a launch override differs from the preference.
 	const bool bDisplayModePicked = Values.at("display_mode") != Snapshot.at("display_mode");
+	if (!bDisplayModePicked) ToFile["display_mode"] = EIOptions::Get("display_mode");
  if(!bPathPresetTouched && !EIPTPresets::OwnsSaved())ToFile.erase("pt_mode");
  const bool bLegacyLightingChanged = !bPathPresetTouched && EIPTPresets::SavedOff() &&
   Values.at("lighting_mode") != Snapshot.at("lighting_mode");
@@ -1760,16 +1780,10 @@ bool SEIOptions::Finish()
  if(PadChanged && !UEIGamepadSubsystem::SaveBindings(PadKeys)){SaveError();return false;}
  // CL-545: saved graphics rows start from what the player chose again; the watcher lowers them anew if memory is full.
  EIVideoMemory::ResetCaps();
- const bool Committed = bPathPresetTouched ? EIOptions::CommitPreset(ToFile, &Changed) :
-  bLegacyLightingChanged ? EIOptions::CommitLegacyLighting(ToFile,&Changed) : EIOptions::Commit(ToFile, &Changed);
+	const bool Committed = bPathPresetTouched ? EIOptions::CommitPreset(ToFile, &Changed, bDisplayModePicked) :
+		bLegacyLightingChanged ? EIOptions::CommitLegacyLighting(ToFile, &Changed, bDisplayModePicked) :
+		EIOptions::Commit(ToFile, &Changed, bDisplayModePicked);
  if(!Committed){if(PadChanged)UEIGamepadSubsystem::SaveBindings(PadKeysSnapshot);SaveError();return false;}
- // Picking the display mode that is already stored differs only from the window: Commit saw no stored change,
- // so make the window match the choice.
- if (bDisplayModePicked && ToFile["display_mode"] == SavedDisplayMode)
- {
-  EIOptions::ApplyDisplayMode(SavedDisplayMode);
-  EIOptions::ApplyResolution();
- }
  if (bLegacyCampaign && Values["difficulty"] != EICampaignDifficultyLevel()) EISetDifficultyLevel(Values["difficulty"]);
  // _apply: Original look switched (by its row or the switches one by one) is the player's choice, noted in the
  // detection record with the tier it went on over (AUD-c6d0338).
@@ -2063,7 +2077,8 @@ void SEIOptions::Key(const FKey& K)
 		{
 			SetValue(Row.Name, FMath::Clamp(V + D, 0, Row.Max));
 		}
-		else if (!Row.Choices.IsEmpty())
+		// Left and Right step remake choices. Difficulty keeps the original click/Enter switch controls.
+		else if (!Row.Choices.IsEmpty() && Row.Name != TEXT("difficulty"))
 		{
 			Sound(TEXT("messbox\\ok"));
 			SetValue(Row.Name, ChoiceValue(Row, ei::options::step(ChoiceIndex(Row), D, Row.Max)));

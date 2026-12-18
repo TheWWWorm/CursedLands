@@ -13,11 +13,13 @@
 class AEIMapActor;
 class AEIUnit;
 class AEIUnitAI;
+namespace ei::camera { class MissionPath; class Recordings; }
 struct FEIScriptHost;
 struct FEISavedUnit;
 // Stack-only exact save-record to actor binding; not a serialized pointer.
 struct FEIScriptIdentityBinding {AEIUnit* Unit=nullptr;const FEISavedUnit* Record=nullptr;bool bMapOrigin=true;};
-namespace ei::script { class VM; }
+namespace ei::script { class VM; struct Value; }
+namespace ei::missionlua { class Runtime; }
 DECLARE_MULTICAST_DELEGATE_TwoParams(FEIOnVariableAssigned, const std::string&, float);
 
 // The zone's level script (the .mob SS_TEXT) on ei::script::VM, at the
@@ -76,6 +78,8 @@ public:
 	int32 ShelterWatchConditions() const;
 	bool WormfaceRecognized() const;
 	bool HasStarted() const { return bStarted; }
+	bool MissionCamera(ei::Vec3& Position, ei::Quat& Rotation) const;
+	bool ShowAllUnits() const { return bShowAllUnits; }
 	// The machine's passes since this zone's script started (Load resets it).
 	int32 PassesRun() const { return bStarted ? Ticks - StartTicks : 0; }
 	// The party deploy's five main-script steps (game.exe 0x590700 at 0x5909c8..0x5909fe; CL-610).
@@ -114,7 +118,7 @@ public:
 	// Builtin 0xa0 AddMob(file) (vm.gd _add_mob): the .mob joins the zone once
 	// (AEIPlayGameMode::AddMob); its units and objects become script objects
 	// and its script is merged with shared globals, its WorldScript started.
-	bool AddMob(const FString& File);
+	bool AddMob(const FString& File, EEIMobLoad LoadMode = {});
 	int32 MobsAdded = 0, MobUnitsAdded = 0, MobObjectsAdded = 0;
 	int32 ScriptGrants = 0;  // GiveSkill / GiveStrength / GiveDexterity / GiveIntelligence applied
 	// Builtin 0xdf FixItems() (CampaignState.fix_items): every party hero's
@@ -218,6 +222,7 @@ public:
 	void GivePartyExperience(float Amount, const char* Source = "quest", int64 Owner = 0);
 	AEIUnit* Hero() const { return Party.IsEmpty() ? nullptr : Party[0].Get(); }
 	AEIUnit* FindScriptUnit(int64 Id) const;
+	ei::script::Value CallLuaWorld(const std::string& Name, const std::vector<ei::script::Value>& Args);
 	TArray<AEIUnit*> ScriptUnits() const;
 	// The campaign driver (EICampaignDriver.cpp): the units a script global holds, one or a group.
 	TArray<AEIUnit*> GlobalUnits(const FString& Name) const;
@@ -352,6 +357,7 @@ public:
 	bool bSideQuestDone = false;
 	float QuestExperience = 0.0f;
 	int32 LightsNow() const;
+	void StepWorldFx(class AEIParticles& Particles);
 	// ParticleFx.script_cmd: particle sources made / with an unknown name, sizes, moves, stops, attaches; bolts.
 	int32 ParticleSourcesMade = 0, ParticleSourcesUnknown = 0, ParticleSizes = 0, ParticleMoves = 0, ParticleStops = 0, ParticleAttaches = 0;
 	int32 BoltsMade = 0, BoltsRemoved = 0;
@@ -392,6 +398,11 @@ private:
 	TSharedPtr<FEIScriptHost> Host;
 	FEIOnVariableAssigned VariableAssignments;
 	TSharedPtr<ei::script::VM> Machine;
+	TSharedPtr<ei::missionlua::Runtime> Mission;
+	TArray<FString> MissionSources;
+	void EnsureMission();
+	void TickMission();
+	bool QueueMission(const FString& File);
 	// ShareCampaignVars: the script whose variables this one uses; CampaignVars points the machine at them
 	// (again on each use, so a rebuilt owner's machine is never left dangling). Machine must be valid.
 	TWeakObjectPtr<UEIScriptSubsystem> CampaignOwner;
@@ -420,13 +431,18 @@ private:
 	TMap<int64, FTomb> Tombs;
 	TMap<int32, TWeakObjectPtr<class UPointLightComponent>> Lights;  // CreatePointLight ids
 	TMap<int32, int32> ParticleSources;  // CreateParticleSource ids -> AEIParticles effect ids
-	TMap<int32, int32> Bolts;            // CreateLightning ids -> AEILightning bolt ids
+	TMultiMap<int32, int32> Bolts;            // CreateLightning ids -> AEILightning bolt ids
 	// The next automatic ids (the original's two counters at +0x68 and +0x6c, both reset to -2; AUD-f973ade: one
 	// counter from -1, so deleting -2 after two automatic sounds removed the second): particle sources and sounds.
 	int32 FxAuto = -2;
 	int32 FxSoundAuto = -2;
 	ei::scriptworldfx::Journal WorldFx;
 	bool bReplayingWorldFx = false;
+	bool bReplicaWorldFx = false;
+	const ei::scriptworldfx::Command* ResumeMotion = nullptr;
+	struct FLightMove { FVector Target; int32 Left; bool bRemove; };
+	TMap<int32, FLightMove> LightMoves;
+	TSet<int32> RemoveOnArrival;
 	void TrackWorldFx(const std::string& Name,const std::vector<ei::script::Value>& Args,int32 Id);
 	void ReplayWorldFxCommand(const ei::scriptworldfx::Command& Command);
 	void ClearWorldFxRuntime();
@@ -434,6 +450,8 @@ private:
 	// .mob objects that are not units (levers, gates, scenery with a NID).
 	struct FObject
 	{
+		int32 ClassId = -1;
+		void Init(const ei::MobObject& Record);
 		FVector Pos = FVector::ZeroVector;  // EI metres; z relative to the ground
 		FString Name;
 		bool bHidden = false;
@@ -487,6 +505,9 @@ private:
 	bool ImportedStepActive(const AEIUnit& Unit, const FOrder& Order) const;
 	bool StartImportedStep(AEIUnit& Unit, FOrder& Order, const FOrder::FStep& Step);
 	bool StepsWait(const AEIUnit* Unit) const;
+	bool bShowAllUnits = false;
+	TSharedPtr<ei::camera::MissionPath> CameraTrack;
+	TSharedPtr<ei::camera::Recordings> CameraFiles;
 	float Clock = 0.0f;
 	bool bCatacombRecallSource = false;
 	// Lost in Astral's shipped paid fortune offers on this map (AUD-0e355d3), recognised at script start.

@@ -79,41 +79,23 @@ void AEICoopSessionPlayerController::UpdateGuestPadTarget(const FVector& GroundD
 	FieldPadTargetChosen(Current >= 0 && Pick == Current);  // the seats' examination rule (CL-332)
 }
 
-bool AEICoopSessionPlayerController::SeatPadUnits(uint64 Leader, FVector& LeaderAt, TArray<FEISeatPadUnit>& Out) const
+bool AEICoopSessionPlayerController::SeatUnit(uint64 Unit, FEISeatUnit& Out) const
 {
-	// The guest's part of the shared _candidates (CL-429): the units the authority shows this player (their records)
-	// and the authority's answers about them for this leader.
+	// CL-995: the record as the base reads it, with the authority's answers for this player in its view: whom it may
+	// talk to (the host's UnitFacts for this player) and a fall it may help up (Game.revive_target, CL-330).
 	auto* Self = const_cast<AEICoopSessionPlayerController*>(this);
-	const int64 MeId = int64(Leader);
-	const auto* Me = Self->HUDView(MeId);
-	if (!Me) return false;
-	LeaderAt = FVector(Me->feet[0], Me->feet[1], Me->feet[2]);
-	const auto Context = HUDContext();
-	const auto& Chosen = HUDSelection().selected();
-	for (const int64 Id : HUDSubjects())
-	{
-		// The leader's own record too: the shared candidates score it apart (leaderTargetScore, CL-439).
-		const auto* O = Self->HUDView(Id);
-		AActor* Subject = O ? HUDSubject(Id) : nullptr;
-		if (!O || !Subject || Subject->IsHidden() || !ei::unitview::canInspect(*O, Context.epoch)) continue;
-		FEISeatPadUnit P;
-		P.Unit = uint64(Id);
-		P.Body = Subject;
-		P.At = FVector(O->feet[0], O->feet[1], O->feet[2]);
-		P.bAlive = O->alive;
-		// world.is_enemy(leader(), o): the authority's FieldEnemyOf for this seat's leader (CL-423).
-		P.bEnemy = P.bAlive && GuestState.PartyHostileTo(MeId, Id);
-		P.bTalkable = P.bAlive && GuestState.bVillage && GuestState.Talkable.Contains(Id);
-		P.bMine = ei::unitview::canSelectOwned(*O, Context.player, Context.epoch);
-		P.bPlayerUnit = O->party;  // the host's bPlayerUnit (EIUnitView::ReadNative)
-		P.bSelected = std::find(Chosen.begin(), Chosen.end(), uint64(Id)) != Chosen.end();
-		P.bLootable = !P.bAlive && (O->targetTraits & ei::unitview::trait(ei::unitview::TargetTrait::Lootable)) != 0
-			&& FieldMayLoot(O->bodyOwner);
-		P.bRevivable = !P.bAlive && Self->GuestCanRevive(*O);
-		Out.Add(P);
-	}
+	if (!AEICoopPlayerController::SeatUnit(Unit, Out)) return false;
+	Out.bTalks = GuestState.Talkable.Contains(int64(Unit));
+	Out.bRevive = Self->GuestCanRevive(*Self->HUDView(int64(Unit)));
 	return true;
 }
+
+bool AEICoopSessionPlayerController::SeatHostileTo(uint64 Against, uint64 Unit) const
+{
+	// world.is_enemy(member, u): the authority's FieldEnemyOf for that unit of this player's (CL-423).
+	return GuestState.PartyHostileTo(int64(Against), int64(Unit));
+}
+
 
 bool AEICoopSessionPlayerController::SeatPadPendingTargetOk(const FEISeatPadUnit& Unit) const
 {
@@ -165,10 +147,9 @@ bool AEICoopSessionPlayerController::SeatUnitFeet(uint64 Unit, FVector& Out) con
 	if (View) Out = FVector(View->feet[0], View->feet[1], View->feet[2]);
 	return View != nullptr;
 }
-bool AEICoopSessionPlayerController::SeatQuickAllowed(bool bSave) const
+FEIQuickFacts AEICoopSessionPlayerController::SeatQuickFacts() const
 {
-	// Session.can_quick_save_load: the host's permission, never in LMP, nor while the party is split (PAR-7727972).
-	return ei::coopguest::quickPermitted(bSave, GuestState.Permissions, GuestState.bLmp, GuestState.bSplit);
+	return {GuestState.Permissions, GuestState.bLmp, GuestState.bSplit};  // UEICoopSessionSubsystem::QuickFacts, published
 }
 bool AEICoopSessionPlayerController::SeatPadAimSource(AActor*& Caster, FString& Spell, TOptional<FVector>& Target) const
 {
@@ -260,45 +241,17 @@ FString AEICoopSessionPlayerController::GuestPadVerb(int32* Cursor)
 	return FieldPadVerb(Cursor);  // the shared verb (EIFieldSeat.cpp), also the host's
 }
 
-FEISeatClick AEICoopSessionPlayerController::SeatPadClick() const
-{
-	auto* Self = const_cast<AEICoopSessionPlayerController*>(this);
-	FEISeatClick T;
-	T.bLever = GuestPadTarget.Lever.IsValid();
-	if (const auto* U = GuestPadTarget.Unit ? Self->HUDView(GuestPadTarget.Unit) : nullptr)
-	{
-		T.bUnit = true;
-		T.bAlive = U->alive;
-		T.bRevivable = !T.bAlive && Self->GuestCanRevive(*U);
-		// The host's SeatPadClick: FieldEnemyOf(DirectLeader(), u), here from the authority's view (CL-423).
-		const auto* Lead = Self->GuestPadLeader();
-		T.bHostile = T.bAlive && Lead && GuestState.PartyHostileTo(int64(Lead->identity.entity), GuestPadTarget.Unit);
-	}
-	return T;
-}
-
 bool AEICoopSessionPlayerController::SeatFieldPaused() const
 {
 	return const_cast<AEICoopSessionPlayerController*>(this)->GuestRecord().Clock == 0;  // the host's clock
 }
 
-bool AEICoopSessionPlayerController::SeatPadTargetShown(FEISeatPadMark& Out) const
+uint64 AEICoopSessionPlayerController::SeatPadTargetKey(const AEILever*& Lever) const
 {
-	// The guest's part of the seats' shared marker and examination (CL-339): its soft target's record, shown body and
-	// name, or its object.
-	auto* Self = const_cast<AEICoopSessionPlayerController*>(this);
-	if (const auto* U = GuestPadTarget.Unit ? Self->HUDView(GuestPadTarget.Unit) : nullptr)
-	{
-		Out.Unit = uint64(GuestPadTarget.Unit);
-		Out.Body = HUDSubject(GuestPadTarget.Unit);
-		Out.Feet = FVector(U->feet[0], U->feet[1], U->feet[2]);
-		Out.bAlive = U->alive;
-		Out.Name = EIUnitView::LocalizedName(*U, this);
-		return true;
-	}
-	Out.Lever = GuestPadTarget.Lever.Get();
-	return Out.Lever != nullptr;
+	Lever = GuestPadTarget.Lever.Get();
+	return uint64(GuestPadTarget.Unit);
 }
+
 
 uint64 AEICoopSessionPlayerController::SeatExaminedUnit() const
 {
@@ -354,32 +307,6 @@ void AEICoopSessionPlayerController::SeatLabelEyes(TArray<FEISeatLabelEye>& Out)
 			Out.Add({FVector(V->feet[0], V->feet[1], V->feet[2]), GuestState.LabelSightCm.FindRef(Id)});
 }
 
-void AEICoopSessionPlayerController::SeatLabelUnits(uint64 Leader, TArray<FEISeatLabelUnit>& Out) const
-{
-	// The guest's part of the seats' world labels (CL-458): the records the authority shows this player and its
-	// answers about them: hostile to the pad's leader (its PartyHostile, FieldEnemyOf for that unit: CL-423), someone
-	// to talk to, a body this player may loot or help up.
-	auto* Self = const_cast<AEICoopSessionPlayerController*>(this);
-	const auto Context = HUDContext();
-	for (const int64 Id : HUDSubjects())
-	{
-		const auto* U = Self->HUDView(Id);
-		if (!U || !ei::unitview::canInspect(*U, Context.epoch)) continue;
-		FEISeatLabelUnit L;
-		L.Feet = FVector(U->feet[0], U->feet[1], U->feet[2]);
-		L.Name = EIUnitView::LocalizedName(*U, this);
-		L.bAlive = U->alive;
-		L.bParty = U->party;
-		L.Owner = int64(U->identity.owner);  // its player (the authority's row), -1 none (CL-471)
-		L.bHostile = L.bAlive && GuestState.PartyHostileTo(int64(Leader), Id);
-		L.bTalkable = L.bAlive && GuestState.Talkable.Contains(Id);
-		L.bLootable = !L.bAlive && (U->targetTraits & ei::unitview::trait(ei::unitview::TargetTrait::Lootable)) != 0
-			&& FieldMayLoot(U->bodyOwner);
-		L.bRevivable = !L.bAlive && Self->GuestCanRevive(*U);
-		Out.Add(L);
-	}
-}
-
 void AEICoopSessionPlayerController::GuestRingEntries(TArray<FString>& Labels, TArray<FString>& Commands, TArray<int32>& Indices, TArray<AEIPlayerController::FPadEntryInfo>* Info)
 {
 	// The seats' one click facts, title and hero check (FieldRingClick, CL-446), also the host's; the guest keeps its
@@ -390,26 +317,11 @@ void AEICoopSessionPlayerController::GuestRingEntries(TArray<FString>& Labels, T
 	GuestPadPreselect = EIGamepadRing::Build(Target, bHeroLeads, GuestPadLastAim, GuestPadRingTitle, Labels, Commands, Indices, Info);
 }
 
-bool AEICoopSessionPlayerController::SeatRingUnit(FEISeatRingUnit& Out) const
+uint64 AEICoopSessionPlayerController::SeatRingTargetKey() const
 {
-	// The guest's part of the seats' ring facts (CL-446): the ring target's record and the authority's answers for this
-	// player and its leader.
-	auto* Self = const_cast<AEICoopSessionPlayerController*>(this);
-	const int64 Id = GuestRingTarget.Unit;
-	const auto* U = Id ? Self->HUDView(Id) : nullptr;
-	if (!U) return false;
-	const auto Context = HUDContext();
-	const auto* Leader = Self->GuestPadLeader();
-	Out.Name = EIUnitView::LocalizedName(*U, this);
-	Out.bAlive = U->alive;
-	Out.bOwn = ei::unitview::canSelectOwned(*U, Context.player, Context.epoch);
-	// pad_field.gd _ring_entries: world.is_enemy(me, u), me = leader() (CL-423), as the host's UnitClick for its leader.
-	Out.bHostile = U->alive && Leader && GuestState.PartyHostileTo(int64(Leader->identity.entity), Id);
-	Out.bTalkable = GuestState.Talkable.Contains(Id);
-	Out.bLootable = (U->targetTraits & ei::unitview::trait(ei::unitview::TargetTrait::Lootable)) != 0 && FieldMayLoot(U->bodyOwner);
-	Out.bRevivable = !U->alive && Self->GuestCanRevive(*U);
-	return true;
+	return uint64(GuestRingTarget.Unit);
 }
+
 
 // The guest's parts of the seats' shared RingPick (EIFieldSeat.cpp).
 void AEICoopSessionPlayerController::SeatRingAim(int32 Part)
@@ -475,12 +387,6 @@ void AEICoopSessionPlayerController::GuestPadAction(const FString& Action, int32
 }
 
 // The guest's pad primitives (FieldPadAction).
-void AEICoopSessionPlayerController::SeatPadTogglePointer()
-{
-	if (GuestPadDirect()) FieldDirectTogglePointer();
-	else bGuestPadPointer = !bGuestPadPointer;
-}
-
 void AEICoopSessionPlayerController::SeatPadPointerClick()
 {
 	HUDLeftClick();

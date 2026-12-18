@@ -168,9 +168,8 @@ void UEIDiagnostics::ScanMarkers(const FString& Dir, bool bHandheld)
 	const uint32 Own = FPlatformProcess::GetCurrentProcessId();
 	// Markers record local time. Convert a legacy marker's UTC file timestamp to the same clock.
 	const FTimespan LocalOffset = FTimespan::FromMinutes(FMath::RoundToInt((FDateTime::Now() - FDateTime::UtcNow()).GetTotalMinutes()));
-	FDateTime LatestCrash = FDateTime::MinValue();
-	FDateTime LatestWrite = FDateTime::MinValue();
-	TArray<FString> CrashMarkers;
+	Crashes.Reset();
+	PreviousClosed.Reset();
 	for (const FString& File : Files)
 	{
 		const FString Path = FPaths::Combine(Dir, File);
@@ -181,29 +180,24 @@ void UEIDiagnostics::ScanMarkers(const FString& Dir, bool bHandheld)
 		{
 			continue;
 		}
+		TArray<uint8> Bytes;
+		if (!FFileHelper::LoadFileToArray(Bytes, *Path) || Bytes.IsEmpty()) continue;
+		FString Text;
+		FFileHelper::BufferToString(Text, Bytes.GetData(), Bytes.Num());
 		TArray<FString> Lines;
-		if (!FFileHelper::LoadFileToStringArray(Lines, *Path) || Lines.IsEmpty()) continue;
+		if (!Text.ParseIntoArrayLines(Lines)) continue;
 		std::vector<std::string> Utf8;
 		for (const FString& L : Lines) Utf8.push_back(TCHAR_TO_UTF8(*L));
 		const std::string Verdict = ei::diagnostics::leftMarkerVerdict(Utf8, bHandheld);
 		if (Verdict == "crash")
 		{
-			CrashMarkers.Add(Path);
 			const FDateTime WriteTime = IFileManager::Get().GetTimeStamp(*Path);
 			FDateTime CrashTime = WriteTime != FDateTime::MinValue() ? WriteTime + LocalOffset : WriteTime;
 			if (const FString* TimeRow = Lines.FindByPredicate([](const FString& Row) { return Row.StartsWith(TEXT("time="), ESearchCase::CaseSensitive); }))
 			{
 				FDateTime::Parse(TimeRow->RightChop(5), CrashTime);
 			}
-			const bool bNewer = CrashTime > LatestCrash ||
-				(CrashTime == LatestCrash && (WriteTime > LatestWrite || (WriteTime == LatestWrite && Path > PreviousMarker)));
-			if (PreviousMarker.IsEmpty() || bNewer)
-			{
-				PreviousMarker = Path;
-				Previous = MoveTemp(Lines);
-				LatestCrash = CrashTime;
-				LatestWrite = WriteTime;
-			}
+			Crashes.Add(FCrashMarker{Path, uint32(Pid), CrashTime, WriteTime, MoveTemp(Bytes), MoveTemp(Lines)});
 			continue;
 		}
 		IFileManager::Get().Delete(*Path);
@@ -214,10 +208,13 @@ void UEIDiagnostics::ScanMarkers(const FString& Dir, bool bHandheld)
 				Verdict == "background" ? TEXT("was closed by the system in the background") : TEXT("was closed without the focus, from the recent apps"));
 		}
 	}
-	for (const FString& Path : CrashMarkers)
+	// CL-920: an interrupted launch must leave every unacknowledged session available.
+	Crashes.Sort([](const FCrashMarker& A, const FCrashMarker& B)
 	{
-		if (Path != PreviousMarker) IFileManager::Get().Delete(*Path);
-	}
+		if (A.Recorded != B.Recorded) return A.Recorded > B.Recorded;
+		if (A.Written != B.Written) return A.Written > B.Written;
+		return A.Path > B.Path;
+	});
 }
 
 void UEIDiagnostics::Initialize(FSubsystemCollectionBase& Collection)
@@ -364,11 +361,18 @@ bool UEIDiagnostics::Tick(float Dt)
 	return true;
 }
 
-FString UEIDiagnostics::ReportText(bool bPreviousSession, int32 LogLines) const
+int32 UEIDiagnostics::ReportCount(EReport Scope) const
+{
+	if (Scope == EReport::CurrentSession) return 0;
+	return Scope == EReport::LatestCrash ? FMath::Min(1, Crashes.Num()) : Crashes.Num();
+}
+
+FString UEIDiagnostics::ReportText(EReport Scope, int32 LogLines) const
 {
 	FString Out = TEXT("Cursed Lands report\n\nThis session:\n") + InfoText();
-	if (bPreviousSession && !Previous.IsEmpty())
+	for (int32 I = 0; I < ReportCount(Scope); ++I)
 	{
+		const TArray<FString>& Previous = Crashes[I].Lines;
 		Out += TEXT("\nThe session that closed unexpectedly:\n") + FString::Join(Previous, TEXT("\n")) + TEXT("\n");
 		FString File, Session;
 		for (const FString& Row : Previous)
@@ -385,19 +389,35 @@ FString UEIDiagnostics::ReportText(bool bPreviousSession, int32 LogLines) const
 	return Out;
 }
 
-void UEIDiagnostics::AcknowledgePrevious()
+void UEIDiagnostics::AcknowledgePrevious(EReport Scope)
 {
-	if (PreviousMarker.IsEmpty()) return;
-	// A second instance may have acknowledged or replaced the file since this dialog opened.
-	TArray<FString> Lines;
-	if (FFileHelper::LoadFileToStringArray(Lines, *PreviousMarker) && Lines == Previous &&
-		IFileManager::Get().Delete(*PreviousMarker))
+	// A second instance may have replaced a file or started using its PID since the dialog opened.
+	// Keep the snapshot for another copy/save, but never retire the same path twice.
+	for (int32 I = 0; I < ReportCount(Scope); ++I)
 	{
-		PreviousMarker.Reset();
+		FCrashMarker& Crash = Crashes[I];
+		if (Crash.Path.IsEmpty() || (PLATFORM_DESKTOP && FPlatformProcess::IsApplicationRunning(Crash.Pid))) continue;
+		TArray<uint8> Bytes;
+		if (IFileManager::Get().GetTimeStamp(*Crash.Path) == Crash.Written &&
+			FFileHelper::LoadFileToArray(Bytes, *Crash.Path) && Bytes == Crash.Bytes &&
+			IFileManager::Get().Delete(*Crash.Path))
+		{
+			Crash.Path.Reset();
+		}
 	}
 }
 
-FString UEIDiagnostics::SaveReport(bool bPreviousSession)
+bool UEIDiagnostics::WriteReport(EReport Scope, const FString& Path)
+{
+	if (!FFileHelper::SaveStringToFile(ReportText(Scope, ei::diagnostics::FileLines), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
+		return false;
+	++ReportsSaved;
+	LastSaved = Path;
+	AcknowledgePrevious(Scope);
+	return true;
+}
+
+FString UEIDiagnostics::SaveReport(EReport Scope)
 {
 	// CrashReport.save_dirs: where the player can reach it. -EICrashSaveDir for tests.
 	TArray<FString> Dirs;
@@ -412,32 +432,19 @@ FString UEIDiagnostics::SaveReport(bool bPreviousSession)
 	{
 		IFileManager::Get().MakeDirectory(*Dir, true);
 		const FString Path = FPaths::ConvertRelativePathToFull(FPaths::Combine(Dir, Name));
-		if (FFileHelper::SaveStringToFile(ReportText(bPreviousSession, ei::diagnostics::FileLines), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM))
-		{
-			++ReportsSaved;
-			LastSaved = Path;
-			if (bPreviousSession) AcknowledgePrevious();
-			return Path;
-		}
+		if (WriteReport(Scope, Path)) return Path;
 	}
 	return FString();
 }
 
-void UEIDiagnostics::CopyReport(bool bPreviousSession)
+void UEIDiagnostics::CopyReport(EReport Scope)
 {
-	FPlatformApplicationMisc::ClipboardCopy(*ReportText(bPreviousSession, ei::diagnostics::ClipLines));
+	FPlatformApplicationMisc::ClipboardCopy(*ReportText(Scope, ei::diagnostics::ClipLines));
 }
 
 TSharedRef<SWidget> UEIDiagnostics::MakeBox(UWorld*, bool bPreviousSession, TFunction<void()> OnClose)
 {
-	if (bPreviousSession)
-	{
-		OnClose = [this, Close = MoveTemp(OnClose)]
-		{
-			AcknowledgePrevious();
-			if (Close) Close();
-		};
-	}
+	const EReport Scope = bPreviousSession ? EReport::AllCrashes : EReport::CurrentSession;
 	const FSlateFontInfo Font = EIUIFont::Info(FMath::Max(16, FSlateApplication::IsInitialized() ? 18 : 18));
 	const auto Label = [&Font](const TCHAR* Text) { return SNew(STextBlock).Text(FText::FromString(EIText::T(Text))).Font(Font).ColorAndOpacity(EIUIFont::TextColor).Justification(ETextJustify::Center); };
 	TSharedRef<SWidget> Box = SNew(SOverlay)
@@ -451,9 +458,9 @@ TSharedRef<SWidget> UEIDiagnostics::MakeBox(UWorld*, bool bPreviousSession, TFun
 					SNew(SVerticalBox)
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 0, 0, 12)[SNew(STextBlock).Text(FText::FromString(EIText::T(bPreviousSession ? TEXT("The game closed unexpectedly last time.") : TEXT("Export log")))).Font(Font).AutoWrapText(true).ColorAndOpacity(EIUIFont::TextColor).Justification(ETextJustify::Center)]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)[SNew(SButton).ToolTipText(FText::FromString(EIText::T(TEXT("Saves the report as a text file in a folder you can open: Download on Android, Downloads on a computer. The box shows where."))))
-						.OnClicked_Lambda([this, bPreviousSession]() { SaveReport(bPreviousSession); return FReply::Handled(); })[Label(TEXT("Save report"))]]
+						.OnClicked_Lambda([this, Scope]() { SaveReport(Scope); return FReply::Handled(); })[Label(TEXT("Save report"))]]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)[SNew(SButton).ToolTipText(FText::FromString(EIText::T(TEXT("Copies the system information and the log's last lines, to paste into a message or a bug report."))))
-						.OnClicked_Lambda([this, bPreviousSession]() { CopyReport(bPreviousSession); return FReply::Handled(); })[Label(TEXT("Copy to clipboard"))]]
+						.OnClicked_Lambda([this, Scope]() { CopyReport(Scope); return FReply::Handled(); })[Label(TEXT("Copy to clipboard"))]]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0, 4)[SNew(SButton).Visibility(bPreviousSession ? EVisibility::Visible : EVisibility::Collapsed)
 						.ToolTipText(FText::FromString(EIText::T(TEXT("Turns off enhanced graphics and automatic detection, then continues startup."))))
 						.OnClicked_Lambda([OnClose]()
@@ -483,7 +490,7 @@ TSharedRef<SWidget> UEIDiagnostics::MakeBox(UWorld*, bool bPreviousSession, TFun
 void UEIDiagnostics::Fields(FJsonObject& J) const
 {
 	J.SetBoolField(TEXT("crash_marker"), !Marker.IsEmpty() && IFileManager::Get().FileExists(*Marker));
-	J.SetNumberField(TEXT("crash_previous_lines"), Previous.Num());
+	J.SetNumberField(TEXT("crash_previous_lines"), HasPrevious() ? Crashes[0].Lines.Num() : 0);
 	J.SetStringField(TEXT("crash_previous_closed"), PreviousClosed);  // "background", "recent_apps": noted, not offered
 	J.SetStringField(TEXT("crash_marker_state"), State + TEXT("/") + Focus);
 	J.SetStringField(TEXT("crash_focus_smoke"), FocusSmokeOut + TEXT("/") + FocusSmokeIn);  // -EIFocusSmoke: the file after out, after in

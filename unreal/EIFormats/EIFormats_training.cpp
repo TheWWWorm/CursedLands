@@ -1,5 +1,6 @@
 #include "EIFormats_training.h"
 #include <set>
+#include <atomic>
 #include <functional>
 
 #include <algorithm>
@@ -12,32 +13,78 @@ namespace ei {
 namespace training {
 
 namespace {
+std::atomic<int> SkillLimit{100};
 constexpr double MaxPrice = 9007199254740991.0;  // the largest exactly represented integer XP
 }
+
+int skillLimit() { return SkillLimit.load(); }
+void setSkillLimit(int limit) { SkillLimit.store(std::clamp(limit, 1, HighestTrainable)); }
 
 double curve(double level) {
 	const play::Tuning& t = play::tuning();
 	return double(t.skillVal1) * std::pow(1.61, level / double(t.skillVal2));
 }
 
-int spanCost(double from, double to) { return int(curve(to) - curve(from)); }
+int spanCost(double from, double to) {
+	const double delta = curve(to) - curve(from);
+	return std::isfinite(delta) ? int(std::clamp(delta, double(INT32_MIN), double(INT32_MAX))) : INT32_MAX;
+}
 
 int skillCost(const play::Training& t, int skill) {
 	if (skill < 0 || skill >= play::SkillCount) return 0;
 	const int n = t.skills[size_t(skill)];
-	return n >= 100 ? 0 : std::max(1, spanCost(n, n + 1));
+	return n >= skillLimit() ? 0 : std::max(1, spanCost(n, n + 1));
 }
 
-bool scriptTrain(play::Training& t, float& total, const std::string& skill, int n) {
+play::Training scriptBase(const Database& db, const std::string& prototype, ScriptProgress& progress) {
+	// SetAttributesAndSkills uses the NPC bytes when available. Otherwise
+	// the monster prototype supplies the general, interaction and magic levels.
+	progress.hidden = {};
+	if (const auto* npc = db.find("npcs", prototype)) {
+		if (auto p = npc->find("skills2"); p != npc->end()) {
+			constexpr size_t slots[] = {2, 6, 7};
+			for (size_t i = 0; i < progress.hidden.size(); ++i)
+				if (slots[i] < p->second.bytes.size()) progress.hidden[i] = p->second.bytes[slots[i]];
+		}
+		return play::heroTraining(db, prototype);
+	}
+	play::Training t;
+	if (const auto* proto = db.find("monster_prototypes", prototype)) {
+		auto byte = [](float v) { return std::isfinite(v) ? int(std::clamp(v, 0.f, 255.f)) : 0; };
+		const int general = byte(std::nearbyint(Database::number(*proto, "general_skills", 0)));
+		progress.hidden.fill(general);
+		t.skills[0] = t.skills[1] = general;
+		t.skills[2] = byte(std::nearbyint(Database::number(*proto, "steal_skills", 0)));
+		const auto schools = Database::floats(*proto, "skills");
+		for (size_t i = 0; i < 3 && i < schools.size(); ++i) t.skills[3+i] = byte(schools[i]);
+	}
+	return t;
+}
+
+bool scriptTrain(play::Training& t, float& total, const std::string& skill, int n, ScriptProgress* progress) {
 	std::string name = skill;
-	for (char& c : name)
-		c = char(std::tolower(static_cast<unsigned char>(c)));
+	for (char& c : name) c = char(std::tolower(static_cast<unsigned char>(c)));
 	const int k = skillIndex(name);
-	if (k < 0)
-		return false;
-	const int before = t.skills[size_t(k)];
-	t.skills[size_t(k)] = before + n;
-	total = float(double(total) + spanCost(before, before + n));
+	int* level = k >= 0 ? &t.skills[size_t(k)] : nullptr;
+	if (!level && progress) {
+		constexpr const char* names[] = {"backstab", "stealth", "awareness"};
+		for (size_t i = 0; i < progress->hidden.size(); ++i)
+			if (name == names[i]) level = &progress->hidden[i];
+	}
+	if (!level) return false;
+	const int after = int(std::clamp<int64_t>(int64_t(*level) + n, 0, 255));
+	// RaiseLevel truncates the difference of two float32 prices, taking
+	// the low 32 bits of the signed 64-bit conversion (including at 255).
+	const auto& cfg = play::tuning();
+	auto worth = [&](int v) {
+		return float(std::pow(double(1.61f), double(float(v) / cfg.skillVal2))) * cfg.skillVal1;
+	};
+	const float delta = worth(after) - worth(*level);
+	const int32_t cost = delta >= -0x1p63f && delta < 0x1p63f ? int32_t(int64_t(delta)) : 0;
+	const float balance = float(cost) - (progress ? progress->debt : 0.f);
+	*level = after;
+	if (balance > 0) total += balance;
+	if (progress) progress->debt = balance < 0 ? -balance : 0.f;
 	return true;
 }
 
@@ -273,12 +320,21 @@ void restoreQuestBags(QuestBags& bags, std::map<std::string, int>& live, const s
 	}
 }
 
-void moveQuestLoot(QuestBags& bags, const std::string& from, const std::string& to, bool copy) {
+static int addLootCount(int a, int b) {
+	// Mod scripts can repeatedly double a record. Keep the saved counts
+	// representable without overflowing signed arithmetic.
+	return int(std::clamp<int64_t>(int64_t(a) + b, std::numeric_limits<int>::min(), std::numeric_limits<int>::max()));
+}
+
+void moveQuestLoot(QuestBags& bags, const std::string& from, const std::string& to, bool copy, bool addCounts) {
 	std::map<std::string, int>& target = bags.stored[to];
 	if (copy) target.clear();
 	const auto it = bags.stored.find(from);
 	const std::map<std::string, int> source = it != bags.stored.end() ? it->second : std::map<std::string, int>();
-	for (const auto& [item, n] : source) target[item] = n;  // Dictionary.merge(overwrite)
+	for (const auto& [item, n] : source) {
+		int& count = target[item];
+		count = addCounts ? addLootCount(count, n) : n;
+	}
 }
 
 void moveLoot(std::map<std::string, int>& from, int& fromMoney, std::map<std::string, int>& to, int& toMoney, bool copy, bool same) {
@@ -289,8 +345,8 @@ void moveLoot(std::map<std::string, int>& from, int& fromMoney, std::map<std::st
 		toMoney = 0;
 	}
 	for (const auto& [item, n] : got)
-		to[item] += n;
-	toMoney += cash;
+		to[item] = addLootCount(to[item], n);
+	toMoney = addLootCount(toMoney, cash);
 }
 
 std::string mercName(int n) {
@@ -585,7 +641,7 @@ std::vector<std::pair<int, int>> skillNumbers(int skill, int level, float dex) {
 double skillValue(const play::Training& t) {
 	double total = 0;
 	for (int s : t.skills) {
-		const int level = std::clamp(s, 0, 100);
+		const int level = std::clamp(s, 0, HighestTrainable);
 		for (int n = 0; n < level; ++n) total += double(std::max(1, spanCost(n, n + 1)));
 	}
 	return total;
@@ -625,7 +681,7 @@ double rankValue(Perks& p, const play::Training& t, bool perk, const std::string
 		const int k = skillIndex(code);
 		if (k < 0) return 0.0;
 		const int level = t.skills[size_t(k)];
-		return level > 0 && level <= 100 ? double(std::max(1, spanCost(level - 1, level))) : 0.0;
+		return level > 0 && level <= HighestTrainable ? double(std::max(1, spanCost(level - 1, level))) : 0.0;
 	}
 	if (!p.row(code) || std::find(t.perks.begin(), t.perks.end(), code) == t.perks.end()) return 0.0;
 	for (const std::string& child : t.perks)

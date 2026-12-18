@@ -955,6 +955,8 @@ FEIUnitStats UEIGameDataSubsystem::UnitStats(const FString& Prototype, bool bHer
 	Out.TotalExperience = S.totalExperience;
 	Out.ToHit = S.toHit;
 	Out.Parry = S.parry;
+	Out.HitFraction = S.hitFraction;
+	Out.ParryFraction = S.parryFraction;
 	Out.DamageMin = S.damageMin;
 	Out.DamageMax = S.damageMax;
 	Out.HitRandom = S.hitRandom;

@@ -528,9 +528,17 @@ bool FEITravelDropsStaleReferences::RunTest(const FString& Parameters)
     FEISavedUnit Hero;
     Hero.FollowSpawn = 7;
     Hero.NoticedParty = {1, -1, 2};
+    Hero.ScriptNpc.bCalm = true;
+    Hero.ScriptNpc.Model = 2;
+    Hero.ScriptNpc.PatrolRoute.AddDefaulted();
+    Hero.ScriptNpc.bMotivations = true;
+    Hero.PatrolPoint = 0;
     Hero.NoticedSpawn = {-1, 42, -1};
     AEIPlayGameMode::ArrivalPartyRecord(Hero);
     TestEqual(TEXT("the zone left's Follow goes"), Hero.FollowSpawn, -1);
+    TestTrue(TEXT("a Lua unit mode belongs to the zone left"),
+        !Hero.ScriptNpc.bCalm && !Hero.ScriptNpc.bMotivations &&
+        Hero.ScriptNpc.PatrolRoute.IsEmpty() && Hero.PatrolPoint == -1);
     TestEqual(TEXT("the notice of the zone left's unit 42 goes"), Hero.NoticedSpawn.Num(), 2);
     TestFalse(TEXT("no spawn index is left"), Hero.NoticedSpawn.ContainsByPredicate([](int32 S) { return S >= 0; }));
     TestTrue(TEXT("the party members it knows stay"), Hero.NoticedParty == TArray<int32>({1, 2}));

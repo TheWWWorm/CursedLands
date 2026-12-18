@@ -316,11 +316,14 @@ std::string perkSubtype(const std::string& subtype) {
 	return subtype;
 }
 
-double knowledge(const Database& db, const play::Training& t, float intel, const std::string& subtype) {
+double knowledge(const Database& db, const play::Training& t, float intel, const std::string& subtype, const std::array<float, 3>& bonuses) {
 	const std::string s = school(subtype);
 	double level = 0;
 	for (int k = 0; k < play::SkillCount; ++k)
-		if (s == play::SkillList[k]) level = t.skills[size_t(k)];
+		if (s == play::SkillList[k]) {
+			level = t.skills[size_t(k)];
+			if (k >= 3 && k <= 5) level += bonuses[size_t(k - 3)];
+		}
 	// 0x527eb0 maps the subtype first (divination 4 -> illusion 3; healing 6 and domination 7 -> enchantments 5)
 	// and reads that subtype's perk rank: the illusion and enchantments perks count for their whole school, and
 	// the inactive divination, healing and domination perks never do (GitHub #135).
@@ -338,18 +341,18 @@ static int staminaNeed(const Spell& p, float intel) {
 
 int schoolSkill(double knowledge) { return int(std::nearbyint(float(knowledge))); }
 
-bool usableBy(const Database& db, const play::Training& t, float intel, float maxStamina, const std::string& spell) {
+bool usableBy(const Database& db, const play::Training& t, float intel, float maxStamina, const std::string& spell, const std::array<float, 3>& bonuses) {
 	const Spell p = parse(db, spell);
-	return p.proto && schoolSkill(knowledge(db, t, intel, p.subtype)) >= p.complex && int(maxStamina) >= staminaNeed(p, intel);
+	return p.proto && schoolSkill(knowledge(db, t, intel, p.subtype, bonuses)) >= p.complex && int(maxStamina) >= staminaNeed(p, intel);
 }
 
 bool castNoticed(const Spell& p) { return !p.proto || Database::number(*p.proto, "type_id", 0) != 1; }
 
-std::vector<Unmet> unmet(const Database& db, const play::Training& t, float intel, float maxStamina, const std::string& spell) {
+std::vector<Unmet> unmet(const Database& db, const play::Training& t, float intel, float maxStamina, const std::string& spell, const std::array<float, 3>& bonuses) {
 	std::vector<Unmet> out;
 	const Spell p = parse(db, spell);
 	if (!p.proto) return out;
-	const int know = schoolSkill(knowledge(db, t, intel, p.subtype));
+	const int know = schoolSkill(knowledge(db, t, intel, p.subtype, bonuses));
 	if (know < p.complex) out.push_back({school(p.subtype), know, int(std::ceil(p.complex))});
 	if (const int need = staminaNeed(p, intel); int(maxStamina) < need) out.push_back({std::string(), int(maxStamina), need});
 	return out;
@@ -399,6 +402,7 @@ Delivery delivery(const std::string& code) {
 bool offensive(const Database& db, const std::string& spell) {
 	const Spell p = parse(db, spell);
 	if (!p.proto) return false;
+	if (!Database::text(*p.proto, "script").empty()) return Database::number(*p.proto, "offensive", 0) != 0;
 	if (p.code == "rick_magic" || p.code == "curse_magic") return true;
 	const std::vector<DbRow>& rows = db.table("spell_prototypes");
 	const long index = long(p.proto - rows.data());
@@ -730,6 +734,12 @@ std::vector<Buff> buffCopies(const Buff& kind) {
 	return out;
 }
 
+bool renews(int oldTicks, float oldValue, float oldStrength, bool oldEnding,
+            int ticks, float value, float strength, bool ending) {
+	return ticks > 1 && oldTicks <= ticks && oldEnding == ending && !(value < oldValue) &&
+		std::fabs(oldStrength - strength) < 0.001f;
+}
+
 void addBuff(Buffs& b, const std::string& name, const Buff& copy) {
 	Buff added = copy;
 	added.held.clear();
@@ -741,8 +751,7 @@ void addBuff(Buffs& b, const std::string& name, const Buff& copy) {
 	std::vector<Buff> copies = copiesInOrder(it->second);
 	if (added.ticks > 1) {
 		copies.erase(std::remove_if(copies.begin(), copies.end(), [&](const Buff& e) {
-			return e.ticks <= added.ticks && e.ending == added.ending && !(added.value < e.value) &&
-				std::fabs(e.strength - added.strength) < 0.001f;
+			return renews(e.ticks,e.value,e.strength,e.ending,added.ticks,added.value,added.strength,added.ending);
 		}), copies.end());
 	}
 	copies.push_back(added);
@@ -827,10 +836,20 @@ bool effectWarns(int ticksLeft, bool named) {
 	return named && ticksLeft < 30;
 }
 
+float buffGirth(const Buffs& b) {
+	return float(int(b.count("strength")) - int(b.count("weak")));
+}
+
+float buffSize(const Buffs& b) {
+	return float(int(b.count("enlarge")) - int(b.count("shrink")));
+}
+
 Vec3 buffComplexion(Vec3 base, bool character, const Buffs& b) {
-	const int strength = int(b.count("strength")) - int(b.count("weak"));
-	const int size = int(b.count("enlarge")) - int(b.count("shrink"));
-	const float delta = float(size != 0 ? strength + size : strength) * 0.4000000059604645f;
+	return effectComplexion(base, character, buffGirth(b), buffSize(b));
+}
+
+Vec3 effectComplexion(Vec3 base, bool character, float girth, float size) {
+	const float delta = (girth + size) * 0.4f;
 	if (delta == 0.0f) return base;
 	base.y = std::max(0.0f, base.y + delta);
 	if (size != 0) base.x = std::max(0.0f, base.x + delta);

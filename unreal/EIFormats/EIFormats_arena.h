@@ -336,6 +336,9 @@ public:
     int drawDamage() const;
     int defeatDamage(int survivingDamage) const;
     void rollbackRoundHealth();
+    // CL-982: a seat's view of the host's round (Game::project): the finished boards' results and the health they left,
+    // which a save rolls back. The screens then read boardResults and health() on every seat.
+    void showRound(const Value& project);
     void resolve(int winner, double seconds, std::array<double, 2> damage, std::array<int, 2> survivors = {}) override;
     void settleRound();
     void advance() override;

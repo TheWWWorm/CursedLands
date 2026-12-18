@@ -1,4 +1,5 @@
 #include "EIFormats_modstore.h"
+#include "EIFormats_particle_record.h"
 #include "EIFormats.h"
 
 #include <algorithm>
@@ -164,6 +165,13 @@ bool resourceEntry(const std::string& archive, const std::string& entry) {
 	return ModContains(ModResourceArchives, archive) && ModEndsWith(entry, ".mmp");
 }
 
+// Installation and expansion identity are detected from the original map before mounting.
+// The selected campaign's playable zones and network travel graph are gameplay data.
+static bool ModMapList(const std::string& archive, const Json* entry) {
+	return entry && entry->isString() && ((archive == "texts.res" && ModLower(entry->string) == "map.txt")
+		|| (archive == "textslmp.res" && ModLower(entry->string) == "map-lmp.txt"));
+}
+
 bool gameplay(const Json& m) {
 	const auto filled = [&m](const char* key) { const Json* v = m.get(key); return v && v->isArray() && !v->array.empty(); };
 	// GH-308: replaced database files change the rules, as patches do, and so do replaced maps (their terrain,
@@ -172,10 +180,11 @@ bool gameplay(const Json& m) {
 	if (const Json* overrides = m.get("overrides"); overrides && overrides->isArray())
 		for (const Json& a : overrides->array)
 			if (const Json* archive = a.isObject() ? a.get("archive") : nullptr; archive && archive->isString()
-				&& (archive->string == "database.res" || archive->string == "databaselmp.res" || archive->string == "maps" || archive->string == "aiinfo.res"
+				&& (archive->string == "database.res" || archive->string == "databaselmp.res" || archive->string == "maps" || archive->string == "spells" || archive->string == "effects" || archive->string == "aiinfo.res"
+					|| ModMapList(archive->string, a.get("entry"))
 					|| (archive->string == "config" && a.get("entry") && a.get("entry")->isString() && ModLower(a.get("entry")->string) == "ai.reg")))
 				database = true;
-	return m.has("script") || filled("options") || filled("patches") || database;
+	return m.has("shop_rules") || m.has("script") || filled("options") || filled("patches") || database;
 }
 
 Msg manifestError(const Json& m) {
@@ -185,6 +194,8 @@ Msg manifestError(const Json& m) {
 	for (const char* unsupported : {"lua", "files", "force_script_tutorials", "skip_start_animation"}) {
 		if (m.has(unsupported)) return "This build supports texture packages, not legacy gameplay mods.";
 	}
+	if (const Json* rules = m.get("shop_rules"); rules && (!rules->isString() || rules->string != "four_mixed"))
+		return "Damaged manifest.";
 	// ModSchema.manifest_error's formula block (package API 3, formula API 1).
 	if (const Json* script = m.get("script")) {
 		if (api->number != 3) return "Formula scripts require package API 3.";
@@ -219,7 +230,6 @@ Msg manifestError(const Json& m) {
 		if (!modes->isArray() || modes->array.empty()) return "Invalid game modes.";
 		for (const Json& mode : modes->array) {
 			if (!mode.isString() || !ModContains(ModAllModes, mode.string)) return "Unknown game mode.";
-			if (m.has("script") && mode.string == "original_multiplayer") return "Formula mods support single player and campaign co-op.";
 		}
 	}
 	for (const char* key : {"requires", "after", "conflicts"}) {
@@ -280,9 +290,21 @@ Msg manifestError(const Json& m) {
 			if (!a.isObject() || !file || !entry || !file->isString() || !entry->isString() || !archives::safePath(file->string) || !archives::safePath(entry->string)) return "Invalid override path.";
 			const Json* archive = a.get("archive");
 			const std::string name = archive && archive->isString() ? archive->string : std::string();
-			if (!ModContains(ModResourceArchives, name) && name != "figures.res" && !textArchive(name) && name != "database.res" && name != "databaselmp.res" && name != "sfx.res" && name != "speech.res" && name != "outro.res" && name != "gfx.res" && name != "aiinfo.res" && name != "movies" && !looseFolder(name)) return "Mods can replace and add files in textures.res, redress.res, menus.res, figures.res, texts.res, textslmp.res, database.res, databaselmp.res, sfx.res, speech.res, outro.res, gfx.res, aiinfo.res, movies, maps, config, camera, stream and res.";
+			if (name == "spells" && (apiNumber != 3 || !ModEndsWith(ModLower(entry->string), ".lua")
+				|| entry->string.size() <= 4 || entry->string.find_first_of("/\\") != std::string::npos))
+				return "Invalid override path.";
+			if (name == "effects") {
+				const std::string fileName = ModLower(entry->string);
+				if (apiNumber != 3 || fileName.size() > 256 || fileName.find_first_of("/\\") != std::string::npos
+					|| !((fileName.size() > 4 && ModEndsWith(fileName, ".lua"))
+						|| (fileName.size() > 12 && ModEndsWith(fileName, ".effect.json")))) return "Invalid override path.";
+			}
+			if (name != "spells" && name != "effects" && !ModContains(ModResourceArchives, name) && name != "figures.res" && !textArchive(name) && name != "database.res" && name != "databaselmp.res" && name != "sfx.res" && name != "speech.res" && name != "outro.res" && name != "gfx.res" && name != "aiinfo.res" && name != "movies" && !looseFolder(name)) return "Mods can replace and add files in textures.res, redress.res, menus.res, figures.res, texts.res, textslmp.res, database.res, databaselmp.res, sfx.res, speech.res, outro.res, gfx.res, aiinfo.res, movies, maps, config, camera, stream and res.";
 			// GH-308: the maps folder takes MOB, MPR and MQ files, the config folder the lighting files.
-			if (name == "maps" && !looseEntry(name, entry->string)) return "Map overrides must be MOB, MPR or MQ files in the maps folder.";
+			if (name == "maps" && apiNumber == 3 && ModEndsWith(ModLower(entry->string), ".lua")
+				&& entry->string.size() > 4 && entry->string.find_first_of("/\\") == std::string::npos) {
+				// Checked as a required Lua source below. Never expose a script as loose game data.
+			} else if (name == "maps" && !looseEntry(name, entry->string)) return "Map overrides must be MOB, MPR or MQ files in the maps folder.";
 			if (name == "config" && !looseEntry(name, entry->string)) return "Config overrides must be the lighting files (lights*.ini), ai.reg, movie.ini or keyboard.ini.";
 			if (name == "camera" && !looseEntry(name, entry->string)) return "Camera overrides must be CAM files.";
 			if (name == "stream" && !looseEntry(name, entry->string)) return "Music overrides must be MP3 files.";
@@ -298,8 +320,8 @@ Msg manifestError(const Json& m) {
 			// databaselmp.res, the original's multiplayer database, takes the same files (read when a network game
 			// on the original's multiplayer maps starts).
 			if ((name == "database.res" || name == "databaselmp.res") && !databaseEntry(entry->string)) return "Database overrides must be the game's database files (UDB, IDB, PDB, SDB, QDB, LDB, DB or ADB).";
-			// GH-308: map.txt is read when the game data opens, before mods are mounted (campaign and Astral detection).
-			if (textArchive(name) && (ModLower(entry->string) == "map.txt" || ModLower(entry->string) == "map-lmp.txt")) return "The campaign's map list (map.txt) cannot be replaced by a mod.";
+			if (textArchive(name) && (ModLower(entry->string) == "map.txt" || ModLower(entry->string) == "map-lmp.txt")
+				&& !ModMapList(name, entry)) return "Invalid override path.";
 			// GH-308: a model file of figures.res, replaced or new.
 			if (name == "figures.res" && !figureEntry(entry->string)) return "Figure overrides must be MOD, FIG, BON or ANM files.";
 			// GH-308: menus.res also holds the main menu's layout (menus.reg: its boards' rectangles) and the signposts'
@@ -402,9 +424,23 @@ std::vector<std::string> assetFiles(const Json& m) {
 }
 
 namespace {
-// The declared Lua module files of a manifest (script.modules' paths).
+bool scriptText(const std::string& source) {
+	return !source.empty() && source.front() != '\x1b' && source.find('\0') == std::string::npos
+		&& modlua::validUtf8(source);
+}
+
+// Mandatory script and data effect sources share the per-file and package limits.
+// Missing sources must never be treated as optional texture replacements.
 std::vector<std::string> FormulaFiles(const Json& m) {
 	std::vector<std::string> out;
+	if (const Json* overrides = ModArrayOr(m, "overrides")) {
+		for (const Json& a : overrides->array) {
+			if (a.get("archive")->string == "effects" ||
+				((a.get("archive")->string == "maps" || a.get("archive")->string == "spells")
+				&& ModEndsWith(ModLower(a.get("entry")->string), ".lua")))
+				out.push_back(a.get("file")->string);
+		}
+	}
 	if (const Json* script = m.get("script"); script && script->isObject()) {
 		if (const Json* modules = script->get("modules"); modules && modules->isObject()) {
 			for (const auto& [name, path] : modules->object) out.push_back(path.string);
@@ -454,7 +490,8 @@ Inspection inspectPackage(const fs::path& base, const Json& manifest, const std:
 	if (const Json* attachments = ModArrayOr(manifest, "attachments")) {
 		for (const Json& path : attachments->array) required.insert(path.string);
 	}
-	for (const std::string& name : FormulaFiles(manifest)) required.insert(name);
+	const auto sources = FormulaFiles(manifest);
+	required.insert(sources.begin(), sources.end());
 	for (const std::string& name : assetFiles(manifest)) {
 		if (ModCancelled(cancel)) {
 			result.error = "Download cancelled.";
@@ -470,7 +507,7 @@ Inspection inspectPackage(const fs::path& base, const Json& manifest, const std:
 			result.error = Msg("Missing or oversized asset: %s", {name});
 			return result;
 		}
-		if (ModContains(FormulaFiles(manifest), name)) {
+		if (ModContains(sources, name)) {
 			scriptBytes += size;
 			if (size > FormulaModuleBytes || scriptBytes > FormulaBundleBytes) {
 				result.error = "Formula sources exceed their size limit.";
@@ -583,7 +620,8 @@ Staged stagePackage(const fs::path& zip, const fs::path& staging, const fs::path
 	// folder may (inspectPackage skips that override, CL-208); the host's digest is checked after.
 	std::set<std::string> required = {"mod.json"};
 	required.insert(emptyAllowed.begin(), emptyAllowed.end());
-	for (const std::string& name : FormulaFiles(m)) required.insert(name);
+	const auto sources = FormulaFiles(m);
+	required.insert(sources.begin(), sources.end());
 	for (auto it = allowed.begin(); it != allowed.end();) {
 		if (index.files.count(*it)) {
 			++it;
@@ -597,7 +635,7 @@ Staged stagePackage(const fs::path& zip, const fs::path& staging, const fs::path
 		return result;
 	}
 	uint64_t scriptBytes = 0;
-	for (const std::string& name : FormulaFiles(m)) {
+	for (const std::string& name : sources) {
 		scriptBytes += index.files.at(name).unpacked;
 		if (index.files.at(name).unpacked > FormulaModuleBytes || scriptBytes > FormulaBundleBytes) {
 			result.error = "Formula sources exceed their size limit.";
@@ -622,6 +660,11 @@ Staged stagePackage(const fs::path& zip, const fs::path& staging, const fs::path
 		if (!problem.empty() || (data.empty() && !emptyAllowed.count(name))) {
 			removeTree(staging);
 			result.error = Msg("Damaged or empty package member: %s", {name});
+			return result;
+		}
+		if (ModContains(sources, name) && !scriptText(std::string(data.begin(), data.end()))) {
+			removeTree(staging);
+			result.error = "Formula modules must contain UTF-8 Lua source.";
 			return result;
 		}
 		if (!archives::writeFile(staging / archives::fromUtf8(name), data.data(), data.size())) {
@@ -951,6 +994,78 @@ bool patchFieldWhole(const std::string& table, const std::string& field) {
 	return (table == "perks" && field == "cost") || (table == "spell_prototypes" && field == "duration");
 }
 
+namespace {
+const char* CastingBase(const std::string& name) {
+#include "particle_casting.inl"
+	return nullptr;
+}
+
+using EffectTrees = std::map<std::string, effectdata::RawNode>;
+
+// Resolve after all required packages are mounted. A parent or a hook can
+// come from a dependency. Existing duplicate asset conflict rules still apply.
+Msg CompileEffects(const EffectTrees& trees, Mounted& out) {
+	std::set<int32_t> ids;
+	std::vector<std::string> errors;
+	const auto layer = [&](std::string_view key, effectdata::RawNode* dest) {
+		const auto name = ModLower(std::string(key));
+		const auto found = trees.find(name);
+		const char* stock = CastingBase(name);
+		if (!stock && found == trees.end()) return false;
+		if (stock && (found == trees.end() || !found->second["replace"].flag)) {
+			if (!effectdata::Decode(stock, name, *dest, errors)) return false;
+			if (found != trees.end()) effectdata::MergeOver(*dest, found->second);
+		} else *dest = found->second;
+		return true;
+	};
+	for (const auto& entry : trees) {
+		const auto& name = entry.first;
+		effectdata::RawNode tree;
+		if (!layer(name, &tree) || !effectdata::ResolveLike(tree, name, layer, &errors))
+			return Msg("Damaged or empty package member: %s", {name + ".effect.json"});
+		auto record = effectdata::Read(tree, name, &errors);
+		if (!record || !ids.insert(record->id).second)
+			return Msg("Damaged or empty package member: %s", {name + ".effect.json"});
+		if (!record->script.empty() && !out.effectScripts.count(ModLower(record->script)))
+			return Msg("Missing asset: %s", {record->script});
+		out.effects[name] = std::move(record);
+	}
+	return {};
+}
+} // namespace
+
+bool hasModFile(const Mounted& mounted, const std::string& path) {
+	// Keep the same bounded relative names as package entries. Never resolve a
+	// physical path, including the paths stored as values in overrides.
+	if (path.size() > 4 * 240 || mounted.error) return false;
+	std::string name = ModLower(path);
+	std::replace(name.begin(), name.end(), '\\', '/');
+	if (!archives::safePath(name)) return false;
+	const size_t slash = name.find('/');
+	if (slash == std::string::npos) return false;
+	std::string folder = name.substr(0, slash);
+	std::string entry = name.substr(slash + 1);
+	if (folder == "maps" && ModEndsWith(entry, ".lua"))
+		return mounted.missions.count(entry.substr(0, entry.size()-4)) != 0;
+	if (folder == "res") {
+		const size_t nested = entry.find('/');
+		if (nested != std::string::npos) {
+			folder = entry.substr(0, nested);
+			entry.erase(0, nested + 1);
+			if (folder == "spells") return mounted.spellScripts.count(entry) != 0;
+			if (folder == "effects") {
+				// EI-Rebuild's TOML and the converted JSON identify the same record.
+				if (ModEndsWith(entry, ".effect.toml") || ModEndsWith(entry, ".effect.json"))
+					return mounted.effects.count(entry.substr(0, entry.size()-12)) != 0;
+				return mounted.effectScripts.count(entry) != 0;
+			}
+			folder += ".res";
+		}
+	} else if (!looseFolder(folder) && folder != "movies") return false;
+	const auto found = mounted.overrides.find(folder);
+	return found != mounted.overrides.end() && found->second.count(entry) != 0;
+}
+
 Mounted mount(const Catalog& catalog, const ProfileMods& profile, const std::string& campaign) {
 	Mounted out;
 	Resolved checked = resolve(catalog, profile.packages, campaign);
@@ -964,8 +1079,12 @@ Mounted mount(const Catalog& catalog, const ProfileMods& profile, const std::str
 		return out;
 	}
 	out.order = checked.order;
+	EffectTrees trees;
+	uint64_t effectBytes = 0;
 	for (const std::string& key : out.order) {
 		const Package& p = catalog.at(key);
+		if (p.manifest.has("shop_rules")) out.fourMixedShops = true;
+		std::map<std::string, std::string> scripts;
 		if (const Json* overrides = p.manifest.get("overrides")) {
 			const Json* packageFlip = p.manifest.get("flip_vertical");
 			for (const Json& a : overrides->array) {
@@ -975,12 +1094,57 @@ Mounted mount(const Catalog& catalog, const ProfileMods& profile, const std::str
 					out.skipped.push_back(p.title() + ": " + a.get("file")->string);  // the original entry stays (CL-208)
 					continue;
 				}
+				if (archive == "effects") {
+					std::string source;
+					if (!ModReadFile(p.root / archives::fromUtf8(a.get("file")->string), FormulaModuleBytes, source)
+						|| !scriptText(source) || trees.size() + out.effectScripts.size() >= 256
+						|| (effectBytes += source.size()) > FormulaBundleBytes) {
+						out.error = Msg("Damaged or empty package member: %s", {entry});
+						return out;
+					}
+					if (ModEndsWith(entry, ".lua")) out.effectScripts[entry] = std::move(source);
+					else {
+						std::vector<std::string> errors;
+						if (!effectdata::Decode(source, entry, trees[entry.substr(0, entry.size()-12)], errors)) {
+							out.error = Msg("Damaged or empty package member: %s", {entry});
+							return out;
+						}
+					}
+					continue;
+				}
+				if ((archive == "maps" || archive == "spells") && ModEndsWith(entry, ".lua")) {
+					std::ifstream f(p.root / archives::fromUtf8(a.get("file")->string), std::ios::binary);
+					std::string source(FormulaModuleBytes + 1, '\0');
+					f.read(source.data(), std::streamsize(source.size()));
+					source.resize(size_t(f.gcount()));
+					if (!f.eof() || source.size() > FormulaModuleBytes || !scriptText(source)) {
+						out.error = "Formula modules must contain UTF-8 Lua source.";
+						return out;
+					}
+					if (archive == "spells") out.spellScripts[entry] = std::move(source);
+					else scripts[entry.substr(0, entry.size()-4)] = std::move(source);
+					continue;
+				}
+				if (archive == "maps" && ModEndsWith(entry, ".mob")) out.missions.erase(entry.substr(0, entry.size()-4));
 				out.overrides[archive][entry] = archives::toUtf8(p.root / archives::fromUtf8(a.get("file")->string));
 				// A later package's override replaces the file and its orientation together.
 				const Json* flip = a.get("flip_vertical") ? a.get("flip_vertical") : packageFlip;
 				if (ModContains(ModResourceArchives, archive) && flip && flip->boolean) out.flipped[archive].insert(entry);
 				else out.flipped[archive].erase(entry);
 			}
+		}
+		for (auto& [stem, source] : scripts) {
+			// A later sidecar cannot attach itself to a MOB supplied by a different mod.
+			const auto maps = out.overrides.find("maps");
+			const std::string mob = stem + ".mob";
+			if (maps != out.overrides.end() && maps->second.count(mob)) {
+				const auto& entries = p.manifest.get("overrides")->array;
+				if (std::none_of(entries.begin(), entries.end(), [&](const Json& a) {
+					return a.get("archive")->string == "maps" && ModLower(a.get("entry")->string) == mob
+						&& !ModContains(p.missing, a.get("file")->string);
+				})) continue;
+			}
+			out.missions[stem] = std::move(source);
 		}
 		if (const Json* patches = p.manifest.get("patches")) {
 			for (const Json& q : patches->array) {
@@ -1019,6 +1183,10 @@ Mounted mount(const Catalog& catalog, const ProfileMods& profile, const std::str
 			b.sources[name] = std::move(source);
 		}
 		out.formulas.push_back(std::move(b));
+	}
+	if (Msg error = CompileEffects(trees, out)) {
+		out.error = error;
+		return out;
 	}
 	bindValues(out, catalog, profile.values);  // validated above
 	return out;

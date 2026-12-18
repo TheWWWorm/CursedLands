@@ -921,6 +921,18 @@ void Tournament::rememberRoundHealth() { if (roundHealth.empty()) { roundHealth.
 std::vector<int> Tournament::roundPlayers() const { std::vector<int> out; for (int p=0;p<PlayerCount;++p) if ((roundHealth.empty() ? health(p) : roundHealth[p])>0) out.push_back(p); return out; }
 void Tournament::applyRoundLoss(int p,int loss) { int remaining=std::max(0,roundHealth.at(p)-loss); if (p==0) lives=remaining; else rivalHealth.at(p-1)=remaining; }
 void Tournament::rollbackRoundHealth() { if (roundHealth.empty()) return; lives=roundHealth[0]; for (int i=0;i<int(rivalHealth.size());++i) rivalHealth[i]=roundHealth[i+1]; roundHealth.clear(); }
+void Tournament::showRound(const Value& project) {
+    const Value& rows=project.get("round_results"); const Value& now=project.get("round_health");
+    if (!rows.isArray() || !now.isArray() || now.array().size()!=size_t(PlayerCount)) return;
+    for (auto& hp:now.array()) if (!ArenaInteger(hp,0,100)) return;
+    std::map<int,BoardResult> shown;
+    for (auto& row:rows.array()) {
+        if (!row.isArray() || row.array().size()!=3 || !ArenaInteger(row.array()[0],0,PlayerCount-1) || !ArenaInteger(row.array()[1],-1,1) || !row.array()[2].isBool()) return;
+        shown[int(row.array()[0].integer())]={int(row.array()[1].integer()),{0,0},row.array()[2].boolean()};
+    }
+    rememberRoundHealth(); boardResults=std::move(shown);
+    lives=int(now.array()[0].integer()); for (size_t i=0;i<rivalHealth.size();++i) rivalHealth[i]=int(now.array()[i+1].integer());
+}
 int Tournament::drawDamage() const { return isCreepRound() ? 0 : 10; }
 int Tournament::defeatDamage(int survivingDamage) const { return isCreepRound() ? 0 : wave/10+std::max(0,survivingDamage); }
 void Tournament::recordBoard(int player,int winner,std::array<int,2> survivors) {

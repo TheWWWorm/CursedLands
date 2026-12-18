@@ -32,6 +32,7 @@
 #include "EISaveGame.h"
 #include "EIFormats_progression.h"
 #include "EISpells.h"
+#include "EISpellScriptCue.h"
 #include "EIFormats_marks.h"
 #include "EIScriptSubsystem.h"
 #include "ProceduralMeshComponent.h"
@@ -189,7 +190,8 @@ void AEICoopSessionPlayerController::ApplyGuestStrike(const FEICoopGuestEvent& E
 void AEICoopSessionPlayerController::ApplyGuestSpellCue(const FEICoopGuestEvent& Event)
 {
 	if (!HasGameplayBaseline() || Event.Entity != PendingGameplay.Epoch || Event.A.IsEmpty() || Event.A.Len() > 128
-		|| (Event.Number != 1 && Event.Number != 2 && Event.Number != UEISpellSubsystem::CastStartCue) || Event.Hours.Num() != 9 || Event.Entities.Num() < 2 || Event.Entities.Num() > 66) return;
+		|| (Event.Number != 1 && Event.Number != 2 && Event.Number != UEISpellSubsystem::CastStartCue
+			&& !EISpellScriptCue::IsScript(Event.Number)) || Event.Hours.Num() != 9 || Event.Entities.Num() < 2 || Event.Entities.Num() > 66) return;
 	for (const float V : Event.Hours) if (!FMath::IsFinite(V) || FMath::Abs(V) > 1.0e8f) return;
 	UEISpellSubsystem* Spells = UEISpellSubsystem::Get(this);
 	if (!Spells) return;
@@ -203,7 +205,7 @@ void AEICoopSessionPlayerController::ApplyGuestSpellCue(const FEICoopGuestEvent&
 		if (AActor* Body = PresentationActor(Event.Entities[I])) Bodies.Add(Body);
 	AActor* Caster = Event.Entities[0] ? PresentationActor(Event.Entities[0]) : nullptr;
 	AActor* Target = Event.Entities[1] ? PresentationActor(Event.Entities[1]) : nullptr;
-	Spells->PresentCue(Event.A, Event.Number, P(0), P(3), P(6), Bodies, Caster, Target, bCastStart ? Event.Numbers[0] : 0);
+	Spells->PresentCue(Event.A, Event.Number, P(0), P(3), P(6), Bodies, Caster, Target, (bCastStart || EISpellScriptCue::HasHandle(Event.Number)) && Event.Numbers.Num() == 1 ? Event.Numbers[0] : 0);
 }
 
 void AEICoopSessionPlayerController::ApplyGuestVisionFog(const FEICoopGuestEvent& Event)

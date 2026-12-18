@@ -81,15 +81,15 @@ bool FEICoopGuestQuickReasonTest::RunTest(const FString& Parameters)
 	};
 	auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
 	if (!TestNotNull(TEXT("guest seat"), Guest)) return false;
-	const auto Line = [&](bool bSave) { const TCHAR* L = Guest->GuestQuickRefusal(bSave); return L ? FString(L) : FString(); };
+	const auto Line = [&](bool bSave) { const TCHAR* L = Guest->FieldQuickRefusal(bSave, Guest->SeatQuickFacts()); return L ? FString(L) : FString(); };
 	Guest->GuestState.Permissions = 4 | 8;
 	Guest->GuestState.bLmp = false;
 	Guest->GuestState.bSplit = false;
-	TestTrue(TEXT("allowed: the request goes to the host"), Line(true).IsEmpty() && Line(false).IsEmpty() && Guest->SeatQuickAllowed(true));
+	TestTrue(TEXT("allowed: the request goes to the host"), Line(true).IsEmpty() && Line(false).IsEmpty() && Guest->FieldQuickAllowed(true));
 	Guest->GuestState.bSplit = true;
-	TestFalse(TEXT("a split party refuses on the guest (before: sent, refused by the host)"), Guest->SeatQuickAllowed(true));
+	TestFalse(TEXT("a split party refuses on the guest (before: sent, refused by the host)"), Guest->FieldQuickAllowed(true));
 	TestEqual(TEXT("the save names the split"), Line(true), FString(TEXT("The game cannot be saved while a player is away at the base.")));
-	TestEqual(TEXT("the load too"), Line(false), FString(TEXT("The game cannot be loaded while a player is away at the base.")));
+	TestTrue(TEXT("a load brings that player back (owner Q-154; before CL-994 the guest alone refused it)"), Line(false).IsEmpty());
 	Guest->GuestState.bLmp = true;
 	TestEqual(TEXT("LMP keeps no saves (before: the host's permission)"), Line(true), FString(TEXT("The original multiplayer campaign keeps no saves.")));
 	TestEqual(TEXT("and has none to load"), Line(false), FString(TEXT("The original multiplayer campaign has no saves to load.")));
@@ -104,7 +104,7 @@ bool FEICoopGuestQuickReasonTest::RunTest(const FString& Parameters)
 	{
 		EIText::SetLanguage(Lang);
 		for (const TCHAR* English : {TEXT("The original multiplayer campaign keeps no saves."), TEXT("The original multiplayer campaign has no saves to load."),
-			TEXT("The game cannot be loaded while a player is away at the base."), TEXT("The game cannot be saved while a player is away at the base.")})
+			TEXT("The game cannot be saved while a player is away at the base.")})
 			TestNotEqual(FString::Printf(TEXT("%s: %s"), Lang, English), EIText::T(English), FString(English));
 	}
 	return !HasAnyErrors();

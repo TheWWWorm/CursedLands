@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 using namespace ei;
 
@@ -68,6 +69,19 @@ Database floorsDb() {
 	db.parseFile(node(0, node(0, rows)), {{"perks", "SSI       SSIIIFFFIIIIBI",
 		"name,code,texture_type,required_perk,skill_type,skill_type_id,unknown,sl,str,dex,int,cost,modifier,multiplier,add,active,exclusive"}});
 	return db;
+}
+
+EI_TEST_CASE(testScriptProtection, "Lua armor override uses seven channels and the addon coverage weights") {
+	play::ScriptArmorSlots slots{};
+	for (size_t i = 0; i < slots.size(); ++i)
+		for (size_t c = 0; c < 7; ++c) {
+			slots[i][0][c] = float(i + 1 + c);
+			slots[i][1][c] = float(10 * (i + 1) + c);
+		}
+	const auto values = play::scriptProtection(2.f, slots);
+	// Torso 2+4, arms 20+40+7, legs 3+5+6. Only the head has the smaller weight.
+	for (size_t c = 0; c < 7; ++c)
+		CHECK(std::abs(values[c] - (28.15f + 2.45f * float(c))) < 0.0001f);
 }
 
 EI_TEST_CASE(testPerkFloors, "lia perk attribute floors") {
@@ -202,6 +216,28 @@ EI_TEST_CASE(testMercVars, "mercenary hire variables") {
 	const training::PartyRef main = training::partyRef("DrPlen"), named = training::partyRef("JunParty::JunBoy");
 	CHECK(main.party.empty() && main.unit == "DrPlen" && named.party == "JunParty" && named.unit == "JunBoy");
 	CHECK(training::partyRef("::Hero").party.empty() && training::partyRef("::Hero").unit == "Hero");
+}
+
+EI_TEST_CASE(testScriptSkillDebt, "script skill bytes and deferred experience") {
+	play::Training t;
+	training::ScriptProgress p;
+	float total = 100;
+	CHECK(training::scriptTrain(t, total, "BackStab", 10, &p));
+	CHECK(total == 179 && p.hidden[0] == 10 && t.skills[2] == 0 && p.debt == 0);
+	CHECK(training::scriptTrain(t, total, "backstab", -500, &p));
+	CHECK(total == 179 && p.hidden[0] == 0 && p.debt == 79);
+	CHECK(training::scriptTrain(t, total, "stealth", 10, &p));
+	CHECK(total == 179 && p.hidden[1] == 10 && p.debt == 0);
+	CHECK(training::scriptTrain(t, total, "Awareness", 10, &p));
+	CHECK(total == 258 && p.hidden[2] == 10 && p.hidden[0] == 0);
+	CHECK(training::scriptTrain(t, total, "awareness", 10, &p) && total == 464);
+	CHECK(training::scriptTrain(t, total, "science", 10, &p) && t.skills[2] == 10 && total == 543);
+	CHECK(training::scriptTrain(t, total, "science", INT32_MIN, &p) && t.skills[2] == 0 && p.debt == 79);
+	CHECK(training::scriptTrain(t, total, "melee", 5, &p) && total == 543 && p.debt == 49);
+	CHECK(training::scriptTrain(t, total, "melee", INT32_MAX, &p) && t.skills[0] == 255);
+	const float upper = total;
+	CHECK(training::scriptTrain(t, total, "melee", 5, &p) && total == upper && t.skills[0] == 255);
+	CHECK(!training::scriptTrain(t, total, "unknown", 1, &p));
 }
 
 EI_TEST_CASE(testScriptGrants, "script skill and attribute grants") {
@@ -523,6 +559,16 @@ EI_TEST_CASE(testNamedWeaponRatings, "named weapon ratings") {
 	CHECK(play::namedWeaponRatings(db, "Bandit", "sword.iron", att, def) && att == 17 && def == 13);
 	// A bow uses archery (also 12): 4 + 7 / 0 + 7.
 	CHECK(play::namedWeaponRatings(db, "Bandit", "Bow", att, def) && att == 11 && def == 7);
+	const play::RatingEffects fx{0.5f, -1.25f, 0.75f, 4.5f};
+	CHECK(fx.rating(17, false, true, 1, 1.f) == 18);
+	CHECK(fx.rating(17, false, true, 8, 1.f) == 18);
+	CHECK(fx.rating(17.75f, false, true, 1, 1.f) == 19);
+	CHECK(fx.rating(17, false, true, -1, 1.f) == 17);
+	CHECK(fx.rating(20, true, true, 2, 1.f) == 19);
+	CHECK(fx.rating(17, false, true, 5, 1.f) == 22);
+	CHECK(fx.rating(20, true, true, 6, 1.f) == 0);
+	CHECK(fx.rating(41.4f, false, false, 5, 0.66f) == 27);
+	CHECK(fx.rating(-1.5f, true, false, -1, 1.f) == -2);
 	CHECK(!play::namedWeaponRatings(db, "Bandit", "ring.gold", att, def) && !play::namedWeaponRatings(db, "Bandit", "", att, def));
 }
 
@@ -593,6 +639,23 @@ EI_TEST_CASE(testMercTravel, "mercenary travel farewell") {
 	CHECK(!training::partyRecordArrives(true, true, false, true));
 	CHECK(training::partyRecordArrives(false, true, false, true) && training::partyRecordArrives(true, true, false, false));
 	CHECK(training::partyRecordArrives(true, false, false, true) && training::partyRecordArrives(true, true, true, true));
+}
+
+EI_TEST_CASE(testLuaPartyLoot, "Lua loot transfers merge quest counts and bound repeated additions") {
+	training::QuestBags b;
+	b.stored["first"]["key"] = 2;
+	b.stored["second"]["key"] = 1;
+	training::moveQuestLoot(b, "first", "second", false, true);
+	CHECK(b.stored["second"]["key"] == 3 && b.stored["first"]["key"] == 2);
+	training::moveQuestLoot(b, "second", "second", false, true);
+	CHECK(b.stored["second"]["key"] == 6);
+	training::moveQuestLoot(b, "first", "second", false);
+	CHECK(b.stored["second"]["key"] == 2);
+	const int max = std::numeric_limits<int>::max();
+	std::map<std::string,int> loot = {{"rune", max}};
+	int money = max;
+	training::moveLoot(loot, money, loot, money, false, true);
+	CHECK(loot["rune"] == max && money == max);
 }
 
 EI_TEST_CASE(testPartyQuestBags, "named parties keep quest-item snapshots; AddLoot carries a party's given-back items (CL-735)") {
@@ -741,4 +804,19 @@ EI_TEST_CASE(testTrainedSkillNeedsSix, "a trained skill needs the full six-skill
 	const int three[3] = {10, 20, 30};
 	CHECK(play::trainedSkill(three, 3, 2) == 0);  // a guest read 30 here
 	CHECK(play::trainedSkill(nullptr, 0, 2) == 0 && play::trainedSkill(six, 6, 6) == 0);
+}
+
+EI_TEST_CASE(testModSkillLimit, "GH-334: lowering the training cap preserves the value of paid ranks") {
+	ei::play::Training t;
+	t.skills[0] = 100;
+	ei::training::setSkillLimit(150);
+	const int price = ei::training::skillCost(t, 0);
+	const double before = ei::training::skillValue(t);
+	float xp = float(price);
+	const bool raised = ei::training::raiseSkill(t, xp, 0);
+	ei::training::setSkillLimit(50);
+	const int blocked = ei::training::skillCost(t, 0);
+	const double refund = ei::training::skillValue(t);
+	ei::training::setSkillLimit(100);
+	CHECK(price > 0 && raised && blocked == 0 && refund == before + price);
 }

@@ -4,6 +4,7 @@
 // detectability, spell protection and casting.
 
 #include "EIUnit.h"
+#include "EIMods.h"
 #include "EIArenaHooks.h"
 #include "EIGameData.h"
 
@@ -38,6 +39,7 @@ TArray<FString> AEIUnit::TickBuffs()
 
 void AEIUnit::RefreshBuffs()
 {
+	if (ScriptStatOps) RefreshScriptStats();
 	// refresh_max_hp: the strength / weakness factor on the maximum; the body's
 	// parts keep their ratios (_set_max_hp). A unit without parts keeps its HP: _set_max_hp leaves the scalar alone
 	// and the next healing (the regeneration pulse's heal) caps it (AUD-ce94b93: it was capped at once, so a short
@@ -90,16 +92,16 @@ bool AEIUnit::NamedWeaponRatings(int32& OutAttack, int32& OutDefence) const
 		bNamedWeaponKnown = true;
 		NamedWeaponKey = Weapon;
 		UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
-		int A = 0, D = 0;
+		float A = 0.f, D = 0.f;
 		bNamedWeapon = !Weapon.IsEmpty() && Data && Data->IsOpen() && Data->Game().db
-			&& ei::play::namedWeaponRatings(*Data->Game().db, TCHAR_TO_UTF8(*Prototype), TCHAR_TO_UTF8(*Weapon), A, D);
+			&& ei::play::namedWeaponRatings(*Data->Game().db, TCHAR_TO_UTF8(*Prototype), TCHAR_TO_UTF8(*Weapon), A, D, NamedHeldType);
 		NamedAttack = A;
 		NamedDefence = D;
 		bNamedDamage = !Weapon.IsEmpty() && Data && Data->IsOpen() && Data->Game().db
 			&& ei::play::heldItemDamage(*Data->Game().db, TCHAR_TO_UTF8(*Weapon), NamedDamageMin, NamedDamageMax, NamedDamageTypes);
 	}
-	OutAttack = NamedAttack;
-	OutDefence = NamedDefence;
+	OutAttack = ScriptRatings.rating(NamedAttack, false, true, NamedHeldType, 1.f);
+	OutDefence = ScriptRatings.rating(NamedDefence, true, true, NamedHeldType, 1.f);
 	return bNamedWeapon;
 }
 
@@ -128,9 +130,8 @@ bool AEIUnit::BlowDamageRange(float& OutMin, float& OutMax, TArray<float>& OutTy
 void AEIUnit::ShownDamageRange(float& OutMin, float& OutMax, TArray<float>& OutTypes) const
 {
 	BlowDamageRange(OutMin, OutMax, OutTypes);
-	const float Mul = BuffDamageMul();
-	OutMin = FMath::Max(1.0f, OutMin * Mul);
-	OutMax = FMath::Max(1.0f, OutMax * Mul);
+	OutMin = ScaleBlowDamage(OutMin);
+	OutMax = ScaleBlowDamage(OutMax);
 }
 
 int32 AEIUnit::AttackRating(int32 Level) const
@@ -140,7 +141,8 @@ int32 AEIUnit::AttackRating(int32 Level) const
 	{
 		return A;
 	}
-	return ei::play::scaledRating(Stats.ToHit,
+	return ScriptRatings.rating(Stats.ToHit + (ScriptStatOps && Stats.HeldWeaponType >= 0 ? Stats.HitFraction : 0.f), false,
+		ei::play::namedUnit(ScriptId, bPlayerUnit), Stats.HeldWeaponType,
 		ei::play::difficulty(Level, ei::play::DifficultyKey::Attack, ei::play::namedUnit(ScriptId, bPlayerUnit), bPlayerUnit));
 }
 
@@ -156,34 +158,50 @@ int32 AEIUnit::DefenceRating(int32 Level) const
 	{
 		return D;
 	}
-	return ei::play::scaledRating(Stats.Parry,
+	return ScriptRatings.rating(Stats.Parry + (ScriptStatOps && Stats.HeldWeaponType >= 0 ? Stats.ParryFraction : 0.f), true,
+		ei::play::namedUnit(ScriptId, bPlayerUnit), Stats.HeldWeaponType,
 		ei::play::difficulty(Level, ei::play::DifficultyKey::Defence, ei::play::namedUnit(ScriptId, bPlayerUnit), bPlayerUnit));
 }
 
 float AEIUnit::Actions() const
 {
 	// GameUnit.actions: actions x the worst arm's wound factor, + speed - slow, at least 1.
-	return FMath::Max(1.0f, Stats.Actions * ArmFactor() + ei::spells::buffActionsAdd(Buffs));
+	float Value = FMath::Max(1.0f, Stats.Actions * ArmFactor() + ei::spells::buffActionsAdd(Buffs) + ScriptHaste);
+	if (EIMods::HasFormula("unit_actions"))
+		EIMods::Formula(this, "unit_actions", Value, {{"base_actions", Stats.Actions}, {"is_player", double(bPlayerUnit)}},
+			nullptr, EIMods::ToUtf8(Prototype));
+	return Value;
+}
+
+float AEIUnit::SenseModifier(int32 Channel) const
+{
+	check(Channel >= 0 && Channel < int32(UE_ARRAY_COUNT(ScriptSenses)));
+	return ScriptStatOps ? ScriptSenses[Channel] : ei::spells::buffSense(Buffs, Channel);
+}
+
+float AEIUnit::HearingRange() const
+{
+	return Stats.Hearing + SenseModifier(3);
 }
 
 float AEIUnit::SightCm() const
 {
-	return Stats.Sight + ei::spells::buffSense(Buffs, 0) * 100.0f;
+	return Stats.Sight + SenseModifier(0) * 100.0f;
 }
 
 float AEIUnit::NightSight() const
 {
-	return Stats.NightSight + ei::spells::buffSense(Buffs, 1);
+	return Stats.NightSight + SenseModifier(1);
 }
 
 float AEIUnit::LifeSense() const
 {
-	return Stats.LifeSense + ei::spells::buffSense(Buffs, 2);
+	return Stats.LifeSense + SenseModifier(2);
 }
 
 float AEIUnit::LifeDetect() const
 {
-	return FMath::Max(0.0f, Stats.LifeDetect + ei::spells::buffDetect(Buffs, 2));
+	return FMath::Max(0.0f, Stats.LifeDetect + (ScriptStatOps ? ScriptLifeDetect : ei::spells::buffDetect(Buffs, 2)));
 }
 
 float AEIUnit::SightFactor() const
@@ -194,10 +212,22 @@ float AEIUnit::SightFactor() const
 
 float AEIUnit::SightDetect() const
 {
-	return FMath::Max(0.0f, Stats.SightDetect + ei::spells::buffDetect(Buffs, 0));
+	return FMath::Max(0.0f, Stats.SightDetect + (ScriptStatOps ? ScriptSightDetect : ei::spells::buffDetect(Buffs, 0)));
+}
+
+// FEIUnitStats carries the other channels. Smell is prototype channel 4.
+float AEIUnit::Smell(bool bConspicuity) const
+{
+	const auto* Data = UEIGameDataSubsystem::Db(this);
+	const auto* Row = Data ? Data->find("monster_prototypes", TCHAR_TO_UTF8(*Prototype)) : nullptr;
+	const auto Values = Row ? ei::Database::floats(*Row, bConspicuity ? "detection" : "senses") : std::vector<float>{};
+	const float Base = Values.size() > 4 ? FMath::Max(0.f, Values[4]) : (bConspicuity ? 1.f : 0.f);
+	// UnitVitals leaves scent signed, unlike the three other channels.
+	if (!bConspicuity) return Base + ScriptSmell;
+	return Base + (ScriptStatOps ? ScriptSmellDetect : ei::spells::buffDetect(Buffs, 4));
 }
 
 float AEIUnit::HearingDetect() const
 {
-	return FMath::Max(0.0f, Stats.HearingDetect + ei::spells::buffDetect(Buffs, 3));
+	return FMath::Max(0.0f, Stats.HearingDetect + (ScriptStatOps ? ScriptHearingDetect : ei::spells::buffDetect(Buffs, 3)));
 }

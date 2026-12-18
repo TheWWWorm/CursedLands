@@ -716,6 +716,47 @@ bool FEICoopOneCursorFactsDownedVillageTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
+// PAR-ace709f: with Use/Steal armed, a member of the party that is not selected showed the theft cursor. Any party
+// member gives the cancel hand (the click refuses one too); an enemy still gives the theft cursor. The guest's facts
+// name the party's own units as the host's do.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopOneCursorFactsScienceTest, "CursedLands.Coop.Architecture.OneCursorFactsScience",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopOneCursorFactsScienceTest::RunTest(const FString& Parameters)
+{
+    FEICoopOnePadSeats S;
+    ON_SCOPE_EXIT {S.Close();};
+    if (!S.Open(*this) || !S.Spawn(*this)) return false;
+    S.AsGuest();
+    S.GuestTutorialFacts();
+    // EICoopGuest::IsGuest: a menu session whose first local controller in this world is the guest seat.
+    const bool bWasMenu = EICoopSessionIdentity::MenuSession();
+    EICoopSessionIdentity::SetMenuSession(true);
+    ON_SCOPE_EXIT {EICoopSessionIdentity::SetMenuSession(bWasMenu);};
+    ULocalPlayer* Local = S.World->GetGameInstance() ? S.World->GetGameInstance()->GetFirstGamePlayer() : nullptr;
+    if (!TestNotNull(TEXT("a local player for the guest seat"), Local)) return false;
+    S.Guest->Player = Local;
+    S.World->AddController(S.Guest);  // the isolated world lists no controllers of its own
+    ON_SCOPE_EXIT {S.World->RemoveController(S.Guest); S.Guest->Player = nullptr;};
+    if (!TestTrue(TEXT("this world's guest is the seat"), EICoopGuest::Guest(S.World) == S.Guest)) return false;
+
+    ei::cursor::FieldHover Own;
+    ei::cursor::FieldProbes OwnProbes;
+    if (!TestTrue(TEXT("the facts about the guest's living hero"), S.Guest->HUDCursorFacts(S.LeadId, Own, OwnProbes))) return false;
+    TestTrue(TEXT("a living unit of the party"), Own.unit && !Own.unitDead && Own.unitOwn);
+    TestFalse(TEXT("and it is not selected"), Own.unitSelected);
+    Own.pending = ei::cursor::FieldHover::Pending::Science;
+    TestEqual(TEXT("Use/Steal over it: the cancel hand (before: the theft cursor)"),
+        int32(ei::cursor::field(Own, OwnProbes)), int32(ei::cursor::Cancel));
+
+    ei::cursor::FieldHover Foe;
+    ei::cursor::FieldProbes FoeProbes;
+    if (!TestTrue(TEXT("the facts about the enemy"), S.Guest->HUDCursorFacts(S.EnemyId, Foe, FoeProbes))) return false;
+    TestTrue(TEXT("a living unit outside the party"), Foe.unit && !Foe.unitDead && !Foe.unitOwn);
+    Foe.pending = ei::cursor::FieldHover::Pending::Science;
+    TestEqual(TEXT("Use/Steal over the enemy: the theft cursor"), int32(ei::cursor::field(Foe, FoeProbes)), int32(ei::cursor::Steal));
+    return !HasAnyErrors();
+}
+
 // PAR-b83b28f: smile_faces on every seat. The host decides who smiles (AEIPlayGameState::Smile / SmileParty) and every
 // seat shows it on its own faces through the shared FieldSeatSmile*; before, the host acknowledged only its own portraits
 // and a guest's faces never smiled (no event, no loot copy smile).
@@ -811,6 +852,31 @@ bool FEICoopOneQuickCastCompanionTest::RunTest(const FString& Parameters)
     S.AsGuest();
     S.GuestQuickCastEnemies(Enemies);
     TestEqual(TEXT("guest: the companion's quick target is the host's (before: none)"), S.GuestQuickPick(CompanionId), S.EnemyId);
+
+    // CL-344: a farther enemy stands first in the host's list; both seats pick the nearest, not the first (one rule,
+    // ei::unitview::nearest). The enemy is 1.5 m from the companion, the farther one 9 m.
+    constexpr int64 FartherId = 44;
+    S.AsHost();
+    AEIUnit* Farther = S.AddHero(FVector(2000, -1000, 100), TEXT("Farther"));
+    if (!TestNotNull(TEXT("a second enemy"), Farther)) return false;
+    Farther->bPlayerUnit = false;
+    Farther->SetSide(7);
+    Hostility->Register(Farther);
+    Hostility->RestoreMask(Farther, {1});
+    TestTrue(TEXT("host: the farther one is an enemy it sees too"), AEIPlayerController::IsVisibleEnemy(*Farther, *Companion));
+    TestTrue(TEXT("host: its NearestEnemy is the nearer of the two"), AEIPlayerController::NearestEnemy(Companion) == S.Enemy);
+    TMap<int64, FEICoopEntityList> Both;
+    for (const TPair<AEIUnit*, int64>& U : TArray<TPair<AEIUnit*, int64>>{{Farther, FartherId}, {S.Enemy, S.EnemyId}})
+        EICoopGuest::AddQuickCastEnemy(Party, U.Key, U.Value, Both);
+    const FEICoopEntityList* Two = Both.Find(CompanionId);
+    TestTrue(TEXT("the host's list has the farther enemy first"), Two && Two->Ids.Num() == 2 && Two->Ids[0] == FartherId && Two->Ids[1] == S.EnemyId);
+    if (!S.Show(*this, *Farther, FartherId, -1)) return false;
+    S.AsGuest();
+    S.GuestQuickCastEnemies(Both);
+    TestEqual(TEXT("guest: its quick target is the nearer enemy, as the host's"), S.GuestQuickPick(CompanionId), S.EnemyId);
+    Both.FindChecked(CompanionId).Ids = {FartherId};
+    S.GuestQuickCastEnemies(Both);
+    TestEqual(TEXT("guest: the farther one alone can be picked"), S.GuestQuickPick(CompanionId), FartherId);
     S.GuestQuickCastEnemies({});
     TestEqual(TEXT("guest: no list for the caster, no target"), S.GuestQuickPick(CompanionId), int64(0));
     return !HasAnyErrors();
@@ -1811,6 +1877,9 @@ bool FEICoopOneStripCellsTest::RunTest(const FString& Parameters)
     Guest->GuestState.Hero.Skills = {0, 0, 37, 0, 0, 0};
     TestEqual(TEXT("guest: the tip's level is its hero's science"), Guest->FieldStripScienceLevel(), 37);
     TestEqual(TEXT("one level on both seats"), Guest->FieldStripScienceLevel(), Host->FieldStripScienceLevel());
+    // PAR-ccc3c34: only a trained unit's full list of six has a science level, as on the host.
+    Guest->GuestState.Hero.Skills = {0, 0, 37};
+    TestEqual(TEXT("guest: an untrained record's short list, level 0 (before: its third entry)"), Guest->FieldStripScienceLevel(), 0);
     Guest->GuestState.bHero = false;
     TestEqual(TEXT("guest: no record, level 0 (unit_level's default)"), Guest->FieldStripScienceLevel(), 0);
     S.GuestView(2, 0, false);
@@ -1934,10 +2003,10 @@ bool FEICoopOneLmpBodyLootTest::RunTest(const FString& Parameters)
     S.AsHost();
     TArray<FEISeatPadUnit> HostUnits;
     FVector At;
-    if (!TestTrue(TEXT("host: its pad's units"), S.Host->SeatPadUnits(S.Host->FieldDirectLeader(), At, HostUnits))) return false;
+    if (!TestTrue(TEXT("host: its pad's units"), S.Host->FieldPadUnits(S.Host->FieldDirectLeader(), At, HostUnits))) return false;
     S.AsGuest();
     TArray<FEISeatPadUnit> GuestUnits;
-    if (!TestTrue(TEXT("guest: its pad's units"), S.Guest->SeatPadUnits(S.Guest->FieldDirectLeader(), At, GuestUnits))) return false;
+    if (!TestTrue(TEXT("guest: its pad's units"), S.Guest->FieldPadUnits(S.Guest->FieldDirectLeader(), At, GuestUnits))) return false;
     for (const FBody& B : Bodies)
     {
         const int32 OnHost = Lootable(HostUnits, [&](const FEISeatPadUnit& U) { return U.Body == B.Unit; });

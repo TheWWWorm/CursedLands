@@ -3,6 +3,7 @@
 #include "EIGodotImport.h"
 #include "EITornadoes.h"
 #include <algorithm>
+#include <stdexcept>
 #include "Misc/Paths.h"
 #include "Misc/FileHelper.h"
 #include "HAL/FileManager.h"
@@ -498,18 +499,33 @@ bool FEIGodotImportLiveRowsTest::RunTest(const FString& Parameters)
 	Value Shops = GDict();  // AUD-846625d: the real save's shape, table -> learned names
 	Shops.entries.emplace_back(GInt(2), GDict({{"restock", GBool(true)}, {"goods", GDict({{"apple", GInt(1)}})},
 		{"sold", GDict({{"weapons", GList({GText("axe"), GText("bow")})}, {"spell_modifiers", GList({GText("rune1")})}})}}));
+	// PAR-a924f65: the host's hero, then a guest's hero slot 0 and a guest hero of the same name.
+	const auto Pose = [](Value Actor, double X, double Y) { return GDict({{"actor", std::move(Actor)}, {"pos", GVec2(X, Y)}, {"facing", GNum(0)}}); };
+	const Value Returns = GDict({{"gipat", GDict({{"zone", GText("gz2g")}, {"entrance", GInt(2)}, {"poses", GList({
+		Pose(GList({GText("hero_slot"), GInt(0), GInt(0)}), 40.5, 60.25),
+		Pose(GList({GText("hero_slot"), GInt(1), GInt(0)}), 1, 2),
+		Pose(GList({GText("hero"), GText("Zak"), GInt(1)}), 3, 4)})}})}});
 	const Value Save = GDict({{"version", GInt(2)}, {"campaign_id", GText("cursed_lands")}, {"heroes", Heroes},
 		{"zones", GDict({{"gz1g", Row}})}, {"money", GInt(89)}, {"items", GList()}, {"quest_items", GDict()}, {"party_quest_items", GDict()},
 		{"quest_party", GText("")}, {"parties", GDict()}, {"current_party", GText("")}, {"party_bags", GDict()}, {"mercs", GDict()},
 		{"dismissed_mercs", GDict()}, {"pets", GList()}, {"side_quests", GDict()}, {"shops", Shops}, {"current_zone", GText("gz1g")},
 		{"world_time", GNum(9.5)}, {"day", GInt(2)}, {"campaign_time", GNum(33.5)}, {"coop", GDict()},
-		{"play_clock", GDict({{"paused", GBool(false)}, {"speed", GInt(1)}})}, {"god_modes", GDict()}, {"island_returns", GDict()}});
+		{"play_clock", GDict({{"paused", GBool(false)}, {"speed", GInt(1)}})}, {"god_modes", GDict()}, {"island_returns", Returns}});
 
 	const Result Mapped = mapCampaign(Save, *Ctx);
 	if (!TestTrue(*FString::Printf(TEXT("the save maps (%hs)"), Mapped.detail.c_str()), Mapped.ok())) return false;
 	UEISaveGame* Imported = NewObject<UEISaveGame>();
 	EIGodotImport::FillSave(*Imported, Mapped.archive, TEXT("C:/reference"));
 	if (!TestTrue(TEXT("the zone's units came over"), Imported->Units.Num() >= int32(Records.size()))) return false;
+
+	// PAR-a924f65: the island return keeps the host's hero's spot alone
+	if (TestEqual(TEXT("one island return"), Imported->IslandReturns.Num(), 1)
+		&& TestEqual(TEXT("only the host's hero's pose comes over (before: both guests' too)"), Imported->IslandReturns[0].Poses.Num(), 1))
+	{
+		const FEIIslandPose& Kept = Imported->IslandReturns[0].Poses[0];
+		TestEqual(TEXT("it is the host's hero's"), Kept.Unit, FString(TEXT("Zak")));
+		TestTrue(TEXT("at its own spot"), FVector2D::Distance(Kept.Pos, FVector2D(40.5, 60.25)) < 0.01);
+	}
 
 	// AUD-974a661
 	const FEISavedUnit& Robbed = Imported->Units[VictimIndex];
@@ -567,6 +583,71 @@ bool FEIGodotImportLiveRowsTest::RunTest(const FString& Parameters)
 		TestFalse(TEXT("nor the second"), Imported->ScriptThreads[1].bSourceKnown);
 		TestTrue(TEXT("a named source is known"), Imported->ScriptThreads[2].bSourceKnown && Imported->ScriptThreads[2].Source == TEXT("q:quest"));
 	}
+	return !HasAnyErrors();
+}
+
+// AUD-f227646: an older Godot save holds an effect's seconds left, not its ticks. Every tick the time reaches into counts.
+// Before, the time went to the nearest tick, so an effect with less than half of one left was dropped.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGodotImportEffectSecondsTest, "CursedLands.GodotImport.OldEffectSecondsRoundUp",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIGodotImportEffectSecondsTest::RunTest(const FString& Parameters)
+{
+	using namespace ei::godotimport;
+	using namespace EIGodotRowsTest;
+	UEIGameDataSubsystem* Data = nullptr;
+	if (GEngine)
+		for (const FWorldContext& C : GEngine->GetWorldContexts())
+			if (auto* Open = UEIGameDataSubsystem::Get(C.World()); Open && Open->IsOpen() && Open->CampaignId() == TEXT("cursed_lands")) { Data = Open; break; }
+	if (!TestNotNull(TEXT("base campaign data is open"), Data)) return false;
+	const std::unique_ptr<ei::godotimport::Context> Ctx = gameDataContext(Data->Game(), "cursed_lands");
+	const Value Part = GList({GNum(1), GInt(3)});
+	const Value Parts = GList({Part, Part, Part, Part, Part, Part});
+	const Value Row = GDict({{"dead", GList()}, {"removed", GList()}, {"units", GDict()}, {"levers", GDict()}, {"loot", GDict()}, {"carried", GDict()},
+		{"blood_pools", GDict()}, {"added", GList()}, {"detached", GList()}, {"left", GNum(9.25)}, {"traps", GDict()}, {"water", GDict()},
+		{"vm", GDict({{"globals", GDict()}, {"instances", GList()}})}});
+	struct FCase { double Left; int32 Ticks; const TCHAR* What; };
+	for (const FCase& Case : {FCase{0.02, 1, TEXT("under half a tick (before: dropped)")}, FCase{0.055, 1, TEXT("one tick")}, FCase{0.11, 2, TEXT("two ticks")},
+		FCase{0.08, 2, TEXT("a part of the second tick (before: 1)")}, FCase{5.5, 100, TEXT("a hundred ticks")}, FCase{0.0, -1, TEXT("nothing left")}})
+	{
+		Value Hero = GHero();
+		Hero.entries.emplace_back(GText("body"), GDict({{"parts", Parts},
+			{"magic", GList({GList({GText("feeblemind"), GNum(Case.Left), GDict({{"no_cast", GBool(true)}})})})}}));
+		Value Heroes = GDict();
+		Heroes.entries.emplace_back(GInt(0), GList({Hero}));
+		const Value Save = GDict({{"version", GInt(2)}, {"campaign_id", GText("cursed_lands")}, {"heroes", Heroes}, {"zones", GDict({{"gz1g", Row}})},
+			{"money", GInt(89)}, {"items", GList()}, {"quest_items", GDict()}, {"party_quest_items", GDict()}, {"quest_party", GText("")}, {"parties", GDict()},
+			{"current_party", GText("")}, {"party_bags", GDict()}, {"mercs", GDict()}, {"dismissed_mercs", GDict()}, {"pets", GList()}, {"side_quests", GDict()},
+			{"shops", GDict()}, {"current_zone", GText("gz1g")}, {"world_time", GNum(9.5)}, {"day", GInt(2)}, {"campaign_time", GNum(33.5)}, {"coop", GDict()},
+			{"play_clock", GDict({{"paused", GBool(false)}, {"speed", GInt(1)}})}, {"god_modes", GDict()}, {"island_returns", GDict()}});
+		const Result Mapped = mapCampaign(Save, *Ctx);
+		if (!TestTrue(*FString::Printf(TEXT("the save maps (%hs)"), Mapped.detail.c_str()), Mapped.ok())) return false;
+		UEISaveGame* Out = NewObject<UEISaveGame>();
+		EIGodotImport::FillSave(*Out, Mapped.archive, TEXT("C:/reference"));
+		if (!TestEqual(TEXT("the hero came over"), Out->Party.Num(), 1)) return false;
+		const TArray<FEISavedEffect>& Effects = Out->Party[0].Effects;
+		TestEqual(*FString::Printf(TEXT("%.3f s: %s"), Case.Left, Case.What), Effects.IsEmpty() ? -1 : Effects[0].Ticks, Case.Ticks);
+		TestTrue(TEXT("and it is the effect that was saved"), Effects.IsEmpty() || (Effects[0].Name == TEXT("feeblemind") && Effects[0].bNoCast));
+	}
+	return !HasAnyErrors();
+}
+
+// PAR-382dd6f: a save whose preparation threw (a game drive gone, access denied) was recorded as undecodable, so it was
+// never offered again.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIGodotImportThrownTest, "CursedLands.GodotImport.AThrownErrorIsTriedAgain",
+	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext) | EAutomationTestFlags::EngineFilter)
+bool FEIGodotImportThrownTest::RunTest(const FString& Parameters)
+{
+	using ei::godotimport::DamageCause;
+	DamageCause Cause = DamageCause::Undecodable;  // what a prepared save starts with
+	FString Error;
+	TestTrue(TEXT("work that ends is prepared"), EIGodotImport::PrepareGuarded([]() {}, Cause, Error));
+	TestTrue(TEXT("and keeps its cause"), Cause == DamageCause::Undecodable && Error.IsEmpty());
+	TestFalse(TEXT("work that throws is not"), EIGodotImport::PrepareGuarded([]() { throw std::runtime_error("access denied"); }, Cause, Error));
+	TestEqual(TEXT("its reason is kept"), Error, FString(TEXT("access denied")));
+	TestFalse(TEXT("and the save is tried again (before: recorded as done)"), ei::godotimport::damageFinal(Cause));
+	Cause = DamageCause::Undecodable;
+	TestFalse(TEXT("any other thrown value too"), EIGodotImport::PrepareGuarded([]() { throw 1; }, Cause, Error));
+	TestFalse(TEXT("is tried again"), ei::godotimport::damageFinal(Cause));
 	return !HasAnyErrors();
 }
 

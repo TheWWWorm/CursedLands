@@ -48,6 +48,8 @@ SOFTWARE.
 
 `unreal/ThirdParty/lua-5.1.5/` is Lua 5.1.5 (Copyright © 1994–2012 Lua.org, PUC-Rio; MIT license, see its `COPYRIGHT`), with execution-budget and recursion bounds added to its string library. It runs formula mods.
 
+Mission scripts use [Lua 5.3.6](https://www.lua.org/ftp/) in `unreal/ThirdParty/lua-5.3.6/`, with execution limits in the string library. Mission binding names follow [EI-Rebuild](https://github.com/DoctorGester/ei-rebuild/tree/c3ea939bd808cd942564204e93573300daed00b6). Both MIT notices are included in [MISSION-LUA-LICENSE.txt](unreal/CursedLandsUE/Resources/Licenses/MISSION-LUA-LICENSE.txt).
+
 ## Grisu2
 
 `unreal/EIFormats/thirdparty/grisu2/` holds the Grisu2 float formatting algorithm (Florian Loitsch; the simdjson authors) and a string-to-number routine from the Godot Engine (MIT), as pinned from Godot 4.7; see its `COPYRIGHT.txt`.

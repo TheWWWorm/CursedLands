@@ -161,14 +161,14 @@ EI_TEST_CASE(testCoopGuestPermissions, "a guest's clock and quick keys ask the h
     CHECK(!sharedClock(true, true, true) && sharedClock(true, true, false) && sharedClock(false, false, true));
     CHECK(clockPermitted(1, 2) && clockPermitted(2, 2) && !clockPermitted(1, 1));
     CHECK(clockKeepsPause(1, true, 2) && !clockKeepsPause(1, true, 3) && !clockKeepsPause(0, true, 2) && !clockKeepsPause(1, false, 2));
-    CHECK(quickPermitted(true, 4, false) && !quickPermitted(true, 8, false) && quickPermitted(false, 8, false));
-    CHECK(!quickPermitted(true, 15, true));
-    // GitHub #314 stage 2: a split party (a guest away at the base) refuses quick saves and loads too.
-    CHECK(!quickPermitted(true, 15, false, true) && !quickPermitted(false, 15, false, true));
-    // PAR-7727972: the refusal's reason, LMP first, then the split party, then the host's permission.
+    CHECK(quickRefusal(true, 4, false, false) == QuickRefusal::None && quickRefusal(false, 8, false, false) == QuickRefusal::None);
+    CHECK(quickRefusal(true, 8, false, false) == QuickRefusal::Host && quickRefusal(false, 4, false, false) == QuickRefusal::Host);
+    // GitHub #314 stage 2 (owner Q-143): no save while the party is split, whatever the permission; a load brings the
+    // player back (owner Q-154; before, a guest refused its own load and the host did not).
+    CHECK(quickRefusal(true, 15, false, true) == QuickRefusal::Split && quickRefusal(true, 0, false, true) == QuickRefusal::Split);
+    CHECK(quickRefusal(false, 15, false, true) == QuickRefusal::None && quickRefusal(false, 0, false, true) == QuickRefusal::Host);
+    // PAR-7727972: LMP keeps no saves, and says so before anything else.
     CHECK(quickRefusal(true, 15, true, true) == QuickRefusal::Lmp && quickRefusal(false, 0, true, false) == QuickRefusal::Lmp);
-    CHECK(quickRefusal(true, 15, false, true) == QuickRefusal::Split && quickRefusal(false, 0, false, true) == QuickRefusal::Split);
-    CHECK(quickRefusal(true, 8, false, false) == QuickRefusal::Host && quickRefusal(true, 4, false, false) == QuickRefusal::None);
 }
 
 EI_TEST_CASE(testSoloTripToTheBase, "GitHub #314 stage 2: a guest's own trip to the base and back follows soloTrip") {

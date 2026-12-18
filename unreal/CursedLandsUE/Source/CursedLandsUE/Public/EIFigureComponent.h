@@ -14,6 +14,7 @@ struct FEIFigureGait;
 
 namespace ei
 {
+namespace play { struct Body; }
 struct AnimClip;
 struct Vec3;
 namespace gear
@@ -110,6 +111,8 @@ public:
 	// AdvanceAnimation while Frozen: the clip waits; its time does not advance until released.
 	void HoldTime(bool bHold) { bTimeHeld = bHold; }
 	bool TimeHeld() const { return bTimeHeld; }
+	// Parameters used to build the actual body mesh (the face may be overridden).
+	FVector BuiltComplexion() const;
 	// Replicated clip rates are expressed per real second, unlike local simulation clips.
 	bool bReplicaRealTime = false;
 	// A rebuilt figure goes on with the clip it played, at the same time, unblended.
@@ -187,7 +190,7 @@ public:
 	// ONE-severed): a newly cut chain flies only on a live change (bFresh) of a body drawn in the last 0.5 s.
 	static bool ThrowsSevered(const AActor* Body, bool bFresh);
 	// SetSevered with ThrowsSevered(the owning body, bFresh) as its throw.
-	int32 ShowSevered(int32 Mask, bool bFresh, const FVector& Outward = FVector::ZeroVector);
+	int32 ShowSevered(int32 Mask, bool bFresh);
 
 	// AmbientModel.build (ambient_models.gd): a decorative animal without a
 	// unit. Hides the original box helpers, turns shadows off, multiplies the
@@ -283,6 +286,8 @@ public:
 	// material instances; the detailed head keeps its face. Work is done only
 	// when the levels change; all zero turns the layer off.
 	void SetWounds(const uint8* Levels);
+	// CL-972: a body's wounds on its figure, the one rule for a unit, a guest's replica and an online autochess fighter.
+	void ShowWounds(const ei::play::Body& Body);
 	// Race type 0x32 (redress layers, hd bd lh rh ll rl codes) and the parts
 	// worn armour hides (ei::wounds::armourCover); creatures: false, 0.
 	bool WoundCharacter() const { return bWoundCharacter; }

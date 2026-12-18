@@ -9,12 +9,16 @@
 #include "EIFormats_coopguest.h"
 #include "EICamp.h"
 #include "EICampScreen.h"
+#include "EICoopSessionIdentity.h"
+#include "EICoopSessionPlayerController.h"
+#include "EICoopTestSeat.h"
 #include "EIFormats_shops.h"
 #include "EIGameData.h"
 #include "EIOptions.h"
 #include "EIPlayGameState.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/World.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Misc/AutomationTest.h"
@@ -147,6 +151,79 @@ bool FEICampRefusedBuildKeepsPileTest::RunTest(const FString& Parameters)
 	return !HasAnyErrors();
 }
 
+// AUD-45083fd: a guest's spell constructor sends its deal and waits for the host. Before, the guest went on into the
+// local settlement on its mirror of the bag and the shop and changed the pile at once; a refusal could show a spell the
+// host never made, and a repeated Accept sent the deal again.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampGuestSpellAwaitsHostTest, "CursedLands.Coop.Guest.SpellConstructorAwaitsTheHost",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICampGuestSpellAwaitsHostTest::RunTest(const FString& Parameters)
+{
+	if (!FSlateApplication::IsInitialized()) { AddWarning(TEXT("no Slate here: the camp screen is not built")); return true; }
+	FCampTrainingWorld Fix;
+	if (!Fix.Begin(*this)) return false;
+	UWorld* World = Fix.World;
+	UEICampSubsystem* Camp = Fix.Camp;
+	// This world plays a guest's seat in a menu session, with its one local controller.
+	const bool bMenuWas = EICoopSessionIdentity::MenuSession();
+	EICoopSessionIdentity::SetMenuSession(true);
+	EICoopTestSeat::Set(World, NM_Standalone);
+	auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
+	EICoopTestSeat::Set(World, NM_Client);
+	bool bListed = false;
+	ON_SCOPE_EXIT
+	{
+		Camp->Screen.Reset();
+		if (Guest) { if (bListed) World->RemoveController(Guest); Guest->Player = nullptr; }
+		EICoopTestSeat::Set(World, NM_Standalone);
+		EICoopSessionIdentity::SetMenuSession(bMenuWas);
+	};
+	if (!TestNotNull(TEXT("the guest's seat"), Guest)) return false;
+	Guest->Player = NewObject<ULocalPlayer>(GEngine);
+	if (World->GetFirstPlayerController() != Guest) { World->AddController(Guest); bListed = true; }
+
+	ei::camp::SpellPile Pile;
+	Pile.spell = "fireball";
+	Pile.from = "bag";
+	Pile.runes = {"rune:e1"};
+	Pile.runeFrom = {"bag"};
+	FString Op;
+	TArray<FString> Made;
+	TestFalse(TEXT("the guest's deal is not made on the spot"), Camp->SpellConstr(Pile, Op, Made));
+	TestTrue(TEXT("it waits for the host"), Camp->GuestDealPending());
+	TestEqual(TEXT("one deal is sent"), Camp->GuestDealsSent, 1);
+	TestTrue(TEXT("nothing is settled on the guest's own records (before: built or refused there)"),
+		Camp->SpellConstructs == 0 && Camp->SpellConstrRefused == 0 && Made.IsEmpty());
+	TestFalse(TEXT("Accept again while it waits"), Camp->SpellConstr(Pile, Op, Made));
+	TestEqual(TEXT("sends no second deal"), Camp->GuestDealsSent, 1);
+
+	// The guest's screen, open with the pile staged.
+	TSharedRef<SEICampScreen> Screen = SNew(SEICampScreen);
+	Screen->SetOwner(Camp);
+	Screen->SetVisibility(EVisibility::Visible);
+	Screen->Mode = TEXT("spellconstr");
+	Screen->Spell = Pile;
+	Camp->Screen = Screen;
+	if (!TestTrue(TEXT("the guest's screen is open"), Camp->IsOpen())) return false;
+	const int64 First = Camp->GuestDeal;
+	Camp->SettleGuestDeal(First - 1, 0, true, TEXT("build"), {TEXT("spell:fireball{e1}")});
+	TestTrue(TEXT("an answer to an earlier order leaves the deal waiting"), Camp->GuestDealPending() && Screen->DealsSettled == 0);
+	Camp->SettleGuestDeal(First, First, false, TEXT("build"), {TEXT("spell:fireball{e1}")});
+	TestTrue(TEXT("refused: the keystone and the rune stay staged"),
+		!Screen->Spell.ready && Screen->Spell.spell == "fireball" && Screen->Spell.runes == std::vector<std::string>{"rune:e1"});
+	TestTrue(TEXT("refused: counted once, nothing settled"), Screen->DealsRefused == 1 && Screen->DealsSettled == 0 && !Camp->GuestDealPending());
+
+	Camp->Screen.Reset();  // the order itself is sent as in the first deal
+	Camp->SpellConstr(Pile, Op, Made);
+	Camp->Screen = Screen;
+	const int64 Second = Camp->GuestDeal;
+	TestTrue(TEXT("a corrected deal is sent once the first was answered"), Camp->GuestDealsSent == 2 && Second > First);
+	Camp->SettleGuestDeal(Second, Second, true, TEXT("build"), {TEXT("spell:fireball{e1}")});
+	TestTrue(TEXT("built: the host's spell takes the pile's place"),
+		Screen->Spell.ready && Screen->Spell.spell == "fireball{e1}" && Screen->Spell.from == "bag" && Screen->Spell.runes.empty());
+	TestTrue(TEXT("built: settled once"), Screen->DealsSettled == 1 && Screen->DealsRefused == 1);
+	return !HasAnyErrors();
+}
+
 // AUD-1f8a004: skills are bought at a camp only (a village or an open travel map), not in the field.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampTrainingNeedsACampTest, "CursedLands.Campaign.Camp.TrainingNeedsACamp",
 	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -210,6 +287,307 @@ bool FEICampTrainingCancelTest::RunTest(const FString& Parameters)
 	Screen->Accept();
 	TestEqual(TEXT("Accept buys the rank"), Fix.Hero->Skills[0], 6);
 	TestTrue(TEXT("for experience"), Fix.Hero->Experience < 1000.0f);
+	return !HasAnyErrors();
+}
+
+namespace
+{
+// A guest's seat in the fixture's world: a menu session with one local controller, put back at the end.
+struct FCampGuestSeat
+{
+	explicit FCampGuestSeat(UWorld* In) : World(In), bMenuWas(EICoopSessionIdentity::MenuSession())
+	{
+		EICoopSessionIdentity::SetMenuSession(true);
+		EICoopTestSeat::Set(World, NM_Standalone);
+		Guest = World->SpawnActor<AEICoopSessionPlayerController>();
+		EICoopTestSeat::Set(World, NM_Client);
+		if (!Guest) return;
+		Guest->Player = NewObject<ULocalPlayer>(GEngine);
+		if (World->GetFirstPlayerController() != Guest) { World->AddController(Guest); bListed = true; }
+	}
+	~FCampGuestSeat()
+	{
+		if (Guest) { if (bListed) World->RemoveController(Guest); Guest->Player = nullptr; }
+		EICoopTestSeat::Set(World, NM_Standalone);
+		EICoopSessionIdentity::SetMenuSession(bMenuWas);
+	}
+	UWorld* World;
+	AEICoopSessionPlayerController* Guest = nullptr;
+	bool bMenuWas, bListed = false;
+};
+}
+
+// AUD-6ff3496: a guest's trade and repair wait for the host's outcome. Before, the guest settled its own copy of the
+// purse, the bag and the shop, played the success and cleared the pile, whatever the host then decided.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampGuestTradeAwaitsHostTest, "CursedLands.Coop.Guest.TradeAndRepairAwaitTheHost",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICampGuestTradeAwaitsHostTest::RunTest(const FString& Parameters)
+{
+	if (!FSlateApplication::IsInitialized()) { AddWarning(TEXT("no Slate here: the camp screen is not built")); return true; }
+	FCampTrainingWorld Fix;
+	if (!Fix.Begin(*this)) return false;
+	UEICampSubsystem* Camp = Fix.Camp;
+	auto* GS = Fix.World->GetGameState<AEIPlayGameState>();
+	const FString Bow = TEXT("long bow.iron"), Worn = TEXT("long bow.iron@5.0");
+	// A deal the guest's own records would settle: the shop has its last bow, the purse is full.
+	Camp->ShopId = 1;
+	FEIShopRecord& Shop = GS->Shops.FindOrAdd(1);
+	Shop.Goods = {Bow};
+	Shop.Counts = {1};
+	GS->Money = 1000000;
+	GS->Bag.Reset();
+	GS->Bag.Add(Worn, 1);
+	FCampGuestSeat Seat(Fix.World);
+	ON_SCOPE_EXIT { Camp->Screen.Reset(); };
+	if (!TestNotNull(TEXT("the guest's seat"), Seat.Guest)) return false;
+	const auto Untouched = [&](const TCHAR* When)
+	{
+		const FEIShopRecord* Now = GS->Shops.Find(1);
+		TestEqual(FString::Printf(TEXT("%s: the purse is as it was"), When), int64(GS->Money), int64(1000000));
+		TestTrue(FString::Printf(TEXT("%s: so is the bag"), When), GS->Bag.Num() == 1 && GS->Bag.FindRef(Worn) == 1);
+		TestTrue(FString::Printf(TEXT("%s: and the shop keeps its last bow"), When), Now && Now->Goods.Num() == 1 && Now->Counts.Num() == 1 && Now->Counts[0] == 1);
+	};
+
+	// The order as the screen's Accept sends it, with the pile on the screen.
+	TSharedRef<SEICampScreen> Screen = SNew(SEICampScreen);
+	Screen->SetOwner(Camp);
+	Screen->SetVisibility(EVisibility::Visible);
+	Screen->Mode = TEXT("itemtrade");
+	Screen->BuyPile = {Bow};
+	TestFalse(TEXT("the trade is not made on the spot"), Camp->Trade(Screen->BuyPile, Screen->SellPile));
+	TestTrue(TEXT("it is sent once and waits for the host"), Camp->GuestDealPending() && Camp->GuestDealsSent == 1);
+	Untouched(TEXT("after the trade is sent (before: bought on the guest)"));
+	Camp->Screen = Screen;
+	if (!TestTrue(TEXT("the guest's screen is open"), Camp->IsOpen())) return false;
+	Camp->SettleGuestDeal(Camp->GuestDeal, Camp->GuestDeal, false, FString(), {});
+	TestTrue(TEXT("the host refused: the pile stays to correct (before: cleared as bought)"),
+		Screen->BuyPile.Num() == 1 && Screen->DealsRefused == 1 && Screen->DealsSettled == 0);
+
+	Camp->Screen.Reset();
+	Camp->Trade(Screen->BuyPile, Screen->SellPile);
+	Camp->Screen = Screen;
+	if (!TestTrue(TEXT("the trade goes out again"), Camp->GuestDealPending() && Camp->GuestDealsSent == 2)) return false;
+	Camp->SettleGuestDeal(Camp->GuestDeal, Camp->GuestDeal, true, FString(), {Bow});
+	TestTrue(TEXT("the host settled it: the pile clears"), Screen->BuyPile.IsEmpty() && Screen->DealsSettled == 1 && Screen->DealsRefused == 1);
+	Untouched(TEXT("after the answer (the host's state carries the goods)"));
+
+	// The repair pile alike.
+	Screen->Mode = TEXT("repair");
+	Screen->RepairPile = {Worn};
+	Camp->Screen.Reset();
+	TestFalse(TEXT("the repair is not made on the spot"), Camp->Repair(Screen->RepairPile));
+	TestTrue(TEXT("it waits too"), Camp->GuestDealPending() && Camp->GuestDealsSent == 3);
+	Untouched(TEXT("after the repair is sent (before: repaired on the guest)"));
+	Camp->Screen = Screen;
+	Camp->SettleGuestDeal(Camp->GuestDeal, Camp->GuestDeal, false, FString(), {});
+	TestTrue(TEXT("a refused repair keeps its pile"), Screen->RepairPile.Num() == 1 && Screen->DealsRefused == 2 && Screen->DealsSettled == 1);
+	Camp->Screen.Reset();
+	Camp->Repair(Screen->RepairPile);
+	Camp->Screen = Screen;
+	Camp->SettleGuestDeal(Camp->GuestDeal, Camp->GuestDeal, true, FString(), {});
+	TestTrue(TEXT("a settled one clears it"), Screen->RepairPile.IsEmpty() && Screen->DealsSettled == 2);
+	return !HasAnyErrors();
+}
+
+// AUD-a9c6f24: a pile travels as counted entries, so a full stack fits in one order; more kinds than an order carries
+// are refused on the guest at once. Before, the host dropped any list over 64 entries without an answer.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampGuestStackDealTest, "CursedLands.Coop.Guest.FullStackFitsOneDeal",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICampGuestStackDealTest::RunTest(const FString& Parameters)
+{
+	FCampTrainingWorld Fix;
+	if (!Fix.Begin(*this)) return false;
+	UEICampSubsystem* Camp = Fix.Camp;
+	Camp->ShopId = 1;
+	FCampGuestSeat Seat(Fix.World);
+	if (!TestNotNull(TEXT("the guest's seat"), Seat.Guest)) return false;
+
+	// One kind more than an order carries.
+	TArray<FString> Kinds;
+	for (int32 K = 1; K <= int32(ei::coopguest::MaxPileEntries) + 1; ++K) Kinds.Add(FString::Printf(TEXT("long bow.iron@0~%d"), K));
+	const int64 OrdersBefore = Seat.Guest->LastGuestOrder();
+	TestFalse(TEXT("65 kinds make no deal"), Camp->Trade({}, Kinds));
+	TestTrue(TEXT("refused on the spot, nothing waits (before: sent, dropped and never answered)"),
+		Camp->GuestDealsRefused == 1 && Camp->GuestDealsSent == 0 && !Camp->GuestDealPending());
+	TestEqual(TEXT("and no order went out"), Seat.Guest->LastGuestOrder(), OrdersBefore);
+
+	// The reported 65 copies of one thing.
+	TArray<FString> Stack;
+	Stack.Init(TEXT("long bow.iron"), int32(ei::coopguest::MaxPileEntries) + 1);
+	Camp->Trade({}, Stack);
+	TestTrue(TEXT("65 copies of one thing are one deal (before: dropped)"),
+		Camp->GuestDealsSent == 1 && Camp->GuestDealPending() && Camp->GuestDealsRefused == 1);
+	TestTrue(TEXT("as one order"), Seat.Guest->LastGuestOrder() > OrdersBefore);
+	// What the host reads out of that order (its Order::Trade unpacks by the same rule).
+	std::vector<std::string> Copies;
+	TestTrue(TEXT("the host reads all 65 back"), ei::coopguest::unpackPile(ei::coopguest::packPile(std::vector<std::string>(65, "long bow.iron")),
+		size_t(ei::shops::MaxTradeItems), Copies) && Copies.size() == 65 && Copies.back() == "long bow.iron");
+	return !HasAnyErrors();
+}
+
+// AUD-0d67cf3: the info card reads the wear of the entry it shows. Before, an entry without "@" borrowed the wear of
+// the hero's own copy of the same name, and a worn piece with spent charge ("id@0~n") read as undamaged.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampCardWearTest, "CursedLands.Campaign.Camp.InfoCardReadsItsOwnCopy",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICampCardWearTest::RunTest(const FString& Parameters)
+{
+	if (!FSlateApplication::IsInitialized()) { AddWarning(TEXT("no Slate here: the camp screen is not built")); return true; }
+	FCampTrainingWorld Fix;
+	if (!Fix.Begin(*this)) return false;
+	auto* Data = UEIGameDataSubsystem::Get(Fix.World);
+	const ei::GameData& Game = Data->Game();
+	const std::string Plain = "long bow.iron", Charged = "unique sword.steel|weak{it}";
+	const float BowWear = ei::play::itemMaxDurability(*Game.db, Plain) * 0.5f, BladeWear = ei::play::itemMaxDurability(*Game.db, Charged) * 0.5f;
+	const float Full = ei::shops::charge(*Game.db, Charged);
+	if (!TestTrue(TEXT("a bow that wears and a blade with a charge"), BowWear > 1.0f && BladeWear > 1.0f && Full > 0.0f)) return false;
+	const std::string Spent = ei::shops::withCharge(*Game.db, Charged, Full * 0.25f);
+	// The hero carries a half-worn bow and a half-worn blade with most of its charge spent.
+	Fix.Hero->Weapons = {UTF8_TO_TCHAR(Plain.c_str()), UTF8_TO_TCHAR(Spent.c_str())};
+	Fix.Hero->WeaponWear = {BowWear, BladeWear};
+	UEICampSubsystem::FActing Acting(*Fix.Camp, Fix.Hero, 0);
+	const FEICharacterView* View = Fix.Camp->Character();
+	if (!TestTrue(TEXT("the camp reads the hero's weapons"), View && View->Weapons.Num() == 2)) return false;
+	const TArray<FString> Cells = View->WornWeaponCells();
+	if (!TestEqual(TEXT("two weapon cells"), Cells.Num(), 2)) return false;
+
+	TSharedRef<SEICampScreen> Screen = SNew(SEICampScreen);
+	Screen->SetOwner(Fix.Camp);
+	Screen->Mode = TEXT("itemtrade");
+	const auto Card = [&](const FString& Entry) -> std::vector<std::string>
+	{
+		Screen->HoverItem = Entry;
+		Screen->TickScreen(FVector2D(1920.0, 1080.0), 0.016f);
+		TestEqual(TEXT("the card describes the entry"), Screen->InfoId, Entry);
+		return Screen->Info.rows;
+	};
+	const auto Pristine = ei::play::itemText(Game, Plain, 0.0f).rows, Half = ei::play::itemText(Game, Plain, BowWear).rows;
+	if (!TestTrue(TEXT("the card's rows tell the two bows apart"), Pristine != Half)) return false;
+	TestTrue(TEXT("a pristine bow in the bag shows full durability (before: the equipped bow's)"), Card(UTF8_TO_TCHAR(Plain.c_str())) == Pristine);
+	TestTrue(TEXT("the equipped bow's cell shows its own wear"), Card(Cells[0]) == Half);
+	TestEqual(TEXT("the blade's cell carries its wear beside the spent charge"), ei::camp::wearOf(TCHAR_TO_UTF8(*Cells[1])), BladeWear, 0.06f);
+	const auto Blade = Card(Cells[1]);
+	TestTrue(TEXT("so its card is not a new blade's (before: undamaged)"),
+		Blade == ei::play::itemText(Game, TCHAR_TO_UTF8(*Cells[1]), ei::camp::wearOf(TCHAR_TO_UTF8(*Cells[1]))).rows
+		&& Blade != ei::play::itemText(Game, Spent, 0.0f).rows);
+	return !HasAnyErrors();
+}
+
+// GH-337: empty cells change the two filters. An occupied cell still takes the piece back first.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampSlotFilterTest, "CursedLands.Campaign.Camp.ConstructorSlotFilters",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICampSlotFilterTest::RunTest(const FString& Parameters)
+{
+	if (!TestTrue(TEXT("Slate camp screen"), FSlateApplication::IsInitialized())) return false;
+	FCampTrainingWorld Fix;
+	if (!Fix.Begin(*this)) return false;
+	const int32 Old = EIOptions::Get("switch_filters");
+	ON_SCOPE_EXIT { EIOptions::Set("switch_filters", Old); };
+	auto* GS = Fix.World->GetGameState<AEIPlayGameState>();
+	Fix.Camp->ShopId = 3;
+	FEIShopRecord& Shop = GS->Shops.FindOrAdd(3);
+	Shop.Goods = {TEXT("bp:hammer"), TEXT("hammer.bronze"), TEXT("material.iron"), TEXT("material.leather"),
+		TEXT("spell:fireball"), TEXT("keystone:fireball"), TEXT("rune:e1")};
+	Shop.Counts.Init(2, Shop.Goods.Num());
+	for (const FString& Item : Shop.Goods) GS->Bag.Add(Item, 1);
+	TSharedRef<SEICampScreen> Screen = SNew(SEICampScreen);
+	Screen->SetOwner(Fix.Camp);
+	Screen->Mode = TEXT("itemconstr");
+	auto Tick = [&] { Screen->TickScreen(FVector2D(3360, 2100), 0.016f); };
+	auto Click = [&](int32 X, int32 Y, int32 Bag, int32 Goods)
+	{
+		Screen->ClickAt(X, Y);
+		Tick();
+		TestEqual(FString::Printf(TEXT("bag after %d,%d"), X, Y), Screen->Filter, Bag);
+		TestEqual(FString::Printf(TEXT("stock after %d,%d"), X, Y), Screen->GoodsFilter[Screen->SpellGoods() ? 1 : 0], Goods);
+	};
+	EIOptions::Set("switch_filters", 0);
+	Tick();
+	Click(350, 250, 5, 5);
+	EIOptions::Set("switch_filters", 1);
+	Click(250, 300, 2, 5);
+	TestTrue(TEXT("finished gear in both rows"), Screen->ShownGoods.Contains(TEXT("hammer.bronze"))
+		&& Screen->ShownBag.Contains(TEXT("hammer.bronze")) && !Screen->ShownBag.Contains(TEXT("bp:hammer")));
+	for (int32 F : {0, 1, 2, 3, 0}) Click(350, 250, 0, F);
+	TestTrue(TEXT("weapon blueprints"), Screen->ShownGoods.Contains(TEXT("bp:hammer"))
+		&& !Screen->ShownGoods.Contains(TEXT("material.iron")));
+	const int32 Bp = Screen->ShownBag.IndexOfByKey(TEXT("bp:hammer"));
+	if (!TestTrue(TEXT("visible blueprint in the bag"), Bp >= 0 && Bp < ei::camp::BagCells)) return false;
+	const auto Cell = ei::camp::bagRect(Bp);
+	Screen->ClickAt(Cell.x + 50, Cell.y + 50);
+	Tick();
+	TestTrue(TEXT("blueprint is staged"), Screen->Constr.bp == "bp:hammer");
+	Click(450, 150, 0, 4);
+	TestTrue(TEXT("materials include incompatible choices, still marked by the normal red overlay"),
+		Screen->ShownGoods.Contains(TEXT("material.iron")) && Screen->ShownGoods.Contains(TEXT("material.leather"))
+		&& !Screen->ShownGoods.Contains(TEXT("bp:hammer")));
+	Click(350, 350, 2, 4);
+	Click(350, 250, 2, 4);
+	TestTrue(TEXT("taking back a filled slot takes precedence over cycling"), Screen->Constr.bp.empty());
+	Screen->SetMode(TEXT("spellconstr"));
+	Tick();
+	Click(250, 300, 2, 5);
+	TestTrue(TEXT("ready spells in both rows"), Screen->ShownGoods.Contains(TEXT("spell:fireball"))
+		&& Screen->ShownBag.Contains(TEXT("spell:fireball")) && !Screen->ShownBag.Contains(TEXT("hammer.bronze")));
+	for (int32 F : {0, 1, 2, 0}) Click(350, 300, 1, F);
+	TestTrue(TEXT("elemental keystone"), Screen->ShownGoods.Contains(TEXT("keystone:fireball")));
+	for (int32 F : {3, 4, 3}) Click(450, 150, 1, F);
+	TestTrue(TEXT("runes in stock and both kinds of pieces in the bag"), Screen->ShownGoods.Contains(TEXT("rune:e1"))
+		&& Screen->ShownBag.Contains(TEXT("rune:e1")) && Screen->ShownBag.Contains(TEXT("keystone:fireball"))
+		&& !Screen->ShownBag.Contains(TEXT("spell:fireball")));
+	EIOptions::Set("switch_filters", 0);
+	Click(250, 300, 1, 3);
+	return !HasAnyErrors();
+}
+
+// PAR-0bd7aaa: with a perk rank staged, its description priced the family's ranks from the live hero, so the staged rank
+// still had a price and the next one's was not the row's. The description reads the training the rows show.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampPerkDescPreviewTest, "CursedLands.Campaign.Camp.PerkDescriptionPricesThePreview",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICampPerkDescPreviewTest::RunTest(const FString& Parameters)
+{
+	if (!FSlateApplication::IsInitialized()) { AddWarning(TEXT("no Slate here: the camp screen is not built")); return true; }
+	FCampTrainingWorld Fix;
+	if (!Fix.Begin(*this)) return false;
+	Fix.Hero->Experience = 1000000.0f;  // any first rank is affordable
+	TGuardValue<std::string> Village(Fix.Daylight->Zone.type, "brief");
+	UEICampSubsystem::FActing Acting(*Fix.Camp, Fix.Hero, 0);
+	TSharedRef<SEICampScreen> Screen = SNew(SEICampScreen);
+	Screen->SetOwner(Fix.Camp);
+	Screen->Mode = TEXT("spells");
+	Screen->TickScreen(FVector2D(1920.0, 1080.0), 0.016f);
+	const FEICharacterView* View = Fix.Camp->Character();
+	if (!TestTrue(TEXT("a hero the screen can train, at a camp"), View && View->HasTraining() && Fix.Camp->CampAvailable())) return false;
+	const FEICharacterView Drawn = *View;
+
+	// The first family on offer whose next rank has a price once its first is staged.
+	std::vector<std::string> Offered;
+	for (const ei::camp::SkillLine& L : Screen->Skills.lines)
+		if (L.kind == ei::camp::SkillLine::Available && L.command == "perk") Offered.push_back(L.target);
+	int32 Row = INDEX_NONE;
+	for (const std::string& Code : Offered)
+	{
+		Screen->DropTraining();
+		if (!Screen->StageTraining(Drawn, true, false, UTF8_TO_TCHAR(Code.c_str()))) continue;
+		Screen->TickScreen(FVector2D(1920.0, 1080.0), 0.016f);
+		for (int32 I = 0; I < int32(Screen->Skills.lines.size()) && Row == INDEX_NONE; ++I)
+		{
+			const ei::camp::SkillLine& L = Screen->Skills.lines[size_t(I)];
+			if (L.kind == ei::camp::SkillLine::Known && L.code == Code && L.plate && L.cost > 0) Row = I;
+		}
+		if (Row != INDEX_NONE) break;
+	}
+	if (!TestTrue(FString::Printf(TEXT("a staged first rank with a priced second (%d families on offer)"), int32(Offered.size())), Row != INDEX_NONE)) return false;
+	TestEqual(TEXT("staged only"), Screen->PendingTraining.Num(), 1);
+	Screen->HoverSkill = Row;
+	Screen->TickScreen(FVector2D(1920.0, 1080.0), 0.016f);
+	const ei::camp::SkillLine& Line = Screen->Skills.lines[size_t(Row)];
+	if (!TestTrue(TEXT("the family's ranks are described"), Screen->bPerkDesc && Screen->DescRanks.Num() >= 2)) return false;
+	TestTrue(TEXT("the staged rank reads as known"), Screen->DescRanks[0].bKnown);
+	TestTrue(FString::Printf(TEXT("and has no price left (%s; before: its full price)"), *Screen->DescRanks[0].Cost),
+		Screen->DescRanks[0].Cost.EndsWith(TEXT(" 0")));
+	TestTrue(FString::Printf(TEXT("the next rank costs what the row shows (%s, the row %lld)"), *Screen->DescRanks[1].Cost, (long long)Line.cost),
+		Screen->DescRanks[1].Cost.EndsWith(FString::Printf(TEXT(" %lld"), (long long)Line.cost)));
+	Screen->CancelDeal();
 	return !HasAnyErrors();
 }
 

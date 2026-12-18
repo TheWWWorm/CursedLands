@@ -356,18 +356,16 @@ inline bool sharedClock(bool coopSession, bool optionOn, bool village = false) {
 }
 // Session.set_coop_clock: a speed permission alone never resumes a paused game.
 inline bool clockKeepsPause(int sector, bool paused, int mask) { return sector != 0 && paused && (mask & 1) == 0; }
-// Session.can_quick_save_load on a guest; bits save 4, load 8; LMP keeps no saves. GitHub #314 stage 2 (owner Q-86):
-// no save either while the party is split (a guest away at the base), an interim limit the player is told about.
+// Session.can_quick_save_load on every seat (the host holds every permission); bits save 4, load 8; LMP keeps no saves.
+// GitHub #314 stage 2 (owner Q-143): no save either while the party is split (a guest away at the base), an interim limit
+// the player is told about. A load is free then: it brings the guest back with the party (owner Q-154).
 // PAR-7727972: the reason, in that order (LMP keeps no saves, a split party, the host's permission), so a refusal says
 // why; before, every one said the host had not allowed it, and no guest knew the party was split.
 enum class QuickRefusal { None, Lmp, Split, Host };
 inline QuickRefusal quickRefusal(bool save, int mask, bool lmp, bool split) {
     if (lmp) return QuickRefusal::Lmp;
-    if (split) return QuickRefusal::Split;
+    if (save && split) return QuickRefusal::Split;
     return (mask & (save ? 4 : 8)) != 0 ? QuickRefusal::None : QuickRefusal::Host;
-}
-inline bool quickPermitted(bool save, int mask, bool lmp, bool split = false) {
-    return quickRefusal(save, mask, lmp, split) == QuickRefusal::None;
 }
 
 // GitHub #314 stage 2 (owner Q-86, Q-93): a guest's own round trip from the host's zone to the allod's base village

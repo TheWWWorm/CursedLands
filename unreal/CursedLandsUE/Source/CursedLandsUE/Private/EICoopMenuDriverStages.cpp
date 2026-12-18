@@ -621,7 +621,7 @@ bool KillPoolSubject(FCoopMenuDriverState& D, AEIPlayGameMode& Mode, bool bIniti
 	D.PoolCorpse = Target;
 	D.PoolEntity = Session->EntityOf(Target);
 	D.PoolAt = At;
-	Target->Kill();
+	Target->Kill(ei::anim::BlowSide::Front);
 	return !Target->IsAlive();
 }
 
@@ -719,13 +719,8 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 	}
 	if (P[0] == TEXT("nearestseen"))
 	{
-		// The nearest living foe is in sight: within the party's perception reach (GitHub #128). The seat's view
-		// decides, as the HUD does: a fogged unit stays drawn while it fades out (CL-235).
-		auto* Guest = GuestPC(Instance, World);
-		const int64 Id = Guest ? PickEntity(D, nullptr, TEXT("nearest"), Guest) : 0;
-		const AActor* A = Id ? Guest->HUDSubject(Id) : nullptr;
-		const auto* View = A ? Guest->HUDView(Id) : nullptr;
-		return View && ei::unitview::canInspect(*View, Guest->HUDContext().epoch) && !A->IsHidden();
+		// SeatPadUnits checks visibility even while a fogged model is fading (CL-235, GH-128).
+		return NearestProbeUnit(GuestPC(Instance, World), ENearProbe::Foe).Entity != 0;
 	}
 	if (P[0] == TEXT("poolaged"))
 	{
@@ -1123,11 +1118,16 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 			return false;
 		}
 		if (P[0] == TEXT("clock") && GuestSide) return GuestSide->GuestRecord().Clock == FCString::Atoi(*P[1]);
-		if (P[0] == TEXT("hostgait") || P[0] == TEXT("hostdefensive"))
+		if (P[0] == TEXT("hostgait") || P[0] == TEXT("hostdefensive") || P[0] == TEXT("hostguestidle"))
 		{
 			auto* Session = World ? UEICoopSessionSubsystem::Get(World) : nullptr;
 			const TArray<AEIUnit*> Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
 			if (Guests.IsEmpty()) return false;
+			if (P[0] == TEXT("hostguestidle"))
+			{
+				const auto* AI = Cast<AEIUnitAI>(Guests[0]->GetController());
+				return Guests[0]->IsAlive() && AI && AI->IsIdle();
+			}
 			return P[0] == TEXT("hostgait") ? Guests[0]->Gait() == FCString::Atoi(*P[1]) : !Guests[0]->bAggressive;
 		}
 		if (P[0] == TEXT("hostlooted"))
@@ -1269,6 +1269,68 @@ void CharacterFields(FCoopMenuDriverState& D, const FString& Prefix, const FEICh
 		D.Report->SetStringField(Prefix + TEXT("bag_items"), FString::Join(Keys, TEXT(",")));
 	}
 }
+// CL-943/944/945. Read the same facts the field uses for the leader on this seat. The quick-cast
+// list asks the reverse question (is the candidate hostile to the caster?).
+FNearProbe NearestProbeUnit(APlayerController* Local, ENearProbe Kind)
+{
+	auto* Guest = Cast<AEICoopSessionPlayerController>(Local);
+	FVector From = FVector::ZeroVector;
+	TArray<FEISeatPadUnit> Units;
+	if (Kind == ENearProbe::Approach)
+	{
+		// Guest transport setup for #128. The host already sent the hero's hostile IDs, including
+		// nearby units still in fog. Only this walk into sight needs their pre-visibility positions.
+		const AActor* Hero = Guest ? Guest->HUDSubject(Guest->GuestOwnEntity()) : nullptr;
+		if (!Hero) return {};
+		From = Hero->GetActorLocation();
+		for (const int64 Id : Guest->GuestRecord().Hostile)
+		{
+			AActor* Body = Guest->HUDSubject(Id);
+			const auto* View = Body ? Guest->HUDView(Id) : nullptr;
+			if (!View) continue;
+			auto& U = Units.AddDefaulted_GetRef();
+			U.Unit = uint64(Id);
+			U.Body = Body;
+			U.At = Body->GetActorLocation();
+			U.bAlive = View->alive;
+			U.bPlayerUnit = View->party;
+			U.bEnemy = true;
+		}
+	}
+	else
+	{
+		const auto Read = [&](const auto* Seat)
+		{
+			return Seat && Seat->FieldPadUnits(Seat->FieldDirectLeader(), From, Units);
+		};
+		const bool bReady = Guest ? Read(Guest) : Read(Cast<AEIPlayerController>(Local));
+		if (!bReady) return {};
+	}
+
+	FVector2D Size = FVector2D::ZeroVector;
+	if (Kind == ENearProbe::ScreenFoe) Size = ViewportSize(Local->GetGameInstance());
+	auto* Session = UEICoopSessionSubsystem::Get(Local);
+	FNearProbe Best;
+	double Distance = TNumericLimits<double>::Max();
+	for (const FEISeatPadUnit& U : Units)
+	{
+		if (!U.Body || U.bPlayerUnit) continue;
+		if (Kind == ENearProbe::Corpse ? !U.bLootable : !U.bAlive || !U.bEnemy) continue;
+		const double D = FVector::DistSquared2D(From, U.At);
+		if (D > Distance) continue;
+		FVector2D Pixel = FVector2D::ZeroVector;
+		if (Kind == ENearProbe::ScreenFoe && (!Local->ProjectWorldLocationToScreen(U.Body->GetActorLocation(), Pixel)
+			|| Pixel.X < 0 || Pixel.X >= Size.X || Pixel.Y < 0 || Pixel.Y >= Size.Y)) continue;
+		// Resolve the seat's key to the same network ID in both reports.
+		const int64 Entity = Guest ? int64(U.Unit) : (Session ? Session->EntityOf(Cast<AEIUnit>(U.Body)) : 0);
+		// Coincident bodies may arrive in different orders on the two seats.
+		if (D == Distance && Entity >= Best.Entity) continue;
+		Best = {U.Body, Entity, Pixel};
+		Distance = D;
+	}
+	return Best;
+}
+
 // Who a world click is aimed at: a number, the last chat line's number, the own hero,
 // the host's or the nearest hostile.
 int64 PickEntity(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Spec, AEICoopSessionPlayerController* PC)
@@ -1282,22 +1344,8 @@ int64 PickEntity(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Sp
 	}
 	if (!PC) return 0;
 	if (Spec == TEXT("own")) return PC->GuestOwnEntity();
-	if (Spec == TEXT("nearest") || Spec == TEXT("corpse"))
-	{
-		const bool bCorpse = Spec == TEXT("corpse");
-		const AActor* Hero = PC->HUDSubject(PC->GuestOwnEntity());
-		int64 Best = 0;
-		double BestD = 1e30;
-		for (const int64 Id : PC->HUDSubjects())
-		{
-			const auto* V = PC->HUDView(Id);
-			const AActor* A = PC->HUDSubject(Id);
-			if (!V || !A || !Hero || V->party || V->alive == bCorpse) continue;
-			const double Dist = FVector::DistSquared(A->GetActorLocation(), Hero->GetActorLocation());
-			if (Dist < BestD) {BestD = Dist;Best = Id;}
-		}
-		return Best;
-	}
+	if (Spec == TEXT("nearest")) return NearestProbeUnit(PC, ENearProbe::Foe).Entity;
+	if (Spec == TEXT("corpse")) return NearestProbeUnit(PC, ENearProbe::Corpse).Entity;
 	if (Spec == TEXT("otherhero"))
 	{
 		for (const int64 Id : PC->HUDSubjects()) if (Id != PC->GuestOwnEntity() && PC->HUDHero(Id)) return Id;

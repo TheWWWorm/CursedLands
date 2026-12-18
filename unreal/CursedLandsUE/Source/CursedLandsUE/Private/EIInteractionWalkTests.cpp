@@ -87,7 +87,7 @@ bool FEIInteractionWalkReplacementTest::RunTest(const FString& Parameters)
         if (!TestNotNull(TEXT("actual loot and theft settlement state"), World->GetGameState<AEIPlayGameState>())) return;
 
         double LaneY = -1000;
-        const auto Run = [&](EInteraction Interaction, const TCHAR* Name, bool bFar, bool bOldWalk, bool bPreviousLever = false)
+        const auto Run = [&](EInteraction Interaction, const TCHAR* Name, bool bFar, bool bOldWalk, bool bPreviousLever = false, bool bShutIn = false)
         {
             const FString Label = FString(bGrid ? TEXT("Grid ") : TEXT("engine PFC ")) + Name
                 + (bFar ? TEXT(" far") : TEXT(" near"))
@@ -211,6 +211,30 @@ bool FEIInteractionWalkReplacementTest::RunTest(const FString& Parameters)
             }
 
             const FAIRequestID Approach = Path->GetCurrentRequestId();
+            if (bShutIn)
+            {
+                // CL-684: units shut the walker in half way. The order ends and the unit says so ("no path"), as the
+                // original's use orders do; it ended silently. A walk stopped on purpose says nothing.
+                if (!TestTrue(FString::Printf(TEXT("%s is on its way (order %s phase %d path %d)"), *Label, AI->OrderKind(), AI->LootPhase, int32(Path->GetStatus())), AI->LootPhase == 0 && Path->GetStatus() == EPathFollowingStatus::Moving)) return;
+                const int32 Before = AI->NoPathRefusals;
+                Unit->SetActorLocation(From + (At - From) * 0.5, false, nullptr, ETeleportType::TeleportPhysics);
+                Path->FinishGridMove(false);
+                TestEqual(Label + TEXT(" shut in says no path once"), AI->NoPathRefusals, Before + 1);
+                TestTrue(Label + TEXT(" shut in fails the order"), AI->OrderFailed());
+                TestNotEqual(Label + TEXT(" shut in ends the order"), FString(AI->OrderKind()), FString(TEXT("use")));
+                switch (Interaction)
+                {
+                case EInteraction::Loot: AI->OrderLoot(Target, false); break;
+                case EInteraction::Lever: AI->OrderUseLever(Lever, false); break;
+                case EInteraction::Steal: AI->OrderSteal(Target, false); break;
+                case EInteraction::Revive: AI->OrderRevive(Target, false); break;
+                }
+                TestFalse(Label + TEXT(" a new order clears the failure"), AI->OrderFailed());
+                AI->StopMovement();
+                TestEqual(Label + TEXT(" a stopped walk says nothing"), AI->NoPathRefusals, Before + 1);
+                TestFalse(Label + TEXT(" a stopped walk is no failure"), AI->OrderFailed());
+                return;
+            }
             if (bFar)
             {
                 TestEqual(Label + TEXT(" starts phase-zero approach"), AI->LootPhase, 0);
@@ -313,6 +337,14 @@ bool FEIInteractionWalkReplacementTest::RunTest(const FString& Parameters)
             Run(EInteraction::Revive, TEXT("revival"), false, bOldWalk);
         }
         if (bGrid) Run(EInteraction::Steal, TEXT("theft"), false, true, true);
+        if (bGrid)
+        {
+            LaneY = -1000;  // the lanes are free again; the next ones would leave the 64 m map
+            Run(EInteraction::Loot, TEXT("shut-in loot"), true, false, false, true);
+            Run(EInteraction::Lever, TEXT("shut-in lever"), true, false, false, true);
+            Run(EInteraction::Steal, TEXT("shut-in theft"), true, false, false, true);
+            Run(EInteraction::Revive, TEXT("shut-in revival"), true, false, false, true);
+        }
 
         enum class ELootPathEnd { Success, Partial, Failed };
         double LootLaneY = -1200.0;

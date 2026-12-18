@@ -108,7 +108,68 @@ bool seaMaterial(const std::string& prefix, int material) {
 }
 
 bool surfMaterial(const std::string& prefix, int material, bool lava) {
-	return !lava && prefix == "zone1" && material == 2;
+	return !lava && seaMaterial(prefix, material);
+}
+
+Coast buildCoast(const Terrain& t, int seaMaterialIndex) {
+	const int w = t.sectorsX * Terrain::SECTOR + 1, h = t.sectorsY * Terrain::SECTOR + 1;
+	if (w <= 1 || h <= 1 || t.heights.size() != size_t(w) * h || t.waterMat.size() != t.water.size()) return {};
+	// All three maps drop their outermost sea vertices to zero. Use the
+	// median of this sea's cells, ignoring unrelated rivers and ponds.
+	std::vector<float> levels;
+	for (size_t i = 0; i < t.water.size(); ++i)
+		if (t.waterMat[i] == seaMaterialIndex && std::isfinite(t.water[i])) levels.push_back(t.water[i]);
+	if (levels.empty()) return {};
+	auto middle = levels.begin() + levels.size() / 2;
+	std::nth_element(levels.begin(), middle, levels.end());
+	const float seaLevel = *middle;
+	// Seed both ends of each edge the sea intersects, including the fraction
+	// of a metre up a beach. The edge of the map itself is never a beach.
+	constexpr float offshore = 16.0f; // beyond the transition to open swell
+	std::vector<float> d(t.heights.size(), offshore);
+	auto edge = [&](int i, int j) {
+		const float a = t.heights[i] - seaLevel, b = t.heights[j] - seaLevel;
+		if ((a > 0) == (b > 0)) return;
+		const float f = a / (a - b);
+		d[i] = std::min(d[i], f);
+		d[j] = std::min(d[j], 1.0f - f);
+	};
+	for (int i = 0; i < w * h; ++i) {
+		if (i % w) edge(i, i - 1);
+		if (i >= w) edge(i, i - w);
+	}
+	// Two chamfer sweeps on the metre grid. A second, signed pass below
+	// smooths the heading around headlands without moving a straight shore.
+	for (int step : {1, -1}) {
+		for (int i = step > 0 ? 0 : w * h - 1; i >= 0 && i < w * h; i += step) {
+			const int x = i % w, row = i - step * w;
+			if (x - step >= 0 && x - step < w) d[i] = std::min(d[i], d[i - step] + 1.0f);
+			if (row < 0 || row >= w * h) continue;
+			d[i] = std::min(d[i], d[row] + 1.0f);
+			if (x > 0) d[i] = std::min(d[i], d[row - 1] + 1.414214f);
+			if (x + 1 < w) d[i] = std::min(d[i], d[row + 1] + 1.414214f);
+		}
+	}
+	for (size_t i = 0; i < d.size(); ++i)
+		if (t.heights[i] > seaLevel) d[i] = -d[i];
+	Coast coast{w, h, d};
+	for (int y = 1; y < h - 1; ++y) {
+		for (int x = 1; x < w - 1; ++x) {
+			const int i = y * w + x;
+			coast.distance[i] = (4 * d[i] + d[i - w] + d[i + w] + d[i - 1] + d[i + 1]) * 0.125f;
+		}
+	}
+	return coast;
+}
+
+Vec2 Coast::at(float x, float y) const {
+	if (distance.empty()) return {};
+	const int u = std::clamp(int(std::lround(x)), 0, width - 1);
+	const int v = std::clamp(int(std::lround(y)), 0, height - 1);
+	const int i = v * width + u;
+	const float dx = distance[i + (u + 1 < width)] - distance[i - (u > 0)];
+	const float dy = distance[i + (v + 1 < height ? width : 0)] - distance[i - (v > 0 ? width : 0)];
+	return {distance[i], std::atan2(dy, dx)};
 }
 
 float rippleAmount(float wave, bool surf) {

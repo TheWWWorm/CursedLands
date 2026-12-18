@@ -13,6 +13,7 @@
 #include "EIHUD.h"
 #include "EINetworkPanel.h"
 #include "EICoopFrontend.h"
+#include "EICoopSessionSubsystem.h"
 #include "EIOptions.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
@@ -30,10 +31,6 @@ void AEIPlayerController::UpdateForceFeedback(IInputInterface *InputInterface, c
         return;
     Super::UpdateForceFeedback(InputInterface, ControllerId);
 }
-bool AEIPlayerController::GamepadPointer() const
-{
-    return DirectSelected() ? bDirectPointer : bGamepadPointer;
-}
 void AEIPlayerController::StopPadWalk(AEIUnit* Unit, uint32 OrderSerial)
 {
     auto* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr;
@@ -48,12 +45,7 @@ void AEIPlayerController::GamepadStopSteering()
     PadWalk.stop([this](TWeakObjectPtr<AEIUnit> Previous) { StopPadWalk(Previous.Get(), PadMoveOrderSerial); });
     bPadWalkingToVillageExit = false;
 }
-bool AEIPlayerController::SeatQuickAllowed(bool bSave) const
-{
-	// The host's quick save and load: alone, or as a session's host.
-	const auto* Coop = UEICoopFrontend::Get(this);
-	return !(Coop && Coop->InGame()) || Coop->IsHosting();
-}
+FEIQuickFacts AEIPlayerController::SeatQuickFacts() const { return UEICoopSessionSubsystem::QuickFacts(this, 0); }
 
 bool AEIPlayerController::SeatPadAimSource(AActor*& Caster, FString& Spell, TOptional<FVector>& Target) const
 {
@@ -175,14 +167,6 @@ void AEIPlayerController::SeatPadMenu()
 {
     if (auto *Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>())
         Mode->OpenEscMenu();
-}
-
-void AEIPlayerController::SeatPadTogglePointer()
-{
-    if (DirectSelected())
-        bPadTogglePointer = true;
-    else
-        bGamepadPointer = !bGamepadPointer;
 }
 
 void AEIPlayerController::SeatPadPointerClick()
@@ -367,8 +351,8 @@ void AEICampaignViewController::FieldPadPageState(const FString& Kind, int32 Pag
     {
         State.bInventory = SeatPadInventoryReady();
         State.bSideQuests = State.bVillage;
-        State.bSave = SeatQuickAllowed(true);
-        State.bLoad = SeatQuickAllowed(false);
+        State.bSave = FieldQuickAllowed(true);
+        State.bLoad = FieldQuickAllowed(false);
         State.bChat = SeatNetworkGame();
         State.bPlayers = State.bChat && SeatCanManageGame();
         // PAR-48749f3: the camera page names the modifier as bound and in the pad's glyphs (before: "LT" always).

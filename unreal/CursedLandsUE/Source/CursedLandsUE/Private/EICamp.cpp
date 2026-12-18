@@ -13,6 +13,7 @@
 #include "EIFormats_shops.h"
 #include "EICoopSessionPlayerController.h"
 #include "EILmp.h"
+#include "EIMods.h"
 #include "EIFormats_spells.h"
 #include "EIScriptSubsystem.h"
 #include "Misc/CommandLine.h"
@@ -1188,7 +1189,7 @@ namespace
 // Spells.usable_by for the hero's training, intelligence and mana; false for no spell.
 bool SpellUsable(const ei::Database& Db,const FEICharacterView& U,const FString& Spell)
 {
-    return ei::spells::usableBy(Db,U.Training,U.Stats.Intel,U.Stats.MaxMana,EIUnreal::Utf8(Spell));
+    return ei::spells::usableBy(Db,U.Training,U.Stats.Intel,U.Stats.MaxMana,EIUnreal::Utf8(Spell),U.SchoolSkills);  // as AEIUnit::CanUseSpell
 }
 
 }  // namespace
@@ -1428,7 +1429,7 @@ void UEICampSubsystem::Press(const FString& PressedItem, const FString& Where)
 
 ei::shops::Edition UEICampSubsystem::ShopEdition() const
 {
-	if (EILmp::Active(this)) return ei::shops::Edition::Network;
+	if (EILmp::Active(this) || EIMods::Current().fourMixedShops) return ei::shops::Edition::Network;
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
 	return Data && Data->IsOpen() && Data->Game().officialAstral ? ei::shops::Edition::Astral : ei::shops::Edition::Campaign;
 }

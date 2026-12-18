@@ -22,12 +22,14 @@ public:
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
 
-	// The previous session's lines ("key=value"), empty when it closed cleanly.
-	TArray<FString> Previous;
-	FString ReportText(bool bPreviousSession, int32 LogLines) const;
+	// The recovery dialog covers one scan. A single-session export can still take just the newest crash.
+	enum class EReport { CurrentSession, LatestCrash, AllCrashes };
+	bool HasPrevious() const { return !Crashes.IsEmpty(); }
+	FString ReportText(EReport Scope, int32 LogLines) const;
 	// Downloads, else Documents, else the game's folder. Returns the file, empty on failure.
-	FString SaveReport(bool bPreviousSession);
-	void CopyReport(bool bPreviousSession);
+	FString SaveReport(EReport Scope);
+	void CopyReport(EReport Scope);
+	void AcknowledgePrevious(EReport Scope);
 	void Note(const FString& What);
 	// The box: over the menu after a crash (once), or from Export log.
 	TSharedRef<SWidget> MakeBox(UWorld* World, bool bPreviousSession, TFunction<void()> OnClose);
@@ -39,7 +41,16 @@ public:
 private:
 	friend class FEIWorldStepsFrameTimeTest;  // CL-557
 	friend class FEIDiagnosticsMarkersTest;  // stale crash markers
-	FString Marker, PreviousMarker, LastNote;
+	struct FCrashMarker
+	{
+		FString Path;
+		uint32 Pid;
+		FDateTime Recorded, Written;
+		TArray<uint8> Bytes;
+		TArray<FString> Lines;
+	};
+	TArray<FCrashMarker> Crashes;
+	FString Marker, LastNote;
 	// CrashReport.info state / focus: Android and iOS may end a paused app at any time, which is not a crash.
 	FString State = TEXT("foreground"), Focus = TEXT("in");
 	FTSTicker::FDelegateHandle Ticker;
@@ -60,7 +71,8 @@ private:
 	bool Tick(float Dt);
 	void WriteMarker();
 	void ScanMarkers(const FString& Dir, bool bHandheld);
-	void AcknowledgePrevious();
+	int32 ReportCount(EReport Scope) const;
+	bool WriteReport(EReport Scope, const FString& Path);
 	FString InfoText() const;
 };
 

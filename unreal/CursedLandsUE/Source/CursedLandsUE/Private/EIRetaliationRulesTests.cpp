@@ -1,9 +1,13 @@
 #if WITH_DEV_AUTOMATION_TESTS
 // GPA-ai-7: a blow from an enemy replaces a walk order and a blow from a friend is not answered. GPA-ai-2: a revenge
 // unit waits for a blow where a standard one engages on notice. GPA-ai-11: the player's fog is not the AI's.
+#include "EIFormats_spells.h"
+#include "EIGameData.h"
 #include "EIHostilitySubsystem.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
+#include "Engine/Engine.h"
+#include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
@@ -80,6 +84,80 @@ bool FEIRetaliationRulesTest::RunTest(const FString& Parameters)
     TestNull(TEXT("a revenge NPC does not (before: fight = true for both, it engaged on notice)"), Revenge.Value->EngageTarget());
     Revenge.Value->OnAttacked(Hero.Key);
     TestTrue(TEXT("a blow is what wakes it"), Revenge.Value->CurrentTarget() == Hero.Key);
+
+    // AUD-26df1bc: the fight's rechoice. A second, nearer enemy scores better; a standard unit takes it, a revenge unit
+    // keeps the attacker while it lives (0x5d2390). The choice reads the database, so this world has the game's data.
+    UGameInstance* Game = nullptr;
+    if (GEngine) for (const FWorldContext& Context : GEngine->GetWorldContexts())
+        if (auto* Data = UEIGameDataSubsystem::Get(Context.World()); Data && Data->IsOpen() && Data->Game().db)
+        {
+            Game = Context.World()->GetGameInstance();
+            break;
+        }
+    if (!TestNotNull(TEXT("a game instance with the game's data"), Game)) return false;
+    for (const int32 Aggression : {0, 1})
+    {
+        FEIParityAiWorld F;
+        if (!TestTrue(TEXT("isolated world for the rechoice"), F.World && F.Hostility)) return false;
+        GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(F.World);
+        F.World->SetGameInstance(Game);
+        ON_SCOPE_EXIT { GEngine->DestroyWorldContext(F.World); };
+        const auto Npc = F.Spawn(FVector(0, 0, 200), 1, false, {0}, Aggression);
+        const auto Attacker = F.Spawn(FVector(900, 0, 200), 0, true, {1});
+        const auto Nearer = F.Spawn(FVector(0, 200, 200), 0, true, {1});
+        if (!TestTrue(TEXT("the NPC, its attacker and a bystander"), Npc.Key && Npc.Value && Attacker.Key && Nearer.Key)) return false;
+        Npc.Key->Stats.Range = 2000.0f;  // both are in reach from where it stands: no path is asked for
+        Npc.Value->RestoreNoticed(Attacker.Key);
+        Npc.Value->OnAttacked(Attacker.Key);
+        if (!TestTrue(TEXT("the blow is answered"), Npc.Value->State == AEIUnitAI::EState::Fighting
+            && Npc.Value->CurrentTarget() == Attacker.Key)) return false;
+        Npc.Value->RestoreNoticed(Nearer.Key);
+        if (!TestTrue(TEXT("the nearer enemy is a hostile it has noticed"),
+            Npc.Value->HasNoticed(Nearer.Key) && Npc.Value->IsHostile(Nearer.Key))) return false;
+        const bool bChanged = Npc.Value->AiChoose(AEIUnitAI::EAiFrom::Fight);
+        if (Aggression == 0)
+        {
+            TestTrue(TEXT("a standard unit changes to the nearer enemy"), bChanged && Npc.Value->CurrentTarget() == Nearer.Key);
+        }
+        else
+        {
+            TestFalse(TEXT("a revenge unit's rechoice changes nothing"), bChanged);
+            TestTrue(TEXT("it keeps its attacker (before: it changed to the nearer enemy)"), Npc.Value->CurrentTarget() == Attacker.Key);
+        }
+    }
+
+    // GPA-spells-8: a chosen cast uses the option's range. For a unit whose weapon is of type 16 (its spells are its
+    // attack) that is its own attack range; before, the order kept the spell's, and it cast from farther or nearer.
+    {
+        const ei::Database* Db = Game->GetSubsystem<UEIGameDataSubsystem>()->Game().db.get();
+        const double Spell = double(ei::spells::parse(*Db, "arrow").range);  // m
+        FEIParityAiWorld F;
+        if (!TestTrue(TEXT("a stock arrow spell and a world for the cast"), Spell >= 3.0 && F.World && F.Hostility)) return false;
+        GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(F.World);
+        F.World->SetGameInstance(Game);
+        ON_SCOPE_EXIT { GEngine->DestroyWorldContext(F.World); };
+        const float Own = float(Spell * 50.0);  // cm: half the spell's reach
+        const auto Caster = F.Spawn(FVector(0, 0, 200), 1, false, {0});
+        const auto Foe = F.Spawn(FVector(Own * 0.5f, 0, 200), 0, true, {1});
+        if (!TestTrue(TEXT("the caster and its foe"), Caster.Key && Caster.Value && Foe.Key)) return false;
+        Caster.Key->Stats.ProtoSpells = {TEXT("arrow")};
+        Caster.Key->Stats.WeaponTypeId = 16;
+        Caster.Key->Stats.Range = Own;
+        Caster.Key->Stats.MaxMana = Caster.Key->Mana = 200.0f;
+        Caster.Key->Stats.Intel = 25.0f;
+        Caster.Value->ResetAiOptions();
+        Caster.Value->RestoreNoticed(Foe.Key);
+        Caster.Value->OnAttacked(Foe.Key);
+        if (Caster.Value->State != AEIUnitAI::EState::Casting) Caster.Value->AiChoose(AEIUnitAI::EAiFrom::Fight);
+        if (!TestTrue(TEXT("it chooses its spell on the foe"), Caster.Value->State == AEIUnitAI::EState::Casting
+            && Caster.Value->bAiCast && Caster.Value->CastSpell == TEXT("arrow") && Caster.Value->ActTarget() == Foe.Key)) return false;
+        TestEqual(TEXT("the cast's range is the unit's attack range (before: the spell's, twice as far)"), Caster.Value->CastRange, Own, 0.5f);
+        // The foe steps back between the two ranges: the unit has to come closer first (no way in this empty world).
+        Foe.Key->SetActorLocation(FVector(Own * 1.5f, 0, 200));
+        Caster.Value->CastTick(ei::play::LogicTick);
+        TestTrue(TEXT("no cast from beyond it (before: it cast at once)"),
+            Caster.Value->CastPhase == 0 && Caster.Value->CastsStarted == 0);
+    }
     return !HasAnyErrors();
 }
 

@@ -334,14 +334,14 @@ void AEIHUD::EnemyBarSmoke(float DeltaSeconds)
 		if (UEIDaylightSubsystem* D = UEIDaylightSubsystem::Get(this)) D->Zone.type = "game";
 		Mode->bEscLoading = true;
 		break;
-	case 27: Snapshot(TEXT("loading")); Mode->bEscLoading = false; Foe->Kill(); break;
+	case 27: Snapshot(TEXT("loading")); Mode->bEscLoading = false; Foe->Kill(ei::anim::BlowSide::Front); break;
 	case 28:
 		Snapshot(TEXT("dead")); P.Crowd.Swap(0,1);
 		if (AEIUnit* Replacement = P.Crowd[0].Get()) { Replacement->SetScriptHidden(false); EnemyBarProbeHealth(Replacement,.5f); }
 		break;
 	case 29: Snapshot(TEXT("registered")); Mode->Units.Remove(Foe); break;
 	case 30: Snapshot(TEXT("removed")); Mode->Units.Add(Foe); break;
-	case 31: Snapshot(TEXT("restored")); Hero->Kill(); break;
+	case 31: Snapshot(TEXT("restored")); Hero->Kill(ei::anim::BlowSide::Front); break;
 	case 32: Snapshot(TEXT("no-living-party")); Finish(FString()); return;
 	default: Finish(TEXT("unknown bar stage")); return;
 	}

@@ -51,13 +51,13 @@ bool FEICorpsePoseReloadTest::RunTest(const FString& Parameters)
     AEIUnit* Body = Spawn();
     if (!TestNotNull(TEXT("a hero with a figure"), Body)) return false;
     TSet<FString> Clips;
-    for (int32 I = 0; I < 60; ++I) Clips.Add(Body->PickActionClip(TEXT("death")).ToLower());
+    for (int32 I = 0; I < 60; ++I) Clips.Add(Body->PickActionClip(TEXT("death"), ei::anim::BlowSide::Front).ToLower());
     if (Clips.Num() < 2)
     {
         AddInfo(TEXT("this figure has one death clip: nothing to tell apart"));
         return true;
     }
-    Body->Kill();
+    Body->Kill(ei::anim::BlowSide::Front);
     if (!TestFalse(TEXT("dead"), Body->IsAlive())) return false;
     const FString Clip = Body->Figure->CurrentClip();
     FEISavedUnit S;

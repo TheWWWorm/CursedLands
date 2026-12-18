@@ -20,6 +20,7 @@
 #include "EIUnrealConvert.h"
 #include "EIViewTangents.h"
 #include "EIWindSubsystem.h"
+#include "EIParticles.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
@@ -83,6 +84,21 @@ void AEIRainSnow::SetMenu()
 {
 	bHeld = true;
 	bMenu = true;
+}
+
+void AEIRainSnow::SetMissionWeather(int32 Mode, float FadeTicks, int32 Delay)
+{
+	bMissionWeather = true;
+	Countdown = FMath::Clamp(Delay, 0, 10);
+	// The replicated target and its fade go through ShowWeather on both seats.
+	// Repeating the active target renews the delay without restarting the fade.
+	ShowWeather(Mode, FadeTicks);
+	ChangeFade = FadeTicks;
+}
+
+int32 AEIRainSnow::WeatherDelay() const
+{
+	return FMath::Max(0, Countdown);
 }
 
 void AEIRainSnow::Precipitate(int32 Mode, float FadeTicks)
@@ -531,6 +547,14 @@ void AEIRainSnow::Draw()
 	{
 		Wind = FLinearColor(W->Frame.dirX * W->Frame.amplitude * WindDrift, -W->Frame.dirY * W->Frame.amplitude * WindDrift, 0.0f, 0.0f);
 	}
+	// A scripted calm overrides procedural drift too. WindEI is already in EI axes.
+	if (const AEIParticles* Particles = AEIParticles::Find(this)) Particles->ScriptDrift(Wind);
+	// The material divides by (Wind.z - fall) to locate the grid. A wind
+	// exactly cancelling gravity must not send an infinite cell index.
+	const float Fall = Mode == 1 ? 0.5f : 0.1f;
+	if (FMath::Abs(Wind.B - Fall) < 0.0001f)
+		Wind.B = Wind.B > Fall ? Fall + 0.0001f : Fall - 0.0001f;
+	DrawnWind = Wind;
 	Material->SetVectorParameterValue(TEXT("WindEI"), Wind);
 	Material->SetScalarParameterValue(TEXT("Density"), float(Density));
 	Material->SetScalarParameterValue(TEXT("TNow"), Now);

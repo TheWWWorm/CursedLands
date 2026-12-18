@@ -120,7 +120,7 @@ public:
 	// OutPlaying: the sound playing on this seat, for a caller that stops it later (a Fireworks burst, AUD-e166ff6).
 	static bool SpellSound(const UObject* WorldContext, const FString& Path, const FVector& Location, float MinM = 10.0f, float MaxM = 50.0f,
 		TWeakObjectPtr<UAudioComponent>* OutPlaying = nullptr);
-	static UAudioComponent* SpellLoop(const UObject* WorldContext, const FString& Path, const FVector& Location);
+	static UAudioComponent* SpellLoop(const UObject* WorldContext, const FString& Path, const FVector& Location, float MinM = 10.f, float MaxM = 50.f);
 	// Weather.on_tornado: a looped 3D sound at a point (full within MinM, silent
 	// at MaxM) that the caller moves and stops; nullptr when missing.
 	static UAudioComponent* WeatherLoop(const UObject* WorldContext, const FString& Path, const FVector& Location, float MinM, float MaxM);

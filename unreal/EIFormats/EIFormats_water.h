@@ -59,10 +59,18 @@ Rgb materialE(const TerrainMaterial& m);
 // y > 0.5 as "has a depth"; the surface takes E = min(1, rgb x (y - 1)) from it and the vertex colour, so lava
 // glows by its own E with or without gfx_water, as the original's light model (d = max(ambient, min(E + sun, 1))).
 float vertexEmission(const TerrainMaterial& m);
-// terrain.gd SEA_MATERIALS (confirmed sea coasts) / SURF_MATERIALS (breaking
-// surf, never on lava), by the map's internal resource prefix.
+// terrain.gd SEA_MATERIALS, by the map's internal resource prefix. The Unreal
+// surf follows the shoreline of all three seas, never lava.
 bool seaMaterial(const std::string& prefix, int material);
 bool surfMaterial(const std::string& prefix, int material, bool lava);
+// UV3 on the sea mesh. Signed metres out to sea and the offshore heading
+// (radians in EI space). All sectors share one field, built once at load.
+struct Coast {
+	int width = 0, height = 0;
+	std::vector<float> distance;
+	Vec2 at(float x, float y) const;
+};
+Coast buildCoast(const Terrain& t, int seaMaterialIndex);
 // terrain.gd _build_surface_data: ripple strength clamp(0.25 + wave x 0.65,
 // 0.25, 1); surf materials 1; slots without a map material 0.35.
 constexpr float DefaultRipple = 0.35f;

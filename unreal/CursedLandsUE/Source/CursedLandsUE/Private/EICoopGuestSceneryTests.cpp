@@ -150,6 +150,10 @@ bool FEICoopGuestSceneryTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("a repeated AddMob reads no file (before: the whole file)"), Host->AddedMobReads, Reads);
         TestEqual(TEXT("and adds no units or files"), Host->UnitSpawns.Num() * 1000 + Host->AddedMobs.Num(), Spawns * 1000 + Files);
     }
+    ei::Mob Repeat;
+    TestTrue(TEXT("AddMobEx loads the same file again without its scripts"),
+        Host->AddMob(TEXT("zone7chest.mob"), Repeat, EEIMobLoad::ObjectsOnly) != INDEX_NONE &&
+        Host->AddedScripts.size() == 1);
     // CL-123: an added file's burning torch. The guest's presentation exists before the scenery arrives.
     ei::Mob Torches;
     TestTrue(TEXT("the stock quest file with torches joins the host's zone"), Host->AddMob(TEXT("z7q1.mob"), Torches) != INDEX_NONE);
@@ -187,6 +191,8 @@ bool FEICoopGuestSceneryTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("the guest takes the snapshot"), EICoopGuest::ApplyScenery(*Guest, First, true, bQuestApplied));
     TestTrue(TEXT("the added file's lever is on the guest map"), Guest->FindLever(AddedId) != nullptr);
     TestTrue(TEXT("the guest lists the host's added files"), Guest->AddedMobs == Host->AddedMobs);
+    TestTrue(TEXT("guest receives the same AddMobEx modes"), Guest->AddedMobModes == Host->AddedMobModes);
+    const int32 GuestReads = Guest->AddedMobReads;
     TestEqual(TEXT("each added burning torch has its fire and haze on the guest"), GuestParticles->NumHazes(), Burning);
     TestTrue(TEXT("the guest's switch is under way to the host's state"), GuestMoving->State() == 1 && GuestMoving->IsMoving());
     TestEqual(TEXT("the guest's collision takes the target at once"), GuestMoving->CollisionT(), HostMoving->CollisionT());
@@ -207,6 +213,7 @@ bool FEICoopGuestSceneryTest::RunTest(const FString& Parameters)
     const FEICoopGuestScenery Again = Ship(EICoopGuest::CaptureScenery(*Host, 3, 7, 2, 2));
     TestTrue(TEXT("a repeated snapshot applies"), EICoopGuest::ApplyScenery(*Guest, Again, false, bQuestApplied));
     TestEqual(TEXT("no switch restarts"), GuestMoving->Switches, Switches);
+    TestEqual(TEXT("replayed packet does not replay AddMobEx"), Guest->AddedMobReads, GuestReads);
     TestEqual(TEXT("no file is added twice"), Guest->AddedSceneryParts, Added0);
     TestEqual(TEXT("a repeated snapshot adds no second fire"), GuestParticles->NumHazes(), Burning);
     HostLocked->Restore(1, 1.0f, false);

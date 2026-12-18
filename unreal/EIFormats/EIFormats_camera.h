@@ -2,11 +2,13 @@
 
 #include <vector>
 #include "EIFormats.h"
+#include "EIFormats_archives.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <string>
 
 // ui/camera_rig.gd's Original style (option camera_style 0: the 2000 game's
@@ -160,6 +162,119 @@ inline CamPose firstPose(const unsigned char* bytes, size_t size) {
 	out.valid = true;
 	return out;
 }
+
+// EI-Rebuild's PlayCamera takes the filename, including .cam. Only camera/ entries
+// are eligible. Never accept a path or a device name from mission code.
+inline bool pathName(const std::string& name) {
+	return name.size() > 4 && name.size() <= 240 && name.find('/') == std::string::npos && archives::safePath(name)
+		&& lower(name.substr(name.size() - 4)) == ".cam";
+}
+
+// WorldClient::PlayCameraPath and Camera::PlaybackStep (EI-Rebuild c3ea939b).
+// Key times are game ticks. At exactly the last time the playing bit is still set.
+class MissionPath {
+	struct Key { float time; Vec3 pos; Quat rot; };
+	std::vector<Key> keys;
+	size_t current = 0;
+	double elapsed = 0;
+public:
+	static constexpr size_t MaxBytes = 36 * 65536;
+	Vec3 pos;
+	Quat rot;
+	bool playing() const { return !keys.empty(); }
+	bool start(const Bytes& data) {
+		if (data.empty() || data.size() > MaxBytes || data.size() % 36) return false;
+		std::vector<Key> track;
+		track.reserve(data.size() / 36);
+		for (size_t i = 0; i < data.size(); i += 36) {
+			float row[9];
+			std::memcpy(row, data.data()+i, 36);
+			// Word 1 is reserved. Normalize imported rotations as for the menu camera.
+			for (int j = 0; j < 9; ++j)
+				if (j != 1 && (!std::isfinite(row[j]) || std::abs(row[j]) > 1e8f)) return false;
+			if (!track.empty() && row[0] < track.back().time) return false;
+			const float norm = std::sqrt(row[5]*row[5] + row[6]*row[6] + row[7]*row[7] + row[8]*row[8]);
+			if (norm < 0.001f) return false;
+			track.push_back({row[0], {row[2], row[3], row[4]}, {row[5]/norm, row[6]/norm, row[7]/norm, row[8]/norm}});
+		}
+		keys.swap(track);
+		current = 0;
+		elapsed = 0;
+		pos = keys.front().pos;
+		rot = keys.front().rot;
+		return true;
+	}
+	void advance(double ticks) {
+		if (keys.size() < 2 || ticks <= 0) return;  // A single-key view stays fixed.
+		elapsed += ticks;
+		const double now = keys.front().time + elapsed;
+		while (now > keys[current + 1].time) {
+			if (++current == keys.size() - 1) {
+				pos = keys.back().pos;
+				rot = keys.back().rot;
+				keys.clear();
+				return;
+			}
+		}
+		const auto& a = keys[current];
+		const auto& b = keys[current + 1];
+		const float u = b.time == a.time ? 0.f : float((now - a.time) / (b.time - a.time));
+		pos = {a.pos.x + (b.pos.x-a.pos.x)*u, a.pos.y + (b.pos.y-a.pos.y)*u, a.pos.z + (b.pos.z-a.pos.z)*u};
+		rot = anim::slerp(a.rot, b.rot, u);
+	}
+};
+
+// Mission-local camera files. Bound cumulative work even if a script repeatedly
+// reopens the same name. The playback reader copies the keys when playback begins.
+class Recordings {
+	std::map<std::string, Bytes> files;
+	std::string current;
+	double time = 0;
+	size_t frames = 0, sessions = 0;
+public:
+	bool recording() const { return !current.empty(); }
+	const Bytes* find(const std::string& name) const {
+		if (!pathName(name)) return nullptr;
+		auto it = files.find(lower(name));
+		return it == files.end() ? nullptr : &it->second;
+	}
+	bool open(const std::string& name) {
+		if (!pathName(name) || sessions >= 16 || frames >= MissionPath::MaxBytes / 36) return false;
+		// Camera::OpenFile rotates camera.cam before opening any new recording.
+		if (auto old = files.extract("camera.cam"); !old.empty()) {
+			int next = 1;
+			for (const auto& pair : files) {
+				const auto& key = pair.first;
+				if (key.size() != 14 || key.compare(0, 7, "camera0") != 0) continue;
+				const auto digits = key.substr(6, 4);
+				if (digits.find_first_not_of("0123456789") == std::string::npos)
+					next = std::max(next, (digits[1] - '0') * 100 + (digits[2] - '0') * 10 + (digits[3] - '0') + 1);
+			}
+			old.key() = "camera" + std::to_string(10000 + next).substr(1) + ".cam";
+			files.insert(std::move(old));
+		}
+		current = lower(name);
+		files[current].clear();
+		time = 0;
+		++sessions;
+		return true;
+	}
+	void append(double ticks, Vec3 pos, Quat rot) {
+		if (!recording() || !std::isfinite(ticks) || ticks <= 0 || frames >= MissionPath::MaxBytes / 36) return;
+		const float row[] = {float(time), 0, pos.x, pos.y, pos.z, rot.w, rot.x, rot.y, rot.z};
+		for (float x : row) if (!std::isfinite(x) || std::abs(x) > 1e8f) return;
+		auto& bytes = files.at(current);
+		const auto* first = reinterpret_cast<const uint8_t*>(row);
+		bytes.insert(bytes.end(), first, first + sizeof(row));
+		time += ticks;
+		++frames;
+	}
+	std::string close() {
+		std::string name;
+		name.swap(current);
+		return name;
+	}
+};
 
 // DirectControl's posture key: a tap crouches or stands, a hold lies down.
 constexpr float ProneHold = 0.45f;

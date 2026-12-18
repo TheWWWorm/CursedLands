@@ -450,6 +450,7 @@ void AEIMapActor::UpdateLandSun()
 		{
 			bLandSunShown = false;
 			if (D) D->SetLandSun(nullptr, FLinearColor::Black);
+			if (TerrainMaterial) TerrainMaterial->SetVectorParameterValue(TEXT("LandSunSize"), FLinearColor::Transparent);
 		}
 		return;
 	}
@@ -514,6 +515,12 @@ void AEIMapActor::UpdateLandSun()
 	{
 		bLandSunShown = true;
 		D->SetLandSun(LandSunTexture, Size);
+		// GH-204: the land's raster response and the sun's light function use the same visibility.
+		if (TerrainMaterial)
+		{
+			TerrainMaterial->SetTextureParameterValue(TEXT("LandSun"), LandSunTexture);
+			TerrainMaterial->SetVectorParameterValue(TEXT("LandSunSize"), Size);
+		}
 	}
 	UpdateWaterSun(bSampledWater, true, Size);
 }
@@ -542,6 +549,18 @@ void AEIMapActor::UpdateWaterSun(bool bSampledWater, bool bShowField, const FLin
 	bWaterSunShown = bBind;
 	if (bBind) WaterMaterial->SetTextureParameterValue(TEXT("LandSun"), LandSunTexture);
 	WaterMaterial->SetVectorParameterValue(TEXT("LandSunSize"), bBind ? Size : FLinearColor::Black);
+}
+
+void AEIMapActor::SetWaveWind(const ei::Vec3& Direction, float Strength)
+{
+	// Keep the clock and the contact surface's live State while the wind turns.
+	Waves.setWind(Direction, Strength);
+	if (bVertexWaves && WaterMaterial)
+	{
+		WaterMaterial->SetScalarParameterValue(TEXT("WaveAmplitude"), Waves.amplitude);
+		WaterMaterial->SetScalarParameterValue(TEXT("WaveForce"), Waves.force);
+		WaterMaterial->SetVectorParameterValue(TEXT("Gradient"), FLinearColor(Waves.gradX, Waves.gradY, 0.0f, 0.0f));
+	}
 }
 
 void AEIMapActor::Tick(float DeltaSeconds)
@@ -2656,11 +2675,7 @@ FEIUnitSpawn AEIMapActor::UnitSpawnFor(const ei::MobObject& O) const
 			Pt.Location = EIUnreal::PosD({P.at.x, P.at.y, T.heightAt(P.at.x, P.at.y)});
 			for (const ei::play::Glance& G : P.glances)
 			{
-				FEIGlance& OutG = Pt.Glances.AddDefaulted_GetRef();
-				OutG.Yaw = -FMath::RadiansToDegrees(G.angle);  // EI y is UE -y
-				OutG.Hold = float(G.ticks) * 0.055f;
-				OutG.TurnRate = FMath::RadiansToDegrees(G.turnSpeed) / 0.055f;
-				OutG.bRest = G.rest;
+				Pt.Glances.Add(FEIGlance::FromPatrol(G.angle, float(G.ticks), G.turnSpeed, G.rest));
 			}
 		}
 		return Out;
@@ -2814,14 +2829,17 @@ void AEIMapActor::PlaceQuestUnits(int32 AfterMobs)
 	std::erase_if(WaitingQuestUnits, [AfterMobs](const auto& W) { return AfterMobs < 0 || W.first == AfterMobs; });
 }
 
-int32 AEIMapActor::AddMob(const FString& File, ei::Mob& Out)
+int32 AEIMapActor::AddMob(const FString& File, ei::Mob& Out, EEIMobLoad LoadMode)
 {
 	// vm.gd _add_mob: the original AddMob (builtin 0xa0) loads a .mob into
 	// the zone once (compared ignoring case), like the zone's own.
 	std::vector<std::string> Added;
-	for (const FString& F : AddedMobs)
+	// EI-Rebuild LoadMapObjects bypasses LoadMobFile's name list in both directions.
+	if (LoadMode == EEIMobLoad::Once)
 	{
-		Added.push_back(TCHAR_TO_UTF8(*F));
+		for (int32 I = 0; I < AddedMobs.Num(); ++I)
+			if (!AddedMobModes.IsValidIndex(I) || AddedMobModes[I] == uint8(EEIMobLoad::Once))
+				Added.push_back(TCHAR_TO_UTF8(*AddedMobs[I]));
 	}
 	const std::string Name = TCHAR_TO_UTF8(*File);
 	// AUD-c23426e: a file added before is refused before it is read (the original adds each name once).
@@ -2837,7 +2855,9 @@ int32 AEIMapActor::AddMob(const FString& File, ei::Mob& Out)
 	}
 	Out = ei::Mob::load(Bytes);
 	AddedMobs.Add(File);
-	AddedScripts.emplace_back(TCHAR_TO_UTF8(*File.ToLower()), Out.scriptText);
+	AddedMobModes.Add(uint8(LoadMode));
+	if (LoadMode != EEIMobLoad::ObjectsOnly)
+		AddedScripts.emplace_back(TCHAR_TO_UTF8(*File.ToLower()), Out.scriptText);
 	// Its units, for the game mode to spawn (world.spawn_unit): a NID the zone
 	// already has gets a fresh runtime id (world.gd new_uid), the same on a
 	// reload, which adds the same files in the same order.
@@ -4289,11 +4309,10 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 		float Force = ei::waves::State().force;
 		FParse::Value(FCommandLine::Get(), TEXT("EIWindForce="), Force);
 		Waves = ei::waves::State(Force);
+		DefaultWaveForce = Waves.force;
 		WaterMaterial->SetScalarParameterValue(TEXT("Waves"), 1.0f);
-		WaterMaterial->SetScalarParameterValue(TEXT("WaveAmplitude"), Waves.amplitude);
-		WaterMaterial->SetScalarParameterValue(TEXT("WaveForce"), Waves.force);
+		SetWaveWind({0, 0, 1}, DefaultWaveForce);
 		WaterMaterial->SetScalarParameterValue(TEXT("WavePhase"), Waves.phase);
-		WaterMaterial->SetVectorParameterValue(TEXT("Gradient"), FLinearColor(Waves.gradX, Waves.gradY, 0.0f, 0.0f));
 	}
 	// Per water vertex (UV1): its material's wave (type 4 records are fresh,
 	// so they stay still) and the phase grid at its 1 m cell.
@@ -4399,11 +4418,11 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 		std::vector<int32_t> Tiles;
 		ei::MeshArrays Lifted;
 		const ei::MeshArrays* Authored = nullptr;
-		bool bSoftened = false, bDenseTiles = false;
+		bool bSoftened = false, bDenseTiles = false, bRiver = false;
 		// AUD-6d856c3: the cliff refinement is drawn only; the sector's authored triangles stay its collision (the
 		// hidden hull, as for soft ground), as Godot keeps the cliff mesh to the presentation.
 		bool bRefined = false;
-		std::vector<ei::Vec2> SoftUV, WaveUV, TileUV;
+		std::vector<ei::Vec2> SoftUV, WaveUV, TileUV, CoastUV;
 		EIUnreal::FMeshInput In;
 		FMeshDescription Desc;  // -EIDescriptionMeshes
 		EIUnreal::FRenderFill Fill;
@@ -4417,6 +4436,9 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 		UStaticMesh* HullMesh = nullptr;
 	};
 	std::vector<std::vector<std::pair<int, ei::MeshArrays>>> SectorWater(Terrain.sectors.size());
+	// Each coastal map has one sea material. Share its shoreline across all
+	// sector boundaries and leave every other mesh on its original UV layout.
+	ei::water::Coast Coast;
 	std::vector<std::unique_ptr<FLandJob>> LandJobs;
 	for (size_t SectorIndex = 0; SectorIndex < Terrain.sectors.size(); ++SectorIndex)
 	{
@@ -4498,6 +4520,13 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 			{
 				std::vector<ei::Vec2>& WaveUV = L.WaveUV;
 				WaveUV.resize(A.positions.size());
+				if (bWaterFx && ei::water::seaMaterial(Terrain.prefix, L.WaterMat))
+				{
+					if (Coast.distance.empty()) Coast = ei::water::buildCoast(Terrain, L.WaterMat);
+					L.CoastUV.reserve(A.positions.size());
+					for (const ei::Vec3& V : A.positions) L.CoastUV.push_back(Coast.at(V.x, V.y));
+					In.UV3 = &L.CoastUV;
+				}
 				for (size_t I = 0; I < A.positions.size(); ++I)
 				{
 					const uint16_t Mat = A.material[I];
@@ -4509,6 +4538,10 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 					// with Water and lava effects; off, the original water (GitHub #196: lava glowed with it off).
 					const ei::water::Surface Kind = ei::water::surfaceAt(Terrain, LavaMats, int(Mat), V.x, V.y);
 					const bool bSurf = Kind == ei::water::Surface::Water && ei::water::surfMaterial(Terrain.prefix, int(Mat), false);
+					if (FlowTexture && !L.bRiver && !bSurf && Kind == ei::water::Surface::Water)
+					{
+						L.bRiver = FlowAt(V.x, V.y).SizeSquared() > 0.015 * 0.015;
+					}
 					const float Flag = ei::water::surfaceFlag(Kind, bSurf, bWaterFx);
 					SurfVertices += bSurf ? 1 : 0;
 					LavaVertices += Kind == ei::water::Surface::Lava ? 1 : 0;
@@ -4649,6 +4682,14 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 				C->VirtualTextureRenderPassType = ERuntimeVirtualTextureMainPassType::Always;
 			}
 			C->SetMobility(EComponentMobility::Static);
+			if (!L.CoastUV.empty() || L.bRiver)
+			{
+				// Include wave crests in the bounds of otherwise flat sectors.
+				Mesh->SetPositiveBoundsExtension(FVector(60.0));
+				Mesh->SetNegativeBoundsExtension(FVector(60.0));
+				Mesh->CalculateExtendedBounds();
+				C->bEvaluateWorldPositionOffsetInRayTracing = EIRayTracedSceneRequested();
+			}
 			C->SetStaticMesh(Mesh);
 			if (bDenseTiles)
 			{
@@ -4733,7 +4774,17 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	// Objects.
 	if (Loading) Loading->Step(2);
 	T = FPlatformTime::Seconds();
-	Data->Mob = SceneryFactory ? SceneryFactory() : ei::Mob::load(Data->Game.readFile("maps/" + std::string(TCHAR_TO_UTF8(*MobName.ToLower())) + ".mob"));
+	if (SceneryFactory)
+	{
+		Data->Mob = SceneryFactory();
+		Stats.Add(TEXT("mob_loaded"), 1.0);
+	}
+	else
+	{
+		const ei::Bytes MobBytes = Data->Game.readFile("maps/" + std::string(TCHAR_TO_UTF8(*MobName.ToLower())) + ".mob");
+		Data->Mob = ei::Mob::load(MobBytes);
+		Stats.Add(TEXT("mob_loaded"), MobBytes.empty() ? 0.0 : 1.0);
+	}
 	Data->MobFile = TCHAR_TO_UTF8(*MobName.ToLower());
 	if (!SceneryFactory && !bReferenceOnly) MergeSideQuest(MapName, MobName);
 	// Match CatacombLift.apply before model placement, lever construction and query stamps.

@@ -299,6 +299,7 @@ void UEICoopSessionSubsystem::RemovePeer(int32 Index,bool bReplaced)
     // (net_status.gd keys _trading by the peer, and a returning controller never sends its "not trading").
     if(Admitted)if(auto* G=A.Guests.Find(Human)){ei::coopguest::detach(G->Joiner);G->LastPackage=0;G->bTrading=false;}
     A.Roster->disconnect(Handle);A.Peers.RemoveAt(Index);
+    if(Admitted && !bReplaced)ResumeWaitingSpells();
     if(Admitted && !bReplaced)PublishRoster();
     if(bSwapChanged)PublishSwapChanges();
 }

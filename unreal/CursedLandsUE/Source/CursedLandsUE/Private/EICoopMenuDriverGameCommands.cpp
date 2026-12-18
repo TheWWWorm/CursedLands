@@ -51,7 +51,7 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 			const int32 Number = FCString::Atoi(*Rest.Mid(4));
 			for (AEIUnit* Candidate : Mode->Units) if (Candidate && Candidate->MercNumber == Number && Candidate->IsAlive()) { U = Candidate; break; }
 		}
-		if (U) U->Kill();else Result = TEXT("no unit");
+		if (U) U->Kill(ei::anim::BlowSide::Front);else Result = TEXT("no unit");
 	}
 	else if (Cmd == TEXT("raiseguest") && Mode)
 	{
@@ -253,13 +253,20 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 			// Beside the guest's hero, in its sight: the click below is a player's.
 			auto* KillSession = UEICoopSessionSubsystem::Get(World);
 			const TArray<AEIUnit*> KillGuests = KillSession ? KillSession->GuestHeroes() : TArray<AEIUnit*>();
-			if (Rest == TEXT("host") && Main)
+			const bool bRobbed = Rest == TEXT("robbed");
+			if ((Rest == TEXT("host") || bRobbed) && Main)
 			{
 				// CL-218: beside the host's own hero, for the host's own pickup; a body with something to give.
 				const FVector At = Main->GetActorLocation() + FVector(120.f, 0, 0);
 				Best->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
 				Best->SetScriptHidden(false); Best->SetLogicSpot(At); Best->NoteLogicDrawn(At);
-				if (Best->Loot.IsEmpty()) Best->Loot.Add(TEXT("money[25]"));
+				// CL-945: empty pockets from a completed theft. The body can still be collected (Session.lootable).
+				if (bRobbed)
+				{
+					Best->Loot.Reset();
+					Best->bLooted = true;
+				}
+				else if (Best->Loot.IsEmpty()) Best->Loot.Add(TEXT("money[25]"));
 			}
 			else if (!KillGuests.IsEmpty())
 			{
@@ -268,7 +275,7 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 				Best->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
 				if (Beside) { Best->SetScriptHidden(false); Best->SetLogicSpot(At); Best->NoteLogicDrawn(At); }
 			}
-			Best->Kill();
+			Best->Kill(ei::anim::BlowSide::Front);
 			Record(D, TEXT("killed_entity"), double(UEICoopSessionSubsystem::Get(World)->EntityOf(Best)));
 		}
 		else Result = TEXT("no enemy");
@@ -619,6 +626,7 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		// The host's own mouse on a unit: "hostclick nearest" or "hostclick guest".
 		auto* Session = UEICoopSessionSubsystem::Get(World);
 		AEIUnit* Main = AEIPlayGameMode::MainHero(Mode);
+		auto* HostPC = Cast<AEIPlayerController>(Instance->GetFirstLocalPlayerController(World));
 		AEIUnit* Best = nullptr;
 		if (Rest == TEXT("self")) Best = Main;
 		else if (Rest == TEXT("target")) Best = D.HostTarget.Get();
@@ -631,31 +639,19 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 			const TArray<AEIUnit*> Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
 			Best = Guests.IsEmpty() ? nullptr : Guests[0];
 		}
-		else if (Rest == TEXT("corpse") && Main)
+		else
 		{
-			// CL-218: the nearest body not yet looted.
-			for (AEIUnit* U : Mode->Units)
-			{
-				if (U && !U->bPlayerUnit && !U->IsAlive() && !U->bLooted
-					&& (!Best || FVector::DistSquared(U->GetActorLocation(), Main->GetActorLocation()) < FVector::DistSquared(Best->GetActorLocation(), Main->GetActorLocation()))) Best = U;
-			}
+			const auto Kind = Rest == TEXT("corpse") ? ENearProbe::Corpse : ENearProbe::Foe;
+			Best = Cast<AEIUnit>(NearestProbeUnit(HostPC, Kind).Body);
 		}
-		else if (const auto* AI = Main ? Cast<AEIUnitAI>(Main->GetController()) : nullptr)
-		{
-			for (AEIUnit* U : Mode->Units)
-			{
-				if (U && !U->bPlayerUnit && U->IsAlive() && AI->IsHostile(U) && (!Best || FVector::DistSquared(U->GetActorLocation(), Main->GetActorLocation()) < FVector::DistSquared(Best->GetActorLocation(), Main->GetActorLocation()))) Best = U;
-			}
-		}
-		auto* HostPC = Cast<AEIPlayerController>(Instance->GetFirstLocalPlayerController(World));
+		Record(D, TEXT("host_click_entity"), Session && Best ? double(Session->EntityOf(Best)) : 0.0);
 		if (!Best || !HostPC) Result = TEXT("no unit");
 		else if (Rest == TEXT("corpse"))
 		{
-			// CL-218: the order a click on the body gives (EIPlayerControls ApplyTargetSelection), without picking its
-			// pixel among the ruins.
+			// CL-218: the figure can be behind the ruins. Give the resolved body to the same field
+			// click as the guest, without a pointer that might pick a lever beside it.
 			D.HostTarget = Best;
-			if (auto* LootAI = Cast<AEIUnitAI>(Main->GetController())) LootAI->OrderLoot(Best, false);
-			else Result = TEXT("no AI");
+			if (!HostPC->FieldOrderOn(uint64(Best->GetUniqueID()), Best, false, false, false)) Result = TEXT("refused");
 		}
 		else
 		{
@@ -671,9 +667,13 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		const AEIUnit* T = D.HostTarget.Get();
 		const AEIUnit* Main = AEIPlayGameMode::MainHero(Mode);
 		const AEIUnitAI* AI = Main ? Cast<AEIUnitAI>(Main->GetController()) : nullptr;
-		Record(D, TEXT("host_target_hp"), T ? T->HP : -1.0);
-		Record(D, TEXT("host_target_max"), T ? T->Stats.MaxHP : -1.0);
-		D.Report->SetBoolField(TEXT("host_target_alive"), T && T->IsAlive());
+		// CL-952. A later revival must not overwrite the opponent's damage with the guest's health.
+		const FString Prefix = Rest.IsEmpty() ? TEXT("host_target_") : Rest + TEXT("_");
+		const auto* Session = UEICoopSessionSubsystem::Get(World);
+		Record(D, Prefix + TEXT("entity"), Session && T ? double(Session->EntityOf(T)) : 0.0);
+		Record(D, Prefix + TEXT("hp"), T ? T->HP : -1.0);
+		Record(D, Prefix + TEXT("max"), T ? T->Stats.MaxHP : -1.0);
+		D.Report->SetBoolField(Prefix + TEXT("alive"), T && T->IsAlive());
 		Record(D, TEXT("host_experience"), Main ? Main->Experience : -1.0);
 		Record(D, TEXT("host_total_experience"), Main ? Main->TotalExperience : -1.0);
 		D.Report->SetBoolField(TEXT("host_fighting"), AI && AI->HostileAct());
@@ -765,6 +765,7 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 			}
 			D.Report->SetBoolField(Rest + TEXT("_active"), Talk->IsActive());
 			if (Talk->Box()) D.Report->SetNumberField(Rest + TEXT("_phrases"), Talk->Box()->PhraseCount());
+			if (Talk->Box()) D.Report->SetStringField(Rest + TEXT("_box"), FString::Join(Talk->Box()->LineTexts(), TEXT("\n")));  // CL-353
 			// CL-162: the third actor's spot and how far it faces from the midpoint of the other two (FaceCast).
 			const AEIUnit* A = Talk->CastUnit(0);
 			const AEIUnit* B = Talk->CastUnit(1);
@@ -1402,7 +1403,7 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 		Record(D, Pre + TEXT("acks"), PC->GuestAcks);
 		Record(D, Pre + TEXT("acks_refused"), PC->GuestAcksRefused);
 		Record(D, Pre + TEXT("quick_sent"), PC->GuestQuickSent);
-		Record(D, Pre + TEXT("quick_refused"), PC->GuestQuickRefused);
+		Record(D, Pre + TEXT("quick_refused"), PC->FieldQuicksRefused);
 		const auto* HeroView = PC->HUDView(PC->GuestOwnEntity());  // gait and mode are the hero view's (CL-36)
 		Record(D, Pre + TEXT("gait"), HeroView ? ei::unitview::gait(*HeroView) : -1);
 		D.Report->SetBoolField(Pre + TEXT("aggressive"), HeroView && HeroView->aggressive);

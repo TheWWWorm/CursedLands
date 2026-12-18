@@ -5,6 +5,7 @@
 #include "EIArenaFxOwner.h"
 #include "EIParticles.generated.h"
 
+namespace ei::effectdata { struct ParticleSource; class CosmeticLua; }
 class UInstancedStaticMeshComponent;
 class UMaterialInstanceDynamic;
 class UTexture2D;
@@ -71,15 +72,29 @@ public:
 	// ticks) logic ticks; Delete... stops its emission (the effect ends with
 	// its last particle); Attach... carries it on a unit's point (ofs 0).
 	// bSpell: a spell's flight, fogged as SpawnSpell's effects are (GH-268).
+	const ei::effectdata::ParticleSource* DataByName(const std::string& Name) const;
+	ei::effectdata::ParticleSource* DataEffect(int32 Id);
+	static int32 ScriptType(const std::string& Name);
+	void CastParticle(const FString& Name, int32 Handle, const FVector& Origin, const FVector& Params,
+		const FVector& Velocity, AActor* Carrier, int32 Part);
+	float FlightDistance = 0;
+	void DropCastParticle(int32 Handle);
+	void ControlCastParticle(int32 Handle, int32 Part, const FString& Key, const FVector& Value);
+	int32 OwnedParticles(bool bIncludeLooks = false) const;
+	int32 AttachedCasts = 0;
+	TMap<FString,int32> PeakCastParticles;
+	// Data effects use the same material groups and visibility pass as stock emitters.
+	TMap<FString,int32> DataQuads;
+	int32 HookCalls = 0, HookErrors = 0;
 	int32 SpawnScript(int32 Type, const ei::Vec3& AtEI, float Size, bool bSpell = false);
 	// GH-268: a spell's flight made with SpawnScript follows the fog as SpawnSpell's effects do.
 	void MarkSpell(int32 Id);
 	bool HasEffect(int32 Id) const;
 	bool ResizeEffect(int32 Id, float Size);
-	bool MoveEffect(int32 Id, const ei::Vec3& ToEI, int32 MoveTicks);
+	bool MoveEffect(int32 Id, const ei::Vec3& ToEI, int32 MoveTicks, const ei::Vec3* Resume = nullptr, bool bExact = false);
 	// A script source's point and the ticks its MoveParticleSource has left (a save's copy, AUD-6b7d526); false for
 	// none, or one that follows or is carried (its move is a carrier offset).
-	bool EffectMotion(int32 Id, ei::Vec3& AtEI, int32& MoveTicks) const;
+	bool EffectMotion(int32 Id, ei::Vec3& AtEI, int32& MoveTicks, bool bAllowOffset = false) const;
 	void StopEffect(int32 Id);
 	bool AttachEffect(int32 Id, class AEIUnit* Unit);
 	// CL-327: the one construction of an effect from its recipe, used by every spawn above and by an online autochess
@@ -173,6 +188,8 @@ public:
 	static AEIParticles* Find(const UObject* WorldContext);
 	// The world wind (EI space, per-tick drift) given to every emitter.
 	void SetWind(const ei::Vec3& Wind, float Strength);
+	void ClearScriptWind();
+	bool ScriptDrift(FLinearColor& Drift) const;
 	// gfx_heat_haze: the bending quad over a fire (EI metres, the fire's size).
 	class UStaticMeshComponent* AddHaze(const ei::Vec3& AtEI, float FireSize);
 	// A haze's fire moved (AtEI) or went out (nullptr: the quad is gone, not only hidden for the frame).
@@ -228,16 +245,26 @@ private:
 		bool bSpell = false;
 		// DeploymentFire: upright tongues on M_EIDeployFlame, no scorch.
 		bool bRooted = false;
+		std::shared_ptr<ei::effectdata::ParticleSource> DataSource;
 		ei::fx::Emitter Emitter;
 		ei::Vec3 At;
 		int32 Group = 0;
 		TWeakObjectPtr<class AActor> Carrier;  // a unit or a guest's replica
 		TWeakObjectPtr<class USceneComponent> Follow;
+		int32 CastHandle = 0;
+		bool bCastOwned = false;
+		TWeakObjectPtr<AActor> Aim;
+		FVector AimPoint = FVector::ZeroVector;
+		float FlightStep = 0;
 		int32 Id = 0;  // stable across removals (the spell light key)
 		int32 StopTick = 0, Born = 0;
 		ei::Vec3 MoveStep;  // MoveParticleSource: per tick, MoveTicks more times
 		int32 MoveTicks = 0;
 	};
+	std::shared_ptr<ei::effectdata::CosmeticLua> CosmeticVm;
+	uint64 CosmeticRevision = 0;
+	bool StartData(FEffect& F, int32 Type, float Size);
+	bool TickData(FEffect& F, const ei::Vec3& Point);
 	FEffect* EffectById(int32 Id);
 	// ParticleFx.carrier_size / carrier_height from the unit's bounds and the
 	// point of its bone; false without one.
@@ -276,6 +303,7 @@ private:
 	uint32 Seed = 0x55aa1234u;
 	ei::Vec3 WorldWind;
 	float WindStrength = 0.0f;
+	bool bScriptWind = false;
 
 	int32 NextId = 1;
 	TMap<TWeakObjectPtr<class AEIUnit>, int32> Wisps;

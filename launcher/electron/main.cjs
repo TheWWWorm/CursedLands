@@ -35,7 +35,8 @@ function settings(value) {
   return result;
 }
 // While the game runs, the launcher waits in the notification area instead of
-// beside the game on the taskbar, where both carry the same icon.
+// beside the game on the taskbar, where both carry the same icon. The service
+// reports game-taskbar for each game process, also when the game restarts itself.
 const trayText = {
   en: { tip: 'Cursed Lands Launcher: the game is running', show: 'Show launcher' },
   ru: { tip: 'Лаунчер Cursed Lands: игра запущена', show: 'Показать лаунчер' },
@@ -90,7 +91,7 @@ function service(request, background = false) {
         else if (message.type === 'error') error = message.data;
         else {
           if (message.type === 'game-started') job.playing = true;
-          if (message.type === 'game-window' && !process.argv.includes('--no-minimize')) toTray();
+          if (message.type === 'game-taskbar' && !process.argv.includes('--no-minimize')) toTray();
           if (message.type === 'prepared') prepared = message.data;
           else if (!background || message.type === 'graphics-check') emit(message);
         }

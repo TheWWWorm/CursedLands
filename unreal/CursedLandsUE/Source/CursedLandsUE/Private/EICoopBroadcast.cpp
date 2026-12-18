@@ -403,6 +403,7 @@ void UEICoopSessionSubsystem::ReplayStoryEvents(FEICoopSessionPeerRef& Peer)
 	// rebaseline sends nothing again.
 	if (!Authority || Peer.StoryEpoch == Authority->Epoch) return;
 	Peer.StoryEpoch = Authority->Epoch;
+	Peer.ResumedSpells.Reset();  // the whole ledger below has them
 	auto* PC = Peer.Controller.Get();
 	if (!PC || !Peer.Admitted || Peer.Closing) return;
 	if (MovieActive >= 0 && Authority->bTrackedMovie && Authority->TrackedMovie.Entity == MovieActive)

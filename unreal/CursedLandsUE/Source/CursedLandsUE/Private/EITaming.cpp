@@ -56,7 +56,7 @@ bool UEISpellSubsystem::Tame(AEIUnit* Tamer, AEIUnit* U, float Power)
 		return false;
 	}
 	// The prototype's tame skill, or the .mob record's own (Combat.mob_import).
-	const float TameSkills = U->Stats.TameSkills;
+	const float TameSkills = U->TamingValue();
 	LastTameSkills = TameSkills;
 	if (!ei::spells::tameSucceeds(U->TameStage, Power, TameSkills, U->bPlayerUnit))
 	{

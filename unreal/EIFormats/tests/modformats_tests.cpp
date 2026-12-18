@@ -5,6 +5,7 @@
 #include "../EIFormats.h"
 #include "../EIFormats_gameimport.h"
 #include "../EIFormats_modstore.h"
+#include "../EIFormats_particle_lua.h"
 #include "ei_test.h"
 #include "modformats_vectors.h"
 
@@ -899,6 +900,9 @@ EI_TEST_CASE(testModManifestSchema, "ModSchema accepts the contract and refuses 
 	// (before: accepted, then every profile enabling it was refused as a conflict of the mod with itself).
 	CHECK(error("{" + base + R"(,"overrides":[{"archive":"textures.res","entry":"a.mmp","file":"f"},{"archive":"textures.res","entry":"A.mmp","file":"g"}]})") == "Duplicate archive override: textures.res/a.mmp");
 	CHECK(error("{" + base + R"(,"overrides":[{"archive":"textures.res","entry":"a.mmp","file":"f"},{"archive":"redress.res","entry":"a.mmp","file":"g"}]})").empty());
+	CHECK(error("{" + base + R"(,"shop_rules":"other"})") == "Damaged manifest.");
+	CHECK(error("{" + base + R"(,"shop_rules":true})") == "Damaged manifest.");
+	CHECK(error("{" + base + R"(,"shop_rules":"four_mixed"})").empty());
 	CHECK(error("{" + base + R"(,"lua":"x"})") == "This build supports texture packages, not legacy gameplay mods.");
 	CHECK(error("{" + base + R"(,"files":[]})") == "This build supports texture packages, not legacy gameplay mods.");
 	// ModSchema's formula block: package API 3, formula API 1, declared .lua modules, known hooks once each.
@@ -911,7 +915,8 @@ EI_TEST_CASE(testModManifestSchema, "ModSchema accepts the contract and refuses 
 	CHECK(error(R"({"api":3,"id":"a","version":"1","title":"T","campaigns":["cursed_lands"],"script":{"api":1,"modules":{"m":"m.txt"},"entry":"m","hooks":["experience_reward"]}})") == "Invalid formula module path.");
 	CHECK(error(R"({"api":3,"id":"a","version":"1","title":"T","campaigns":["cursed_lands"],"script":{"api":1,"modules":{"m":"m.lua"},"entry":"m","hooks":["experience_reward","experience_reward"]}})") == "Invalid formula hooks.");
 	CHECK(error(R"({"api":3,"id":"a","version":"1","title":"T","campaigns":["cursed_lands"],"script":{"api":1,"modules":{"m":"m.lua"},"entry":"m","hooks":["spawn"]}})") == "Invalid formula hooks.");
-	CHECK(error(R"({"api":3,"id":"a","version":"1","title":"T","campaigns":["cursed_lands"],"modes":["original_multiplayer"],"script":{"api":1,"modules":{"m":"m.lua"},"entry":"m","hooks":["experience_reward"]}})") == "Formula mods support single player and campaign co-op.");
+	CHECK(error(formula + R"(,"modes":["original_multiplayer"]})").empty());
+	CHECK(error(formula + R"(,"modes":["unknown"]})") == "Unknown game mode.");
 	{ei::modjson::Value fm; CHECK(ei::modjson::parse(formula + "}", fm) && ei::modstore::assetFiles(fm) == std::vector<std::string>{"m.lua"});}
 	CHECK(error(R"({"api":1,"id":"A B","version":"1","title":"T","campaigns":["cursed_lands"]})") == "Invalid mod id.");
 	CHECK(error(R"({"api":1,"id":"..","version":"1","title":"T","campaigns":["cursed_lands"]})") == "Invalid mod id.");
@@ -933,6 +938,7 @@ EI_TEST_CASE(testModManifestSchema, "ModSchema accepts the contract and refuses 
 	CHECK(error("{" + base + R"(,"overrides":[{"archive":"database.res","entry":"x.mmp","file":"f"}]})") == "Database overrides must be the game's database files (UDB, IDB, PDB, SDB, QDB, LDB, DB or ADB).");
 	{
 		Json m;
+		CHECK(modjson::parse("{" + base + R"(,"shop_rules":"four_mixed"})", m) && gameplay(m));
 		CHECK(modjson::parse("{" + base + R"(,"overrides":[{"archive":"database.res","entry":"units.udb","file":"f"}]})", m) && gameplay(m));
 		// GH-308: databaselmp.res, the original's multiplayer database: the same files, and a gameplay package too
 		// (before: refused as another archive).
@@ -956,8 +962,15 @@ EI_TEST_CASE(testModManifestSchema, "ModSchema accepts the contract and refuses 
 	// GH-308 stage 1: texts.res and textslmp.res take text entries by their names (spaces, no extension).
 	for (const char* archive : {"texts.res", "textslmp.res"})
 		CHECK(error("{" + base + R"(,"overrides":[{"archive":")" + std::string(archive) + R"(","entry":"quest q72h","file":"f"}]})").empty());
-	CHECK(error("{" + base + R"(,"overrides":[{"archive":"texts.res","entry":"Map.txt","file":"f"}]})") == "The campaign's map list (map.txt) cannot be replaced by a mod.");
-	CHECK(error("{" + base + R"(,"overrides":[{"archive":"textslmp.res","entry":"map-lmp.txt","file":"f"}]})") == "The campaign's map list (map.txt) cannot be replaced by a mod.");
+	// GH-333: the two zone lists are gameplay data, each in its own archive.
+	for (const char* row : {R"({"archive":"texts.res","entry":"Map.txt","file":"f"})",
+		R"({"archive":"textslmp.res","entry":"map-LMP.txt","file":"f"})"}) {
+		Json m;
+		CHECK(modjson::parse("{" + base + R"(,"overrides":[)" + row + "]}", m));
+		CHECK(manifestError(m).empty() && gameplay(m));
+	}
+	CHECK(!error("{" + base + R"(,"overrides":[{"archive":"texts.res","entry":"map-lmp.txt","file":"f"}]})").empty());
+	CHECK(!error("{" + base + R"(,"overrides":[{"archive":"textslmp.res","entry":"map.txt","file":"f"}]})").empty());
 	CHECK(overlaidArchives() == std::vector<std::string>({"textures.res", "redress.res", "menus.res", "figures.res", "texts.res", "textslmp.res"}));
 	CHECK(error("{" + base + R"(,"overrides":[{"archive":"textures.res","entry":"x.dll","file":"f"}]})") == "Texture overrides must be MMP files.");
 	CHECK(error("{" + base + R"(,"overrides":[{"archive":"sfx.res","entry":"a.wav","file":"f"}]})").empty());
@@ -1612,6 +1625,176 @@ EI_TEST_CASE(testModTextOverrides, "GH-308: a mod replaces and adds the game's t
 	CHECK(game.text("quest q999") == "An added quest");
 	CHECK(game.text("string lmp_pers_new") == "New hero");
 	CHECK(game.text("map.txt") == "zone1");
+}
+
+EI_TEST_CASE(testMissionPackage, "Mission Lua sources are required gameplay data, scoped to their MOB provider") {
+	TempDir t;
+	Store store(t.path / "mods");
+	store.rescan();
+	const std::string source = "function WorldScript() end";
+	const std::string manifest = R"({"api":3,"id":"a.lua","version":"1","title":"Test","description":"Script",
+	 "translations":{"ru":{"title":"Test","description":"Script"},"de":{"title":"Test","description":"Script"}},
+	 "campaigns":["cursed_lands"],"overrides":[{"archive":"maps","entry":"Zone1.lua","file":"Maps/Zone1.lua"}]})";
+	CHECK(store.importPackage(zipFile(t,"empty.eimod",{{"mod.json",bytesOf(manifest)}}),"empty"));
+	CHECK(!store.importPackage(zipFile(t,"lua.eimod",{{"mod.json",bytesOf(manifest)},{"Maps/Zone1.lua",bytesOf(source)}}),"lua"));
+	ProfileMods profile;
+	profile.packages = {"a.lua@1"};
+	auto mounted = mount(store.catalog(),profile,"cursed_lands");
+	CHECK(mounted.error.empty() && mounted.missions.size()==1 && mounted.missions.at("zone1")==source);
+	CHECK(hasModFile(mounted,"Maps/Zone1.lua") && hasModFile(mounted,"MAPS\\zone1.LUA"));
+	for (const char* path : {"", "Maps", "Maps/", "Maps/../Maps/Zone1.lua", "..\\Maps\\Zone1.lua",
+		"/Maps/Zone1.lua", "D:/Maps/Zone1.lua", "Maps/Zone1.mob", "mod.json", "Maps/Other.lua"})
+		CHECK(!hasModFile(mounted,path));
+	CHECK(!hasModFile(mounted,std::string("Maps/Zone1.lua\0x",16)));
+	CHECK(!hasModFile(mounted,std::string(4096,'x')));
+	CHECK(!hasModFile(mounted,ei::archives::toUtf8(store.catalog().at("a.lua@1").root/"Maps/Zone1.lua")));
+	CHECK(mounted.overrides.empty() && !cosmeticOnly(store.catalog(),profile.packages));
+	const std::string other = R"({"api":1,"id":"b.mob","version":"1","title":"Test","campaigns":["cursed_lands"],
+	 "overrides":[{"archive":"maps","entry":"zone1.mob","file":"world.bin"}]})";
+	CHECK(!store.importPackage(zipFile(t,"mob.eimod",{{"mod.json",bytesOf(other)},{"world.bin",bytesOf("map")}}),"mob"));
+	profile.packages.push_back("b.mob@1");
+	for (int i=0;i<2;++i) {
+		mounted = mount(store.catalog(),profile,"cursed_lands");
+		CHECK(mounted.error.empty() && mounted.missions.empty());
+		CHECK(!hasModFile(mounted,"maps/zone1.lua") && hasModFile(mounted,"Maps/Zone1.mob"));
+		CHECK(!hasModFile(mounted,"world.bin"));
+		std::reverse(profile.packages.begin(),profile.packages.end());
+	}
+	profile.packages = {"a.lua@1"};
+	writeBytes(store.catalog().at("a.lua@1").root/"Maps/Zone1.lua",bytesOf("\x1bLua"));
+	CHECK(mount(store.catalog(),profile,"cursed_lands").error);
+}
+
+EI_TEST_CASE(testEffectPackage, "EI-Rebuild effect packages compile inherited records and isolate required cosmetic scripts") {
+	TempDir t;
+	Store store(t.path / "mods");
+	store.rescan();
+	const std::string manifest=R"({"api":3,"id":"a.fx","version":"1","title":"Test","description":"Effect",
+	 "translations":{"ru":{"title":"Test","description":"Effect"},"de":{"title":"Test","description":"Effect"}},
+	 "campaigns":["cursed_lands"],"overrides":[
+	    {"archive":"effects","entry":"Arc.effect.json","file":"record"},
+	    {"archive":"effects","entry":"Glow.lua","file":"hook"}]})";
+	const std::string record=R"({"like":"CastingElectricity","texture":"chainspark","script":"glow.lua",
+		"particle":[{"name":"spark","color":"A0D8FF"}]})";
+	const std::string hook="return {on_spawn=function(e,p) p:set('alpha',42) end}";
+	auto install=[&](std::string nonce,std::string json,std::string text) {
+		return store.importPackage(zipFile(t,nonce+".eimod",{{"mod.json",bytesOf(json)},
+			{"record",bytesOf(record)},{"hook",bytesOf(text)}}),nonce);
+	};
+	CHECK(install("binary",manifest,"\x1bLua"));
+	CHECK(install("old",std::string(manifest).replace(manifest.find(":3"),2,":2"),hook));
+	CHECK(install("nested",std::string(manifest).replace(manifest.find("Arc."),4,"sub/arc."),hook));
+	CHECK(install("unknown",std::string(manifest).replace(manifest.find(".json"),5,".txt"),hook));
+	CHECK(store.importPackage(zipFile(t,"empty.eimod",{{"mod.json",bytesOf(manifest)},{"hook",bytesOf(hook)}}),"empty"));
+	CHECK(!install("ok",manifest,hook));
+	ProfileMods profile;
+	profile.packages={"a.fx@1"};
+	auto mounted=mount(store.catalog(),profile,"cursed_lands");
+	CHECK(!mounted.error && mounted.effects.size()==1 && mounted.effectScripts.size()==1);
+	CHECK(hasModFile(mounted,"Res/Effects/Arc.effect.toml") && hasModFile(mounted,"res/effects/arc.effect.json"));
+	CHECK(hasModFile(mounted,"Res/effects/glow.lua") && !hasModFile(mounted,"res/spells/glow.lua"));
+	CHECK(!hasModFile(mounted,"record") && !hasModFile(mounted,"hook"));
+	Mounted resources;
+	resources.overrides["sfx.res"]["gates/close.wav"]="private/path.bin";
+	CHECK(hasModFile(resources,"Res/Sfx/gates/close.wav"));
+	CHECK(!hasModFile(resources,"Res/Sfx/gates") && !hasModFile(resources,"private/path.bin"));
+	resources.error="mount failed";
+	CHECK(!hasModFile(resources,"Res/Sfx/gates/close.wav"));
+	if (mounted.error || !mounted.effects.count("arc") || !mounted.effectScripts.count("glow.lua")) return;
+	CHECK(mounted.overrides.empty() && mounted.missions.empty() && mounted.spellScripts.empty());
+	CHECK(!cosmeticOnly(store.catalog(),profile.packages));
+	auto r=mounted.effects.at("arc");
+	CHECK(r->texture=="chainspark" && r->attach==ei::effectdata::Attach::AttachedOnly);
+	ei::effectdata::CosmeticLua vm({});
+	CHECK(vm.Load(r->script,mounted.effectScripts.at("glow.lua")));
+	ei::effectdata::ParticleSource source(r,42);
+	source.attached=true;
+	source.hooks=vm.Attach(r->script);
+	CHECK(source.Tick({}) && source.particles.size()==20 && source.particles.front().color==0x2aa0d8ff);
+	auto root=store.catalog().at("a.fx@1").root;
+	for (auto bad : {"{",R"({"like":"arc"})",R"({"like":"absent"})",R"({"like":"CastingFire","script":"missing.lua"})",
+			R"({"like":"CastingFire","emit":{"rate":"bad_variable"}})"}) {
+		writeBytes(root/"record",bytesOf(bad));
+		CHECK(mount(store.catalog(),profile,"cursed_lands").error);
+	}
+	writeBytes(root/"record",bytesOf(record));
+	writeBytes(root/"hook",bytesOf("\x1bLua"));
+	CHECK(mount(store.catalog(),profile,"cursed_lands").error);
+}
+
+EI_TEST_CASE(testSpellPackage, "Spell sources require API 3 and stay separate from mission scripts") {
+	TempDir t;
+	Store store(t.path / "mods");
+	store.rescan();
+	const std::string source="return {OnCast=function(c) c:Finish() end}";
+	const std::string manifest=R"({"api":3,"id":"a.spells","version":"1","title":"Test","description":"Script",
+	 "translations":{"ru":{"title":"Test","description":"Script"},"de":{"title":"Test","description":"Script"}},
+	 "campaigns":["cursed_lands"],"overrides":[{"archive":"spells","entry":"Fire.lua","file":"data.bin"}]})";
+	auto installSource=[&](std::string name,std::string json,std::string data){
+		return store.importPackage(zipFile(t,name+".eimod",{{"mod.json",bytesOf(json)},{"data.bin",bytesOf(data)}}),name);
+	};
+	CHECK(store.importPackage(zipFile(t,"empty.eimod",{{"mod.json",bytesOf(manifest)}}),"empty"));
+	CHECK(installSource("bad",manifest,"\x1bLua"));
+	CHECK(installSource("old",std::string(manifest).replace(manifest.find(":3"),2,":2"),source));
+	CHECK(installSource("nested",std::string(manifest).replace(manifest.find("Fire.lua"),8,"nested/fire.lua"),source));
+	CHECK(!installSource("ok",manifest,source));
+	ProfileMods profile;
+	profile.packages={"a.spells@1"};
+	auto mounted=mount(store.catalog(),profile,"cursed_lands");
+	CHECK(mounted.error.empty() && mounted.spellScripts.size()==1 && mounted.spellScripts.at("fire.lua")==source);
+	CHECK(mounted.missions.empty() && mounted.overrides.empty() && !cosmeticOnly(store.catalog(),profile.packages));
+	if (!mounted.error) {
+		writeBytes(store.catalog().at("a.spells@1").root/"data.bin",bytesOf("\x1bLua"));
+		CHECK(mount(store.catalog(),profile,"cursed_lands").error);
+	}
+}
+
+EI_TEST_CASE(testModQuestDiscovery, "GH-333: mounted quest names and zone lists follow a profile change") {
+	TempDir t;
+	ei::GameData game;
+	game.root = ar::toUtf8(t.path / "game");
+	game.codePage = 1252;
+	writeBytes(t.path / "game/Maps/B.MQ", bytesOf("old"));
+	writeBytes(t.path / "game/Maps/c.mq", bytesOf("untouched"));
+	writeBytes(t.path / "game/Maps/sub/d.mq", bytesOf("nested"));
+	writeBytes(t.path / "game/Maps/z.mob", bytesOf("objects"));
+	writeBytes(t.path / "game/texts.res", buildRes({{"map.txt", bytesOf("stock")}}));
+	game.texts = ei::ResArchive::open(ar::toUtf8(t.path / "game/texts.res"));
+	const std::vector<std::string> stock{"b", "c"}, active{"a", "b", "c"};
+	CHECK(game.fileStems("maps", ".mq") == stock);
+	Store store(t.path / "mods");
+	store.rescan();
+	const std::string manifest = R"({"api":1,"id":"a.quest","version":"1.0.0","title":"Quest","campaigns":["cursed_lands"],
+	 "overrides":[{"archive":"maps","entry":"A.MQ","file":"addition.bin"},{"archive":"maps","entry":"b.mq","file":"replacement.bin"},
+	 {"archive":"texts.res","entry":"MAP.TXT","file":"world.txt"},{"archive":"textslmp.res","entry":"map-lmp.txt","file":"network.txt"}]})";
+	const fs::path zip = zipFile(t, "quest.eimod", {{"mod.json", bytesOf(manifest)}, {"addition.bin", bytesOf("new")},
+		{"replacement.bin", bytesOf("changed")}, {"world.txt", bytesOf("campaign")}, {"network.txt", bytesOf("network")}});
+	CHECK(!store.importPackage(zip, "n1"));
+	ProfileMods profile;
+	profile.packages = {"a.quest@1.0.0"};
+	const Mounted mounted = mount(store.catalog(), profile, "cursed_lands");
+	CHECK(mounted.error.empty());
+	using Files = std::map<std::string, std::string>;
+	game.setLooseOverrides(std::make_shared<const Files>(looseOverrides(mounted.overrides)));
+	CHECK(game.fileStems("maps", ".mq") == active);
+	CHECK(game.readFile("maps/a.mq") == bytesOf("new"));
+	CHECK(game.readFile("maps/b.mq") == bytesOf("changed"));
+	game.texts->overrides = std::make_shared<const Files>(mounted.overrides.at("texts.res"));
+	CHECK(game.text("map.txt") == "campaign");
+	ei::ResArchive network;
+	network.overrides = std::make_shared<const Files>(mounted.overrides.at("textslmp.res"));
+	const Bytes merged = network.read("map-lmp.txt");
+	game.texts->entryFilter = [merged](const std::string& key, const Bytes& raw) { return key == "map.txt" ? merged : raw; };
+	CHECK(game.text("map.txt") == "network");
+	CHECK(game.texts->readMounted("map.txt") == bytesOf("campaign"));
+	game.texts->entryFilter = nullptr;
+	CHECK(game.text("map.txt") == "campaign");
+	game.texts->overrides.reset();
+	game.setLooseOverrides(nullptr);
+	CHECK(game.text("map.txt") == "stock");
+	CHECK(game.fileStems("maps", ".mq") == stock);
+	CHECK(game.readFile("maps/a.mq").empty());
+	CHECK(game.readFile("maps/b.mq") == bytesOf("old"));
 }
 
 EI_TEST_CASE(testModLooseOverrides, "GH-308: a mod replaces and adds map and lighting files in the game folders") {

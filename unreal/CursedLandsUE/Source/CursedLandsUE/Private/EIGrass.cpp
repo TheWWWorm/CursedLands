@@ -25,6 +25,7 @@
 #include "EIMapActor.h"
 #include "EIUnrealConvert.h"
 #include "Engine/StaticMesh.h"
+#include "Materials/Material.h"
 #include "StaticMeshResources.h"
 #include "HAL/IConsoleManager.h"
 #include "Engine/World.h"
@@ -39,7 +40,7 @@
 
 namespace
 {
-constexpr double BuildBudgetMs = 2.5;  // BUILD_US: the game thread's grass work in a frame while the field fills from empty
+constexpr double BuildBudgetMs = 2.5;  // BUILD_US: the game thread's grass work in a frame while filling or catching up
 constexpr float LodHysteresis = 2.0f;  // LOD_HYSTERESIS
 constexpr int32 FillingChunks = 16;    // under this many chunks the field is filling (map entry, a jump): BUILD_US, not one a frame
 
@@ -119,9 +120,8 @@ void AEIGrass::Setup(AEIMapActor* InMap, const FString& MapName)
 	if(GraphicsState.grass)Material = UMaterialInstanceDynamic::Create(Base, this);
 	RefreshMaterialLighting();
 	// The tuft meshes: the shade rides in the vertex colour.
-	for (const bool bNear : GraphicsState.grass?TArray<bool>{true,false}:TArray<bool>{})
+	auto BuildTuft = [this](const ei::grass::BladeMesh& B)
 	{
-		const ei::grass::BladeMesh B = ei::grass::bladeMesh(bNear);
 		std::vector<ei::Color> Colors;
 		for (float S : B.shade)
 		{
@@ -133,9 +133,15 @@ void AEIGrass::Setup(AEIMapActor* InMap, const FString& MapName)
 		In.UV = &B.uv;
 		In.Colors = &Colors;
 		In.Indices = &B.indices;
-		(bNear ? NearMesh : FarMesh) = EIUnreal::BuildMesh(this, In, Material, false);
+		return EIUnreal::BuildMesh(this, In, Material, false);
+	};
+	if (GraphicsState.grass)
+	{
+		NearMesh = BuildTuft(ei::grass::meadowMesh(true));
+		FarMesh = BuildTuft(ei::grass::meadowMesh(false));
+		ShadowMesh = BuildTuft(ei::grass::bladeMesh(false));
 	}
-	if (GraphicsState.grass && (!NearMesh || !FarMesh))
+	if (GraphicsState.grass && (!NearMesh || !FarMesh || !ShadowMesh))
 	{
 		SetActorTickEnabled(false);
 		return;
@@ -169,8 +175,67 @@ void AEIGrass::Setup(AEIMapActor* InMap, const FString& MapName)
 		PressureTexture->UpdateResource();
 		if(Material)Material->SetTextureParameterValue(TEXT("Pressure"), PressureTexture);
 	}
+	// CL-989: the map owns the receiver. Only published grass writes the field.
+	if (InMap->GetTerrainMaterial() && !FParse::Param(FCommandLine::Get(), TEXT("EINoGrassContact")))
+	{
+		const FVector2D Size = InMap->SizeEI();
+		ContactField.init(FMath::CeilToInt(FMath::Max(Size.X, Size.Y)));
+		const int32 Side = ContactField.side;
+		if (Side > 0)
+			GrassContact = UTexture2D::CreateTransient(Side, Side, PF_R8G8B8A8, NAME_None,
+				TConstArrayView64<uint8>(ContactField.pixels.data(), ContactField.pixels.size()));
+		if (GrassContact)
+		{
+			GrassContact->SRGB = false;
+			GrassContact->Filter = TF_Bilinear;
+			GrassContact->AddressX = TA_Clamp;
+			GrassContact->AddressY = TA_Clamp;
+			GrassContact->UpdateResource();
+			InMap->GetTerrainMaterial()->SetTextureParameterValue(TEXT("GrassContact"), GrassContact);
+		}
+	}
     SetupTemporalHistory();
     SetActorTickEnabled(true);
+}
+
+void AEIGrass::UploadContact(ei::grass::ContactField::Rect Area)
+{
+	if (!Area.w || !Area.h) return;
+	// Copy only this square. The render thread can still be consuming it when
+	// the next grass job changes the field.
+	const uint32 Pitch = Area.w * 4;
+	uint8* Copy = static_cast<uint8*>(FMemory::Malloc(Pitch * Area.h));
+	for (int Row = 0; Row < Area.h; ++Row)
+		FMemory::Memcpy(Copy + Row * Pitch, ContactField.pixels.data() +
+			4 * ((Area.y + Row) * ContactField.side + Area.x), Pitch);
+	auto* Region = new FUpdateTextureRegion2D(Area.x, Area.y, 0, 0, Area.w, Area.h);
+	GrassContact->UpdateTextureRegions(0, 1, Region, Pitch, 4, Copy,
+		[](uint8* Data, const FUpdateTextureRegion2D* Regions) { FMemory::Free(Data); delete Regions; });
+}
+
+void AEIGrass::NearContact(FIntPoint Key, const TArray<FTransform>* Roots)
+{
+	if (!GrassContact) return;
+	constexpr int Width = int(ei::grass::Chunk);
+	const auto Area = ContactField.clear(Key.X * Width, Key.Y * Width, Width, false);
+	if (Roots)
+		for (const FTransform& Root : *Roots)
+		{
+			const FVector P = Root.GetTranslation();
+			ContactField.stamp(Area, float(P.X / 100), float(-P.Y / 100), 0);
+		}
+	UploadContact(Area);
+}
+
+void AEIGrass::FarContact(ei::fargrass::Key Key, const std::vector<ei::fargrass::Patch>* Roots)
+{
+	if (!GrassContact) return;
+	const int Width = int(ei::fargrass::Tile) << Key.z;
+	const auto Area = ContactField.clear(Key.x * Width, Key.y * Width, Width, true);
+	if (Roots)
+		for (const auto& P : *Roots)
+			ContactField.stamp(Area, P.root.x, P.root.y, P.member ? 2 : 1);
+	UploadContact(Area);
 }
 
 void AEIGrass::SetupTemporalHistory()
@@ -445,6 +510,77 @@ UHierarchicalInstancedStaticMeshComponent* AEIGrass::Install(const FGrassJob& Jo
 	return H;
 }
 
+// A separate coarse silhouette keeps the same roots and topology across
+// visual LOD switches. NvRTX shares one simulated WPO mesh among instances,
+// so the radial weight belongs in each transform, not the shared shader.
+void AEIGrass::UpdateShadow(FChunk& Chunk, const FVector& Origin, bool bWanted)
+{
+	if (!bWanted || Chunk.Roots.IsEmpty())
+	{
+		if (Chunk.Shadow) Chunk.Shadow->DestroyComponent();
+		Chunk.Shadow = nullptr;
+		Chunk.ShadowFocus = FVector2D(-1.e9, -1.e9);
+		Chunk.bFading = false;
+		return;
+	}
+	const FVector2D Focus(Origin);
+	if (Focus.Equals(Chunk.ShadowFocus, 5.0)) return;
+	Chunk.ShadowFocus = Focus;
+	// Unchanged inner chunks need no uploads. Outside the disk, don't
+	// allocate an ISM just to submit a set of fully collapsed instances.
+	const double Full = (ei::grass::PathShadowRange - LodHysteresis - ei::grass::Chunk) * 100.0;
+	const FVector Centre = Chunk.Mesh->Bounds.Origin;
+	if (Chunk.Shadow && !Chunk.bFading && FVector::Dist2D(Centre, Origin) + Chunk.Mesh->Bounds.SphereRadius <= Full) return;
+	TArray<FTransform> Instances;
+	Instances.Reserve(Chunk.Roots.Num());
+	bool bAny = false, bReduced = false;
+	for (const FTransform& Root : Chunk.Roots)
+	{
+		const float Metres = float(FVector::Dist2D(Origin, Root.GetLocation()) * 0.01);
+		const float Scale = 1.0f - ei::grass::pathShadowFade(Metres, LodHysteresis);
+		bReduced |= Scale < 1;
+		bAny |= Scale > 0;
+		// Avoid singular transforms in the acceleration structure. A
+		// collapsed blade here is less than a millimetre high.
+		FTransform& Instance = Instances.Add_GetRef(Root);
+		Instance.MultiplyScale3D(FVector(0.75 * FMath::Max(Scale, 0.001f)));
+	}
+	if (!bAny)
+	{
+		if (Chunk.Shadow) Chunk.Shadow->DestroyComponent();
+		Chunk.Shadow = nullptr;
+		Chunk.bFading = false;
+		return;
+	}
+	Chunk.bFading = bReduced;
+	if (!Chunk.Shadow)
+	{
+		auto* H = NewObject<UInstancedStaticMeshComponent>(this);
+		Chunk.Shadow = H;
+		H->SetStaticMesh(ShadowMesh);
+		// EvaluateWPO=1 overrides the component switch. Use an opaque
+		// material without WPO so a representative cannot deform the group.
+		H->SetMaterial(0, UMaterial::GetDefaultMaterial(MD_Surface));
+		H->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		H->SetCanEverAffectNavigation(false);
+		H->SetHiddenInGame(true);
+		H->SetCastShadow(true);
+		H->bCastHiddenShadow = true;
+		H->bAffectDistanceFieldLighting = false;
+		H->bCastShadowAsTwoSided = true;
+		// GPU scene otherwise culls individual tufts below one degree
+		// even with InstancedStaticMeshes.Culling disabled (CL-989).
+		H->RayTracingGroupId = int32(GetUniqueID() & 0x7fffffffu);
+		H->SetupAttachment(RootComponent);
+		H->RegisterComponent();
+		H->AddInstances(Instances, false, true, false);
+	}
+	else
+	{
+		Chunk.Shadow->BatchUpdateInstancesTransforms(0, Instances, true, false, true);
+	}
+}
+
 void AEIGrass::ApplyMaterialLightingMode(int32 Mode)
 {
     if (!Material) { AppliedGroundNormal = -1.0f; return; }
@@ -523,21 +659,38 @@ void AEIGrass::Tick(float DeltaSeconds)
 	UpdatePressure(FX, FY);
 	const float C = ei::grass::Chunk;
 	const bool bTraceScene = EIRayTracedSceneRequested();
-	const bool SampledNow = EIRenderLighting::PlansSampledLighting();
-	const bool bPathTracing = EIRenderLighting::EffectiveMode() >= 2;
+	// Exercise the responsive PT grass budget on stock builds too. The stock
+	// progressive tracer uses its RT geometry for the primary view.
+	static const bool bProbeBudget = FParse::Param(FCommandLine::Get(), TEXT("EIGrassPTBudget")) && !EIPathTracingRequested();
+	const bool SampledNow = EIRenderLighting::PlansSampledLighting() || bProbeBudget;
+	const bool bPathTracing = EIRenderLighting::EffectiveMode() >= 2 || bProbeBudget;
 	const FVector EyeUE = PC->PlayerCameraManager->GetCameraLocation();
 	const auto* Camera = Cast<AEICameraPawn>(PC->GetViewTarget());
 	// Keep the tactical board's grass in range even when the camera is high
 	// above it. Direct views centre the budget on the player camera.
 	const FVector ShadowOrigin = Camera && Camera->HasDirectSubject() ? EyeUE : FocusUE;
+	auto ShadowCentre = [&](const FIntPoint& K)
+	{
+		return FVector((K.X + 0.5f) * C * 100.0f, -(K.Y + 0.5f) * C * 100.0f, FocusUE.Z);
+	};
 	auto TraceChunk = [&](const FIntPoint& K, bool bWasVisible, float Hysteresis)
 	{
 		if (!bTraceScene || !SampledNow) return bTraceScene;
-		const FVector Centre((K.X + 0.5f) * C * 100.0f, -(K.Y + 0.5f) * C * 100.0f, FocusUE.Z);
-		const double DistanceSquared = bPathTracing ? FVector::DistSquared2D(Centre, ShadowOrigin)
-			: FVector::DistSquared(Centre, EyeUE);
+		if (bPathTracing) return false; // UpdateShadow supplies sampled PT.
+		const FVector Centre = ShadowCentre(K);
+		const double DistanceSquared = FVector::DistSquared(Centre, EyeUE);
+		return ei::grass::sampledShadowChunk(float(DistanceSquared / 10000.0), 12.0f, bWasVisible, Hysteresis);
+	};
+	auto WantsShadow = [&](const FIntPoint& K, bool bResident)
+	{
+		static const bool bDisable = FParse::Param(FCommandLine::Get(), TEXT("EINoGrassShadowProxy"));
+		if (!bTraceScene || !bPathTracing || bDisable) return false;
+		const FVector Centre = ShadowCentre(K);
+		// Include the half diagonal so all four corners are fully faded
+		// before dropping a component, in either direction of travel.
+		const double DistanceSquared = FVector::DistSquared2D(Centre, ShadowOrigin);
 		return ei::grass::sampledShadowChunk(float(DistanceSquared / 10000.0),
-			bPathTracing ? ei::grass::PathShadowRange : 12.0f, bWasVisible, Hysteresis);
+			ei::grass::PathShadowRange + C * UE_SQRT_2 * 0.5f, bResident, LodHysteresis);
 	};
 	// The distance from the focus to the nearest point of a chunk's square.
 	auto Reach = [FX, FY, C](const FIntPoint& K)
@@ -559,14 +712,17 @@ void AEIGrass::Tick(float DeltaSeconds)
 	NearChunks = 0;
 	for (auto It = Live.CreateIterator(); It; ++It)
 	{
-		if (Reach(It.Key()) > ei::grass::Range + C * 0.5f)
+		if (Reach(It.Key()) > ei::grass::StreamRange + 0.5f)
 		{
+			if (It.Value().Count) NearContact(It.Key());
 			Tufts -= It.Value().Count;
+			if(It.Value().Shadow)It.Value().Shadow->DestroyComponent();
 			if(It.Value().Mesh)It.Value().Mesh->DestroyComponent();
 			if(It.Value().Lip)It.Value().Lip->DestroyComponent();
 			It.RemoveCurrent();
 			continue;
 		}
+		UpdateShadow(It.Value(), ShadowOrigin, WantsShadow(It.Key(), It.Value().Shadow != nullptr));
 		const float D = CentreDistance(It.Key());
 		for (UHierarchicalInstancedStaticMeshComponent* TuftMesh : {It.Value().Mesh.Get(), It.Value().Lip.Get()})
 		if (TuftMesh)
@@ -612,7 +768,7 @@ void AEIGrass::Tick(float DeltaSeconds)
 	const ei::Vec2 Lead = ei::grass::lead({float(FocusVelocity.X), float(FocusVelocity.Y)});
 	if (FVector2D::Distance(FocusEI, PlanFocus) > 0.05 || FVector2D::Distance(FVector2D(Lead.x, Lead.y), PlanLead) > 0.25)
 	{
-		PlanOrder = ei::grass::buildOrder({FX, FY}, Lead, float(MapSize.X), float(MapSize.Y));
+		PlanOrder = ei::grass::buildOrder({FX, FY}, Lead, float(MapSize.X), float(MapSize.Y), ei::grass::StreamRange);
 		PlanFocus = FocusEI;
 		PlanLead = FVector2D(Lead.x, Lead.y);
 	}
@@ -622,9 +778,9 @@ void AEIGrass::Tick(float DeltaSeconds)
 	{
 		Missing += Live.Contains(FIntPoint(X, Y)) ? 0 : 1;
 	}
-	// One finished chunk a frame: HISM creation and its instance upload (the near chunks). While
-	// the field fills from empty, as Godot's _finish_grass_jobs, up to BUILD_US.
-	const bool bFilling = Live.Num() < FillingChunks;
+	// Keep a row warm on every side, including behind us for W/S reversals.
+	// Use the initial fill budget when a pan uncovers several chunks at once.
+	const bool bFilling = Live.Num() < FillingChunks || Missing > 1;
 	int32 Installed = 0;
 	for (int32 I = 0; I < Jobs.Num();)
 	{
@@ -634,7 +790,7 @@ void AEIGrass::Tick(float DeltaSeconds)
 			++I;
 			continue;
 		}
-		const bool bWanted = !Job->bStale && Job->Revision == GraphicsRevision && !Live.Contains(Job->Key) && Reach(Job->Key) <= ei::grass::Range
+		const bool bWanted = !Job->bStale && Job->Revision == GraphicsRevision && !Live.Contains(Job->Key) && Reach(Job->Key) <= ei::grass::StreamRange + 0.5f
 			&& Live.Num() < ei::grass::MaxChunks;
 		if (bWanted && Installed > 0 && (!bFilling || (FPlatformTime::Seconds() - Start) * 1000.0 > BuildBudgetMs))
 		{
@@ -656,6 +812,9 @@ void AEIGrass::Tick(float DeltaSeconds)
 			Chunk.Mesh = Install(*Job, bNear, TraceChunk(K, false, 0.0f));
 			if (Job->LipTransforms.Num() > 0) Chunk.Lip = Install(*Job, bNear, TraceChunk(K, false, 0.0f), true);
 			LipTufts += Job->LipTransforms.Num();
+			if (!Job->Transforms.IsEmpty()) NearContact(K, &Job->Transforms);  // cliff lips remain shadow-free
+			Chunk.Roots = MoveTemp(Job->Transforms);
+			UpdateShadow(Chunk, ShadowOrigin, WantsShadow(K, false));
 		}
 		Chunk.Count = (Chunk.Mesh ? Chunk.Mesh->GetInstanceCount() : 0) + (Chunk.Lip ? Chunk.Lip->GetInstanceCount() : 0);
 		Tufts += Chunk.Count;
@@ -683,11 +842,11 @@ void AEIGrass::Tick(float DeltaSeconds)
 	const double FrameBuildMs = (FPlatformTime::Seconds() - Start) * 1000.0;
 	BuildMs += FrameBuildMs;
 	{
-		// The bare patch: wanted chunks within the far field's 28 m hole that have no grass yet.
+		// Measure missing grass through the midpoint of the blend (28 m).
 		int32 Gap = 0, Disk = 0;
 		for (const auto& [X, Y] : Order)
 		{
-			if (ei::grass::reach(X, Y, {FX, FY}) < ei::grass::FadeStart)
+			if (ei::grass::reach(X, Y, {FX, FY}) < (ei::grass::FadeStart + ei::grass::Range) * 0.5f)
 			{
 				++Disk;
 				Gap += Live.Contains(FIntPoint(X, Y)) ? 0 : 1;
@@ -709,10 +868,21 @@ void AEIGrass::Tick(float DeltaSeconds)
 	// far_grass.gd tick runs every frame once the near field's first geometry is in. Holding it back while near chunks
 	// build, as a scroll always has them, left its hole and tiles behind: near grass, a bare band, then far grass.
 	const bool bNearBusy = Missing > 0 && Live.Num() < ei::grass::MaxChunks;
-	bFarStarted |= !bNearBusy;
+	// The speculative outer row may stay busy throughout a pan.
+	bFarStarted |= !bNearBusy || Live.Num() >= FillingChunks;
 	if (bFar && bFarStarted)
 	{
 		UpdateFar(FocusUE, bNearBusy);
+	}
+	if (GrassContact && PlanMap && PlanMap->GetTerrainMaterial())
+	{
+		const auto* Day = ChannelDay;
+		const float End = Day && Day->FogEndM > 0 ? Day->FogEndM : 300.0f;
+		const float StartFog = Day && Day->FogEndM > 0 ? Day->FogStartM : 100.0f;
+		auto* Land = PlanMap->GetTerrainMaterial();
+		Land->SetVectorParameterValue(TEXT("GrassContactView"), FLinearColor(FX, FY,
+			float(ContactField.density) / ContactField.side, End));
+		Land->SetScalarParameterValue(TEXT("GrassContactFogStart"), FMath::Max(StartFog, End - 16.0f));
 	}
 }
 
@@ -762,7 +932,7 @@ void AEIGrass::UpdateFar(const FVector& FocusUE, bool bNearBusy)
 		}
 		bTileBuilt = true;
 		const double T0 = FPlatformTime::Seconds();
-		const std::vector<ei::fargrass::Patch> Placed = ei::fargrass::tile(*Field, Colour, Blocked, Seed, K);
+		std::vector<ei::fargrass::Patch> Placed = ei::fargrass::tile(*Field, Colour, Blocked, Seed, K);
 		UHierarchicalInstancedStaticMeshComponent* H = NewObject<UHierarchicalInstancedStaticMeshComponent>(this);
 		H->SetStaticMesh(PatchMesh);
 		H->SetMaterial(0, FarMaterial);
@@ -792,13 +962,13 @@ void AEIGrass::UpdateFar(const FVector& FocusUE, bool bNearBusy)
 			}
 			H->MarkRenderStateDirty();
 		}
-		Far[K] = {H, Transforms.Num()};
+		Far[K] = {H, Transforms.Num(), std::move(Placed)};
 		FarPatches += Transforms.Num();
 		++FarBuilt;
 		FarMaxTileMs = FMath::Max(FarMaxTileMs, (FPlatformTime::Seconds() - T0) * 1000.0);
 	}
-	FarBuildMs += (FPlatformTime::Seconds() - Start) * 1000.0;
 	PublishFar();
+	FarBuildMs += (FPlatformTime::Seconds() - Start) * 1000.0;
 }
 
 void AEIGrass::PublishFar()
@@ -809,10 +979,15 @@ void AEIGrass::PublishFar()
 	std::map<ei::fargrass::Key, bool> Built;
 	for (const auto& [K, Tile] : Far) Built[K] = Tile.bShown;
 	const ei::fargrass::Publication P = ei::fargrass::publish(FarPlan, Built);
+	// Clear the old level before stamping a replacement over the same ground.
+	for (const auto& K : P.retire)
+		if (const auto It = Far.find(K); It != Far.end() && It->second.bShown && It->second.Count) FarContact(K);
 	for (const ei::fargrass::Key& K : P.show)
 	{
 		FFarTile& Tile = Far[K];
 		Tile.bShown = true;
+		if (Tile.Count) FarContact(K, &Tile.PendingRoots);
+		std::vector<ei::fargrass::Patch>().swap(Tile.PendingRoots);
 		if (Tile.Mesh) Tile.Mesh->SetVisibility(true);
 		++FarShown;
 	}
@@ -862,29 +1037,42 @@ void AEIGrass::RetireRegions(const TArray<FBox2D>& Bounds)
  // streaming budget rebuilds them; no work is added to ordinary Tick paths.
  for(auto It=Live.CreateIterator();It;++It)if(Affected(It.Key().X*ei::grass::Chunk,It.Key().Y*ei::grass::Chunk,ei::grass::Chunk))
  {
+  if (It.Value().Count) NearContact(It.Key());
   Tufts-=It.Value().Count;
+  if(It.Value().Shadow)It.Value().Shadow->DestroyComponent();
   if(It.Value().Mesh)It.Value().Mesh->DestroyComponent();if(It.Value().Lip)It.Value().Lip->DestroyComponent();It.RemoveCurrent();
  }
  // A job placed from the old boxes is dropped when it finishes; the plan starts the chunk again.
  for(const auto& Job:Jobs)if(Affected(Job->Key.X*ei::grass::Chunk,Job->Key.Y*ei::grass::Chunk,ei::grass::Chunk))Job->bStale=true;
  for(auto It=Far.begin();It!=Far.end();){const double Size=std::ldexp(double(ei::fargrass::Tile),It->first.z);
-  if(Affected(It->first.x*Size,It->first.y*Size,Size)){FarPatches-=It->second.Count;if(It->second.Mesh)It->second.Mesh->DestroyComponent();It=Far.erase(It);++FarRetired;}else ++It;
+  if(Affected(It->first.x*Size,It->first.y*Size,Size)){if(It->second.bShown && It->second.Count)FarContact(It->first);FarPatches-=It->second.Count;if(It->second.Mesh)It->second.Mesh->DestroyComponent();It=Far.erase(It);++FarRetired;}else ++It;
  }
 }
 
 
 void AEIGrass::RetireGraphics()
 {
+ if (GrassContact)
+ {
+    if (Map.IsValid())
+        if (auto* Land = Map->GetTerrainMaterial())
+        {
+            Land->SetVectorParameterValue(TEXT("GrassContactView"), FLinearColor::Transparent);
+            Land->SetTextureParameterValue(TEXT("GrassContact"), nullptr);
+        }
+    GrassContact = nullptr;
+ }
+ ContactField = {};
  WaitJobs();SharedAtlases.Reset();AtlasesLoaded=0;AtlasLoadMs=0;FocusVelocity=FVector2D::ZeroVector;LastFocusTime=-1;PlanOrder.clear();PlanFocus=FVector2D(-1.e9,-1.e9);
  if(GrassRenderHistory){GrassRenderHistory->Stop();GrassRenderHistory.Reset();}
  GrassHistoryTextures.Reset();
  GrassHistoryFocus=GrassHistoryPressureFocus=FLinearColor::Transparent;
  SetActorTickEnabled(false);
- for(auto& Item:Live)for(auto* Component:{static_cast<USceneComponent*>(Item.Value.Mesh.Get()),static_cast<USceneComponent*>(Item.Value.Lip.Get())})if(IsValid(Component))Component->DestroyComponent();
+ for(auto& Item:Live)for(auto* Component:{static_cast<USceneComponent*>(Item.Value.Shadow.Get()),static_cast<USceneComponent*>(Item.Value.Mesh.Get()),static_cast<USceneComponent*>(Item.Value.Lip.Get())})if(IsValid(Component))Component->DestroyComponent();
  for(auto& Item:Far)if(IsValid(Item.second.Mesh))Item.second.Mesh->DestroyComponent();
  Live.Reset();Far.clear();FarPlan.clear();FarPlanFocus=FVector2D(-1.e9,-1.e9);FarPlanTime=-1;bFar=false;
  Material=nullptr;AppliedGroundNormal=-1.0f;FarMaterial=nullptr;
- NearMesh=nullptr;FarMesh=nullptr;PatchMesh=nullptr;PressureTexture=nullptr;
+ NearMesh=nullptr;FarMesh=nullptr;ShadowMesh=nullptr;PatchMesh=nullptr;PressureTexture=nullptr;
  Field.reset();Pressure=ei::grass::Pressure{};LastPressureTime=-1;PendingPressure=0;PressureTicks=0;
  Atlases.clear();
  Tufts=ChunksBuilt=NearChunks=UnderScenery=0;BuildMs=0;
@@ -927,6 +1115,13 @@ void AEIGrass::AppendBenchStats(const UWorld* World, FJsonObject& Out)
 		J->SetNumberField(TEXT("game_thread_ms_per_frame"), S.Frames ? S.FrameMs / S.Frames : 0.0);
 		J->SetNumberField(TEXT("game_thread_ms_frame_max"), S.MaxFrameMs);
 		J->SetNumberField(TEXT("tufts"), It->Tufts);
+		int32 Fading = 0;
+		for (const auto& Pair : It->Live)
+		{
+			const auto* Mesh = Pair.Value.Shadow.Get();
+			if (Mesh && Mesh->bVisibleInRayTracing && Mesh->GetInstanceCount() && Pair.Value.bFading) ++Fading;
+		}
+		J->SetNumberField(TEXT("fading_traced_chunks"), Fading);
 		J->SetNumberField(TEXT("under_scenery"), It->UnderScenery);
 		J->SetNumberField(TEXT("atlases_loaded"), It->AtlasesLoaded);
 		J->SetNumberField(TEXT("atlas_load_ms"), It->AtlasLoadMs);
@@ -948,7 +1143,7 @@ void AEIGrass::GraphicsFields(FJsonObject& Out)const
  TArray<UStaticMeshComponent*> Meshes;GetComponents<UStaticMeshComponent>(Meshes);
  // Diagnostic getters only: no renderer proxy/TLAS pointer is read here.
  const auto ComponentRole=[&](const UStaticMeshComponent* Mesh){
-  for(const auto& Item:Live){if(Mesh==Item.Value.Mesh||(Item.Value.Lip&&Mesh==Item.Value.Lip))return Item.Value.bNear?TEXT("near_blades"):TEXT("coarse_blades");}
+  for(const auto& Item:Live){if(Mesh==Item.Value.Shadow)return TEXT("shadow_blades");if(Mesh==Item.Value.Mesh||(Item.Value.Lip&&Mesh==Item.Value.Lip))return Item.Value.bNear?TEXT("near_blades"):TEXT("coarse_blades");}
   for(const auto& Item:Far)if(Mesh==Item.second.Mesh)return TEXT("far_patches");return TEXT("unclassified");
  };
  for(const auto* Mesh:Meshes)if(IsValid(Mesh)){

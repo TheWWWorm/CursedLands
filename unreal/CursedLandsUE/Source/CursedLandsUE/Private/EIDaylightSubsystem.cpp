@@ -475,11 +475,48 @@ float UEIDaylightSubsystem::CurrentHour() const
 	return Script ? Script->WorldHour : 12.0f;
 }
 
+void UEIDaylightSubsystem::SetSceneFogColour(const std::array<float, 3>& Colour)
+{
+	if (AExponentialHeightFog* F = Fog.Get())
+		F->GetComponent()->SetFogInscatteringColor(Linear({Colour[0], Colour[1], Colour[2]}) * (EIFullLight() / UE_PI));
+	if (BorderMaterial)
+		BorderMaterial->SetVectorParameterValue(TEXT("FogColour"), FLinearColor(Colour[0], Colour[1], Colour[2], EIFullLight() / UE_PI));
+}
+
+FColor UEIDaylightSubsystem::SceneFogColour() const
+{
+	if (const auto* F = Fog.Get())
+	{
+		auto Colour = F->GetComponent()->FogInscatteringLuminance * (UE_PI / EIFullLight());
+		Colour.A = 1.f;
+		return Colour.ToFColorSRGB();
+	}
+	return FColor::Transparent;
+}
+
+void UEIDaylightSubsystem::SetBackgroundColor(float R, float G, float B)
+{
+	// ScriptArgs::Colour and SceneRenderer::SetFogColour use byte channels.
+	if (!bStarted || !FMath::IsFinite(R) || !FMath::IsFinite(G) || !FMath::IsFinite(B)) return;
+	const auto Channel = [](float C) { return FMath::RoundToFloat(FMath::Clamp(C, 0.f, 255.f)) / 255.f; };
+	SetSceneFogColour({Channel(R), Channel(G), Channel(B)});
+	LastScriptFog = SceneFogColour();
+	bScriptFog = true;
+}
+
 void UEIDaylightSubsystem::Tick(float DeltaTime)
 {
 	if (!bStarted)
 	{
 		return;
+	}
+	// WorldClient::UpdateLighting restores the scene fog on the next draw,
+	// even under a fixed clock. Leave the zone palette and storm intact.
+	if (bScriptFog)
+	{
+		SetSceneFogColour(FogColor);
+		if (AppliedSand > 0.f) ApplySandHaze(AppliedSand);
+		bScriptFog = false;
 	}
     RefreshGraphics();
 	// GitHub #293 (Q-95): figure_lighting's coefficient on the units' and map objects' sun and character light

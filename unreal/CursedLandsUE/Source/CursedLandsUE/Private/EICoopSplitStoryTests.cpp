@@ -420,6 +420,15 @@ bool FEICoopSplitGuestBaseTripTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("the party is split"), Session->AwayAtBase().IsEmpty());
 	TestTrue(TEXT("the party's exits wait"), EILmp::TripHeld(*WorldMode, false));
 	TestFalse(TEXT("nothing is saved"), WorldMode->QuickSave());
+	// CL-994: the host's keys and ring know it as a guest's do (before: they offered the save), and both may load.
+	for (const int64 Player : {int64(0), int64(2)})
+	{
+		FEIQuickFacts Facts = UEICoopSessionSubsystem::QuickFacts(WorldMode, Player);
+		Facts.Permissions = 4 | 8;
+		TestEqual(TEXT("the split refuses a save on either seat"), FString(AEICampaignViewController::FieldQuickRefusal(true, Facts)),
+			FString(TEXT("The game cannot be saved while a player is away at the base.")));
+		TestNull(TEXT("and no load"), AEICampaignViewController::FieldQuickRefusal(false, Facts));
+	}
 	State->LmpOwners.loaded(2, TCHAR_TO_UTF8(*Base), State->LmpOwners.generationOf(2));
 	// Stepped with the session's frame outside LMP, its story frozen.
 	const int64 Serial = Context->Serial;

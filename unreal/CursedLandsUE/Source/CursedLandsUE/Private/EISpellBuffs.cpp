@@ -8,8 +8,7 @@
 // hears the end warning (magic\end1.wav) while an effect has under 30 ticks
 // left. A load brings effects back as already running (RestoreBuffs).
 // Invisibility's screen door is the figure's (AEIUnit::Tick, SetStealth). The
-// stench's smell detectability only feeds GameSound's combat flag 1, which
-// neither game's music reads (the port computes flag 2 alone).
+// script EnemyNear check reads stench through AEIUnit::Smell.
 
 #include "EISpells.h"
 #include "EIUnitView.h"
@@ -22,7 +21,7 @@
 #include "EICoopReplica.h"
 #include "EICoopSessionSubsystem.h"
 
-void UEISpellSubsystem::ApplyBuff(const ei::spells::Spell& P, AEIUnit* Target)
+void UEISpellSubsystem::ApplyBuff(const ei::spells::Spell& P, AEIUnit* Target, float VisualPower)
 {
 	std::string Name;
 	ei::spells::Buff B;
@@ -47,8 +46,9 @@ void UEISpellSubsystem::ApplyBuff(const ei::spells::Spell& P, AEIUnit* Target)
 	const FString Effect = UTF8_TO_TCHAR(Name.c_str());
 	if (ei::spells::magicEffectShown(P.code))
 	{
-		MagicFx(Target, UTF8_TO_TCHAR(P.code.c_str()), float(P.duration) * ei::play::LogicTick, ei::spells::strength(P));
-		Target->BuffShown.Add(Effect, {UTF8_TO_TCHAR(P.code.c_str()), ei::spells::strength(P)});
+		const float Power = VisualPower >= 0.f ? VisualPower : ei::spells::strength(P);
+		MagicFx(Target, UTF8_TO_TCHAR(P.code.c_str()), float(P.duration) * ei::play::LogicTick, Power);
+		Target->BuffShown.Add(Effect, {UTF8_TO_TCHAR(P.code.c_str()), Power});
 		if (bAutoHeal) Target->BuffQuiet.Add(Effect);  // MagicFx's warn: an automatic cast has none
 		else Target->BuffQuiet.Remove(Effect);
 	}
@@ -120,6 +120,23 @@ void UEISpellSubsystem::MagicFx(AEIUnit* U, const FString& Code, float Secs, flo
 void UEISpellSubsystem::PresentMagicFx(AActor* U, const FString& Code, float Secs, float K, bool bReplay, bool bWarn, bool bNamed)
 {
 	if (!U) return;
+	// A normal cast has positive strength. Explicit removal stops its emitter
+	// and takes the ordinary end burst and sound on the next presentation tick.
+	if (!bReplay && Secs == 0.f && K == 0.f)
+	{
+		AEIParticles* Fx = AEIParticles::Find(this);
+		MagicEmitters.RemoveAll([Fx, U, &Code](const FMagicEmitter& E)
+		{
+			if (E.Unit.Get() != U || E.Code != Code) return false;
+			if (Fx && Fx->HasEffect(E.Id)) Fx->RemoveEffect(E.Id);
+			return true;
+		});
+		for (auto& E : BurstEnds)
+			if (E.Unit.Get() == U && E.Code == Code) E.Left = 1.f;
+		for (auto& E : EffectSounds)
+			if (E.Unit.Get() == U && E.Code == Code) E.Left = 1;
+		return;
+	}
 	const std::string C = TCHAR_TO_UTF8(*Code);
 	const int32 LifeTicks = FMath::Max(1, FMath::RoundToInt(Secs / ei::play::LogicTick));
 	if (AEIParticles* Fx = AEIParticles::Find(this))

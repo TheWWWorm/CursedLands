@@ -123,6 +123,12 @@ struct Kernel::Impl {
 		}
 		return true;
 	}
+	bool arrays = false;
+
+	static bool cleanText(const std::string& text) {
+		for (unsigned char c : text) if (c < 32 || c == 127) return false;
+		return validUtf8(text);
+	}
 	Value read(int index, bool& valid, std::set<const void*>& seen, int& count, int depth) {
 		if (++count > 16384 || depth > 32 || !lua_checkstack(L, 8)) {
 			valid = false;
@@ -149,7 +155,9 @@ struct Kernel::Impl {
 				valid = false;
 				return {};
 			}
-			return Value::makeString(std::string(s, size));
+			std::string text(s, size);
+			if (arrays && !cleanText(text)) valid = false;
+			return Value::makeString(text);
 		}
 		case LUA_TTABLE: {
 			const void* id = lua_topointer(L, index);
@@ -159,11 +167,13 @@ struct Kernel::Impl {
 			}
 			const int at = index > 0 ? index : lua_gettop(L) + index + 1;
 			Value d = Value::makeObject();
+			bool indexed = false;
 			lua_pushnil(L);
 			while (lua_next(L, at)) {
 				// A number key is written as Lua prints it (the Godot table's float key).
 				std::string key;
 				if (lua_type(L, -2) == LUA_TSTRING) {
+					if (arrays && indexed) valid = false;
 					size_t n = 0;
 					const char* k = lua_tolstring(L, -2, &n);
 					// A key is converted like a string value: the same 1 MiB cap and the same conversion budget
@@ -171,7 +181,14 @@ struct Kernel::Impl {
 					count += int((n + 127) / 128);
 					if (n > 1048576 || count > 16384) valid = false;
 					else key.assign(k, n);
+					if (arrays && !cleanText(key)) valid = false;
 				} else if (lua_type(L, -2) == LUA_TNUMBER && std::isfinite(lua_tonumber(L, -2))) {
+					if (arrays) {
+						if (!indexed && !d.object.empty()) valid = false;
+						const double i = lua_tonumber(L, -2);
+						if (i < 1 || i > 16384 || i != std::floor(i)) valid = false;
+						indexed = true;
+					}
 					char buffer[64];
 					std::snprintf(buffer, sizeof buffer, "%.14g", lua_tonumber(L, -2));
 					key = buffer;
@@ -188,6 +205,15 @@ struct Kernel::Impl {
 				d.object[key] = std::move(v);
 			}
 			seen.erase(id);
+			if (indexed && valid) {
+				Value list = Value::makeArray();
+				for (size_t i = 1; i <= d.object.size(); ++i) {
+					auto it = d.object.find(std::to_string(i));
+					if (it == d.object.end()) { valid = false; return {}; }
+					list.array.push_back(std::move(it->second));
+				}
+				return list;
+			}
 			return d;
 		}
 		default: valid = false; return {};
@@ -325,8 +351,9 @@ Result Kernel::configure(const std::map<std::string, std::string>& sources, cons
 	return out;
 }
 
-Result Kernel::invoke(const std::string& name, const std::vector<Value>& arguments) {
+Result Kernel::invoke(const std::string& name, const std::vector<Value>& arguments, bool arrays) {
 	Impl& k = *impl_;
+	k.arrays = arrays;
 	lua_State* L = k.L;
 	if (!L || k.busy) return failure("Lua runtime is unavailable or already executing");
 	if (arguments.size() > 32) return failure("Too many Lua arguments");
@@ -356,12 +383,12 @@ Result activate(const Bundle& bundle) {
 	return r;
 }
 
-Transform transform(const std::vector<Bundle>& bundles, const std::string& hookName, double value, Value context, const std::string& campaign,
-	const std::string& mode, const OptionOverrides* overrides) {
-	Transform out;
+DataTransform transformData(const std::vector<Bundle>& bundles, const std::string& hookName, const Value& value, Value context,
+	const std::string& campaign, const std::string& mode, const Validate& validate, const OptionOverrides* overrides) {
+	DataTransform out;
 	out.value = value;
 	const Hook* bounds = hook(hookName);
-	if (!bounds) {
+	if (!bounds || bounds->structured != bool(validate)) {
 		out.ok = false;
 		out.error = "unknown hook " + hookName;
 		return out;
@@ -382,19 +409,26 @@ Transform transform(const std::vector<Bundle>& bundles, const std::string& hookN
 				if (const auto saved = overrides->find(b.id); saved != overrides->end())
 					for (const auto& [id, v] : saved->second) options.object[id] = Value::makeNumber(v);
 			++out.invocations;
-			r = kernel.invoke(hookName, {Value::makeNumber(out.value), context, options});
+			r = kernel.invoke(hookName, {out.value, context, options}, bounds->structured);
 		}
-		if (!r.ok || !r.value.isNumber() || !std::isfinite(r.value.number) || r.value.number < bounds->min || r.value.number > bounds->max) {
+		if (!r.ok || (validate ? !validate(r.value) : !r.value.isNumber() || !std::isfinite(r.value.number)
+			|| (bounds->integral && !r.value.isWhole()) || r.value.number < bounds->min || r.value.number > bounds->max)) {
 			std::string reason = r.error;
-			if (reason.empty()) reason = "Result outside the hook's numeric range";
+			if (reason.empty()) reason = validate ? "Invalid structured result" : "Result outside the hook's numeric range";
 			out.ok = false;
 			out.error = b.id + " / " + hookName + ": " + reason;
 			out.value = value;
 			return out;
 		}
-		out.value = r.value.number;
+		out.value = std::move(r.value);
 	}
 	return out;
+}
+
+Transform transform(const std::vector<Bundle>& bundles, const std::string& hookName, double value, Value context, const std::string& campaign,
+	const std::string& mode, const OptionOverrides* overrides) {
+	auto result = transformData(bundles, hookName, Value::makeNumber(value), std::move(context), campaign, mode, {}, overrides);
+	return {result.ok, result.value.number, std::move(result.error), result.invocations};
 }
 
 }  // namespace ei::modlua

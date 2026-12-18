@@ -40,6 +40,10 @@ bool GodotSavesFound(const TArray<FString>& Users);
 // The notice's text for a finished run (empty: nothing to say).
 FString NoticeText(const FReport& Report);
 
+// Runs the worker's part for one save. False: it threw, with the reason. Damaged bytes never throw (the decoder and the
+// mapper return them as refusals), so what does is the machine's (a drive gone, access denied) and the save is tried again.
+bool PrepareGuarded(TFunctionRef<void()> Work, ei::godotimport::DamageCause& Cause, FString& Error);
+
 // The plain structs as the port's save (no disk): the tests use it directly.
 void FillSave(UEISaveGame& Save, const ei::godotimport::Archive& Archive, const FString& Root);
 }

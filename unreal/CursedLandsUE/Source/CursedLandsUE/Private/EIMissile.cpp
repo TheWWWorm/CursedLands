@@ -44,15 +44,21 @@ void AEIMissile::SaveRunning(UWorld* World, TArray<FEISavedPhysicalShot>& Out,
 	TFunctionRef<FEISavedMissileActorRef(const AEIUnit*)> RefOf)
 {
 	Out.Reset();
+	const auto RefTo = [&RefOf](const AEIUnit* Unit, const FString& Key) -> FEISavedMissileActorRef
+	{
+		if (!Key.IsEmpty()) return {EISavedMissileActorKind::Guest, INDEX_NONE, Key};  // still waiting for it
+		return Unit ? RefOf(Unit) : FEISavedMissileActorRef{};
+	};
 	for (TActorIterator<AEIMissile> It(World); It; ++It)
 	{
 		const AEIMissile& Shot = **It;
 		if (Shot.IsActorBeingDestroyed() || Shot.bReplicaVisual) continue;
 		const AEIUnit* Shooter = Shot.Source.Get();
 		const AEIUnit* Victim = Shot.Target.Get();
-		if (Shot.bDirect ? !Shooter || Shot.Remaining <= 0.0f : !Victim || !Victim->IsAlive()) continue;
-		const FEISavedMissileActorRef SourceRef = Shooter ? RefOf(Shooter) : FEISavedMissileActorRef{};
-		const FEISavedMissileActorRef TargetRef = Shot.bDirect ? FEISavedMissileActorRef{} : RefOf(Victim);
+		if (Shot.bDirect ? (!Shooter && Shot.SourceKey.IsEmpty()) || Shot.Remaining <= 0.0f
+			: Shot.TargetKey.IsEmpty() && (!Victim || !Victim->IsAlive())) continue;
+		const FEISavedMissileActorRef SourceRef = RefTo(Shooter, Shot.SourceKey);
+		const FEISavedMissileActorRef TargetRef = Shot.bDirect ? FEISavedMissileActorRef{} : RefTo(Victim, Shot.TargetKey);
 		if ((Shooter && SourceRef.Kind == EISavedMissileActorKind::None)
 			|| (!Shot.bDirect && TargetRef.Kind == EISavedMissileActorKind::None)) continue;
 
@@ -77,6 +83,7 @@ void AEIMissile::SaveRunning(UWorld* World, TArray<FEISavedPhysicalShot>& Out,
 		Saved.RawDamage = Shot.DirectRecord.raw;
 		Saved.DamageTypes.Append(Shot.DirectRecord.types.data(), int32(Shot.DirectRecord.types.size()));
 		Saved.Aim = Shot.DirectRecord.aim;
+		Saved.bAllLocations = Shot.DirectRecord.allLocations;
 	}
 }
 
@@ -96,16 +103,19 @@ void AEIMissile::RestoreRunning(UWorld* World, const TArray<FEISavedPhysicalShot
 			|| Saved.DamageTypes.Num() != int32(Record.types.size())
 			|| Saved.DamageTypes.ContainsByPredicate([](float Factor) { return !FMath::IsFinite(Factor); })
 			|| Saved.Aim < -1 || Saved.Aim >= 6) continue;
-		const bool bHasSource = Saved.Source.Kind != EISavedMissileActorKind::None;
+		// A guest's hero is never here yet at a load: ResumeWaiting resolves it.
+		const bool bSourceWaits = Saved.Source.Kind == EISavedMissileActorKind::Guest;
+		const bool bTargetWaits = !Saved.bDirect && Saved.Target.Kind == EISavedMissileActorKind::Guest;
+		const bool bHasSource = !bSourceWaits && Saved.Source.Kind != EISavedMissileActorKind::None;
 		AEIUnit* Shooter = bHasSource ? UnitOf(Saved.Source) : nullptr;
 		if (bHasSource && !IsHere(Shooter)) continue;
 		AEIUnit* Victim = nullptr;
 		if (Saved.bDirect)
 		{
-			if (!Shooter || !Saved.Direction.IsNormalized() || !FMath::IsFinite(Saved.Remaining)
+			if ((!Shooter && !bSourceWaits) || !Saved.Direction.IsNormalized() || !FMath::IsFinite(Saved.Remaining)
 				|| Saved.Remaining <= 0.0f || Saved.Remaining > 10000.0f) continue;
 		}
-		else
+		else if (!bTargetWaits)
 		{
 			Victim = Saved.Target.Kind != EISavedMissileActorKind::None ? UnitOf(Saved.Target) : nullptr;
 			if (!IsHere(Victim) || !Victim->IsAlive()) continue;
@@ -119,6 +129,7 @@ void AEIMissile::RestoreRunning(UWorld* World, const TArray<FEISavedPhysicalShot
 			Shot->bHit = Saved.bHit;
 			Record.raw = Saved.RawDamage;
 			Record.aim = Saved.Aim;
+			Record.allLocations = Saved.bAllLocations;
 			for (int32 I = 0; I < Saved.DamageTypes.Num(); ++I) Record.types[I] = Saved.DamageTypes[I];
 			if (Saved.bDirect && Saved.bHasLaunchAccuracy && FMath::IsFinite(Saved.LaunchHitRandom)
 				&& Saved.LaunchHitRandom >= 0.0f && double(Saved.LaunchHitRandom) < double(MAX_int32))
@@ -129,7 +140,46 @@ void AEIMissile::RestoreRunning(UWorld* World, const TArray<FEISavedPhysicalShot
 			Shot->LaunchWeaponInstance = Saved.LaunchWeaponInstance;
 			Shot->PrepareVisual();
 			Shot->Aim(Saved.bDirect ? Saved.Position + Saved.Direction : Shot->Goal());
+			if (bSourceWaits) Shot->SourceKey = Saved.Source.Guest;
+			if (bTargetWaits) Shot->TargetKey = Saved.Target.Guest;
+			Shot->SetActorHiddenInGame(Shot->IsWaiting());
 		}
+	}
+}
+
+void AEIMissile::ResumeWaiting(UWorld* World, TFunctionRef<AEIUnit*(const FString&, bool&)> HeroOf, TFunctionRef<bool(const FString&)> Replaced)
+{
+	// The hero in place of its key, once its body stands here; true while the shot must wait for it.
+	const auto Awaits = [&HeroOf](FString& Key, TWeakObjectPtr<AEIUnit>& Unit, bool bNeeded)
+	{
+		if (Key.IsEmpty()) return false;
+		bool bOnWay = false;
+		AEIUnit* Hero = HeroOf(Key, bOnWay);
+		if (!Hero) return bOnWay || bNeeded;
+		Unit = Hero;
+		Key.Reset();
+		return false;
+	};
+	for (TActorIterator<AEIMissile> It(World); It; ++It)
+	{
+		AEIMissile& Shot = **It;
+		if (Shot.IsActorBeingDestroyed() || !Shot.IsWaiting()) continue;
+		const bool bForTarget = Awaits(Shot.TargetKey, Shot.Target, true);
+		const bool bForSource = Awaits(Shot.SourceKey, Shot.Source, Shot.bDirect);
+		if (bForTarget || bForSource)
+		{
+			if (Replaced(Shot.TargetKey) || Replaced(Shot.SourceKey)) Shot.Destroy();
+			continue;
+		}
+		Shot.SourceKey.Reset();
+		const AEIUnit* Victim = Shot.Target.Get();
+		if (!Shot.bDirect && (!Victim || !Victim->IsAlive()))
+		{
+			Shot.Destroy();  // as a shot at a dead body is not saved
+			continue;
+		}
+		Shot.SetActorHiddenInGame(false);
+		Shot.Aim(Shot.bDirect ? Shot.GetActorLocation() + Shot.DirectDirection : Shot.Goal());
 	}
 }
 
@@ -166,7 +216,7 @@ void AEIMissile::BeginReplicaVisual(bool bDirectShot)
 bool AEIMissile::VisibleToCoop() const
 {
 	const AEIUnit* Shooter = Source.Get();
-	return !bReplicaVisual && (!Shooter || (!Shooter->bFogged && !Shooter->bScriptHidden));
+	return !bReplicaVisual && !IsWaiting() && (!Shooter || (!Shooter->bFogged && !Shooter->bScriptHidden));
 }
 void AEIMissile::LaunchDirect(AEIUnit* Shooter, const FVector& Direction, const ei::direct::Shot& Record, float RangeCm,
     TOptional<FGuid> CommittedWeapon)
@@ -226,7 +276,7 @@ FVector AEIMissile::Goal() const
 void AEIMissile::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (bReplicaVisual || GetNetMode() == NM_Client) return;
+	if (bReplicaVisual || IsWaiting() || GetNetMode() == NM_Client) return;
     if(bDirect) { TickDirect(DeltaSeconds); return; }
 	AEIUnit* T = Target.Get();
 	if (EIArenaHooks::IsArena(this) && !EIArenaHooks::Scope(Source.Get(), T, true)) { Destroy(); return; }
@@ -261,7 +311,7 @@ void AEIMissile::Tick(float DeltaSeconds)
 					if (T->IsAlive())
 					{
 						AEIUnitAI::ApplyLandedHit(nullptr, T, DirectRecord.raw, DirectRecord.types, DirectRecord.aim, false, 1.0f,
-							(G - P).GetSafeNormal());
+							(G - P).GetSafeNormal(), false, DirectRecord.allLocations);
 					}
 				}
 			}

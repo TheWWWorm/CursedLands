@@ -25,9 +25,13 @@ async function main() {
   if (process.env.EI_LAUNCHER_GPU_ID) await fs.writeFile(path.join(saved, 'launcher-gpu.json'), JSON.stringify({ selected: process.env.EI_LAUNCHER_GPU_ID }));
   delete env.ELECTRON_RUN_AS_NODE;
   const executablePath = path.join(root, state.launcher.path, 'Launcher.exe');
-  const args = ['--root', root, '--no-minimize', '--user-data-dir', path.join(output, 'electron-profile')];
+  const args = ['--root', root, '--user-data-dir', path.join(output, 'electron-profile')];
   let app = await electron.launch({ executablePath, args, env, timeout: 30000 });
   const records = [], errors = [];
+  // The launcher waits in the tray while the game runs, and a hidden page draws
+  // no frames for Playwright's default polling.
+  const hidden = { polling: 250 };
+  const shown = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible());
   let ownedGame = null, checks = 0;
   function check(condition, message) { assert.ok(condition, message); checks++; }
   try {
@@ -74,7 +78,7 @@ async function main() {
       await fs.rm(gameLog, { force: true });
       await page.evaluate(() => { window.launchedPid = null; window.visiblePid = null; window.gameHandle = null; });
       await page.locator('#' + action).click();
-      await page.waitForFunction(() => window.launchedPid, null, { timeout: 30000 });
+      await page.waitForFunction(() => window.launchedPid, null, { ...hidden, timeout: 30000 });
       ownedGame = await page.evaluate(() => window.launchedPid);
       const info = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-Command', `$p=Get-CimInstance Win32_Process -Filter 'ProcessId = ${ownedGame}'; $p | Select-Object ProcessId,ExecutablePath,CommandLine | ConvertTo-Json -Compress`], { encoding: 'utf8', windowsHide: true }));
       check(path.resolve(info.ExecutablePath).toLowerCase().startsWith(root.toLowerCase() + path.sep), 'Monitored process is inside this QA installation');
@@ -84,7 +88,7 @@ async function main() {
       if (action === 'safe') check(info.CommandLine.includes('-EINoRT') && info.CommandLine.includes('Recovery'), 'Recovery uses separate raster options');
       records.push({ action, pid: ownedGame, executable: info.ExecutablePath, command: info.CommandLine });
       await fs.writeFile(path.join(output, 'launches.json'), JSON.stringify(records, null, 2));
-      await page.waitForFunction(() => window.visiblePid === window.launchedPid, null, { timeout: 90000 });
+      await page.waitForFunction(() => window.visiblePid === window.launchedPid, null, { ...hidden, timeout: 90000 });
       const handle = await page.evaluate(() => window.gameHandle);
       check(Number.isSafeInteger(handle) && handle > 0, 'Window milestone identifies the real Unreal window, not its splash');
       const deadline = Date.now() + 90000;
@@ -95,10 +99,12 @@ async function main() {
         await new Promise(resolve => setTimeout(resolve, 250));
       }
       check(ready, 'The game finished loading its initial screen');
+      check(!await shown(), 'CL-821: the launcher waits in the tray beside the running game');
       // Observe a live window for two seconds, then close only this owned child.
       execFileSync('powershell.exe', ['-NoProfile', '-Command', `Add-Type -TypeDefinition 'using System; using System.Text; using System.Runtime.InteropServices; public static class LauncherWindowCheck { [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'; Start-Sleep -Seconds 2; $h=[IntPtr]${handle}; $n=New-Object Text.StringBuilder 128; [uint32]$ownerPid=0; $null=[LauncherWindowCheck]::GetWindowThreadProcessId($h,[ref]$ownerPid); $null=[LauncherWindowCheck]::GetClassName($h,$n,128); if($ownerPid -ne ${ownedGame} -or $n.ToString() -ne 'UnrealWindow'){throw 'Wrong game window'}; if(-not [LauncherWindowCheck]::PostMessage($h,0x10,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'Closing game window failed'}`], { timeout: 10000, windowsHide: true });
-      await page.waitForFunction(() => !document.getElementById('play').disabled, null, { timeout: 90000 });
+      await page.waitForFunction(() => !document.getElementById('play').disabled, null, { ...hidden, timeout: 90000 });
       ownedGame = null;
+      check(await shown(), 'CL-821: the launcher is back once the game closed');
       check((await page.locator('#status').textContent()).includes('Game closed.'), 'The native service observed a clean game exit');
       await fs.copyFile(gameLog, path.join(output, action + '-game.log'));
       if (action === 'safe') check(digest(await fs.readFile(options)) === before, 'Recovery left normal preferences byte-identical');

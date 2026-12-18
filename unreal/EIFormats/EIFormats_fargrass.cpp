@@ -205,18 +205,27 @@ Plan plan(Vec2 focus, int sizeX, int sizeY, float range, int limit) {
 
 Mesh mesh() {
 	Mesh m;
-	static const float heights[Triangles] = {0.66f, 0.55f, 0.62f, 0.69f, 0.59f, 0.65f};
+	static const float heights[CoreBlades] = {0.66f, 0.55f, 0.62f, 0.69f, 0.59f, 0.65f};
 	for (int i = 0; i < Triangles; ++i) {
 		const float a = float(i) * 2.39996f, c = std::cos(a), s = std::sin(a);
-		const float h = heights[i];
+		// A distant cell spans four near cells. Fill its outer part too,
+		// keeping the same roots, clearance checks and shadow footprint.
+		const bool outer = i >= CoreBlades;
+		const float h = heights[i % CoreBlades];
+		const float root = outer ? 0.10f : 0.045f;
+		const float width = outer ? 0.045f : 0.065f;
+		const float tip = outer ? 0.29f : 0.26f;
+		const float lean = tip - root;
+		// Stagger outer blades laterally so they do not form a radial fan.
+		const float offset = outer ? (i % 2 ? 0.14f : -0.14f) : 0.0f;
 		// Godot Basis(UP, a) on (x, y, z), then EI (x, -z, y).
 		auto turn = [&](float x, float y, float z) {
 			const float gx = x * c + z * s, gz = -x * s + z * c;
 			return Vec3{gx, -gz, y};
 		};
-		const float nl = std::sqrt(0.215f * 0.215f + h * h);
-		const Vec3 n = turn(0.0f, -0.215f / nl, h / nl);
-		const Vec3 v[3] = {turn(-0.065f, 0.0f, 0.045f), turn(0.065f, 0.0f, 0.045f), turn(0.0f, h, 0.26f)};
+		const float nl = std::sqrt(lean * lean + h * h);
+		const Vec3 n = turn(0.0f, -lean / nl, h / nl);
+		const Vec3 v[3] = {turn(offset - width, 0.0f, root), turn(offset + width, 0.0f, root), turn(offset, h, tip)};
 		for (int k = 0; k < 3; ++k) {
 			m.indices.push_back(uint32_t(m.positions.size()));
 			m.positions.push_back(v[k]);
@@ -228,8 +237,8 @@ Mesh mesh() {
 }
 
 float fade(float focusDistance, float depth, int member, float fogStart, float fogEnd) {
-	float f = smooth(NearFadeStart, NearFadeEnd, focusDistance);
-	if (member < 1) f *= 1.0f - smooth(FineFadeStart, FineFadeEnd, depth);
+	float f = std::sqrt(smooth(NearFadeStart, NearFadeEnd, focusDistance));
+	if (member < 1) f *= std::sqrt(1.0f - smooth(FineFadeStart, FineFadeEnd, focusDistance));
 	return f * (1.0f - smooth(std::max(fogStart, fogEnd - 16.0f), fogEnd, depth));
 }
 }  // namespace fargrass

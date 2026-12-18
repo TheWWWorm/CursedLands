@@ -51,9 +51,10 @@ Options options(const Database& db, const UnitInfo& u) {
 	os.scripted = u.scripted;
 	os.weaponTypeId = u.weaponTypeId;
 	const bool only16 = u.weaponTypeId == 16;
-	if (!only16 || u.hero) os.a.push_back(weaponOption(u));
-	// Scripted characters (and heroes) get the weapon option alone.
-	if (!u.hero && !u.scripted) {
+	// 0x5cef28: named characters take the weapon-only branch before the type-16 check.
+	const bool weaponOnly = u.hero || u.scripted;
+	if (!only16 || weaponOnly) os.a.push_back(weaponOption(u));
+	if (!weaponOnly) {
 		const std::vector<DbRow>& rows = db.table("spell_prototypes");
 		for (std::string id : u.spells) {
 			id.erase(0, id.find_first_not_of(" \t"));

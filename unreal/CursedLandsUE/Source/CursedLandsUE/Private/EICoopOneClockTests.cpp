@@ -1,11 +1,16 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICampaignSubsystem.h"
+#include "EICoopSessionIdentity.h"
+#include "EICoopSessionPlayGameMode.h"
 #include "EICoopSessionPlayerController.h"
+#include "EIOptions.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GameFramework/PlayerState.h"
+#include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -122,6 +127,80 @@ bool FEICoopOneClockRequestTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("the gate refuses before the grant: no notice"), Guest->FieldClockRefused, 1);
     if (Host->IsPaused()) Host->FieldClock(0);
     Host->FieldClock(1);
+    return !HasAnyErrors();
+}
+
+// AUD-93ee3bd: with the shared clock off (coop_clock 0) a menu session's host has no clock either (Session.can_change_clock):
+// its dial and keys change neither the speed nor the pause. Before, only the pause asked the option and the fast sector
+// still set the campaign's rate. Switching the option off live runs the world again at normal speed.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopSharedClockGatesHostTest, "CursedLands.Coop.Session.SharedClockGatesTheHost",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopSharedClockGatesHostTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* GI = nullptr;
+    if (GEngine) for (const auto& Context : GEngine->GetWorldContexts())
+        if (auto* Existing = Context.World(); Existing && Existing->GetGameInstance()) {GI = Existing->GetGameInstance();break;}
+    if (!TestNotNull(TEXT("loaded native game instance"), GI)) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+    UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated session world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(GI);
+    const bool bMenuWas = EICoopSessionIdentity::MenuSession();
+    const int32 ClockWas = EIOptions::Preference("coop_clock");
+    UEICampaignSubsystem* Campaign = GI->GetSubsystem<UEICampaignSubsystem>();
+    const int32 SpeedWas = Campaign ? Campaign->FieldSpeed : 0;
+    ON_SCOPE_EXIT
+    {
+        EIOptions::Set("coop_clock", ClockWas);
+        EICoopSessionIdentity::SetMenuSession(bMenuWas);
+        if (Campaign) Campaign->FieldSpeed = SpeedWas;
+        World->DestroyWorld(false);
+        GEngine->DestroyWorldContext(World);
+    };
+    // The session's own mode (as EICoopPresentationHoldTests.cpp: no session is started, only the menu session's rules).
+    EICoopSessionIdentity::SetMenuSession(true);
+    const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/CursedLandsUE.EICoopSessionPlayGameMode"), TRAVEL_Absolute);
+    if (!TestTrue(TEXT("the session's game mode installed"), World->SetGameMode(URL))) return false;
+    auto* Mode = World->GetAuthGameMode<AEICoopSessionPlayGameMode>();
+    auto* Host = World->SpawnActor<AEIPlayerController>();
+    auto* Pauser = World->SpawnActor<APlayerState>();
+    if (!TestTrue(TEXT("the mode, the host and the campaign"), Mode && Host && Pauser && Campaign)) return false;
+    Host->PlayerState = Pauser;
+    if (World->GetFirstPlayerController() != Host) World->AddController(Host);
+    if (!TestTrue(TEXT("the host is the world's player"), World->GetFirstPlayerController() == Host)) return false;
+    Campaign->FieldSpeed = 0;
+
+    // Off: the dial and the keys (FieldClock, SetClockSector) change nothing.
+    if (!TestTrue(TEXT("the shared clock switches off"), EIOptions::Set("coop_clock", 0) && EIOptions::Get("coop_clock") == 0)) return false;
+    TestFalse(TEXT("off: no pause for the host"), Host->ClockAllowed(0));
+    TestFalse(TEXT("off: no speed either"), Host->ClockAllowed(2));
+    const int32 Sent = Host->FieldClockSent;
+    Host->FieldClock(2);
+    Host->SetClockSector(2);
+    TestEqual(TEXT("off: the fast sector leaves the dial (before: fast)"), Host->ClockDial(), 1);
+    TestEqual(TEXT("off: and the campaign's speed (before: 1)"), Campaign->FieldSpeed, 0);
+    TestTrue(TEXT("off: and the world's rate (before: 55 / 27)"), FMath::IsNearlyEqual(UGameplayStatics::GetGlobalTimeDilation(World), 1.0f));
+    Host->FieldClock(0);
+    TestFalse(TEXT("off: the pause sector does not stop the shared world"), World->IsPaused());
+    TestEqual(TEXT("off: nothing was asked"), Host->FieldClockSent, Sent);
+
+    // On: the same requests go through.
+    if (!TestTrue(TEXT("the shared clock switches on"), EIOptions::Set("coop_clock", 1) && EIOptions::Get("coop_clock") == 1)) return false;
+    Host->FieldClock(2);
+    TestEqual(TEXT("on: the fast sector"), Host->ClockDial(), 2);
+    TestEqual(TEXT("on: the campaign's speed"), Campaign->FieldSpeed, 1);
+    TestTrue(TEXT("on: the world runs faster"), UGameplayStatics::GetGlobalTimeDilation(World) > 1.5f);
+    Host->FieldClock(0);
+    if (!TestTrue(TEXT("on: the pause sector stops the world"), World->IsPaused())) return false;
+
+    // Switched off while the clock stands paused at fast: the session's tick runs the world again at normal speed.
+    EIOptions::Set("coop_clock", 0);
+    Mode->Tick(0.0f);
+    TestFalse(TEXT("switched off live: the world runs again"), World->IsPaused());
+    TestEqual(TEXT("switched off live: at normal speed"), Campaign->FieldSpeed, 0);
+    TestEqual(TEXT("switched off live: one reset"), Mode->ClockResets, 1);
     return !HasAnyErrors();
 }
 #endif

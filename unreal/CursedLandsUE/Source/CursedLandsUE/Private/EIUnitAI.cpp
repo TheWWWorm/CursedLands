@@ -804,6 +804,9 @@ bool AEIUnitAI::InDangerAmong(UWorld* World, TFunctionRef<bool(const AEIUnit*)> 
 		if (!U || !U->IsAlive()) continue;
 		if (InParty(U))
 		{
+			// UnitServer::IsFighting includes offensive spell orders, even
+			// a cast aimed at a point with no current attack target.
+			if (It->IsCasting() && It->HostileAct()) return true;
 			const AEIUnit* Aim = It->State == EState::Fighting ? It->CurrentTarget() : nullptr;
 			if (Aim && Aim->IsAlive()) return true;  // 0x54b580: an attack order on a living target
 			continue;
@@ -812,7 +815,7 @@ bool AEIUnitAI::InDangerAmong(UWorld* World, TFunctionRef<bool(const AEIUnit*)> 
 		const AEIUnit* T = It->CurrentTarget();
 		if (T && T->IsAlive() && InParty(T) && It->IsHostile(T)
 			&& ei::play::dangerReach(float(FVector::Dist(EILogicAt(U), EILogicAt(T))) / 100.0f,
-				T->SightCm() * T->SightFactor() / 100.0f, T->Stats.Hearing))
+				T->SightCm() * T->SightFactor() / 100.0f, T->HearingRange()))
 		{
 			return true;
 		}
@@ -871,17 +874,24 @@ void AEIUnitAI::OnGridDisplaced()
 	StopMovement();
 }
 
-bool AEIUnitAI::ScriptResetTarget()
+bool AEIUnitAI::ScriptResetTarget(bool bKeepOrdersWithoutLogic)
 {
-	ScriptStop();
+	// AIBrain::ResetBehaviour clears perception before looking up the
+	// current alarm slot, including on party units without descriptors.
+	ForgetNoticed();
+	RestoreSuspicion(FEISavedSuspicion{});
 	AEIUnit* U = Unit();
-	if (!U || !U->IsAlive() || State == EState::Dead)
+	const bool bAlive = U && U->IsAlive() && State != EState::Dead;
+	const bool bHasLogic = bAlive && !U->bPlayerUnit && Logics.IsValidIndex(LogicIdx);
+	if (!bHasLogic && bKeepOrdersWithoutLogic) return false;
+	ScriptStop();
+	if (!bAlive)
 	{
 		return false;
 	}
 	PartyLeader.Reset();
 	bFollowMove = false;
-	if (U->bPlayerUnit || !Logics.IsValidIndex(LogicIdx))
+	if (!bHasLogic)
 	{
 		return false;
 	}
@@ -908,6 +918,7 @@ void AEIUnitAI::ScriptCalm(int32 Model, const FVector& Point, float Radius, floa
 	bScriptCalm = true;
 	ScriptPoint = Point;
 	FollowTarget = Leader;
+	if ((Model == 1 || Model == 2 || Model == 3) && (IsOrdered() || IsCasting())) return;
 	if (State != EState::Fighting && State != EState::Fleeing)
 	{
 		StopMovement();
@@ -2433,7 +2444,7 @@ void AEIUnitAI::LeverTick(float DeltaSeconds)
 		ImpactIn = -1.0f;
 		// The key: the unit's Use value and each quest item's script id in the campaign's bag (CL-393).
 		const auto ScriptIds = EICampaignLeverQuestIds(this);
-		if (ei::play::leverScienceOk(Lever->Rules.science, U->Stats.StealValue, ScriptIds))
+		if (ei::play::leverScienceOk(Lever->Rules.science, U->ScienceValue(), ScriptIds))
 		{
 			Lever->SetState(-1);
 			Lever->ConsumeUse();  // normal consumption; source-gated authored recall keeps permission
@@ -2804,12 +2815,12 @@ void AEIUnitAI::AddKnownTo(TArray<AActor*>& Out) const
 	}
 }
 
-void AEIUnitAI::NoticedUnits(TArray<AEIUnit*>& Out) const
+void AEIUnitAI::NoticedUnits(TArray<AEIUnit*>& Out, bool bIncludePendingDeaths) const
 {
 	for (const TWeakObjectPtr<AEIUnit>& E : Noticed)
 	{
 		AEIUnit* Live = E.Get();
-		if (Live && Live->IsAlive())
+		if (Live && (bIncludePendingDeaths || Live->IsAlive()))
 		{
 			Out.Add(Live);
 		}
@@ -3017,7 +3028,7 @@ AEIUnit* AEIUnitAI::EngageTarget()
 float AEIUnitAI::SensesCm(const AEIUnit& E)
 {
 	const AEIUnitAI* AI = Cast<AEIUnitAI>(E.GetController());
-	return FMath::Max(AI ? AI->SightRadius() * E.SightFactor() : E.Stats.Sight, E.LifeSense() * 100.0f);
+	return FMath::Max(AI ? AI->SightRadius() * E.SightFactor() : E.SightCm() * E.SightFactor(), E.LifeSense() * 100.0f);
 }
 
 bool AEIUnitAI::InAggression(const AEIUnit* Other) const
@@ -3076,7 +3087,8 @@ AEIUnit* AEIUnitAI::SwarmTarget() const
 bool AEIUnitAI::PlayerRules() const
 {
 	const AEIUnit* U = Unit();
-	return U && (U->bPlayerUnit || (Mots.player && LogicModel != 1 && LogicModel != 2 && LogicModel != 3 && LogicModel != 5 && LogicModel != 6));
+	const bool bPost = LogicModel == 1 || LogicModel == 2 || LogicModel == 3 || LogicModel == 5 || LogicModel == 6;
+	return U && (U->bPlayerUnit ? !(bScriptCalm && bPost) : Mots.player && !bPost);
 }
 
 AEIUnit* AEIUnitAI::PartyCallTarget() const
@@ -3116,6 +3128,13 @@ void AEIUnitAI::ShotArrives(AEIUnit* T, const ei::direct::Shot& Record)
 	ResolveHitWith(T, &Record, true, false);
 }
 
+// BuildAttackHit (0054f630) replaces a player's attack record at mode
+// two and above. An in-flight attack keeps the record it already rolled.
+static bool ScriptedWholeBodyHit(const AEIUnit& U)
+{
+	return U.bPlayerUnit && AEIPlayGameMode::GodModeLevelFor(U) >= 2;
+}
+
 bool AEIUnitAI::RollBlow(AEIUnit* T, int32 Aim, bool bBackstab, const ei::direct::Shot* Carried,
 	const FEISavedDirectWeapon* DirectWeapon)
 {
@@ -3132,7 +3151,8 @@ bool AEIUnitAI::RollBlow(AEIUnit* T, int32 Aim, bool bBackstab, const ei::direct
 		U->BlowDamageRange(RangeMin, RangeMax, RangeTypes);
 		return RangeTypes.IsValidIndex(Index) ? RangeTypes[Index] : 0.0f;
 	};
-	if (DamageFactor(3) != 0.0f || DamageFactor(4) != 0.0f || DamageFactor(5) != 0.0f)
+	if ((!Carried && ScriptedWholeBodyHit(*U)) ||
+		DamageFactor(3) != 0.0f || DamageFactor(4) != 0.0f || DamageFactor(5) != 0.0f)
 	{
 		LastHitAdjust = FVector2D::ZeroVector;
 		return true;
@@ -3204,7 +3224,7 @@ AEIUnitAI::FBlowDamage AEIUnitAI::SampleBlowDamage(bool bBackstab, const FEISave
 		Damage = Steps > 0 ? ei::play::damageAt(Min, FMath::RandRange(0, Steps - 1)) : Min;
 	}
 	FBlowDamage Result;
-	Result.Raw = FMath::Max(1.0f, Damage * U->BuffDamageMul());
+	Result.Raw = U->ScaleBlowDamage(Damage);
 	for (int32 I = 0; I < int32(Result.Types.size()); ++I)
 	{
 		Result.Types[I] = Types.IsValidIndex(I) ? Types[I] : (I == 2 ? 1.0f : 0.0f);
@@ -3212,6 +3232,15 @@ AEIUnitAI::FBlowDamage AEIUnitAI::SampleBlowDamage(bool bBackstab, const FEISave
 	Result.BackstabFactor = bBackstab ? ei::play::backstabFactor(BackstabPerk) : 1.0f;
 	Result.bRanged = DirectWeapon ? DirectWeapon->bRanged : A.bRanged;
 	Result.bShotFlies = Result.bRanged && (DirectWeapon || ei::play::shotCarriesBlow(U->Stats.HeldWeaponType));
+	if (ScriptedWholeBodyHit(*U))
+	{
+		// ResetDamageInfo (00522b40): 0x7c23d70a, all seven types, all
+		// locations. Keep the attack's melee or ranged delivery.
+		Result.Raw = 3.40282359e36f;
+		Result.Types.fill(1.0f);
+		Result.BackstabFactor = 1.0f;
+		Result.bAllLocations = true;
+	}
 	return Result;
 }
 
@@ -3267,8 +3296,9 @@ void AEIUnitAI::ResolveHitWith(AEIUnit* T, const ei::direct::Shot* Carried, bool
 		const FBlowDamage Damage = Committed ? *Committed : SampleBlowDamage(false);
 		// 0x54f970 / 0x54f450: the part flies in the arrow's record, rolled now if not aimed; 0x525070 refuses it if
 		// it is gone on arrival (AUD-fdbd701). A miss keeps -1.
-		const int32 Part = bLands && Aim < 0 ? ei::play::strikePart(T->Body, Aim, BodyPartDraw(T, U)) : Aim;
-		const ei::direct::Shot Record{Damage.Raw, Damage.Types, Part};
+		const int32 Part = bLands && Aim < 0 && !Damage.bAllLocations ? ei::play::strikePart(T->Body, Aim, BodyPartDraw(T, U)) : Aim;
+		ei::direct::Shot Record{Damage.Raw, Damage.Types, Part};
+		Record.allLocations = Damage.bAllLocations;
 		// AUD-d59c337: a miss rolled at the swing's start sounded at the clip's sound frame; one rolled now sounds now.
 		if (!bLands && !(bRollCarried && !Carried))
 		{
@@ -3306,13 +3336,26 @@ void AEIUnitAI::ResolveHitWith(AEIUnit* T, const ei::direct::Shot* Carried, bool
 	// PAR-0d7af67: the part drawn when the swing was planned, struck as it stands now (nothing if it was severed).
 	const int32 Struck = !Carried && Aim < 0 && Damage.Part >= 0 ? Damage.Part : Aim;
 	ApplyLandedHit(this, T, Raw, Types, Struck, bBackstab, Damage.BackstabFactor, (EILogicAt(T) - EILogicAt(U)).GetSafeNormal(),
-		Struck != Aim);
+		Struck != Aim, Carried ? Carried->allLocations : Damage.bAllLocations);
 }
 
 void AEIUnitAI::ApplyLandedHit(AEIUnitAI* Self, AEIUnit* T, float Raw, const std::array<float, 7>& Types, int32 Aim,
-	bool bBackstab, float BackstabFactor, const FVector& Direction, bool bPlannedPart)
+	bool bBackstab, float BackstabFactor, const FVector& Direction, bool bPlannedPart, bool bAllLocations)
 {
 	AEIUnit* U = Self ? Self->Unit() : nullptr;
+	if (bAllLocations)
+	{
+		// UnitStats::ApplyHit location 6 divides the hit among all working
+		// parts. Use the normal damage gate (including co-op and immunity).
+		FEIHitDamageEvent Event;
+		Event.Damage = Raw;
+		Event.ShotDirection = Direction;
+		Event.DamageTypeClass = UDamageType::StaticClass();
+		Event.HitInfo.Item = INDEX_NONE;
+		Event.HitFlags = 4;
+		T->TakeDamage(Raw, Event, Self, U);
+		return;
+	}
 	AEIUnit* Context = U ? U : T;  // the arena's difficulty, rolls and armour floor: either side is in it
 	const FEIUnitStats& D = T->Stats;
 	const int32 Level = EIArenaHooks::Difficulty(Context, EIDifficultyLevel());
@@ -3848,7 +3891,7 @@ void AEIUnitAI::DrawCommittedPart(const AEIUnit* T)
 	// call it): an unaimed swing's part is drawn from the 20-entry table when the swing is planned, and the blow keeps
 	// it. Before, the port drew it at impact, so a part severed meanwhile was never the one struck.
 	BlowDamage.Part = -1;
-	if (T && bBlowLands && BlowAim < 0 && !T->Body.empty)
+	if (T && bBlowLands && BlowAim < 0 && !T->Body.empty && !BlowDamage.bAllLocations)
 	{
 		BlowDamage.Part = ei::play::strikePart(T->Body, -1, BodyPartDraw(T, Unit()));
 	}
@@ -4570,6 +4613,7 @@ void AEIUnitAI::SaveActionState(FEISavedUnit& Out) const
 		if (Damage.Raw > 0.0f) Out.PhaseBlowDamageTypes.Append(Damage.Types.data(), int32(Damage.Types.size()));
 		Out.PhaseBlowBackstabFactor = Damage.BackstabFactor;
 		Out.bPhaseBlowRanged = Damage.bRanged;
+		Out.bPhaseBlowAllLocations = Damage.bAllLocations;
 	};
 	if (bBlowCommitted && ImpactIn >= 0.0f)
 	{
@@ -4815,6 +4859,7 @@ void AEIUnitAI::ResumeSavedAction(const FEISavedUnit& In, AEIUnit* AttackTarget,
 					DetachedBlowDamage.Types.size() * sizeof(float));
 				DetachedBlowDamage.BackstabFactor = In.PhaseBlowBackstabFactor;
 				DetachedBlowDamage.bRanged = In.bPhaseBlowRanged;
+				DetachedBlowDamage.bAllLocations = In.bPhaseBlowAllLocations;
 				DetachedBlowDamage.bShotFlies = In.bPhaseBlowRanged && ei::play::shotCarriesBlow(U->Stats.HeldWeaponType);
 			}
 		}
@@ -4831,6 +4876,13 @@ void AEIUnitAI::SaveSupportPost(FEISavedUnit& Out) const
 void AEIUnitAI::SavePatrol(FEISavedUnit& Out) const
 {
 	const int32 N = Route.Num();
+	// A shortened script route may still hold its former cursor. Save
+	// the equivalent last point so the next walk wraps to point zero.
+	if (LogicModel == 2 && bScriptCalm && N > 0 && RouteIndex >= N)
+	{
+		Out.PatrolPoint = N - 1;
+		return;
+	}
 	Out.PatrolPoint = LogicModel == 2 && N > 0 && Route.IsValidIndex(RouteIndex) ? (bPatrolWalk ? (RouteIndex + N - 1) % N : RouteIndex) : -1;
 }
 
@@ -4868,7 +4920,7 @@ void AEIUnitAI::StartCalm()
 {
 	bLookRolled = false;
 	AEIUnit* U = Unit();
-	if (!U || U->bPlayerUnit)
+	if (!U || (U->bPlayerUnit && !bScriptCalm))
 	{
 		State = EState::Idle;
 		return;
@@ -4890,7 +4942,7 @@ void AEIUnitAI::StartCalm()
 	if (LogicModel == 2 && !Route.IsEmpty())
 	{
 		// _patrol: the next point (index + 1, wrapping; the first walk goes to point 1).
-		RouteIndex = (RouteIndex + 1) % Route.Num();
+		RouteIndex = RouteIndex >= Route.Num() - 1 ? 0 : RouteIndex + 1;
 		SetSupportPost(Route[RouteIndex].Location);
 		bPatrolWalk = true;
 		PatrolFrom = EILogicAt(U);
@@ -4999,6 +5051,10 @@ void AEIUnitAI::OnMoveCompleted(FAIRequestID RequestID, const FPathFollowingResu
 	}
 	const bool bOrderPathFailed = Result.Code != EPathFollowingResult::Success
 		&& (Result.Code != EPathFollowingResult::Aborted || bRecastPathInvalidated);
+	// CL-684: a walk to a lever, body or pocket that ends out of reach says "no path", as the original does
+	// (ContinueAction and ApproachTarget of ei-rebuild's combat_tick.cpp, for every use order). It ended silently when
+	// units shut the hero in on the way. A walk that was stopped or replaced says nothing.
+	const bool bWalkGaveUp = bOrderPathFailed || Result.IsSuccess();
 	if (bEndingReplacedMove || DeferredMove == EDeferredMove::Start)
 	{
 		return;  // the old request's completion cannot end the pending order
@@ -5082,6 +5138,7 @@ void AEIUnitAI::OnMoveCompleted(FAIRequestID RequestID, const FPathFollowingResu
 			++LeverWalksGaveUp;
 			State = EState::Idle;
 			UseTarget.Reset();
+			if (bWalkGaveUp) FailNoPath(UseSpot);
 		}
 	}
 	else if (State == EState::Looting && LootPhase == 0 && UseTarget.IsValid())
@@ -5102,8 +5159,10 @@ void AEIUnitAI::OnMoveCompleted(FAIRequestID RequestID, const FPathFollowingResu
 			++LeverWalksGaveUp;
 			LeverGaveUpCm = D;
 			LeverReachCm = UseReachTo(UseTarget.Get());
+			const FVector LeverAt = EILogicAt(UseTarget.Get());
 			State = EState::Idle;
 			UseTarget.Reset();
+			if (bWalkGaveUp) FailNoPath(LeverAt);
 		}
 	}
 	else if (State == EState::Looting && LootPhase == 0)
@@ -5137,11 +5196,14 @@ void AEIUnitAI::OnMoveCompleted(FAIRequestID RequestID, const FPathFollowingResu
 		}
 		else
 		{
+			// A pocket can walk away from an open road: only a lost path is one for a thief.
+			const bool bSayNoPath = bStealing ? bOrderPathFailed : bWalkGaveUp;
 			StealsGaveUp += bStealing ? 1 : 0;
 			State = EState::Idle;
 			LootTarget.Reset();
 			bStealing = false;
 			bReviving = false;
+			if (bSayNoPath && Corpse) FailNoPath(EILogicAt(Corpse));
 		}
 	}
 	else if (State == EState::Ordered && bFollowMove)

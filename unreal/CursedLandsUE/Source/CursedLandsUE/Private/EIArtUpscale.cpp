@@ -660,6 +660,7 @@ void EIArtUpscale::Shutdown()
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EINativePath.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/AutomationTest.h"
 
@@ -725,7 +726,9 @@ bool FEIArtUpscaleTest::RunTest(const FString&)
 	TestFalse(TEXT("The source cannot exceed the RHI limit when doubled"), EIArtUpscale::Resolve(Source, false, 13).valid());
 	TestFalse(TEXT("An uncached request immediately draws original art"), EIArtUpscale::Resolve(Source, false, 16).valid());
 	TestFalse(TEXT("Looking up an uncached image does not launch preparation"), EIArtUpscale::Progress().bRunning);
-	const FString Fixture = CacheDirectory() / (TEXT("fixture-") + Nonce.ToString());
+	// CL-928: imported archives have native roots on Android. Keep the output cache on
+	// the normal engine path so texture and receipt replacement exercise the real mapping.
+	const FString Fixture = EINativePath(CacheDirectory() / (TEXT("fixture-") + Nonce.ToString()));
 	const FString Base = Fixture / TEXT("base");
 	const FString Expansion = Fixture / TEXT("expansion");
 	ei::Image Other = Source;

@@ -2,6 +2,7 @@
 #include "EICameraPawn.h"
 #include "EICoopHudState.h"
 #include "EICoopSessionPlayerController.h"
+#include "EIOptions.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
 #include "EIUnit.h"
@@ -219,6 +220,10 @@ bool FEICoopOneDirectHoldTest::RunTest(const FString& Parameters)
     AEICoopSessionPlayerController* Guest = S.Guest;
     AEIUnit* Leader = S.Leader;
     ON_SCOPE_EXIT {Host->DirectMode = 1;Host->DirectUnit.Reset();Host->Selected.Reset();};
+    // The view driven is the option's: Auto would want its input's.
+    const int32 SavedView = EIOptions::Get("control_mode");
+    ON_SCOPE_EXIT {EIOptions::Keep("control_mode", SavedView);};
+    EIOptions::Keep("control_mode", 3);
 
     // Each seat's leader body: the host's selected unit; a guest with no drawn leader has none.
     TestTrue(TEXT("host: the leader's body is its unit"), Host->FieldDirectBody() == Leader);

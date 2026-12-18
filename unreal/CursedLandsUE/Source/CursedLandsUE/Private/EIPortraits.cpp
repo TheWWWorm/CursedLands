@@ -1809,6 +1809,23 @@ bool AEIPortraits::BuildSlot(FSlotView& V, AEIUnit* Look, bool bBust)
 		ReleaseSlot(V);
 		return false;
 	}
+	// CL-823: UE 5.8 uses an eight-bit view mask for dynamic meshes. The board
+	// occupies bit zero. Draw morphing portraits (procedural meshes) before
+	// static ones, with a separate pass for any that cannot fit in the mask.
+	if (V.Capture->bRenderInMainRenderer && F->MorphPartCount() > 0)
+	{
+		int32 OtherMorphViews = 0;
+		for (const auto& Entry : SlotViews)
+		{
+			const FSlotView& Other = Entry.Value;
+			if (&Other != &V && Other.Capture && Other.Capture->bRenderInMainRenderer &&
+				Other.Figure && Other.Figure->MorphPartCount() > 0)
+				++OtherMorphViews;
+		}
+		if (OtherMorphViews < 7) V.Capture->SetCaptureSortPriority(2);
+		else V.Capture->bRenderInMainRenderer = false;
+	}
+
 	V.Material = UMaterialInstanceDynamic::Create(Base, this);
 	V.Material->SetTextureParameterValue(TEXT("Tex"), V.Target);
 	Keep.Append({V.Figure, V.Capture, V.Target, V.Material});

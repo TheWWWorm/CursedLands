@@ -109,7 +109,7 @@ bool FEICoopOnePadHostilityTest::RunTest(const FString& Parameters)
         Host->SelectOnly(Case.Lead);
         TestTrue(FString::Printf(TEXT("%s: the host's leader"), Case.Name), Host->DirectLeader() == Case.Lead);
         // The soft target stays on the enemy (no refresh): the click's verb judges it against the new leader.
-        const FEISeatClick Click = Host->SeatPadClick();
+        const FEISeatClick Click = Host->FieldPadClick();
         TestTrue(FString::Printf(TEXT("%s: the host's target is the enemy"), Case.Name), Click.bUnit && Click.bAlive);
         TestEqual(FString::Printf(TEXT("%s: the host's pad verb hostility"), Case.Name), Click.bHostile, Case.bHostile);
         TestEqual(FString::Printf(TEXT("%s: the host's world label is red"), Case.Name), LabelRed(), Case.bHostile);

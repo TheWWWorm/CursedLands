@@ -213,6 +213,45 @@ bool FEIPadLineWalkTest::RunTest(const FString& Parameters)
 	Hero->SetActorLocation(Start, false, nullptr, ETeleportType::TeleportPhysics);
 	AI->OrderMove(Goal, false);
 	TestFalse(TEXT("a plain ground order is not a line order"), Row->Mover->line || Row->Mover->walkingLine());
+	AI->ScriptStop();
+
+	// GPA-movement-5: an ordered walk is slower uphill and quicker downhill than on level ground, cell by cell
+	// (nav_grid.gd step_factor). Before, it went at one speed everywhere but in water. Two ramps of 0.3 m a metre:
+	// y 50 to 58 rises from x 10 to 30, y 64 to 72 falls.
+	for (int32 Y = 50; Y <= 72; ++Y)
+	{
+		if (Y > 58 && Y < 64) continue;
+		for (int32 X = 0; X <= 80; ++X)
+		{
+			const float Run = float(FMath::Clamp(Y <= 58 ? X - 10 : 30 - X, 0, 20));
+			Ground.heights[size_t(Y) * 81 + X] = 0.3f * Run;
+		}
+	}
+	Nav->Rows.Empty();
+	Nav->ByUnit.Empty();
+	Nav->ByHandle.Empty();
+	Nav->Grid = MakeUnique<ei::nav::Grid>();
+	if (!TestTrue(TEXT("the grid with two ramps"), Nav->Grid->build(Ground, {}, 1))) return false;
+	int32 Clock = 1000;
+	const auto WalkTicks = [&](double Y, const TCHAR* Where) -> int32
+	{
+		auto* Walker = Spawn(FVector(1425, -Y * 100.0, 90), true);
+		auto* WalkerRow = Walker ? Nav->RowOf(Walker) : nullptr;
+		if (!TestTrue(FString::Printf(TEXT("%s: a walker"), Where), WalkerRow && WalkerRow->Mover)) return 0;
+		CastChecked<AEIUnitAI>(Walker->GetController())->OrderMove(FVector(2425, -Y * 100.0, 90), false);
+		int32 Count = 0;
+		for (; Count < 900 && WalkerRow->bOrder; ++Count)
+		{
+			Nav->LogicTick(Clock++ * ei::play::LogicTick);
+			Nav->Draw(*WalkerRow, 1.0f);
+		}
+		TestTrue(FString::Printf(TEXT("%s: the walk arrives"), Where),
+			FMath::Abs(Nav->Grid->unit(WalkerRow->Handle).pos.x - 24.25f) < 0.3f);
+		return Count;
+	};
+	const int32 Level = WalkTicks(30.25, TEXT("level")), Up = WalkTicks(54.25, TEXT("uphill")), Down = WalkTicks(68.25, TEXT("downhill"));
+	TestTrue(FString::Printf(TEXT("10 m take longer uphill (%d ticks) than level (%d) and less downhill (%d); before: all alike"), Up, Level, Down),
+		Up > Level && Level > Down);
 	return true;
 }
 // GAP-6751287: unit.gd _do_direct_move on the grid. The hero steers diagonally into a 3 m cliff from x = 16 m: the wall-side axis is

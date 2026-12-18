@@ -66,13 +66,13 @@ std::string school(const std::string& subtype);
 // 0x527eb0's perk subtype: divination reads the illusion perk, healing and domination the enchantments perk.
 std::string perkSubtype(const std::string& subtype);
 // 0x527eb0: the school's skill level, the best perk of perkSubtype(subtype) and Int - 25 (Int with its perk bonus).
-double knowledge(const Database& db, const play::Training& t, float intel, const std::string& subtype);
+double knowledge(const Database& db, const play::Training& t, float intel, const std::string& subtype, const std::array<float, 3>& bonuses = {});
 // The school skill a spell check compares: the original's callers (0x54b950, 0x554d00, 0x554f50, 0x6188a0,
 // 0x6100a0) take (int)ROUND((float)knowledge), fistp's round half to even (ACC-8375b38).
 int schoolSkill(double knowledge);
 // Spells.usable_by: a known prototype, knowledge of its subtype at least its
 // complexity and the maximum stamina at least its mana.
-bool usableBy(const Database& db, const play::Training& t, float intel, float maxStamina, const std::string& spell);
+bool usableBy(const Database& db, const play::Training& t, float intel, float maxStamina, const std::string& spell, const std::array<float, 3>& bonuses = {});
 // A cast that draws notice: every prototype but school 1 (type_id 1, the senses). game.exe tests the prototype's
 // +0x10 for both: 54ee10 skips the cast's noise and 0x5536b0 the caster's visibility x1.5 while casting
 // (GitHub #319). No prototype: noticed.
@@ -83,7 +83,7 @@ struct Unmet {
 	std::string skill;  // the school's skill code; empty for stamina
 	int have = 0, need = 0;
 };
-std::vector<Unmet> unmet(const Database& db, const play::Training& t, float intel, float maxStamina, const std::string& spell);
+std::vector<Unmet> unmet(const Database& db, const play::Training& t, float intel, float maxStamina, const std::string& spell, const std::array<float, 3>& bonuses = {});
 
 // --- The spell constructor (camp mode 3).
 constexpr int MaxMods = 8;
@@ -182,7 +182,12 @@ constexpr int MissileUpdates = 152;
 // The missile's update `update` (1 = the first) ends it unless it arrived then.
 inline bool missileExpired(int update) { return update >= MissileUpdates; }
 // Spells.cast_unit: one unfiltered target goes straight to it.
-inline bool directCast(const Spell& p) { return p.targets <= 1 && (p.filter & 0xffffu) == 0; }
+inline bool directCast(const Spell& p) {
+	// A scripted cast chooses its own recipients unless per_target opts into the ordinary target loop.
+	if (p.proto && !Database::text(*p.proto, "script").empty() && !Database::number(*p.proto, "per_target", 0))
+		return true;
+	return p.targets <= 1 && (p.filter & 0xffffu) == 0;
+}
 // Else: a point spell (flags 0x20000000) without the "ic" rune (0x20000)
 // first goes to its own target or point, one target fewer; then picks come
 // from the units within the range (_cast_pick): the target itself while it is
@@ -335,6 +340,9 @@ struct Buff {
 	std::vector<Buff> held;
 };
 using Buffs = std::map<std::string, Buff>;
+// After matching the kind and object, both scripted effects and stock buffs use this test.
+bool renews(int oldTicks, float oldValue, float oldStrength, bool oldEnding,
+            int ticks, float value, float strength, bool ending);
 // MapObject::AddEffect + RemoveOutdatedEffects (rebuild objects/map_object.cpp:38-56, :110-123): every cast adds
 // its own copy of the effect. When the new copy lasts more than one tick, an older copy of the same kind is
 // dropped only if it lasts no longer, its value is not above the new one's, its strength is within 0.001 and its
@@ -409,6 +417,9 @@ bool effectWarns(int ticksLeft, bool named);
 // effects present (powers and duplicates do not count): strength / weakness
 // muscle +- 0.4 (and the height of a non-character), enlarge / shrink all
 // three by +- 0.4 (strength's 0.4 added then); never below 0, no top clamp.
+float buffGirth(const Buffs& b);
+float buffSize(const Buffs& b);
+Vec3 effectComplexion(Vec3 base, bool character, float girth, float size);
 Vec3 buffComplexion(Vec3 base, bool character, const Buffs& b);
 
 }  // namespace spells

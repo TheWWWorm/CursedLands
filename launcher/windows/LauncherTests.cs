@@ -31,6 +31,10 @@ namespace CursedLands.Launcher
                 using (var child = Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, Data.Arguments(new[] { "--sleep", args[1] })) { UseShellExecute = false, CreateNoWindow = true })) child.WaitForExit();
                 return 0;
             }
+            if (args.Length > 1 && args[0] == "--restart") {
+                Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, Data.Arguments(new[] { "--sleep", args[1] })) { UseShellExecute = false, CreateNoWindow = true }).Dispose();
+                return 7;
+            }
             string scratch = Path.Combine(Path.GetTempPath(), "cursed-lands-launcher-tests-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(scratch);
             string priorProfile = Environment.GetEnvironmentVariable("CURSED_LANDS_USER_DIR");
@@ -92,8 +96,46 @@ namespace CursedLands.Launcher
             byte[] payload = Encoding.UTF8.GetBytes(Data.Json(manifest));
             return Data.Json(new { payload = Convert.ToBase64String(payload), signature = Convert.ToBase64String(rsa.SignData(payload, CryptoConfig.MapNameToOID("SHA256"))) });
         }
+        private static Process Self(params string[] arguments)
+        {
+            return Process.Start(new ProcessStartInfo(System.Reflection.Assembly.GetExecutingAssembly().Location, Data.Arguments(arguments)) { UseShellExecute = false, CreateNoWindow = true });
+        }
+        // CL-821: the launcher stays in the notification area through a restart.
+        private static void GameProcesses(string scratch)
+        {
+            string marker = Path.Combine(scratch, "restarted.pid");
+            using (var first = Self("--restart", marker))
+            {
+                string image = GameClient.ImagePath(first); DateTime started = first.StartTime;
+                first.WaitForExit();
+                using (var second = GameClient.Restarted(first, image, started))
+                {
+                    Check(second != null && first.ExitCode == 7, "A restarted game is followed to its new process.");
+                    Check(GameClient.Restarted(first, image + "x", started) == null && GameClient.Restarted(first, image, DateTime.Now.AddMinutes(1)) == null,
+                        "Another program, or an unrelated older child, is not the restarted game.");
+                    for (int attempt = 0; attempt < 100 && (!File.Exists(marker) || new FileInfo(marker).Length == 0); attempt++) Thread.Sleep(50);
+                    Check(File.ReadAllText(marker) == second.Id.ToString(), "The followed process is the one the game started.");
+                    second.Kill(); second.WaitForExit();
+                    Check(second.ExitCode == -1, "The exit code of a followed process is readable.");
+                }
+                Check(GameClient.Restarted(first, image, started) == null, "A game whose restart has ended is closed.");
+            }
+            int self = Process.GetCurrentProcess().Id;
+            Check(!GameClient.OnTaskbar(self), "A process without windows has no taskbar button.");
+            foreach (bool button in new[] { false, true })
+                using (var form = new System.Windows.Forms.Form { ShowInTaskbar = button, FormBorderStyle = button ? System.Windows.Forms.FormBorderStyle.FixedSingle : System.Windows.Forms.FormBorderStyle.FixedToolWindow,
+                    StartPosition = System.Windows.Forms.FormStartPosition.Manual, Location = new System.Drawing.Point(-20000, -20000) })
+                {
+                    form.Show();
+                    Check(GameClient.OnTaskbar(self) == button, "Only a window with a taskbar button counts: " + button);
+                    Check(GameClient.GameWindow(self) == IntPtr.Zero, "Another window class is not the game window.");
+                }
+        }
         private static async Task Run(string scratch)
         {
+            // On its own thread: a form leaves a synchronization context behind,
+            // on which the awaits below would never continue.
+            await Task.Run(() => GameProcesses(scratch));
             // CL-603: real Unreal payloads exceed MAX_PATH in update staging,
             // even when the final installation root itself is a valid short path.
             string longRoot = Path.Combine(scratch, "installation with spaces");

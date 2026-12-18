@@ -224,6 +224,25 @@ bool FEICampaignQuestItemZoneTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("AddLoot carries the given-back items"),
         Next && Next->Items.FindRef(TEXT("dragonamulet")) == 1 && Next->Items.FindRef(TEXT("cavegear00")) == 1);
     TestTrue(TEXT("and leaves them live"), State->Bag.FindRef(TEXT("dragonamulet")) == 1);
+
+    // Lua edits the deployed record separately from the player's current bag.
+    auto& Loot = Mode->LuaPartyLoot;
+    Loot.bValid = true;
+    Loot.Name = Mode->CurrentParty;
+    Loot.Bag.Add(TEXT("rune.d2"), 2);
+    Loot.Money = 70;
+    State->Money = 90;
+    State->Bag.Add(TEXT("rune.d2"), 3);
+    Mode->MovePartyLoot(FString(), TEXT("Jigran2"), true, true);
+    Mode->MovePartyLoot(FString(), TEXT("Jigran2"), false, true);
+    const auto* StoredParty = Mode->StoredParties.FindByPredicate([](const FEISavedParty& P) { return P.Name == TEXT("Jigran2"); });
+    TestTrue(TEXT("party record excludes field grants"), StoredParty && StoredParty->Money == 140
+        && StoredParty->Bag.FindRef(TEXT("rune.d2")) == 4);
+    TestEqual(TEXT("the collected amulets merge"), Mode->PartyQuestItems.FindChecked(TEXT("Jigran2")).Items.FindRef(TEXT("dragonamulet")), 2);
+    Mode->MovePartyLoot(TEXT("Jigran2"), FString(), true, true);
+    TestTrue(TEXT("replacing the deployed record leaves all live grants intact"),
+        Loot.Money == 140 && Loot.Bag.FindRef(TEXT("rune.d2")) == 4
+        && State->Money == 90 && State->Bag.FindRef(TEXT("rune.d2")) == 3 && State->Bag.FindRef(TEXT("dragonamulet")) == 1);
     Mode->bArrival = false;
     return !HasAnyErrors();
 }

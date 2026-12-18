@@ -1,4 +1,5 @@
 #include "EIParticles.h"
+#include "EIFormats_particle_lua.h"
 #include "EILightRadius.h"
 #include "EIParticleUpload.h"
 #include "EIGrass.h"
@@ -14,6 +15,8 @@
 #include "EIGameData.h"
 #include "EIArtUpscale.h"
 #include "EIMods.h"
+#include "EISpellScriptCue.h"
+#include "EISpells.h"
 #include "EIOptions.h"
 #include "Components/StaticMeshComponent.h"
 #include "EIDaylightSubsystem.h"
@@ -47,8 +50,24 @@ bool IsCastCharge(int32 Type, int32 Bone)
 }
 
 // A carrier's point on its shown body: a unit or a guest's replica by one rule (ONE-fx-bone).
-bool ParticleCarrierPoint(const AActor* Carrier, int32 Type, int32 Bone, FVector& OutPoint)
+bool ParticleCarrierPoint(AActor* Carrier, int32 Type, int32 Bone, FVector& OutPoint)
 {
+	if (Carrier && ei::effectdata::IsDataId(Type))
+	{
+		if (Bone < 0)
+		{
+			OutPoint = Carrier->GetActorLocation();
+			return true;
+		}
+		if (Bone >= 8 && Bone <= 12)
+		{
+			EIUnitView::Presentation Body;
+			float Radius;
+			if (EIUnitView::ReadPresentation(Carrier, Body) && Body.Figure &&
+				Body.Figure->PartPoint(FString::Printf(TEXT("body%02d"), Bone-8), OutPoint, Radius)) return true;
+			Bone = 7;
+		}
+	}
 	if (IsCastCharge(Type, Bone))
 		return EIUnitView::CastPoint(Carrier, OutPoint);
 	return Carrier && EIUnitView::BonePoint(Carrier, Bone, OutPoint);
@@ -105,6 +124,7 @@ int32 AEIParticles::FireEffects(float* MaxWind, ei::Vec3* First) const
 
 void AEIParticles::SetWind(const ei::Vec3& Wind, float Strength)
 {
+	bScriptWind = true;
 	WorldWind = Wind;
 	WindStrength = Strength;
 	for (FEffect& F : Effects)
@@ -112,6 +132,19 @@ void AEIParticles::SetWind(const ei::Vec3& Wind, float Strength)
 		F.Emitter.wind = Wind;
 		F.Emitter.windS = Strength;
 	}
+}
+
+void AEIParticles::ClearScriptWind()
+{
+	if (bScriptWind) SetWind({}, 0.f);
+	bScriptWind = false;
+}
+
+bool AEIParticles::ScriptDrift(FLinearColor& Drift) const
+{
+	if (!bScriptWind) return false;
+	Drift = FLinearColor(WorldWind.x * WindStrength, WorldWind.y * WindStrength, WorldWind.z * WindStrength, 0.f);
+	return true;
 }
 
 AEIParticles* AEIParticles::Find(const UObject* WorldContext)
@@ -395,6 +428,22 @@ bool AEIParticles::PlaceEffect(int32 Id, const ei::Vec3& AtEI)
 bool AEIParticles::SpawnOnOwn(int32 Type, AActor* Carrier, float Size, int32 LifeTicks, int32 Prewarm)
 {
 	ei::fx::Emitter Own;
+	if (Carrier && ei::effectdata::IsDataId(Type))
+	{
+		for (const auto& Pair : EIMods::Current().effects)
+			if (Pair.second->id == Type)
+			{
+				FEIFxRecipe Data;
+				Data.Type = Type;
+				Data.Size = Size;
+				Data.Bone = Pair.second->part;
+				Data.Life = LifeTicks;
+				Data.Prewarm = FMath::Clamp(Prewarm,0,30);
+				Data.bSpell = true;
+				return SpawnRecipe(Data, Carrier, nullptr) != 0;
+			}
+		return false;
+	}
 	if (!Carrier || !ei::fx::create(Own, Type, 1u))
 	{
 		return false;
@@ -692,14 +741,16 @@ int32 AEIParticles::SpawnRecipe(const FEIFxRecipe& R, AActor* Carrier, USceneCom
 	FEffect& Made = Effects.Last();
 	// A late-heard effect (a guest's hit feedback): the ticks it missed, as it would have run on the carrier.
 	for (int32 I = 0, Missed = FMath::FloorToInt(FMath::Max(0.0f, AgeSeconds) / TickSeconds); I < Missed; ++I)
-		if (!ei::fx::update(Made.Emitter, Made.Emitter.hasCarrier ? &Made.At : nullptr))
+		if (!(Made.DataSource ? TickData(Made, Made.At) :
+			ei::fx::update(Made.Emitter, Made.Emitter.hasCarrier ? &Made.At : nullptr)))
 		{
 			Effects.Pop();
 			return 0;
 		}
 	for (int32 I = 0; I < R.Prewarm; ++I)
 	{
-		ei::fx::update(Made.Emitter, Made.Emitter.hasCarrier ? &Made.At : nullptr);
+		if (Made.DataSource) TickData(Made, Made.At);
+		else ei::fx::update(Made.Emitter, Made.Emitter.hasCarrier ? &Made.At : nullptr);
 		++PrewarmUpdates;
 	}
 	if (R.bClearShakes)
@@ -754,6 +805,202 @@ AEIParticles::FEffect* AEIParticles::EffectById(int32 Id)
 	return nullptr;
 }
 
+const ei::effectdata::ParticleSource* AEIParticles::DataByName(const std::string& Name) const
+{
+	for (const auto& Effect : Effects)
+		if (Effect.DataSource && Effect.DataSource->data.record->name == Name) return Effect.DataSource.get();
+	return nullptr;
+}
+
+ei::effectdata::ParticleSource* AEIParticles::DataEffect(int32 Id)
+{
+	FEffect* F = EffectById(Id);
+	return F ? F->DataSource.get() : nullptr;
+}
+
+int32 AEIParticles::ScriptType(const std::string& Name)
+{
+	const int32 Original = ei::fx::typeByName(Name);
+	if (Original) return Original;
+	const auto& Records = EIMods::Current().effects;
+	const auto It = Records.find(TCHAR_TO_UTF8(*EIMods::ToF(Name).ToLower()));
+	return It == Records.end() ? 0 : It->second->id;
+}
+
+bool AEIParticles::StartData(FEffect& F, int32 Type, float Size)
+{
+	const auto& Mounted = EIMods::Current();
+	const auto It = std::find_if(Mounted.effects.begin(), Mounted.effects.end(),
+		[Type](const auto& Pair){ return Pair.second->id == Type; });
+	if (It == Mounted.effects.end() || !(Size > 0) || !FMath::IsFinite(Size)) return false;
+	// Bound simultaneous simulation and sprite buffers across all data sources.
+	int32 Remaining = 65536;
+	for (const auto& Effect : Effects)
+		if (Effect.DataSource) Remaining -= Effect.DataSource->maxParticles;
+	if (Remaining <= 0) return false;
+	const auto& Record = *It->second;
+	auto& E = F.Emitter;
+	E.type = Type;
+	E.texture = Record.texture;
+	E.additive = Record.additive;
+	E.bone = Record.part;
+	E.k128 = Size;
+	uint32 SourceSeed = Seed | 1u;
+#if !UE_BUILD_SHIPPING
+	// A visual regression can replay the same cosmetic draws independently of
+	// unrelated sources created earlier on each seat. Gameplay RNG is separate.
+	static const uint32 ProbeSeed = [] {
+		uint32 Value = 0;
+		FParse::Value(FCommandLine::Get(), TEXT("EIDataParticleSeed="), Value);
+		return Value;
+	}();
+	if (ProbeSeed) SourceSeed = ProbeSeed;
+#endif
+	F.DataSource = std::make_shared<ei::effectdata::ParticleSource>(It->second, SourceSeed, F.At);
+	auto& Source = *F.DataSource;
+	Source.maxParticles = FMath::Min(Source.maxParticles, Remaining);
+	Source.Resize(Size);
+	if (F.bSpell && !F.bPersistentScript)
+	{
+		Source.alpha = E.k118;
+		Source.typeParam = E.k11c;
+	}
+	Source.attached = F.Carrier.IsValid() || F.Follow.IsValid();
+	if (F.bPersistentScript && Record.scriptLifetime > 0)
+		F.StopTick = Ticks + FMath::Min(Record.scriptLifetime, MAX_int32 - Ticks);
+	if (!Record.script.empty())
+	{
+		if (!CosmeticVm || CosmeticRevision != EIMods::MountRevision())
+		{
+			CosmeticRevision = EIMods::MountRevision();
+			CosmeticVm = std::make_shared<ei::effectdata::CosmeticLua>([this](const std::string& Error) {
+				++HookErrors;
+				UE_LOG(LogTemp, Warning, TEXT("Effect Lua: %s"), UTF8_TO_TCHAR(Error.c_str()));
+			});
+			for (const auto& Script : Mounted.effectScripts) CosmeticVm->Load(Script.first, Script.second);
+		}
+		Source.hooks = CosmeticVm->Attach(TCHAR_TO_UTF8(*EIMods::ToF(Record.script).ToLower()));
+	}
+	Source.windDirection = WorldWind;
+	Source.windStrength = WindStrength;
+	Source.Spawned();
+	return true;
+}
+
+bool AEIParticles::TickData(FEffect& F, const ei::Vec3& Point)
+{
+	auto& Source = *F.DataSource;
+	auto& E = F.Emitter;
+	if (!(E.flags & ei::fx::Emit)) Source.Stop();
+	Source.windDirection = E.wind;
+	Source.windStrength = E.windS;
+	Source.carrier.unit = F.Carrier.IsValid();
+	Source.carrier.dead = E.carrierDead;
+	Source.carrier.radius = Source.carrier.boundsRadius = Source.carrier.unitRadius = E.carrierRadius;
+	Source.carrier.z = E.carrierCentre;
+	const int32 Before = CosmeticVm ? CosmeticVm->BudgetLeft() : 0;
+	Source.data.ground = Ground;
+	const bool bAlive = Source.Tick(Point);
+	Source.data.ground = nullptr;
+	if (CosmeticVm && HookCalls < MAX_int32 - 2000) HookCalls += Before - CosmeticVm->BudgetLeft();
+	Source.CopySprites(E.parts);
+	if (F.CastHandle && !E.parts.empty())
+	{
+		auto& Peak = PeakCastParticles.FindOrAdd(EIMods::ToF(Source.data.record->name).ToLower());
+		Peak = FMath::Max(Peak,int32(E.parts.size()));
+	}
+	E.wp = Point;
+	if (!Source.emitting) E.flags &= ~ei::fx::Emit;
+	if (Source.data.ended) F.bPersistentScript = false;
+	return bAlive;
+}
+
+int32 AEIParticles::OwnedParticles(bool bIncludeLooks) const
+{
+	int32 Count = 0;
+	for (const auto& Effect : Effects) if (Effect.CastHandle && (bIncludeLooks || Effect.bCastOwned)) ++Count;
+	return Count;
+}
+
+void AEIParticles::ControlCastParticle(int32 Handle, int32 Part, const FString& Key, const FVector& Value)
+{
+	if (Value.ContainsNaN()) return;
+	for (auto& F : Effects)
+	{
+		if (F.CastHandle != Handle || !F.bCastOwned) continue;
+		if (Part == EISpellScriptCue::Velocity)
+		{
+			F.MoveStep = EIUnreal::ToEI(Value);
+			F.MoveTicks = Value.IsZero() ? 0 : MAX_int32;
+		}
+		else if (F.DataSource)
+		{
+			const std::string Name = TCHAR_TO_UTF8(*Key);
+			if (Part == EISpellScriptCue::Fire)
+			{
+				if (Value.X >= 1 && Value.X <= 16777216) F.DataSource->FireEvent(Name,int32(Value.X));
+			}
+			else F.DataSource->SetInput(Name,{float(Value.X),float(Value.Y),float(Value.Z)},Part == EISpellScriptCue::Vector);
+		}
+		return;
+	}
+}
+
+void AEIParticles::DropCastParticle(int32 Handle)
+{
+	for (auto& Effect : Effects)
+		if (Effect.CastHandle == Handle)
+		{
+			Effect.CastHandle = 0;
+			Effect.FlightStep = 0;
+			StopEffect(Effect.Id);
+			return;
+		}
+}
+
+void AEIParticles::CastParticle(const FString& Name, int32 Handle, const FVector& Origin, const FVector& Params,
+	const FVector& Velocity, AActor* Carrier, int32 Part)
+{
+	const bool bMissile = Part == EISpellScriptCue::Missile;
+	FEIFxRecipe R;
+	R.Type = ScriptType(TCHAR_TO_UTF8(*Name));
+	if (!R.Type || Params.X <= 0 || Params.X > 10000 || Origin.ContainsNaN() || Params.ContainsNaN() || Velocity.ContainsNaN()) return;
+	R.Size = float(Params.X);
+	R.K118 = bMissile ? 1.f : float(Params.Y);
+	R.K11C = float(Params.Z);
+	R.At = R.Ofs = R.Wp = EIUnreal::ToEI(Origin);
+	R.bSpell = true;
+	if (ei::effectdata::IsDataId(R.Type))
+	{
+		for (const auto& Pair : EIMods::Current().effects)
+			if (Pair.second->id == R.Type)
+			{
+				R.Bone = Pair.second->part;
+				R.Life = Pair.second->oneShot;
+				break;
+			}
+	}
+	DropCastParticle(Handle);
+	const int32 Local = SpawnRecipe(R, bMissile ? nullptr : Carrier, nullptr);
+	if (FEffect* Made = Local ? EffectById(Local) : nullptr)
+	{
+		if (Part != EISpellScriptCue::FreeParticle) Made->CastHandle = Handle;
+		Made->bCastOwned = Part == EISpellScriptCue::Particle;
+		if (Carrier && Made->DataSource && Made->bCastOwned) ++AttachedCasts;
+		if (bMissile)
+		{
+			Made->Aim = Carrier;
+			Made->AimPoint = Velocity;
+			Made->FlightStep = float(Params.Y);
+		}
+		else if (!Velocity.IsZero())
+		{
+			Made->MoveStep = EIUnreal::ToEI(Velocity);
+			Made->MoveTicks = MAX_int32;
+		}
+	}
+}
+
 int32 AEIParticles::SpawnScript(int32 Type, const ei::Vec3& AtEI, float Size, bool bSpell)
 {
 	FEIFxRecipe R;
@@ -777,12 +1024,17 @@ bool AEIParticles::ResizeEffect(int32 Id, float Size)
 	{
 		return false;
 	}
-	ei::fx::scale(F->Emitter, Size / F->Emitter.k128);
+	if (F->DataSource)
+	{
+		F->DataSource->Resize(Size);
+		F->Emitter.k128 = F->DataSource->baseSize;
+	}
+	else ei::fx::scale(F->Emitter, Size / F->Emitter.k128);
 	EIArenaHooks::FxChanged(this, Id, 4, {}, Size, 0, nullptr);
 	return true;
 }
 
-bool AEIParticles::MoveEffect(int32 Id, const ei::Vec3& ToEI, int32 MoveTicks)
+bool AEIParticles::MoveEffect(int32 Id, const ei::Vec3& ToEI, int32 MoveTicks, const ei::Vec3* Resume, bool bExact)
 {
 	FEffect* F = EffectById(Id);
 	if (!F || F->Follow.IsValid())
@@ -791,19 +1043,24 @@ bool AEIParticles::MoveEffect(int32 Id, const ei::Vec3& ToEI, int32 MoveTicks)
 	}
 	// From e.ofs: the point itself, or the offset from a carrier.
 	const bool bHeld = F->Carrier.IsValid() || F->Emitter.hasCarrier;
+	if (Resume) (bHeld ? F->Emitter.ofs : F->At) = *Resume;
+	if (bExact && MoveTicks <= 0)
+	{
+		F->MoveTicks = 0;
+		return true;
+	}
 	F->MoveStep = ei::fx::moveStep(bHeld ? F->Emitter.ofs : F->At, ToEI, MoveTicks, F->MoveTicks);
 	EIArenaHooks::FxChanged(this, Id, 5, ToEI, 0.0f, MoveTicks, nullptr);
 	return true;
 }
 
-bool AEIParticles::EffectMotion(int32 Id, ei::Vec3& AtEI, int32& MoveTicks) const
+bool AEIParticles::EffectMotion(int32 Id, ei::Vec3& AtEI, int32& MoveTicks, bool bAllowOffset) const
 {
 	const FEffect* F = const_cast<AEIParticles*>(this)->EffectById(Id);
-	if (!F || F->Follow.IsValid() || F->Carrier.IsValid() || F->Emitter.hasCarrier)
-	{
-		return false;
-	}
-	AtEI = F->At;
+	if (!F || F->Follow.IsValid()) return false;
+	const bool bHeld = F->Carrier.IsValid() || F->Emitter.hasCarrier;
+	if (bHeld && !bAllowOffset) return false;
+	AtEI = bHeld ? F->Emitter.ofs : F->At;
 	MoveTicks = F->MoveTicks;
 	return true;
 }
@@ -814,6 +1071,7 @@ void AEIParticles::StopEffect(int32 Id)
 	if (FEffect* F = EffectById(Id))
 	{
 		ei::fx::stop(F->Emitter);
+		if (F->DataSource) F->bPersistentScript = false;
 		F->MoveTicks = 0;
 		EIArenaHooks::FxChanged(this, Id, 2, {}, 0.0f, 0, nullptr);
 	}
@@ -828,6 +1086,7 @@ bool AEIParticles::AttachEffect(int32 Id, AEIUnit* Unit)
 		return false;
 	}
 	F->Carrier = Unit;
+	if (F->DataSource) F->DataSource->attached = true;
 	F->Emitter.ofs = {};
 	F->MoveTicks = 0;
 	ei::fx::attach(F->Emitter, true);
@@ -908,11 +1167,15 @@ bool AEIParticles::Add(FEffect&& F, int32 Type, float Size, const FEIFxRecipe* M
 	// ParticleFx.spawn: create, scale to the size, then the options and the place.
 	const ei::fx::Emitter Placed = F.Emitter;
 	Seed = Seed * 1664525u + 1013904223u;
-	if (!ei::fx::create(F.Emitter, Type, Seed | 1u))
+	if (ei::effectdata::IsDataId(Type))
+	{
+		if (!StartData(F, Type, Size)) return false;
+	}
+	else if (!ei::fx::create(F.Emitter, Type, Seed | 1u))
 	{
 		return false;
 	}
-	if (F.Emitter.k128 != 0.0f && Size != F.Emitter.k128)
+	if (!F.DataSource && F.Emitter.k128 != 0.0f && Size != F.Emitter.k128)
 	{
 		ei::fx::scale(F.Emitter, Size / F.Emitter.k128);
 	}
@@ -929,7 +1192,7 @@ bool AEIParticles::Add(FEffect&& F, int32 Type, float Size, const FEIFxRecipe* M
 	}
 	if (F.Carrier.IsValid())
 	{
-		F.Emitter.bone = Placed.bone;
+		if (!F.DataSource) F.Emitter.bone = Placed.bone;
 		ei::fx::attach(F.Emitter, true);
 	}
 	else if (F.Follow.IsValid())
@@ -1061,6 +1324,7 @@ int32 AEIParticles::GroupFor(const ei::fx::Emitter& E, bool bRooted)
 	}
 	const bool bDecoded = !Tex;
 	if (!Tex) Tex = EffectAtlas(Data->Game(), E.texture);
+	if (!Tex && ei::effectdata::IsDataId(E.type)) return -1;
 	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
 	if (Tex)
 	{
@@ -1149,6 +1413,8 @@ void AEIParticles::Tick(float DeltaSeconds)
 		Accumulator -= TickSeconds;
 		++N;
 		++Ticks;
+		if (CosmeticVm) CosmeticVm->NewTick();
+		if (auto* Script = UEIScriptSubsystem::Get(this)) Script->StepWorldFx(*this);
 		LiveParticles = 0;
 		// FxEmitter.ground (the clay ring): the terrain under the effect. Bound
 		// only during the update: TArray relocates effects bitwise, which a
@@ -1209,6 +1475,22 @@ void AEIParticles::Tick(float DeltaSeconds)
 			{
 				F.Emitter.flags &= ~ei::fx::Emit;
 			}
+			// One visual trajectory for every seat. Only the authority decides
+			// arrival and dispatches OnHit or cancellation.
+			if (F.FlightStep > 0)
+			{
+				if (AActor* Aim = F.Aim.Get())
+				{
+					FVector Extent;
+					EIUnitView::BodyBox(Aim,F.AimPoint,Extent);
+				}
+				const FVector Start = EIUnreal::ToUnreal(F.At);
+				const FVector Delta = (F.AimPoint-Start).GetClampedToMaxSize(F.FlightStep);
+				F.At = F.Emitter.ofs = EIUnreal::ToEI(Start+Delta);
+				FlightDistance += float(Delta.Size()/100.);
+				if (auto* Spells = GetWorld()->GetSubsystem<UEISpellSubsystem>())
+					Spells->MoveScriptMissile(F.CastHandle, Start + Delta);
+			}
 			// MoveParticleSource: e.ofs += move_step (the offset while carried).
 			if (F.MoveTicks > 0)
 			{
@@ -1229,7 +1511,23 @@ void AEIParticles::Tick(float DeltaSeconds)
 			const bool bOrderMark = F.Emitter.type == 0x2039 || F.Emitter.type == 0x203a || F.Emitter.type == 0x203b;
 			F.Emitter.water = bOrderMark ? Water : nullptr;
 			F.Emitter.viewDir = ViewDir;
-			if (F.Follow.IsValid())
+			if (F.DataSource)
+			{
+				FVector Point;
+				if (F.Follow.IsValid()) F.At = EIUnreal::ToEI(F.Follow->GetComponentLocation());
+				else if (F.Emitter.hasCarrier && CarrierGeometry(F.Carrier.Get(), F.Emitter.bone, F.Emitter, Point))
+				{
+					const auto P = EIUnreal::ToEI(Point);
+					F.At = {P.x+F.Emitter.ofs.x,P.y+F.Emitter.ofs.y,P.z+F.Emitter.ofs.z};
+				}
+				else if (F.Emitter.hasCarrier)
+				{
+					F.Emitter.hasCarrier = false;
+					F.DataSource->attached = false;
+				}
+				bAlive = TickData(F, F.At);
+			}
+			else if (F.Follow.IsValid())
 			{
 				// A scene node carrier (the quest bird): its location while held.
 				F.At = EIUnreal::ToEI(F.Follow->GetComponentLocation());
@@ -1393,6 +1691,7 @@ void AEIParticles::Draw(float T)
 	TArray<TArray<FQuad>> PerGroup;
 	PerGroup.SetNum(Groups.Num());
 	DrawnEffects = 0;
+	DataQuads.Reset();
 	FogHidden = 0;
 	const float Reach = DrawDistanceM * 100.0f;
 	// gfx_lit_particles: the matter types take the zone light, min(1, ambient + sun).
@@ -1428,6 +1727,7 @@ void AEIParticles::Draw(float T)
 			LastFireGain = Glow;
 		}
 		TArray<FQuad>& Out = PerGroup[F.Group];
+		const int32 FirstQuad = Out.Num();
 		// An order mark is between its own ticks (TickOrderMarks), not the world's.
 		const float Phase = IsOrderMark(F.Emitter.type) ? FMath::Clamp(MarkAccumulator / TickSeconds, 0.0f, 1.0f) : T;
 		FVector Attachment;
@@ -1448,7 +1748,7 @@ void AEIParticles::Draw(float T)
 				continue;
 			}
 			const FVector At = EIUnreal::ToUnreal(S.centre) + ChargeOffset;
-			const std::array<float, 4> Cell = ei::fx::atlasRect(S.frame);
+			const std::array<float, 4> Cell = F.DataSource ? F.DataSource->Cell(P.prevFrame) : ei::fx::atlasRect(S.frame);
 			FQuad Q;
 			Q.Depth = float(FVector::DotProduct(At - Eye, Forward));
 			// The plane is 1 m across: scale 2 x the half-extent in metres.
@@ -1501,6 +1801,7 @@ void AEIParticles::Draw(float T)
 			}
 			Out.Add(Q);
 		}
+		if (F.DataSource) DataQuads.FindOrAdd(EIMods::ToF(F.DataSource->data.record->name)) += Out.Num()-FirstQuad;
 		if (Measured) UE_LOG(LogTemp, Display, TEXT("EIChargeFrame particles=%d origin_cm=%.3f"), Measured, MaxOriginError);
 	}
 	DrawnParticles = 0;

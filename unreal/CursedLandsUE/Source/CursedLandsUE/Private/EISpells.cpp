@@ -1,4 +1,5 @@
 #include "EISpells.h"
+#include "EIUnitFog.h"
 #include "EIAuthoritySubsystem.h"
 #include "EIArenaHooks.h"
 
@@ -124,7 +125,7 @@ void UEISpellSubsystem::CastNoise(AEIUnit* Caster, const FString& Spell)
 // HideObject only sets a flag the original's cell collector (0x5c0bd0) does not read, so a script-hidden unit is
 // struck by an area and picked as a spell's target, as in Godot (world.units_near; PAR-17c534f, the traps' AUD-fe51fd4).
 // Out of the spell world: a party away on a catch-up (EIAbsence) and an arena portrait's subject (EIArenaPreviews).
-static bool OutOfSpellWorld(const AEIUnit& U)
+bool UEISpellSubsystem::OutOfSpellWorld(const AEIUnit& U)
 {
 	return U.bAbsent || U.MobName == TEXT("ArenaPortraitSubject");
 }
@@ -294,7 +295,7 @@ void UEISpellSubsystem::Provoke(AEIUnit* Caster, const ei::spells::Spell& P, AEI
 	}
 }
 
-void UEISpellSubsystem::CastFrom(const FString& Spell, const FVector& From, AEIUnit* Target, const FVector& Point, bool bSourceHeight)
+void UEISpellSubsystem::CastFrom(const FString& Spell, const FVector& From, AEIUnit* Target, const FVector& Point, bool bSourceHeight, int64 MapTarget)
 {
 	// Ownerless script casts keep the campaign path; an arena effect must
 	// retain its caster to identify a board and native combat budget.
@@ -312,22 +313,24 @@ void UEISpellSubsystem::CastFrom(const FString& Spell, const FVector& From, AEIU
 	++CastsFrom;
 	const AEIMapActor* Map = AEIMapActor::Find(this);
 	TGuardValue<bool> HasSource(bHasSource, true);
-	const double SourceGround = !bSourceHeight && Map ? double(Map->HeightAtEI(float(From.X / 100.0), float(-From.Y / 100.0))) * 100.0 : From.Z;
+	// Mission Lua supplies a literal (x,y,0) for cast.from.
+	const bool bScripted = !ei::Database::text(*P.proto,"script").empty();
+	const double SourceGround = !bScripted && !bSourceHeight && Map ? double(Map->HeightAtEI(float(From.X / 100.0), float(-From.Y / 100.0))) * 100.0 : From.Z;
 	TGuardValue<FVector> SourceAt(Source, FVector(From.X, From.Y, SourceGround));
 	LastCastFromSource = Source;
-	auto One = [&](AEIUnit* T, const FVector& At)
+	auto One = [&](AEIUnit* T, const FVector& At, int64 Object = 0)
 	{
 		++CastsFromApplied;
 		if (CastsFromTargets.Num() < 12)
 		{
 			CastsFromTargets.Add(T ? T->DisplayName : TEXT("-"));
 		}
-		Apply(nullptr, Spell, T, At);
+		Apply(nullptr, Spell, T, At, Object);
 	};
 	// _cast_one for one unfiltered target; a point spell first at its point.
 	if (ei::spells::directCast(P))
 	{
-		One(Target, Target ? Target->LogicLocation() : Point);
+		One(Target, Target ? Target->LogicLocation() : Point, MapTarget);
 		return;
 	}
 	int32 N = P.targets;
@@ -400,7 +403,7 @@ void UEISpellSubsystem::CastFrom(const FString& Spell, const FVector& From, AEIU
 	}
 }
 
-void UEISpellSubsystem::Apply(AEIUnit* Caster, const FString& Spell, AEIUnit* Target, const FVector& Point)
+void UEISpellSubsystem::Apply(AEIUnit* Caster, const FString& Spell, AEIUnit* Target, const FVector& Point, int64 MapTarget)
 {
 	if (EIArenaHooks::IsArena(this) && (!Caster || !EIArenaHooks::Active(Caster) || (Target ? !EIArenaHooks::Scope(Caster, Target, true) : !EIArenaHooks::PointScope(Caster, Point)))) return;
 	const ei::Database* D = UEIGameDataSubsystem::Db(this);
@@ -413,6 +416,11 @@ void UEISpellSubsystem::Apply(AEIUnit* Caster, const FString& Spell, AEIUnit* Ta
 	LastSpell = UTF8_TO_TCHAR(P.code.c_str());
 	// One target at a time (CastUnit picks them for the t / f runes).
 	const FVector At = Target ? Target->GetActorLocation() : Point;
+	if (P.proto && !ei::Database::text(*P.proto, "script").empty())
+	{
+		StartScriptCast(P, Caster, Target, At, MapTarget);
+		return;
+	}
 	if (P.code == "healing")
 	{
 		// Heal(effect).
@@ -740,6 +748,7 @@ void UEISpellSubsystem::LastingTick()
 			const FLasting L = Lastings[I];
 			++LastingStrikes;
 			LastingOwnerOnly += bOwnerOnly ? 1 : 0;
+			TGuardValue<bool> Strike(bLastingStrike, true);
 			LastingStruck += AreaHit(L.Caster.Get(), ei::spells::parse(*D, TCHAR_TO_UTF8(*L.Spell)), L.Point, L.Dir, bOwnerOnly);
 		}
 	}
@@ -756,7 +765,7 @@ bool UEISpellSubsystem::Hit(AEIUnit* Caster, const ei::spells::Spell& P, AEIUnit
 	return true;
 }
 
-void UEISpellSubsystem::SpellDamage(AEIUnit* Caster, const ei::spells::Spell& P, AEIUnit* T, bool bOwnerOnly)
+void UEISpellSubsystem::SpellDamage(AEIUnit* Caster, const ei::spells::Spell& P, AEIUnit* T, bool bOwnerOnly, int32 ScriptType)
 {
 	if (EIArenaHooks::SpellSafety(this) && (!EIArenaHooks::Scope(Caster,T,true) || Caster->Side == T->Side)) return;
 	const float ArenaPower = EIArenaHooks::SpellPower(Caster, float(P.effect));
@@ -766,7 +775,7 @@ void UEISpellSubsystem::SpellDamage(AEIUnit* Caster, const ei::spells::Spell& P,
 		return;
 	}
 	// The spell's damage school, natural armour, and difficulty absorption.
-	const int32 Type = FMath::Max(0, ei::spells::damageType(P.code));
+	const int32 Type = ScriptType >= 0 && ScriptType < 7 ? ScriptType : FMath::Max(0, ei::spells::damageType(P.code));
 	const float Armour = T->Stats.Armour.IsValidIndex(Type) ? T->Stats.Armour[Type] : 0.0f;
 	const float Absorb = ei::play::difficulty(EIArenaHooks::Difficulty(T, EIDifficultyLevel()), ei::play::DifficultyKey::Absorption,
 		ei::play::namedUnit(T->ScriptId, T->bPlayerUnit), T->bPlayerUnit);
@@ -776,6 +785,7 @@ void UEISpellSubsystem::SpellDamage(AEIUnit* Caster, const ei::spells::Spell& P,
 	FEISpellDamageEvent Event;
 	Event.Type = Type;
 	Event.bOwnerOnly = bOwnerOnly;
+	Event.bNoSide = bLastingStrike;
 	// A lasting spell's later strikes name no attacker (take_damage owner_only,
 	// AEIUnit::TakeDamage), but the caster stays the killer: the experience goes
 	// to the owner's party.
@@ -788,10 +798,11 @@ void UEISpellSubsystem::SpellDamage(AEIUnit* Caster, const ei::spells::Spell& P,
 		return;
 	}
 	// A synchronous on-struck enchantment protects against the triggering spell.
-	static const char* const Schools[] = {"", "", "", "fire", "acid", "lightning"};
-	const float Prot = Type >= 3 && Type <= 5 ? ei::spells::buffProtection(T->Buffs, Schools[Type]) : 0.0f;
-	const ei::spells::SpellHit H = ei::spells::spellHit(ArenaPower, ei::spells::splitDuration(P.code, P.duration), Armour, Prot, Absorb, MinFrac);
-	if (const float Plain = ei::spells::spellHit(ArenaPower, ei::spells::splitDuration(P.code, P.duration), Armour, Prot, Absorb).damage; H.damage > FMath::Max(Plain, 0.0f))
+	const float Prot = T->EffectProtection(Type);
+	// A scripted hit supplies its explicit split count in the temporary spell.
+	const double Split = ScriptType >= 0 ? P.duration : ei::spells::splitDuration(P.code, P.duration);
+	const ei::spells::SpellHit H = ei::spells::spellHit(ArenaPower, Split, Armour, Prot, Absorb, MinFrac);
+	if (const float Plain = ei::spells::spellHit(ArenaPower, Split, Armour, Prot, Absorb).damage; H.damage > FMath::Max(Plain, 0.0f))
 	{
 		++ArmorFloorHits;
 		ArmorFloorAdded += H.damage - FMath::Max(Plain, 0.0f);
@@ -1092,10 +1103,14 @@ void UEISpellSubsystem::Tick(float DeltaTime)
 			BuffClock = FMath::Max(BuffClock - ei::play::LogicTick, 0.0f);
 			BuffTick();
 		}
+		// Expire the previous spell tick before any newly released cast adds its units.
+		if (Clock >= ei::play::LogicTick - LogicSumSlack)
+			if (auto* Fog = UEIUnitFogSubsystem::Get(this)) Fog->ClearReveals();
 		ReleasePending(Slice);
 		if (Clock >= ei::play::LogicTick - LogicSumSlack)
 		{
 			Clock = FMath::Max(Clock - ei::play::LogicTick, 0.0f);
+			TickScriptCasts();
 			ImpactTick();
 			LastingTick();
 			BoltLaterTick();
@@ -1120,7 +1135,7 @@ void UEISpellSubsystem::Tick(float DeltaTime)
 		}
 	}
 	if (Missiles.IsEmpty() && Areas.IsEmpty() && Lastings.IsEmpty() && BoltsLater.IsEmpty() && Flights.IsEmpty() && SpellLights.IsEmpty() && SoundMovers.IsEmpty() && BuffedUnits.IsEmpty()
-		&& BurstEnds.IsEmpty() && EffectSounds.IsEmpty() && Warns.IsEmpty() && Timed.IsEmpty() && RingsLater.IsEmpty())
+		&& BurstEnds.IsEmpty() && EffectSounds.IsEmpty() && Warns.IsEmpty() && Timed.IsEmpty() && RingsLater.IsEmpty() && ScriptCasts.IsEmpty())
 	{
 		Clock = 0.0f;
 	}

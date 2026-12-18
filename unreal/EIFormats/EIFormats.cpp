@@ -169,6 +169,15 @@ Bytes ResArchive::readOriginal(const std::string& name) const {
 }
 
 Bytes ResArchive::read(const std::string& name) const {
+	if (!entryFilter) return readMounted(name);
+	const std::string key = lower(name);
+	// Official expansion corrections apply only to original database bytes. The network
+	// session's merged map replaces even a modded campaign map for the duration of play.
+	if (!entries_.count(key) || (key != "map.txt" && overrides && overrides->count(key))) return readMounted(key);
+	return entryFilter(key, readMounted(key));
+}
+
+Bytes ResArchive::readMounted(const std::string& name) const {
 	const auto key=lower(name);
 	if (overrides) {
 		if (const auto replaced = overrides->find(key); replaced != overrides->end()) {
@@ -183,9 +192,7 @@ Bytes ResArchive::read(const std::string& name) const {
 			if (l && l->has(key)) return l->read(key);
 		return fallback ? fallback->read(key) : Bytes{};
 	}
-	Bytes bytes=range(it->second.first,it->second.second);
-	if(entryFilter)return entryFilter(key,bytes);
-	return bytes;
+	return range(it->second.first,it->second.second);
 }
 
 std::vector<std::string> ResArchive::namesWithSuffix(const std::string& suffix) const {
@@ -1666,7 +1673,7 @@ bool swarmCandidate(float distToPoint, bool inAggression) { return inAggression 
 bool followerFar(float dist, float k) { return dist > tuning().followMaxDist * k + 1.0f; }
 
 float difficulty(int level, DifficultyKey key, bool named, bool partyUnit) {
-	if (level <= 0) return 1.0f;
+	if (level < 0) return 1.0f;
 	if (key == DifficultyKey::Absorption ? partyUnit : named) return 1.0f;
 	const Tuning& t = tuning();
 	const std::vector<float>& v = key == DifficultyKey::Attack ? t.difficultyAttack
@@ -1762,6 +1769,28 @@ std::string GameData::findFile(const std::string& rel) const {
 	// spelling on disk, as the importer and GameFiles._resolve (Port audit AUD-56820a4).
 	const fs::path found = gameimport::resolveCase(toPath(root), rel);
 	return fromPath(found.empty() ? p : found);
+}
+
+std::vector<std::string> GameData::fileStems(const std::string& folder, const std::string& extension) const {
+	namespace fs = std::filesystem;
+	std::set<std::string> stems;
+	const std::string suffix = lower(extension);
+	const auto add = [&](const std::string& name) {
+		if (name.size() > suffix.size() && name.find('/') == std::string::npos &&
+			name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
+			stems.insert(name.substr(0, name.size() - suffix.size()));
+	};
+	std::error_code ec;
+	for (fs::directory_iterator it(toPath(findFile(folder)), ec), end; !ec && it != end; it.increment(ec)) {
+		std::error_code typeError;
+		if (it->is_regular_file(typeError)) add(lower(fromPath(it->path().filename())));
+	}
+	if (looseOverrides) {
+		const std::string prefix = lower(folder) + "/";
+		for (auto it = looseOverrides->lower_bound(prefix); it != looseOverrides->end() && it->first.rfind(prefix, 0) == 0; ++it)
+			add(it->first.substr(prefix.size()));
+	}
+	return {stems.begin(), stems.end()};
 }
 
 void GameData::setLooseOverrides(std::shared_ptr<const std::map<std::string, std::string>> overrides, bool processTuning) {
@@ -2280,6 +2309,20 @@ uint32_t humanHitCode(uint32_t state, bool moving, bool running, uint32_t weapon
 	if (running && posture == ST_NEUTRAL) return weaponBit | ST_ATTACK | AC_SUFFER | 8u * MOD_1;
 	return weaponBit | posture | AC_SUFFER | 16u * MOD_1;
 }
+
+BlowSide blowSide(float front, float right) {
+	if (std::abs(right) >= std::abs(front)) return right > 0.0f ? BlowSide::Right : BlowSide::Left;
+	return front > 0.0f ? BlowSide::Front : BlowSide::Behind;
+}
+
+uint32_t deathCode(uint32_t state, bool human, BlowSide side, uint32_t weaponBit) {
+	const bool standing = state == ST_NEUTRAL || state == ST_ATTACK;
+	if (standing) state = human ? ST_NEUTRAL : ST_ATTACK;
+	const bool sided = human ? standing : side == BlowSide::Front || side == BlowSide::Behind;
+	return weaponBit | state | AC_DEATH | (24u + (sided ? uint32_t(side) : 0u)) * MOD_1;
+}
+
+uint32_t sidelessDeath(uint32_t code) { return code & ~(7u * MOD_1); }
 
 }  // namespace anim
 
@@ -3105,8 +3148,8 @@ Database Database::load(const ResArchive& archive) {
 	};
 	// spells.sdb: the German GOG file ends after spell_modifiers.
 	static const std::vector<DbTableSpec> spells = {
-		{"spell_prototypes", "SSSFIFIFFFFIIIIUSSIIbIXFFFFF",
-		 "name,code,subtype,price,type_id,mana,slots,speed,range,area,effect,target,targets,duration,actions,require_trace,buildin_mods,special_mods,texture_type,subtype_id,mods,complex,shops,red,green,blue,light_radius,fadeout"},
+		{"spell_prototypes", "SSSFIFIFFFFIIIIUSSIIbIXFFFFFSIIISSSSI",
+		 "name,code,subtype,price,type_id,mana,slots,speed,range,area,effect,target,targets,duration,actions,require_trace,buildin_mods,special_mods,texture_type,subtype_id,mods,complex,shops,red,green,blue,light_radius,fadeout,script,offensive,per_target,max_ticks,ai,damage_type,look,cast_look,ends_with_target"},
 		{"spell_modifiers", "SSFIFFISX", "name,code,price,type,mana,value,complex,allod,shops"},
 		{"spell_templates", " SssSX", "prototype,required,optional,power,shops"},
 		{"armor_spell_templates", " SssSX", "prototype,required,optional,power,shops"},
@@ -3788,7 +3831,7 @@ std::string blueprintName(const GameData& data, const std::string& bp) {
 }
 }  // namespace
 
-std::string itemTitle(const GameData& data, const std::string& id) {
+static std::string itemTitleWithKind(const GameData& data, const std::string& id, bool includeKind) {
 	if (!data.db) return id;
 	// An enchanted item: "<title> [<its spell's title without the runes>]"; a
 	// wand "<title>: <spell title>" (PAR-13d9e84: GetItemTexts, ei-rebuild item_texts.cpp:91-95, 126-132, appends a
@@ -3804,10 +3847,10 @@ std::string itemTitle(const GameData& data, const std::string& id) {
 			return itemTitle(data, base) + ": " + (spell.empty() ? std::string("Unknown") : spell);
 		return itemTitle(data, base) + " [" + spell + "]";
 	}
-	if (l.rfind("spell:", 0) == 0 || l.rfind("keystone:", 0) == 0) return data.remake("Spell: ") + spells::title(data, l.substr(l.find(':') + 1));
-	if (l.rfind("rune:", 0) == 0) return data.remake("Rune: ") + spells::modTitle(data, l.substr(5));
+	if (l.rfind("spell:", 0) == 0 || l.rfind("keystone:", 0) == 0) return (includeKind ? data.remake("Spell: ") : std::string{}) + spells::title(data, l.substr(l.find(':') + 1));
+	if (l.rfind("rune:", 0) == 0) return (includeKind ? data.remake("Rune: ") : std::string{}) + spells::modTitle(data, l.substr(5));
 	// A blueprint: "<its kind>: <its name>".
-	if (l.rfind("bp:", 0) == 0) return blueprintKind(data, l) + ": " + blueprintName(data, l);
+	if (l.rfind("bp:", 0) == 0) return (includeKind ? blueprintKind(data, l) + ": " : std::string{}) + blueprintName(data, l);
 	const ItemInfo i = itemInfo(*data.db, id);
 	const std::string kb = underscores(i.base), km = underscores(i.material);
 	const std::string prefix = i.table == "weapons" ? "weapon" : i.table == "armors" ? "armor" : i.table == "quick_items" ? "qitem"
@@ -3854,6 +3897,10 @@ std::string itemTitle(const GameData& data, const std::string& id) {
 	return name;
 }
 
+std::string itemTitle(const GameData& data, const std::string& id) {
+	return itemTitleWithKind(data, id, true);
+}
+
 std::string itemTypeText(const GameData& data, const std::string& id) {
 	if (!data.db) return {};
 	if (lower(id).rfind("bp:", 0) == 0) return blueprintKind(data, id);
@@ -3881,14 +3928,15 @@ std::string itemTypeText(const GameData& data, const std::string& id) {
 }
 
 std::string itemLogText(const GameData& data, const std::string& id, int count) {
-	const std::string name = itemTitle(data, id);
 	const std::string fmt = trimmed(data.text(count > 1 ? "string format_item2" : "string format_item1"));
 	size_t n = 0;
 	for (size_t p = fmt.find("%s"); p != std::string::npos; p = fmt.find("%s", p + 2)) ++n;
-	if (n != 2) return name;
+	if (n != 2) return itemTitle(data, id);
 	// Godot's % fills the two %s with the type and the name (and %d with the count).
 	std::string out;
-	const std::string args[2] = {itemTypeText(data, id), name};
+	// CL-796: only omit generated prefixes when the format supplies a kind.
+	const std::string kind = itemTypeText(data, id);
+	const std::string args[2] = {kind, itemTitleWithKind(data, id, kind.empty())};
 	int used = 0;
 	for (size_t p = 0; p < fmt.size(); ++p) {
 		if (fmt[p] == '%' && p + 1 < fmt.size() && fmt[p + 1] == 's' && used < 2) {
@@ -4254,6 +4302,15 @@ bool backstabs(bool heroMelee, bool targetAlert, Vec2 facing, Vec3 targetPos, Ve
 }
 
 bool namedWeaponRatings(const Database& db, const std::string& prototype, const std::string& weapon, int& attack, int& defence) {
+	float a, d;
+	int held;
+	if (!namedWeaponRatings(db, prototype, weapon, a, d, held)) return false;
+	attack = int(a);
+	defence = int(d);
+	return true;
+}
+
+bool namedWeaponRatings(const Database& db, const std::string& prototype, const std::string& weapon, float& attack, float& defence, int& held) {
 	std::string base = lower(weapon);
 	const size_t dot = base.rfind('.');
 	if (dot != std::string::npos && dot > 0) base = base.substr(0, dot);
@@ -4284,8 +4341,9 @@ bool namedWeaponRatings(const Database& db, const std::string& prototype, const 
 	const std::string family = weaponPerk(type);
 	const float perk = family.empty() ? 0.0f : perkBest(db, perks, family);
 	const float t = skill + dex + perkBest(db, perks, "dex") - 25.0f + perk;
-	attack = int(Database::number(*w, "attack", 0) + t);
-	defence = int(Database::number(*w, "defence", 0) + t);
+	attack = Database::number(*w, "attack", 0) + t;
+	defence = Database::number(*w, "defence", 0) + t;
+	held = tid;
 	return true;
 }
 
@@ -4468,8 +4526,12 @@ UnitStats heroStats(const Database& db, const std::string& prototype, const std:
 	}
 	const std::string family = weaponPerk(heldType);
 	const float wp = family.empty() ? 0.0f : perkBest(db, s.perks, family);
-	s.toHit = std::trunc(s.toHit + wp);
-	if (!ranged) s.parry = std::trunc(s.parry + wp);
+	const float hit = s.toHit + wp;
+	const float parry = ranged ? s.parry : s.parry + wp;
+	s.toHit = std::trunc(hit);
+	if (!ranged) s.parry = std::trunc(parry);
+	s.hitFraction = hit - s.toHit;
+	s.parryFraction = parry - s.parry;
 	s.hp *= 1.0f + s.healthPerk / 100.0f;
 	s.mana *= 1.0f + s.manaPerk / 100.0f;
 	s.actions *= 1.0f + perkBest(db, s.perks, "quickness") / 100.0f;
@@ -5095,6 +5157,18 @@ float absorb(float damage, const std::array<float, 7>& types, const std::array<f
 		total += std::max(d, 0.0f);
 	}
 	return total;
+}
+
+std::array<float, 7> scriptProtection(float base, const ScriptArmorSlots& slots) {
+	std::array<float, 7> out{};
+	for (size_t c = 0; c < out.size(); ++c) {
+		const float head = slots[0][0][c];
+		const float torso = slots[1][0][c] + slots[3][0][c];
+		const float arms = slots[1][1][c] + slots[3][1][c] + slots[6][0][c];
+		const float legs = slots[2][0][c] + slots[4][0][c] + slots[5][0][c];
+		out[c] = base + (0.05f * head + 0.3f * torso + 0.3f * arms + 0.3f * legs);
+	}
+	return out;
 }
 
 std::array<float, 7> armorLayer(const Database& db, const std::string& id, int set) {

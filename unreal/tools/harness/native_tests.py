@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -33,7 +34,7 @@ SOURCE = ROOT / "unreal" / "EIFormats"
 CACHE = ROOT / ".dev" / "eiformats-native"
 MSVC_FLAGS = ["/nologo", "/std:c++20", "/EHsc", "/O1", "/W4", "/permissive-", "/utf-8"]
 GCC_FLAGS = ["-std=c++20", "-O1", "-Wall", "-Wextra", "-ffp-contract=off"]
-SCHEMA = 1
+SCHEMA = 3  # Dependencies are kept relative to the source tree, so a copied cache checks its own checkout's files.
 
 
 class BuildError(RuntimeError):
@@ -222,14 +223,16 @@ def build(compiler=None, cache: Path = CACHE, root: Path = SOURCE, jobs: int | N
             manifest = {"schema": SCHEMA, "compiler": compiler.key(), "objects": {}}
         known = manifest["objects"]
         digest = Hashes()
-        project = str(root.resolve()).lower()
+        project = root.resolve()
+        vendor = (project.parent / "ThirdParty").resolve()
         wanted, stale = [], []
         for source in sources(root):
             name = object_name(source, root)
             obj = objects_dir / name
             wanted.append(obj)
             entry = known.get(name)
-            fresh = entry is not None and obj.exists() and all(digest(path) == sha for path, sha in entry["deps"].items())
+            fresh = entry is not None and obj.exists() and all(digest(str(project.parent / path)) == sha
+                                                                        for path, sha in entry["deps"].items())
             if not fresh:
                 stale.append((source, obj, name))
         for name in set(known) - {o.name for o in wanted}:
@@ -254,8 +257,10 @@ def build(compiler=None, cache: Path = CACHE, root: Path = SOURCE, jobs: int | N
                         failures.append(f"{source.name}:\n{output.strip()}")
                         continue
                     # Only the project's own files decide freshness; the compiler key covers the standard library.
-                    deps = [source] + [p for p in included if str(p.resolve()).lower().startswith(project)]
-                    known[name] = {"deps": {str(p.resolve()): digest(str(p.resolve())) for p in deps}}
+                    deps = [source] + [p for p in map(Path.resolve, included)
+                                       if p.is_relative_to(project) or p.is_relative_to(vendor)]
+                    known[name] = {"deps": {p.resolve().relative_to(project.parent).as_posix(): digest(str(p.resolve()))
+                                            for p in deps}}
         manifest_path.write_text(json.dumps(manifest, indent=0, sort_keys=True), encoding="utf-8")
         if failures:
             with contextlib.suppress(OSError):
@@ -279,7 +284,24 @@ def build(compiler=None, cache: Path = CACHE, root: Path = SOURCE, jobs: int | N
 
 
 def run(exe: Path, names=(), timeout: float = 300.0) -> subprocess.CompletedProcess:
-    return subprocess.run([str(exe), *names], capture_output=True, text=True, timeout=timeout)
+    with contextlib.ExitStack() as context:
+        env = os.environ.copy()
+        if showcase := env.get("EI_REBUILD_SHOWCASE"):
+            import tomllib
+
+            root = Path(showcase).resolve()
+            effects = root / "Res" / "effects"
+            stock = root.parents[1] / "assets" / "effects"
+            if (effects / "ChainSparkCast.effect.toml").is_file() and stock.is_dir():
+                # Preserve author order, including expression evaluation order.
+                folder = Path(context.enter_context(tempfile.TemporaryDirectory()))
+                for name in ("CastingFire", "CastingElectricity", "ChainSpark", "ChainSparkCast",
+                             "ChainSparkHit", "ChainSparkShock", "showcase_aura", "showcase_hooks"):
+                    base = stock if name.startswith("Casting") else effects
+                    record = tomllib.loads((base / (name + ".effect.toml")).read_text(encoding="utf-8-sig"))
+                    (folder / (name + ".json")).write_text(json.dumps(record, allow_nan=False), encoding="utf-8")
+                env["EI_REBUILD_EFFECT_RECORDS"] = str(folder)
+        return subprocess.run([str(exe), *names], capture_output=True, text=True, timeout=timeout, env=env)
 
 
 def main(argv=None) -> int:

@@ -2,6 +2,7 @@
 #include "EICameraPawn.h"
 #include "EICoopSessionPlayerController.h"
 #include "EIGamepadSubsystem.h"
+#include "EIOptions.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
 #include "EIUnit.h"
@@ -149,6 +150,28 @@ bool FEICoopOnePadFieldStepTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("host: no steer, no direct walk input"), Host->PadMoveInput.IsZero());
     Guest->GamepadStopSteering();
     Host->DirectMode = 1;Guest->GuestDirect.Mode = 1;Guest->GuestDirect.Entity = 0;
+
+    // ONE-e3fb252: the stick's walk start centres either seat's camera on the walker, in the modern style with cam_follow
+    // on only. Before, the host's camera was locked to the walker and a guest's never moved.
+    {
+        const int32 OldStyle = EIOptions::Get("camera_style"), OldFollow = EIOptions::Get("cam_follow");
+        ON_SCOPE_EXIT {EIOptions::Set("camera_style", OldStyle);EIOptions::Set("cam_follow", OldFollow);};
+        const FVector Away(1000, -2000, 300), WalkerAt(1700, -2600, 100);
+        for (const int32 Case : {0, 1, 2})  // the original's camera; modern without following; modern with it
+        {
+            EIOptions::Set("camera_style", Case > 0 ? 1 : 0);
+            EIOptions::Set("cam_follow", Case == 1 ? 0 : 1);
+            const FVector Expected = Case == 2 ? WalkerAt : Away;
+            HostCam->Follow(nullptr);HostCam->SetActorLocation(Away);
+            GuestCam->Follow(nullptr);GuestCam->SetActorLocation(Away);
+            Host->FieldSteerStart(uint64(Mark->GetUniqueID()) + 100000, &WalkerAt);
+            Guest->FieldSteerStart(41, &WalkerAt);
+            TestTrue(FString::Printf(TEXT("camera case %d: the host's camera"), Case),
+                !HostCam->IsFollowing() && FVector::Dist2D(HostCam->GetActorLocation(), Expected) < 1.0);
+            TestTrue(FString::Printf(TEXT("camera case %d: the guest's camera"), Case),
+                !GuestCam->IsFollowing() && FVector::Dist2D(GuestCam->GetActorLocation(), Expected) < 1.0);
+        }
+    }
 
     return !HasAnyErrors();
 }

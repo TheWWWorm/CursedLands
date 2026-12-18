@@ -399,15 +399,15 @@ bool FEIPickOncePerFrameTest::RunTest(const FString& Parameters)
     if (!TestNotNull(TEXT("a drawn unit in view"), Shown)) return false;
     FEISeatInteractUnit Out;
     const int32 Start = FEIFigurePick::FiguresProjected;
-    const bool bFirst = Controller->SeatInteractUnitAt(At, 0, Out);
+    const bool bFirst = Controller->FieldInteractUnitAt(At, 0, Out);
     const int32 First = FEIFigurePick::FiguresProjected - Start;
     TestTrue(TEXT("the first pick projects the drawn figures"), First > 0);
-    const bool bSecond = Controller->SeatInteractUnitAt(At, 0, Out);
+    const bool bSecond = Controller->FieldInteractUnitAt(At, 0, Out);
     TestEqual(TEXT("the same pointer again in this frame projects nothing (before: every figure again)"),
         FEIFigurePick::FiguresProjected - Start - First, 0);
     TestEqual(TEXT("and picks the same"), bSecond, bFirst);
     const int32 Before = FEIFigurePick::FiguresProjected;
-    Controller->SeatInteractUnitAt(At + FVector2D(3, 0), 0, Out);
+    Controller->FieldInteractUnitAt(At + FVector2D(3, 0), 0, Out);
     TestTrue(TEXT("another pointer picks again"), FEIFigurePick::FiguresProjected > Before);
     return !HasAnyErrors();
 }

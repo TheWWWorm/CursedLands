@@ -1,4 +1,8 @@
 #include "EICoopSessionCharacter.h"
+#include "EISavedEffects.h"
+#include "EIMods.h"
+#include "EIFormats_spells.h"
+#include <set>
 #include "EICoopSessionIdentity.h"
 #include "EIBriefings.h"
 #include "EIGridNav.h"
@@ -24,6 +28,101 @@ TArray<FString> Strings(const std::vector<std::string>& Values) {
 }
 bool Refuse(FString& Error,const TCHAR* Code) {Error=Code;return false;}
 }
+EICoopSessionCharacter::FClasses EICoopSessionCharacter::Classes(UEIGameDataSubsystem* Data)
+{
+    using V=ei::modjson::Value;
+    const auto* Db=Data && Data->IsOpen()?Data->Game().db.get():nullptr;
+    FClasses Out;
+    const char* Cultures[]={"gipat","ingos","suslanger"};
+    for(const char* Class:ei::coopcharacter::classes())
+    {
+        if(Db && !Db->find("monster_prototypes",Class))continue;
+        Out.Emplace(UTF8_TO_TCHAR(Class),UTF8_TO_TCHAR(Cultures[ei::coopcharacter::culture(Class)]));
+    }
+    if(!Db || !EIMods::HasFormula("coop_classes"))return Out;
+    V List=V::makeArray();
+    for(const auto& Entry:Out)
+    {
+        V Row=V::makeObject();
+        Row.object["prototype"]=V::makeString(EIMods::ToUtf8(Entry.Key));
+        Row.object["culture"]=V::makeString(EIMods::ToUtf8(Entry.Value));
+        List.array.push_back(MoveTemp(Row));
+    }
+    auto Valid=[Db](V& Result)
+    {
+        if(!Result.isArray() || Result.array.empty() || Result.array.size()>64)return false;
+        TSet<FString> Seen;
+        for(const auto& Row:Result.array)
+        {
+            const V* P=Row.get("prototype");
+            const V* C=Row.get("culture");
+            if(Row.object.size()!=2 || !P || !P->isString() || P->string.empty() || P->string.size()>64
+                || !C || !C->isString() || (C->string!="gipat" && C->string!="ingos" && C->string!="suslanger")
+                || !Db->find("monster_prototypes",P->string) || !Db->find("npcs",P->string))return false;
+            const auto Name=EIMods::ToF(P->string);
+            if(Seen.Contains(Name.ToLower()))return false;
+            Seen.Add(Name.ToLower());
+        }
+        return true;
+    };
+    if(!EIMods::TableFormula(Data,"coop_classes",List,{},"campaign_coop",Valid))return {};
+    Out.Reset();
+    for(const auto& Row:List.array)Out.Emplace(EIMods::ToF(Row.get("prototype")->string),EIMods::ToF(Row.get("culture")->string));
+    return Out;
+}
+
+namespace {
+bool StartingPreset(UEIGameDataSubsystem& Data,ei::coopcharacter::Draft& D,const FString& Culture,float Budget)
+{
+    using V=ei::modjson::Value;
+    const auto& Db=*Data.Game().db;
+    V Input=V::makeObject();
+    Input.object["prototype"]=V::makeString(D.prototype);
+    Input.object["culture"]=V::makeString(EIMods::ToUtf8(Culture));
+    const auto Apply=[&](const char* Hook,V& Value,const ei::modlua::Validate& Validate)
+    {
+        return EIMods::TableFormula(&Data,Hook,Value,Input,"campaign_coop",Validate);
+    };
+    V XP=V::makeNumber(Budget);
+    if(!Apply("coop_starting_experience",XP,{}))return false;
+    V Weights=V::makeArray();
+    for(int N:D.training.skills)Weights.array.push_back(V::makeNumber(N));
+    if(!Apply("coop_starting_skill_weights",Weights,[](V& A){
+        if(!A.isArray() || A.array.size()!=ei::play::SkillCount)return false;
+        for(const auto& N:A.array)if(!N.isWhole() || N.number<0 || N.number>1000000)return false;
+        return true;
+    }))return false;
+    for(size_t I=0;I<Weights.array.size();++I)D.training.skills[I]=int(Weights.array[I].number);
+    const auto* Stock=ei::coopcharacter::startingGear(D.prototype);
+    ei::coopcharacter::StartingGear Gear=Stock?*Stock:ei::coopcharacter::StartingGear{D.armors,D.weapons,D.spells};
+    V Kit=V::makeObject();
+    Kit.object={{"armors",ei::modjson::strings(Gear.armors)},{"weapons",ei::modjson::strings(Gear.weapons)},{"spells",ei::modjson::strings(Gear.spells)}};
+    if(!Apply("coop_starting_gear",Kit,[&](V& G){
+        if(!G.isObject() || G.object.size()!=3 || !G.has("armors") || !G.has("weapons") || !G.has("spells")
+            || !ei::modjson::stringList(G.object["armors"],Gear.armors,16,96)
+            || !ei::modjson::stringList(G.object["weapons"],Gear.weapons,4,96)
+            || !ei::modjson::stringList(G.object["spells"],Gear.spells,64))return false;
+        for(const auto& Id:Gear.armors)if(ei::play::itemKind(Db,Id)!="armor")return false;
+        for(const auto& Id:Gear.weapons)if(ei::play::itemKind(Db,Id)!="weapon")return false;
+        for(const auto& Id:Gear.spells)if(!ei::spells::parse(Db,Id).proto)return false;
+        return true;
+    }))return false;
+    if(!ei::coopcharacter::applyStartingPreset(D,float(XP.number),&Gear))return false;
+    V Perks=V::makeArray(),Quick=V::makeArray();
+    if(!Apply("coop_starting_perks",Perks,[&](V& A){
+        if(!ei::modjson::stringList(A,D.training.perks,64))return false;
+        ei::training::Perks Prices(Db);
+        std::set<std::string> Seen;
+        for(const auto& Id:D.training.perks)if(!Prices.row(Id) || !Seen.insert(Id).second)return false;
+        return true;
+    }))return false;
+    return Apply("coop_starting_quick_items",Quick,[&](V& A){
+        if(!ei::modjson::stringList(A,D.quick,4,96))return false;
+        for(const auto& Id:D.quick)if(ei::play::itemKind(Db,Id)!="quick")return false;
+        return true;
+    });
+}
+}
 bool EICoopSessionCharacter::BuildNew(UEIGameDataSubsystem& Data,const FString& Prototype,
     const FString& PlayerName,FEISavedUnit& OutRecord,FString& Error,bool bCampaignHero,bool bRole,bool bCampaignKit) {
     Error.Reset();
@@ -34,22 +133,24 @@ bool EICoopSessionCharacter::BuildNew(UEIGameDataSubsystem& Data,const FString& 
     const auto& Db=*Data.Game().db;const std::string P=TCHAR_TO_UTF8(*Prototype);
     const FString Title=Data.UnitTitle(Prototype);
     // Session.coop_classes: the fallback where this campaign's database has no class.
-    bool bAnyClass=false;
-    for(const char* Class:ei::coopcharacter::classes())bAnyClass=bAnyClass||Db.find("monster_prototypes",Class)!=nullptr;
+    const auto Choices=bRole||bCampaignHero?FClasses{}:Classes(&Data);
+    const auto* Selected=Choices.FindByPredicate([&](const auto& Entry){return Entry.Key==Prototype;});
+    if(!bRole && !bCampaignHero && !Selected && (!Choices.IsEmpty() || P!="Human Hero" || EIMods::FormulaStopped()))
+        return Refuse(Error,TEXT("character_class_invalid"));
     ei::coopcharacter::Draft D;std::string Why;
     // A chosen normalized player name remains literal, independent of locale.
     // Refuse incomplete title data instead of exposing an untranslated fallback.
     if(!ei::coopcharacter::build(P,TCHAR_TO_UTF8(*PlayerName),
         TCHAR_TO_UTF8(*Title),
-        Db.find("monster_prototypes",P),Db.find("npcs",P),D,Why,bAnyClass&&!bCampaignHero,bRole,bCampaignKit)) {
+        Db.find("monster_prototypes",P),Db.find("npcs",P),D,Why,!Choices.IsEmpty()&&!bCampaignHero,bRole||Selected!=nullptr,bCampaignKit)) {
         Error=UTF8_TO_TCHAR(Why.c_str());return false;
     }
     // GH-310: a new class hero (not a campaign hero, a story role or the campaign kit) starts balanced, at the campaign
     // hero's starting experience (ei::coopcharacter::applyStartingPreset).
-    const bool bPreset=!bCampaignHero&&!bRole&&!bCampaignKit&&ei::coopcharacter::culture(P)>=0;
+    const bool bPreset=!bCampaignHero&&!bRole&&!bCampaignKit&&Selected;
     if(bPreset) {
         const auto* Hero=Db.find("npcs","Human Hero");
-        if(!Hero||!ei::coopcharacter::applyStartingPreset(D,ei::coopcharacter::number(*Hero,"experience",0)))
+        if(!Hero||!StartingPreset(Data,D,Selected->Value,ei::coopcharacter::number(*Hero,"experience",0)))
             return Refuse(Error,TEXT("character_preset_missing"));
     }
     const auto Armors=Strings(D.armors),Weapons=Strings(D.weapons);
@@ -70,7 +171,9 @@ bool EICoopSessionCharacter::BuildNew(UEIGameDataSubsystem& Data,const FString& 
     for(int Skill:D.training.skills) R.Skills.Add(Skill);
     // CL-592: the preset's skills are this hero's baseline for "Reset skills" (AEIUnit::StartingTraining).
     if(bPreset) R.StartingSkills=R.Skills;
-    R.TrainedPerks=Strings(D.training.perks);R.Grants={0,0,0};
+    R.TrainedPerks=Strings(D.training.perks);
+    if(bPreset)R.StartingPerks=R.TrainedPerks;
+    R.Grants={0,0,0};
     R.Experience=D.experience;R.TotalExperience=D.totalExperience;R.ExperienceDebt=0;
     R.MaxHP=R.HP=Stats.MaxHP;R.MaxMana=R.Mana=Stats.MaxMana;
     for(int I=0;I<6;++I) {R.PartFractions.Add(1);R.PartStates.Add(0);}
@@ -85,27 +188,25 @@ void EICoopSessionCharacter::Snapshot(const AEIUnit& Unit,FEISavedUnit& Saved) {
 
 void EICoopSessionCharacter::ProjectFullRespawn(const AEIUnit& Unit, float DebtAdded, FEISavedUnit& Saved)
 {
-    // Match the unbuffed body and full pools of AEIUnit::Respawn on a copy.
-    float MaxHP = Unit.Stats.MaxHP;
+    // Its effects end (EISavedEffects::Drop, on the unit's own record) and AEIUnit::Respawn's rise goes onto a copy.
+    FEISavedUnit Own;
+    Snapshot(Unit, Own);
+    EISavedEffects::Drop(Own);
+    Saved.Effects.Reset();
+    Saved.MaxHPBeforeScript = 0.f;
+    Saved.MaxManaBeforeScript = -1.f;
+    Saved.MaxHP = Own.MaxHP;
+    Saved.MaxMana = Own.MaxMana;
     ei::play::Body Body = Unit.Body;
-    if (Unit.BuffHpApplied != 1.0f && Unit.BuffHpApplied > 0.0f)
-    {
-        MaxHP /= Unit.BuffHpApplied;
-        if (!Body.empty) ei::play::setBodyMaxHp(Body, MaxHP);
-    }
     Saved.bDead = false;
     Saved.PoolLeft = -1.0f;
     Saved.ExperienceDebt = Unit.ExperienceDebt + DebtAdded;
-    Saved.MaxHP = MaxHP;
-    Saved.Mana = Unit.Stats.MaxMana;
-    Saved.Effects.Reset();
+    Saved.Mana = Saved.MaxMana;
     Saved.PartFractions.Reset();
     Saved.PartStates.Reset();
-    if (Body.empty) Saved.HP = MaxHP;
-    else
+    Saved.HP = AEIUnit::RiseBody(Body, Saved.MaxHP, Saved.MaxHP);  // the living unit's rise (CL-974)
+    if (!Body.empty)
     {
-        ei::play::riseBody(Body, MaxHP);
-        Saved.HP = ei::play::bodyHp(Body);
         for (const ei::play::SavedPart& Part : ei::play::bodyState(Body))
         {
             Saved.PartFractions.Add(Part.fraction);
@@ -121,10 +222,11 @@ AEIUnit* EICoopSessionCharacter::DeployNew(AEIPlayGameMode& Mode,int64 HumanOwne
     if(!BuildNew(*NewData,Prototype,PlayerName,Fresh,Error))return nullptr;
     return DeployRecord(Mode,HumanOwner,Fresh,OutRecord,Error);
 }
-void EICoopSessionCharacter::RestoreBody(AEIUnit& Unit,const FEISavedUnit& From,FEISavedUnit& OutRecord)
+void EICoopSessionCharacter::RestoreBody(AEIUnit& Unit,const FEISavedUnit& From,FEISavedUnit& OutRecord,bool bScripted)
 {
     // The fresh factory validated the actor and its deployment spot; the saved hero's wounds, pools and death
-    // go onto that body. Timed buffs are not carried here, so the rebuilt maxima stay.
+    // go onto that body, with the magic effects the record holds (CL-973: a guest's hero lost them by a load that kept
+    // the host's; a trip's records have none, CL-155).
     FEISavedUnit Body;
     Snapshot(Unit, Body);
     Body.bImportNoPosition = true;
@@ -144,6 +246,14 @@ void EICoopSessionCharacter::RestoreBody(AEIUnit& Unit,const FEISavedUnit& From,
         Body.PartFractions.Reset();
         Body.PartStates.Reset();
     }
+    // The weapons stay the same copies, as the host's: a shot in flight finds its launch weapon by them (CL-990).
+    if (From.Weapons == Body.Weapons)
+    {
+        Body.WeaponInstances = From.WeaponInstances;
+        Body.WeaponCellInstances = From.WeaponCellInstances;
+    }
+    EISavedEffects::Carry(From, Body);
+    if (bScripted) EISavedEffects::CarryScripted(From, Body);
     Body.bDead = From.bDead;
     Body.PoolLeft = From.PoolLeft;
     Body.Gait = From.Gait;

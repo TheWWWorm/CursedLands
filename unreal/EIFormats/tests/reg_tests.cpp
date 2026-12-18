@@ -168,7 +168,16 @@ EI_TEST_CASE(testTuningFromAiReg, "ai.reg tuning drives the play rules") {
 	play::Tuning far;
 	far.followMinDist = 3.0f;
 	far.followMaxDist = 6.0f;
+	far.difficultyAttack = {1.25f};
+	far.difficultyDefence = {1.5f};
+	far.difficultyAbsorption = {0.5f};
 	play::setTuning(far);
+	CHECK(near(play::difficulty(0, play::DifficultyKey::Attack, false, false), 1.25f));
+	CHECK(near(play::difficulty(0, play::DifficultyKey::Defence, false, false), 1.5f));
+	CHECK(near(play::difficulty(0, play::DifficultyKey::Absorption, true, false), 0.5f));
+	CHECK(near(play::difficulty(0, play::DifficultyKey::Attack, true, false), 1));
+	CHECK(near(play::difficulty(0, play::DifficultyKey::Absorption, false, true), 1));
+	CHECK(near(play::difficulty(-1, play::DifficultyKey::Attack, false, false), 1));
 	CHECK(play::followStep(2.5f, 2.5f) == play::FollowStep::Stop && play::followStep(5.0f, 5.0f) == play::FollowStep::Hold);
 	play::setTuning(play::Tuning{});
 	// tiledesc.reg: the ground's StepSound / 100 in the footstep noise; 1 without it.
