@@ -7,7 +7,7 @@ This folder holds the whole game: an Unreal Engine 5.8 C++ project that reads an
 | Path | What it is |
 | --- | --- |
 | `CursedLandsUE/` | The Unreal project: `CursedLandsUE.uproject`, `Source/` (the game module `CursedLandsUE`, the early-start modules `CursedLandsEarly` and `CursedLandsStartup`, the shader module `CursedLandsShaders` and `EILua`), `Config/`, `Build/` (platform files and icons), `Resources/` (licenses and runtime files), `Shaders/` and `Assets/` (the remake's own pictures and fonts). |
-| `CursedLandsUE/Scripts/create_assets.py` | Generates the project's materials and startup map in the editor. `Content/` is not tracked: run this after cloning and after changing it. |
+| `CursedLandsUE/Scripts/create_assets.py` | Generates the project's materials and startup map in the editor. `Content/` is not tracked: run this after cloning and after changing it. Before packaging, run the whole script and `python unreal/tools/content_check.py --cook-log <UAT log>`: it refuses generated assets older than the script and a cook that failed a material (GitHub #341). |
 | `EIFormats/` | Engine-independent C++20 library: the original file formats (RES archives, MMP textures, MPR terrain, MOB objects and scripts, FIG/MOD/BON figures, databases, saves) and most game rules, with their tests in `EIFormats/tests/`. The Unreal module compiles it in. |
 | `ThirdParty/lua-5.1.5/` | Lua 5.1.5 for formula mods (with an execution meter in `lstrlib.c`). |
 | `art_upscale/` | Source of the optional texture upscaler library (Real-ESRGAN through ncnn); the built DLL ships in `CursedLandsUE/Resources/ArtUpscale/`. |

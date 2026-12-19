@@ -19,11 +19,21 @@
 #include "EngineUtils.h"
 #include "EICampaignViewController.h"
 #include "EILever.h"
-#include "Engine/PostProcessVolume.h"
+#include "Engine/LocalPlayer.h"
+#include "HAL/IConsoleManager.h"
+#include "Engine/GameViewportClient.h"
+#include "SceneView.h"
+#include "Materials/Material.h"
 #include "Materials/MaterialInstanceDynamic.h"
+#include "MaterialShared.h"
+#include "RHIGlobals.h"
 #include "NavigationPath.h"
 #include "NavigationSystem.h"
 #include "ProceduralMeshComponent.h"
+
+// GitHub #341: 0 lays the outline over the whole view, as the post-process ring was, to compare their cost on a device.
+static TAutoConsoleVariable<int32> CVarOutlineAreas(TEXT("ei.OutlineAreas"), 1,
+	TEXT("1: M_EIOutline is drawn only near its marked figures (default). 0: over the whole view."));
 
 AEIOrderMarks::AEIOrderMarks()
 {
@@ -141,6 +151,7 @@ void AEIOrderMarks::PresentSelection(const TSet<const AActor*>& Selected, bool b
 	TriangleUnits = 0;
 	WhiteUnits = 0;
 	OutlinedUnits = 0;
+	OutlinedActors.Reset();
 	EIUnitView::ForEachPresentation(*World, [&](const EIUnitView::Presentation& P)
 	{
 		const bool bSelected = P.Alive && Selected.Contains(P.Actor);
@@ -150,6 +161,7 @@ void AEIOrderMarks::PresentSelection(const TSet<const AActor*>& Selected, bool b
 				Figure->LitBy(UEIFigureComponent::LitTalk), TalkMode);
 			Figure->SetOutline(Stencil);
 			OutlinedUnits += Stencil > 0 ? 1 : 0;
+			if (Stencil > 0) OutlinedActors.Add(P.Actor);
 			const bool bWhite = bSelected && bGlow;
 			if (bWhite || Figure->LitBy(UEIFigureComponent::LitSelected))
 			{
@@ -174,7 +186,11 @@ void AEIOrderMarks::PresentSelection(const TSet<const AActor*>& Selected, bool b
 	AEILever* Lever = HoveredLever && !HoveredLever->IsHidden() && ei::camera::outlineStencil(OutlineMode, true, false, true) > 0 ? HoveredLever : nullptr;
 	if (AEILever* Was = OutlinedLever.Get(); Was && Was != Lever) Was->SetOutline(0);
 	OutlinedLever = Lever;
-	if (Lever) Lever->SetOutline(1);
+	if (Lever)
+	{
+		Lever->SetOutline(1);
+		OutlinedActors.Add(Lever);
+	}
 	ShowOutline(OutlinedUnits > 0 || Lever);
 	if (Vertices.IsEmpty())
 	{
@@ -218,41 +234,154 @@ void AEIOrderMarks::PresentSelection(const TSet<const AActor*>& Selected, bool b
 
 void AEIOrderMarks::ShowOutline(bool bAny)
 {
-	if (!bAny && !OutlineVolume)
+	bOutlineWanted = bAny;
+	if (!bAny && !OutlineQuads)
 	{
 		return;
 	}
-	if (!OutlineVolume)
+	if (!OutlineQuads)
 	{
 		// LoadBase stands in the default surface material for a missing asset: an older Content without the outline
 		// material draws none, and is asked once.
-		UMaterialInterface* Base = bOutlineMissing ? nullptr : UEIGameDataSubsystem::LoadBase(TEXT("/Game/EI/M_EIOutline.M_EIOutline"));
-		if (!Base || Base->GetName() != TEXT("M_EIOutline"))
+		UMaterialInterface* Base = bOutlineMissing ? nullptr : UEIGameDataSubsystem::LoadBase(*OutlinePath);
+		if (!Base || Base->GetName() != TEXT("M_EIOutline") || !OutlineDrawable(Base, GetWorld()->GetFeatureLevel()))
 		{
+			UE_CLOG(Base && Base->GetName() == TEXT("M_EIOutline"), LogTemp, Warning, TEXT("EI outline: M_EIOutline has no shaders for this renderer; no outline is drawn"));
 			bOutlineMissing = true;
 			return;
 		}
-		FActorSpawnParameters Params;
-		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		OutlineVolume = GetWorld()->SpawnActor<APostProcessVolume>(Params);
-		if (!OutlineVolume)
-		{
-			return;
-		}
-		OutlineVolume->bUnbound = true;
-		OutlineVolume->Priority = 900.0f;
-		OutlineVolume->Tags.Add(TEXT("EIOutline"));
-		OutlineVolume->Settings.WeightedBlendables.Array.Add(FWeightedBlendable(1.0f, UMaterialInstanceDynamic::Create(Base, OutlineVolume)));
+		OutlineQuads = NewObject<UProceduralMeshComponent>(this, TEXT("OutlineQuads"));
+		OutlineQuads->SetupAttachment(RootComponent);
+		OutlineQuads->SetUsingAbsoluteLocation(true);
+		OutlineQuads->SetUsingAbsoluteRotation(true);
+		OutlineQuads->SetUsingAbsoluteScale(true);
+		OutlineQuads->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		OutlineQuads->SetCastShadow(false);
+		OutlineQuads->bUseAsyncCooking = false;
+		OutlineQuads->bRenderCustomDepth = false;
+		// Last among the translucent draws, over water and effects, as the post-process ring was.
+		OutlineQuads->SetTranslucentSortPriority(32000);
+		OutlineQuads->RegisterComponent();
+		OutlineMaterial = UMaterialInstanceDynamic::Create(Base, this);
 	}
-	if (OutlineVolume->bEnabled != bAny)
+	OutlineQuads->SetVisibility(bAny);
+}
+
+bool AEIOrderMarks::OutlineDrawable(const UMaterialInterface* Material, ERHIFeatureLevel::Type Level)
+{
+	const UMaterial* Base = Material ? Material->GetMaterial_Concurrent() : nullptr;
+	const FMaterialResource* Resource = Base ? Base->GetMaterialResource(GShaderPlatformForFeatureLevel[Level]) : nullptr;
+	return Resource && Resource->GetGameThreadShaderMap() != nullptr;
+}
+
+void AEIOrderMarks::UpdateOutlineAreas(const FSceneViewProjectionData* View)
+{
+	if (!OutlineMaterial || !OutlineQuads) return;
+	const bool bWhole = !View || CVarOutlineAreas.GetValueOnGameThread() == 0;
+	std::vector<ei::camera::OutlineBox> Marked;
+	if (bWhole)
 	{
-		OutlineVolume->bEnabled = bAny;
+		Marked.push_back({0.0f, 0.0f, 1.0f, 1.0f});
 	}
+	else
+	{
+		const FIntRect Rect = View->GetConstrainedViewRect();
+		const FMatrix ViewProjection = View->ComputeViewProjectionMatrix();
+		const FVector2D Size(FMath::Max(Rect.Width(), 1), FMath::Max(Rect.Height(), 1));
+		for (const TWeakObjectPtr<const AActor>& Weak : OutlinedActors)
+		{
+			const AActor* Actor = Weak.Get();
+			if (!Actor) continue;
+			// The parts that write the outline's stencil, the figure's and its attached actors' (weapons, a lever's
+			// visual); the actor's own bounds hold colliders and effects the ring never touches.
+			FBox Drawn(ForceInit);
+			Actor->ForEachComponent<UPrimitiveComponent>(true, [&](const UPrimitiveComponent* Part)
+			{
+				if (Part->IsRegistered() && Part->bRenderCustomDepth && Part->CustomDepthStencilValue > 0 && Part->IsVisible()) Drawn += Part->Bounds.GetBox();
+			});
+			if (!Drawn.IsValid) continue;
+			const FVector Origin = Drawn.GetCenter(), Extent = Drawn.GetExtent();
+			FBox2D Area(ForceInit);
+			bool bBehind = false;
+			for (int32 K = 0; K < 8 && !bBehind; ++K)
+			{
+				const FVector Corner = Origin + Extent * FVector(K & 1 ? 1 : -1, K & 2 ? 1 : -1, K & 4 ? 1 : -1);
+				FVector2D At;
+				bBehind = !FSceneView::ProjectWorldToScreen(Corner, Rect, ViewProjection, At);
+				Area += (At - FVector2D(Rect.Min)) / Size;
+			}
+			Marked.push_back(bBehind ? ei::camera::OutlineBox{0.0f, 0.0f, 1.0f, 1.0f}
+				: ei::camera::OutlineBox{float(Area.Min.X), float(Area.Min.Y), float(Area.Max.X), float(Area.Max.Y)});
+		}
+	}
+	const std::vector<ei::camera::OutlineBox> Areas = ei::camera::outlineBoxes(Marked);
+	ShownAreas.Reset();
+	for (int32 I = 0; I < ei::camera::OutlineBoxes; ++I)
+	{
+		ShownAreas.Add(I < int32(Areas.size()) ? FVector4f(Areas[I].x0, Areas[I].y0, Areas[I].x1, Areas[I].y1) : FVector4f(2.0f, 2.0f, -1.0f, -1.0f));
+	}
+	if (!View)
+	{
+		return;  // nowhere to lay the quads out
+	}
+	// Every marked figure off the view: nothing is drawn.
+	OutlineQuads->SetVisibility(!Areas.empty());
+	if (Areas.empty())
+	{
+		return;
+	}
+	// The quads, padded by the ring's reach (M_EIOutline's Width at 1080 lines, scaled with the view) and two pixels,
+	// stand 5 cm past the near plane along the view's rays, relative to the eye so they keep full precision far from
+	// the world's origin.
+	const FIntRect Rect = View->GetConstrainedViewRect();
+	const FVector2D Size(FMath::Max(Rect.Width(), 1), FMath::Max(Rect.Height(), 1));
+	float Width = 2.5f;
+	OutlineMaterial->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("Width")), Width);
+	const double Pad = FMath::Max(1.0, Width * Size.Y / 1080.0) + 2.0;
+	const FMatrix InverseViewProjection = View->ComputeViewProjectionMatrix().Inverse();
+	TArray<FVector> Vertices;
+	TArray<int32> Indices;
+	for (int32 I = 0; I < ei::camera::OutlineBoxes; ++I)
+	{
+		const bool bUsed = I < int32(Areas.size());
+		const ei::camera::OutlineBox& B = Areas[bUsed ? I : 0];
+		const FVector2D Lo = FVector2D(Rect.Min) + FVector2D(B.x0, B.y0) * Size - Pad, Hi = FVector2D(Rect.Min) + FVector2D(B.x1, B.y1) * Size + Pad;
+		const int32 First = Vertices.Num();
+		for (const FVector2D& Pixel : {Lo, FVector2D(Hi.X, Lo.Y), Hi, FVector2D(Lo.X, Hi.Y)})
+		{
+			FVector Near, Direction;
+			FSceneView::DeprojectScreenToWorld(bUsed ? Pixel : Lo, Rect, InverseViewProjection, Near, Direction);
+			Vertices.Add(Near - View->ViewOrigin + Direction * 5.0);
+		}
+		Indices.Append({First, First + 1, First + 2, First, First + 2, First + 3});
+	}
+	OutlineQuads->SetWorldLocationAndRotation(View->ViewOrigin, FRotator::ZeroRotator);
+	TArray<FVector> Normals;
+	Normals.Init(FVector::UpVector, Vertices.Num());
+	TArray<FVector2D> UV;
+	UV.Init(FVector2D::ZeroVector, Vertices.Num());
+	TArray<FLinearColor> Colours;
+	Colours.Init(FLinearColor::White, Vertices.Num());
+	if (OutlineQuads->GetNumSections() == 0)
+	{
+		OutlineQuads->CreateMeshSection_LinearColor(0, Vertices, Indices, Normals, UV, Colours, TArray<FProcMeshTangent>(), false);
+		OutlineQuads->SetMaterial(0, OutlineMaterial);
+	}
+	else
+	{
+		OutlineQuads->UpdateMeshSection_LinearColor(0, Vertices, Normals, UV, Colours, TArray<FProcMeshTangent>());
+	}
+}
+
+int32 AEIOrderMarks::OutlineQuadVertices() const
+{
+	const FProcMeshSection* Section = OutlineQuads ? OutlineQuads->GetProcMeshSection(0) : nullptr;
+	return Section ? Section->ProcVertexBuffer.Num() : 0;
 }
 
 bool AEIOrderMarks::OutlineShown() const
 {
-	return OutlineVolume && OutlineVolume->bEnabled;
+	return OutlineQuads && OutlineQuads->IsVisible();
 }
 
 void AEIOrderMarks::Tick(float DeltaSeconds)
@@ -271,6 +400,15 @@ void AEIOrderMarks::Tick(float DeltaSeconds)
 		Lever = Hovered ? nullptr : ViewerHoverLever(*GetWorld());
 	}
 	PresentSelection(Selected, bDirect, Hovered, Lever);
+	if (bOutlineWanted && OutlineQuads)
+	{
+		FSceneViewProjectionData View;
+		const ULocalPlayer* LP = GetWorld()->GetFirstLocalPlayerFromController();
+		if (LP && LP->ViewportClient && LP->ViewportClient->Viewport && LP->GetProjectionData(LP->ViewportClient->Viewport, View))
+		{
+			UpdateOutlineAreas(&View);
+		}
+	}
 }
 
 void AEIOrderMarks::ShowOrder(AEIUnit* Unit, const FVector& At, int32 Mode, float ReachCm, const FString& Spell, bool bSpellOnUnit)

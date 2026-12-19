@@ -7,6 +7,9 @@
 #include <cstdio>
 #include <cerrno>
 #include <cstdlib>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
 #include <cstring>
 #include <string>
 #include <limits>
@@ -43,15 +46,20 @@ int stringToFloat(lua_State* state) {
 	if (hex) input.remove_prefix(2);
 	float value = 0;
 	if (!input.empty() && input.front() != '-' && input.front() != '+') {
-#if defined(__ANDROID__)
-		// Android's libc++ has no floating-point from_chars; strtof reads the same digits straight to float (bionic's
-		// only locale is C) and reports the same three outcomes.
+#if defined(__ANDROID__) || defined(__APPLE__)
+		// Android's libc++ has no floating-point from_chars, and Apple's has it only from macOS 26, above the game's
+		// deployment target. strtof reads the same digits straight to float (bionic's only locale is C; on Apple
+		// strtof_l with a null locale reads in C) and reports the same three outcomes.
 		struct { std::errc ec = std::errc(); } parsed;
 		const std::string digits = (hex ? "0x" : "") + std::string(input);
 		const char* begin = digits.c_str() + (hex ? 2 : 0);
 		char* stop = nullptr;
 		errno = 0;
+#if defined(__APPLE__)
+		const float read = strtof_l(digits.c_str(), &stop, nullptr);
+#else
 		const float read = std::strtof(digits.c_str(), &stop);
+#endif
 		if (!stop || stop <= begin)
 			parsed.ec = std::errc::invalid_argument;
 		else if (errno == ERANGE && (read == 0.0f || std::isinf(read))) parsed.ec = std::errc::result_out_of_range;

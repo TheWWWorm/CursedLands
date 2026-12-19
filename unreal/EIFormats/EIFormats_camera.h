@@ -119,6 +119,36 @@ inline int outlineStencil(int mode, bool hovered, bool selected, bool alive, boo
 	return talkMode > 0 && talk ? 3 : 0;
 }
 
+// GitHub #341: the screen areas M_EIOutline rings in, in viewport UV (0..1, y down). Each marked figure's projected
+// bounds come in; a figure partly behind the eye covers the whole view. Areas off the view are dropped, the rest are
+// clipped to it, and past OutlineBoxes the pair whose union grows least is merged until the rest fit. The shader
+// pads them by the ring's width and skips every pixel outside them, so the ring costs its figures' area only.
+struct OutlineBox { float x0, y0, x1, y1; };
+constexpr int OutlineBoxes = 4;
+inline std::vector<OutlineBox> outlineBoxes(const std::vector<OutlineBox>& marked, int most = OutlineBoxes) {
+	std::vector<OutlineBox> out;
+	for (OutlineBox b : marked) {
+		b = {std::max(b.x0, 0.0f), std::max(b.y0, 0.0f), std::min(b.x1, 1.0f), std::min(b.y1, 1.0f)};
+		if (b.x0 <= b.x1 && b.y0 <= b.y1) out.push_back(b);
+	}
+	const auto area = [](const OutlineBox& b) { return (b.x1 - b.x0) * (b.y1 - b.y0); };
+	const auto join = [](const OutlineBox& a, const OutlineBox& b) {
+		return OutlineBox{std::min(a.x0, b.x0), std::min(a.y0, b.y0), std::max(a.x1, b.x1), std::max(a.y1, b.y1)};
+	};
+	while (int(out.size()) > std::max(most, 1)) {
+		size_t bi = 0, bj = 1;
+		float best = 1e30f;
+		for (size_t i = 0; i < out.size(); ++i)
+			for (size_t j = i + 1; j < out.size(); ++j) {
+				const float grow = area(join(out[i], out[j])) - area(out[i]) - area(out[j]);
+				if (grow < best) best = grow, bi = i, bj = j;
+			}
+		out[bi] = join(out[bi], out[bj]);
+		out.erase(out.begin() + std::ptrdiff_t(bj));
+	}
+	return out;
+}
+
 // Game.character_light_enabled: 0 auto, 1 off, 2 on.
 inline bool characterLight(int mode, bool directActive, bool pathTracing) { return mode == 2 || (mode == 0 && !directActive && !pathTracing); }
 

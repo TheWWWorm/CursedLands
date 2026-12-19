@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.3.1
+
+- Unreal: Android: hovering an enemy or looting no longer covers the screen with a beige texture, and the sun's reflection on water no longer shows black patches [#341](https://github.com/TheWWWorm/CursedLands/issues/341). The hover outline is drawn only around the marked figures, with the same ring as on desktop, and costs little on phones.
+
+An Android update: the release carries the Windows, Linux and macOS files of 2.3.0 unchanged. Unreal co-op uses protocol 1045 and online Arena uses protocol 1016. See [the release notes](docs/releases/2.3.1.md).
+
 ## 2.3.0
 
 - Unreal: Mod scripts (Windows and Linux): a mod can replace a zone's script with a Lua mission script in the EI-Rebuild form. Its waits, groups, patrols, parties, rewards, weather, wind and camera tracks run in the campaign, co-op and the network game, and a save continues them where they were. Mods can also bring Lua spells with their own casts, missiles, lasting effects, lights, sounds and EI-Rebuild particles, which every co-op player sees and saves keep. Declarations for Lua Language Server are in `examples/lua_api`.

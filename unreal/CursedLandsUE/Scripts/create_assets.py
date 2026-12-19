@@ -160,50 +160,62 @@ def arena_filmic():
 # resolves it with the scene, and falls off in six steps instead of three: each of 16 directions finds its nearest
 # mark among 6 steps, and the nearest of them sets the ring's strength.
 OUTLINE_HLSL = """
-float2 uv = GetDefaultSceneTextureUV(Parameters, 14);
-// CL-813: the input node undoes pre-exposure before this pass reapplies it to the output.
+// GitHub #341: drawn on AEIOrderMarks' quads over the marked figures' screen areas only, as a translucent surface
+// blended over the scene (colour and opacity), so the rest of the view runs nothing and no full-view pass is added.
+// Translucency applies pre-exposure to the colour; the blend keeps the scene's own (CL-813).
 // CL-929: sampled neighbours need the platform-aware overload for mobile Vulkan too.
-float3 scene = In.rgb;
-if (Stencil.r > 0.5) return scene;
-float2 inv = View.BufferSizeAndInvSize.zw;
+float2 uv = GetDefaultSceneTextureUV(Parameters, 25);
 float w = max(1.0, Width * View.ViewSizeAndInvSize.y / 1080.0);
+if (SceneTextureLookup(Parameters, uv, 25, false).r > 0.5) return float4(0.0, 0.0, 0.0, 0.0);
+float2 inv = View.BufferSizeAndInvSize.zw;
 float ring = 0.0;
 float mark = 0.0;
 float seen = 0.0;
 float hits = 0.0;
-[unroll] for (int i = 0; i < 16; ++i)
+// One ring on every renderer: drawn only near its figures, phones afford the desktop's 16 directions of 6 steps.
+const int Dirs = 16;
+const int Steps = 6;
+[unroll] for (int i = 0; i < Dirs; ++i)
 {
-    float a = (i + 0.5) * 0.39269908;
+    float a = (i + 0.5) * 6.2831853 / Dirs;
     float2 d = float2(cos(a), sin(a));
     float found = 0.0;
-    [unroll] for (int k = 1; k <= 6; ++k)
+    [unroll] for (int k = 1; k <= Steps; ++k)
     {
-        float2 at = uv + d * (w * k / 6.0) * inv;
+        float2 at = uv + d * (w * k / Steps) * inv;
         float s = SceneTextureLookup(Parameters, at, 25, false).r;
         if (s > 0.5 && found < 0.5)
         {
             found = 1.0;
-            ring = max(ring, 1.0 - (k - 1) / 6.0);
+            ring = max(ring, 1.0 - (k - 1.0) / Steps);
             mark = max(mark, s);
             seen += SceneTextureLookup(Parameters, at, 13, false).r <= SceneTextureLookup(Parameters, at, 1, false).r * 1.002 + 2.0 ? 1.0 : 0.35;
             hits += 1.0;
         }
     }
 }
-if (hits <= 0.0) return scene;
+if (hits <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
 float3 c = mark < 1.5 ? Hover.rgb : mark < 2.5 ? Selected.rgb : Talk.rgb;
-return lerp(scene, c, saturate(ring * (seen / hits) * Strength));
+return float4(c, saturate(ring * (seen / hits) * Strength));
 """
 
 
 def outline():
     m = fresh_material("M_EIOutline")
-    m.set_editor_property("material_domain", unreal.MaterialDomain.MD_POST_PROCESS)
+    # GitHub #341: a translucent unlit surface on AEIOrderMarks' quads over the marked figures, drawn over everything
+    # (no depth test, last in sort order), unfogged. Before, a post-process pass over the whole view cost a phone
+    # about 30 FPS (the ring's lookups) and then about 2 FPS on its own.
+    m.set_editor_property("material_domain", unreal.MaterialDomain.MD_SURFACE)
+    m.set_editor_property("blend_mode", unreal.BlendMode.BLEND_TRANSLUCENT)
+    m.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
+    m.set_editor_property("two_sided", True)
+    m.set_editor_property("disable_depth_test", True)
+    m.set_editor_property("use_translucency_vertex_fog", False)
     # CL-551: ahead of the temporal upscaler, which resolves the ring with the scene.
-    m.set_editor_property("blendable_location", unreal.BlendableLocation.BL_SCENE_COLOR_BEFORE_DOF)
+    m.set_editor_property("translucency_pass", unreal.MaterialTranslucencyPass.MTP_BEFORE_DOF)
     # The scene textures the HLSL reads, wired in so the material binds them.
     pins = {}
-    for i, (name, tid) in enumerate((("In", unreal.SceneTextureId.PPI_POST_PROCESS_INPUT0), ("Stencil", unreal.SceneTextureId.PPI_CUSTOM_STENCIL),
+    for i, (name, tid) in enumerate((("Stencil", unreal.SceneTextureId.PPI_CUSTOM_STENCIL),
                                      ("Custom", unreal.SceneTextureId.PPI_CUSTOM_DEPTH), ("Depth", unreal.SceneTextureId.PPI_SCENE_DEPTH))):
         node = MEL.create_material_expression(m, unreal.MaterialExpressionSceneTexture, -900, i * 120)
         node.set_editor_property("scene_texture_id", tid)
@@ -221,8 +233,17 @@ def outline():
     strength.set_editor_property("parameter_name", "Strength")
     strength.set_editor_property("default_value", 0.9)
     pins.update({"Hover": (hover, ""), "Selected": (selected, ""), "Talk": (talk, ""), "Width": (width, ""), "Strength": (strength, "")})
-    ring = custom_node(m, OUTLINE_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, pins, -400, 0, "EI glow outline")
-    MEL.connect_material_property(ring, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    ring = custom_node(m, OUTLINE_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, pins, -400, 0, "EI glow outline")
+    colour = MEL.create_material_expression(m, unreal.MaterialExpressionComponentMask, -150, 0)
+    for channel, on in (("r", True), ("g", True), ("b", True), ("a", False)):
+        colour.set_editor_property(channel, on)
+    MEL.connect_material_expressions(ring, "", colour, "")
+    MEL.connect_material_property(colour, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    alpha = MEL.create_material_expression(m, unreal.MaterialExpressionComponentMask, -150, 150)
+    for channel, on in (("r", False), ("g", False), ("b", False), ("a", True)):
+        alpha.set_editor_property(channel, on)
+    MEL.connect_material_expressions(ring, "", alpha, "")
+    MEL.connect_material_property(alpha, "", unreal.MaterialProperty.MP_OPACITY)
     return m
 
 

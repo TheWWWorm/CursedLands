@@ -9,6 +9,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#if defined(__APPLE__)
+#include <xlocale.h>
+#endif
 #include <utility>
 
 namespace ei::effectdata {
@@ -418,13 +421,18 @@ private:
     int Number() {
         float value = 0.0f;
         const char* first = text.data() + at;
-#if defined(__ANDROID__)
-        // Android's libc++ has no floating-point from_chars; strtof reads the same decimal digits straight to float
-        // (bionic's only locale is C). A number here starts with a digit or '.', and "0x" is not one.
+#if defined(__ANDROID__) || defined(__APPLE__)
+        // Android's libc++ has no floating-point from_chars, and Apple's has it only from macOS 26, above the game's
+        // deployment target. strtof reads the same decimal digits straight to float (bionic's only locale is C; on
+        // Apple strtof_l with a null locale reads in C). A number here starts with a digit or '.', and "0x" is not one.
         const std::string rest(first, text.data() + text.size());
         const bool hexPrefix = rest.size() > 1 && rest[0] == '0' && (rest[1] == 'x' || rest[1] == 'X');
         char* stop = const_cast<char*>(rest.c_str()) + (hexPrefix ? 1 : 0);  // from_chars reads the 0 and stops at x
+#if defined(__APPLE__)
+        if (!hexPrefix) value = strtof_l(rest.c_str(), &stop, nullptr);
+#else
         if (!hexPrefix) value = std::strtof(rest.c_str(), &stop);
+#endif
         if (stop == rest.c_str()) {
             Fail("not a number");
             return 1;

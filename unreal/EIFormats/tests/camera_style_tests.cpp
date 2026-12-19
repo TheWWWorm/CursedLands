@@ -75,6 +75,26 @@ EI_TEST_CASE(testHoverOutline, "glow outline: the unit under the pointer, then t
 	CHECK(outlineStencil(1, false, false, false, true, 1) == 0 && outlineStencil(0, true, true, true, false, 1) == 0);
 }
 
+EI_TEST_CASE(testOutlineBoxes, "the outline rings only the screen areas of its marked figures") {
+	// GitHub #341: off-view areas go, the rest are clipped to the view.
+	auto b = outlineBoxes({{0.4f, 0.4f, 0.5f, 0.6f}, {1.2f, 0.1f, 1.4f, 0.3f}, {-0.1f, 0.9f, 0.05f, 1.2f}});
+	CHECK(b.size() == 2);
+	CHECK(b[0].x0 == 0.4f && b[0].y1 == 0.6f);
+	CHECK(b[1].x0 == 0.0f && b[1].y0 == 0.9f && b[1].x1 == 0.05f && b[1].y1 == 1.0f);
+	CHECK(outlineBoxes({}).empty());
+	// A figure behind the eye stands for the whole view.
+	b = outlineBoxes({{0.0f, 0.0f, 1.0f, 1.0f}});
+	CHECK(b.size() == 1 && b[0].x0 == 0.0f && b[0].x1 == 1.0f);
+	// Past four, the nearest pair merges: two neighbours in one corner, the far ones stay apart.
+	b = outlineBoxes({{0.10f, 0.1f, 0.12f, 0.2f}, {0.13f, 0.1f, 0.15f, 0.2f}, {0.8f, 0.1f, 0.82f, 0.2f},
+	                  {0.1f, 0.8f, 0.12f, 0.9f}, {0.8f, 0.8f, 0.82f, 0.9f}});
+	CHECK(b.size() == 4);
+	CHECK(b[0].x0 == 0.10f && b[0].x1 == 0.15f);
+	float covered = 0;
+	for (const auto& x : b) covered += (x.x1 - x.x0) * (x.y1 - x.y0);
+	CHECK(covered < 0.02f);
+}
+
 EI_TEST_CASE(testCameraViewOptions, "view-dependent options") {
 	// selection_glow: auto and on in the classic view, off hides it.
 	CHECK(selectionGlow(0, false, 1));

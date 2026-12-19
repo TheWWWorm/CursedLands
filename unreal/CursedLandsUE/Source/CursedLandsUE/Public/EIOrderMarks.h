@@ -2,13 +2,16 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "RHIFeatureLevel.h"
 #include "EIOrderMarks.generated.h"
 
 class AEIUnit;
+class UMaterialInterface;
 class AEIMapActor;
 class AEIParticles;
 class UProceduralMeshComponent;
-class APostProcessVolume;
+class UMaterialInstanceDynamic;
+struct FSceneViewProjectionData;
 
 // _send_motion_notice's content: the dots' mode, a ring or a cross, the dots and the target (EI metres, z up).
 struct FEIOrderNotice
@@ -60,8 +63,8 @@ public:
 	// (CWorldClient::Select 0x566030 -> SetLit 0x51c9e0, GH-273) when selection_glow allows it, re-applied every
 	// frame (parts can be rebuilt); select_type 1 adds the green triangle (0x56afe0) under the shown ones.
 	// CL-543: the same pass marks the glow outline's figures (ei::camera::outlineStencil from hover_outline): the
-	// body under the seat's pointer (Hovered) and, with the third choice, the selected ones; the outline volume is
-	// on only while a figure is marked.
+	// body under the seat's pointer (Hovered) and, with the third choice, the selected ones; the outline is drawn
+	// only while a figure is marked.
 	// The usable object under the pointer (HoveredLever) is marked the same way, and with talk_outline the
 	// characters this seat's talk light is on (LitTalk) are marked 3.
 	void PresentSelection(const TSet<const AActor*>& Selected, bool bDirect, const AActor* Hovered = nullptr, class AEILever* HoveredLever = nullptr);
@@ -73,6 +76,19 @@ public:
 	// the leader skipped in mouse look), a guest's HUD pick matched to its replica by entity. Null for none.
 	static const AActor* ViewerHover(UWorld& World);
 	bool OutlineShown() const;
+	// GitHub #341: the outline material is drawn only with shaders for this feature level. A cook that failed it
+	// leaves the engine's default material in its place, which a post-process volume spreads over the whole view.
+	static bool OutlineDrawable(const UMaterialInterface* Material, ERHIFeatureLevel::Type Level);
+	FString OutlinePath = TEXT("/Game/EI/M_EIOutline.M_EIOutline");  // a test points it at a stand-in
+	// GitHub #341: the ring is drawn only where it can be. Each frame, after the camera's update (this actor ticks in
+	// TG_PostUpdateWork), the marked figures' drawn parts are projected through the local view and merged into
+	// ei::camera::outlineBoxes (viewport UV). M_EIOutline, a translucent surface drawn last over everything, is put
+	// on one quad per area just past the near plane, padded by the ring's width, so no pixel away from a marked
+	// figure runs it and no full-view pass is added. Every figure off the view hides the quads; with no view (no local
+	// player or viewport) the whole view is the area. A test passes its own view.
+	void UpdateOutlineAreas(const FSceneViewProjectionData* View);
+	TArray<FVector4f> OutlineAreas() const { return ShownAreas; }
+	int32 OutlineQuadVertices() const;
 	// AUD-d9eb09d: the triangles' mesh section writes (only when their vertices change) and clears.
 	int32 TriangleWrites = 0, TriangleClears = 0;
 	// CL-566: the grid's draw passes when the marks last ticked; equal to the grid's own count when they read the
@@ -93,9 +109,14 @@ private:
 	TObjectPtr<UProceduralMeshComponent> Triangles;
 	TArray<FVector> ShownTriangles;  // the vertices in the section now
 	UPROPERTY(Transient)
-	TObjectPtr<APostProcessVolume> OutlineVolume;  // unbound, M_EIOutline's blendable (CL-543)
+	TObjectPtr<UProceduralMeshComponent> OutlineQuads;  // M_EIOutline over the marked figures' areas (CL-543)
 	TWeakObjectPtr<class AEILever> OutlinedLever;  // the object marked now, cleared when the pointer leaves it
 	void ShowOutline(bool bAny);
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> OutlineMaterial;
+	TArray<TWeakObjectPtr<const AActor>> OutlinedActors;  // this frame's marked figures and object
+	bool bOutlineWanted = false;
+	TArray<FVector4f> ShownAreas;  // the areas last laid out (viewport UV; an unused one is empty)
 	bool bOutlineMissing = false;
 	bool bTriangleMaterial = false;
 	TWeakObjectPtr<AEIMapActor> Map;

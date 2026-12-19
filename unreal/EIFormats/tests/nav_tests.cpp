@@ -795,10 +795,17 @@ EI_TEST_CASE(testNavCrowdStampsGolden, "nav crowd stamps keep the per-cell paint
 	CHECK(grid.build(s, {}));
 	uint32_t seed = 12345;
 	const auto next = [&] { seed = seed * 1664525u + 1013904223u; return seed >> 8; };
+	// A point drawn as the golden was: y first, then x. NavAt(next(), next()) left the order to the compiler
+	// (MSVC evaluates arguments right to left, clang left to right), so clang swapped every point (CL-999).
+	const auto nextPoint = [&] {
+		const int y = int(next() % 176) + 8;
+		const int x = int(next() % 176) + 8;
+		return NavAt(x, y);
+	};
 	std::vector<int> units;
 	for (int i = 0; i < 160; ++i) {
 		nav::UnitInit init;
-		init.pos = NavAt(int(next() % 176) + 8, int(next() % 176) + 8);
+		init.pos = nextPoint();
 		init.radius = 0.25f + float(next() % 100) / 100.0f;
 		init.moving = next() % 4 == 0;
 		const int u = grid.addUnit(init);
@@ -810,7 +817,7 @@ EI_TEST_CASE(testNavCrowdStampsGolden, "nav crowd stamps keep the per-cell paint
 	int found = 0;
 	for (int q = 0; q < 240; ++q) {
 		const int mover = units[size_t(next() % units.size())];
-		const Vec2 to = NavAt(int(next() % 176) + 8, int(next() % 176) + 8);
+		const Vec2 to = nextPoint();
 		const double facing = q % 3 == 0 ? std::numeric_limits<double>::quiet_NaN() : double(next() % 628) / 100.0;
 		PathQuery query = NavQuery(grid.unit(mover).pos, to, 3, facing);
 		query.moverRadius = grid.unit(mover).radius;
