@@ -278,7 +278,9 @@ struct MouthStrip {
 bool mouthStrip(int imageW, int imageH, float rectW, float rectH, bool open, MouthStrip& out);
 // _composite: the base atlas with the strip stretched (bilinear) over the spec's rectangle, mips rebuilt: the
 // 256-space body atlas, or a detailed head's 128-space face painting (y - 28). Invalid when it cannot be made.
-Image composeMouth(const Image& base, const Image& mouth, const MouthSpec& spec, bool detailedHead, bool open);
+// With sharper artwork, level 1 is the original artwork and the mouth is drawn there too.
+Image composeMouth(const Image& base, const Image& mouth, const MouthSpec& spec, bool detailedHead, bool open,
+	bool authoredLevel = false);
 // DialogueMouth.advance: the lips toggle after 3..10 updates of 55 ms (native 5341a0's countdown).
 inline float mouthToggleSeconds(uint32_t roll) { return float(3 + roll % 8) * 0.055f; }
 

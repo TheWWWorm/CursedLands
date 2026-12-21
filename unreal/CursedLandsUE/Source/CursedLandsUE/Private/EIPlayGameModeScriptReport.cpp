@@ -2,6 +2,7 @@
 #include "EIPlayGameMode.h"
 #include "EIPlayGameModeInternal.h"
 #include "EIVideoMemory.h"
+#include "EIOptions.h"
 #include "EISandStorm.h"
 #include "Components/PointLightComponent.h"
 
@@ -426,6 +427,12 @@ void AEIPlayGameMode::ScriptReportFields(const TSharedRef<FJsonObject>& J)
 		{
 			J->SetNumberField(TEXT("vram_budget_mb"), Vram.BudgetMb);
 			J->SetNumberField(TEXT("vram_usage_mb"), Vram.UsageMb);
+			J->SetNumberField(TEXT("vram_steps"), EIVideoMemory::Steps());
+			J->SetNumberField(TEXT("vram_notices"), EIVideoMemory::Notices());
+			J->SetNumberField(TEXT("vram_shadow_cap"), EIVideoMemory::ShadowCap());
+			J->SetBoolField(TEXT("vram_hd_allowed"), EIVideoMemory::HdTexturesAllowed());
+			J->SetNumberField(TEXT("vram_saved_shadows"), EIOptions::Get("q_shadows"));
+			J->SetNumberField(TEXT("vram_saved_hd"), EIOptions::Get("gfx_hd_textures"));
 		}
 		J->SetNumberField(TEXT("gfx_leaf_masks"), Map->LeafMasks);
 		J->SetNumberField(TEXT("gfx_leaf_masks_built"), Map->LeafMasksBuilt);

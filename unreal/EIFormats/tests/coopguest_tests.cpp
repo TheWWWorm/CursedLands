@@ -62,6 +62,18 @@ EI_TEST_CASE(testCoopGuestHitFeedback, "coop guest hit batches preserve order an
 }
 
 EI_TEST_CASE(testCoopGuestOrderGates, "coop guest orders follow Session.apply_command's gates") {
+    CHECK(orderAllowed(Order::Travel, false, true, false, false));
+    CHECK(orderAllowed(Order::Travel, false, true, true, false));
+    CHECK(!orderAllowed(Order::Travel, false, false, false, false));
+    CHECK(leadsCampaign(2, 2));CHECK(!leadsCampaign(2, 1));CHECK(!leadsCampaign(0, 0));CHECK(!leadsCampaign(-1, -1));
+    CHECK(canPickRoute(2, 2, 42, 42, 1, 2));
+    CHECK(canPickRoute(2, 2, 42, 42, -1, 2));
+    CHECK(!canPickRoute(2, 1, 42, 42, 1, 2));
+    CHECK(!canPickRoute(0, 0, 42, 42, 1, 2));
+    CHECK(!canPickRoute(2, 2, 41, 42, 1, 2));
+    CHECK(!canPickRoute(2, 2, 0, 0, 0, 2));
+    CHECK(!canPickRoute(2, 2, 42, 42, -2, 2));
+    CHECK(!canPickRoute(2, 2, 42, 42, 2, 2));
     // In the field only the belt, the weapon choice and clicks reach the host.
     CHECK(!orderAllowed(Order::Press, false, false, false, false));
     // PlayerSwap: offers in a village or the map's camp; a withdrawal anywhere; the trader flag always.
@@ -214,15 +226,23 @@ EI_TEST_CASE(testCoopGuestTravelRule, "only the host decides a zone exit and the
 
 EI_TEST_CASE(testCoopGuestAloneExit, "a guest alone in an exit hears no_way once per stay") {
     int told = -1;
-    CHECK(aloneExit({3}, true, -1, told) == 3 && told == 3);
-    CHECK(aloneExit({3}, true, -1, told) == -1);        // once per stay
-    CHECK(aloneExit({-1}, true, -1, told) == -1 && told == -1);
-    CHECK(aloneExit({3}, true, -1, told) == 3);         // back in: told again
+    const auto report = [](std::initializer_list<int> exits, bool open, int leader, int& previous) {
+        PartyExits party;
+        for (int n : exits) party.include(n);
+        return aloneExit(open ? party.shared() : -1, leader, previous);
+    };
+    CHECK(report({3}, true, -1, told) == 3 && told == 3);
+    CHECK(report({3}, true, -1, told) == -1);        // once per stay
+    CHECK(report({-1}, true, -1, told) == -1 && told == -1);
+    CHECK(report({3}, true, -1, told) == 3);         // back in: told again
     told = -1;
-    CHECK(aloneExit({3}, true, 3, told) == -1);         // the host's party is there too
-    CHECK(aloneExit({3}, false, -1, told) == -1);       // the exit is closed
-    CHECK(aloneExit({3, 4}, true, -1, told) == -1);     // heroes in different exits
-    CHECK(aloneExit({}, true, -1, told) == -1);
+    CHECK(report({3}, true, 3, told) == -1);         // the host's party is there too
+    CHECK(report({3}, false, -1, told) == -1);       // the exit is closed
+    CHECK(report({3, 4}, true, -1, told) == -1);     // heroes in different exits
+    CHECK(report({}, true, -1, told) == -1);
+    CHECK(report({3, -1, 3}, true, -1, told) == -1 && told == -1);
+    CHECK(report({3, 3}, true, -1, told) == 3 && told == 3);
+    CHECK(report({3, 3}, true, 3, told) == -1 && told == -1);
 }
 
 EI_TEST_CASE(testCoopGuestDeathRules, "session death: all dead ends it, revive waits, else respawn with a toll") {

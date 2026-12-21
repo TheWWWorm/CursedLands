@@ -47,6 +47,19 @@ bool FEICharacterView::SameCharacter(const FEICharacterView& Other) const
     return !Other.Equipment.Native.IsValid() && Equipment.Entity && Equipment.Epoch
         && Equipment.Entity==Other.Equipment.Entity && Equipment.Epoch==Other.Equipment.Epoch;
 }
+// Only these live facts can change between inventory documents. A motion update alone
+// must not rebuild the sheet or re-evaluate training.
+bool FEICharacterView::MatchesField(const ei::unitview::Record* Field) const
+{
+    if (!Field) return !Look.identity.revision;
+    const auto& A = Look.appearance;
+    const auto& B = Field->appearance;
+    return Look.identity.revision && Alive == Field->alive
+        && Stats.MaxHP == Field->maxHealth && Stats.MaxMana == Field->maxStamina
+        && A.complexion == B.complexion && A.skin == B.skin
+        && A.portraitModel == B.portraitModel && A.portraitTexture == B.portraitTexture
+        && A.portraitComplexion == B.portraitComplexion;
+}
 namespace EICharacterView
 {
 FEICharacterSheet SheetOf(const AEIUnit& Unit)
@@ -76,10 +89,9 @@ void CaptureRecord(const AEIUnit& Unit,FEISavedUnit& Out)
 {
     Out=FEISavedUnit();
     EIUnitView::SetSavedName(Out,Unit.DisplayName,Unit.ReadNameSource());
-    Out.Prototype=Unit.Prototype;Out.MobName=Unit.MobName;
-    Out.LookTemplate=Unit.SpawnRecord.Template;Out.LookTexture=Unit.SpawnRecord.Texture;
-    Out.LookParts=Unit.SpawnRecord.Parts;Out.LookComplexion=Unit.SpawnRecord.Complexion;
-    Out.Build=Unit.SpawnRecord.Complexion;
+    EIUnitView::CaptureLook(Unit, Out);
+    Unit.SavePartyIdentity(Out);
+    Out.Build=Out.LookComplexion;
     Out.bPresent=true;Out.bGear=true;Out.bItems=true;
     // Life, health, mana, gait and mode are not in the document: the unit's own view carries them in its
     // motion row (CL-36), so combat and orders do not re-send it.

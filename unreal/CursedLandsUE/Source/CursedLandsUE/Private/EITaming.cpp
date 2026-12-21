@@ -2,6 +2,7 @@
 // the original 551ae0 / 552280) and the pet it makes (CampaignState.is_pet:
 // a tamed unit at stage 3 commanded by the tamer's player).
 #include "Dom/JsonObject.h"
+#include "EIUnitView.h"
 #include "EIFormats_tame.h"
 #include "EIGameData.h"
 #include "EIHostilitySubsystem.h"
@@ -12,6 +13,7 @@
 #include "EIPlayerController.h"
 #include "EIScriptSubsystem.h"
 #include "EICoopSessionSubsystem.h"
+#include "EICoopCommandFacade.h"
 #include "EISideQuestsPanel.h"
 #include "EISpells.h"
 #include "EIUnit.h"
@@ -130,8 +132,7 @@ void AEIUnit::BecomePet(const AEIUnit* Tamer)
 	}
 	// spells.gd tame: u.controller = tamer.controller (a guest's hero or its own follower).
 	UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
-	int64 ByPlayer = Session && Tamer ? Session->GuestOwnerOf(Tamer) : -1;
-	if (ByPlayer <= 0 && Session && Tamer) ByPlayer = Session->FollowerOwnerOf(Tamer);
+	const int64 ByPlayer = EICoopCommand::Commander(Tamer);
 	if (Session && ByPlayer > 0)
 	{
 		Session->AssignFollower(*this, ByPlayer);
@@ -270,12 +271,7 @@ AEIUnit* AEIPlayGameMode::DeployPet(const FEISavedUnit& P, const FVector& At, bo
 	// _spawn_pet: its record (look, stats block) on a new id, then its state;
 	// arriving it stands on its deploy slot, a load puts it where it was.
 	FEIUnitSpawn M;
-	M.Template = P.LookTemplate;
-	M.Texture = P.LookTexture;
-	M.Prototype = P.Prototype;
-	M.Name = P.MobName;
-	M.Parts = P.LookParts;
-	M.Complexion = P.LookComplexion;
+	EIUnitView::RestoreLook(P, M);
 	M.Side = P.Side;
 	M.ImportStats = P.ImportStats;
 	M.bImportSpells = P.bImportSpells;

@@ -48,7 +48,7 @@ bool FEICoopOneAimWheelGateTest::RunTest(const FString& Parameters)
     auto* GuestCam = World->SpawnActor<AEICameraPawn>(FVector(1000, -2000, 300), FRotator::ZeroRotator, Spawn);
     UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(World);
     if (!TestTrue(TEXT("both seats, their cameras, a leader and the zone"), Host && HostCam && Leader && Guest && GuestCam && Day)) return false;
-    ON_SCOPE_EXIT {Host->RemoveAimWheel();Guest->FieldRemoveAimWheel();};
+    ON_SCOPE_EXIT {Host->FieldRemoveAimWheel();Guest->FieldRemoveAimWheel();};
     const auto Zone = Day->Zone;
     ON_SCOPE_EXIT {Day->Zone = Zone;};
     Host->SetPawn(HostCam);
@@ -138,7 +138,7 @@ bool FEICoopOneAimWheelGateTest::RunTest(const FString& Parameters)
     Guest->FieldOpenAimWheel(false);
     Guest->AimWheel->Selected = 2;
     float X = 0.0f, Y = 0.0f;
-    if (!Guest->SeatAimWheelPointer(X, Y))
+    if (!Guest->FieldPointerAt(X, Y))
     {
         Guest->FieldHoverAimWheel();
         TestEqual(TEXT("guest: no pointer, the pick stays"), Guest->FieldAimWheelPart(), 2);

@@ -53,6 +53,33 @@ EI_TEST_CASE(testSurfaceDetail, "surface terrain detail") {
 	CHECK(near(bankDarkening(5.0f, 5.0f, 1.0f, 0.0f, true), 1.0f) && near(bankDarkening(5.6f, 5.0f, 1.0f, 0.0f, false), 1.0f));
 }
 
+EI_TEST_CASE(testTileInterior, "GH-344 the complete gutter repeats only the nearest visible texel in the same slot") {
+	for (const int w : {512, 2048}) {
+		ei::Image image;
+		image.width = w;
+		image.height = w == 512 ? 2 * w : w;
+		image.mips.emplace_back(size_t(w) * image.height * 4);
+		image.mips.emplace_back(4, 255);
+		const int cell = w / 8, pad = cell / 8;
+		auto paint = [](int x, int y) {
+			return std::array<uint8_t, 4>{uint8_t(x), uint8_t(y), uint8_t(x >> 6), uint8_t(y >> 6)};
+		};
+		for (int y = 0; y < image.height; ++y) for (int x = 0; x < w; ++x) {
+			const auto rgba = paint(x, y);
+			std::copy_n(rgba.data(), 4, image.mips[0].data() + (size_t(y) * w + x) * 4);
+		}
+		ei::surface::extendTileEdges(image);
+		CHECK(image.mips.size() == 1);
+		auto clamp = [=](int p) { return p - p % cell + std::clamp(p % cell, pad, cell - pad - 1); };
+		int mismatches = 0;
+		for (int y = 0; y < image.height; ++y) for (int x = 0; x < w; ++x) {
+			const auto expected = paint(clamp(x), clamp(y));
+			if (!std::equal(expected.begin(), expected.end(), image.rgba().data() + (size_t(y) * w + x) * 4)) ++mismatches;
+		}
+		CHECK(mismatches == 0);
+	}
+}
+
 EI_TEST_CASE(testSurfaceTransitions, "surface transitions") {
 	using namespace ei::surface;
 	CHECK(TransitionFamilies.size() == 44 && std::string(TransitionFamilies[15]) == "rock / snow" && std::string(TransitionFamilies[26]) == "snow / common");
@@ -272,7 +299,7 @@ EI_TEST_CASE(testSurfaceMaterials, "surface materials") {
 	CHECK(near(equipmentProfile("hide").roughness, 0.73f) && near(equipmentProfile("crystal").highlight, 0.58f));
 	CHECK(near(equipmentProfile("fur").highlight, 0.03f) && near(equipmentProfile("glass").roughness, 0.96f));
 	CHECK(near(Skin.highlight, 0.08f) && near(Skin.roughness, 0.92f));
-	CHECK(objectFamilies().size() == 139);
+	CHECK(objectFamilies().size() == 140);
 	CHECK(near(objectProfile("Stone03.mmp").relief, 0.70f) && near(objectProfile("columnruins01").relief, 0.70f));
 	CHECK(near(objectProfile("hadoganwall00").relief, 0.45f) && near(objectProfile("hadoganhouse00").highlight, 0.18f));
 	CHECK(near(objectProfile("kanianhouse00").relief, 0.30f) && near(objectProfile("torch00").metal, 0.85f));
@@ -403,6 +430,172 @@ EI_TEST_CASE(testSurfaceHd, "surface hd textures") {
 	bool match = edge.width == 8 && edge.height == 2;
 	for (int x = 0; x < 8 && match; ++x) match = edge.rgba()[size_t(x) * 4] == expected[x] && edge.rgba()[size_t(x) * 4 + 3] == 255;
 	CHECK(match);
+}
+
+EI_TEST_CASE(testArtReconstruction, "sharper artwork retains painted detail and learned subpixel edges") {
+	// A deliberately denoised prediction has lost a fine stitch and the weave underneath.
+	ei::Image source, guide;
+	source.width = 9; source.height = 5;
+	guide.width = 18; guide.height = 10;
+	source.mips.emplace_back(9 * 5 * 4);
+	guide.mips.emplace_back(18 * 10 * 4);
+	for (int y = 0; y < 5; ++y) {
+		for (int x = 0; x < 9; ++x) {
+			const int i = (y * 9 + x) * 4;
+			const int grain = (x + y) % 2 ? -14 : 14;
+			source.mips[0][i] = uint8_t(100 + grain + (x == 4 ? 60 : 0));
+			source.mips[0][i + 1] = uint8_t(120 + 3 * x);
+			source.mips[0][i + 2] = 50;
+			source.mips[0][i + 3] = uint8_t(10 + 3 * i / 4);
+			for (int j = 0; j < 2; ++j) for (int k = 0; k < 2; ++k) {
+				const int at = ((2 * y + j) * 18 + 2 * x + k) * 4;
+				guide.mips[0][at] = 100;
+				guide.mips[0][at + 1] = uint8_t(120 + 3 * x + (k ? 3 : -3));
+				guide.mips[0][at + 2] = 50;
+				guide.mips[0][at + 3] = source.rgba()[i + 3];
+			}
+		}
+	}
+	auto result = guide;
+	ei::surface::reconstruct2x(source, result, false);
+	for (size_t i = 0; i < guide.rgba().size(); i += 4) {
+		CHECK(result.rgba()[i + 1] == guide.rgba()[i + 1]); // already correct at the authored scale
+		CHECK(result.rgba()[i + 2] == 50);
+		CHECK(result.rgba()[i + 3] == guide.rgba()[i + 3]);
+	}
+	// At 2x the low-contrast weave is visible on both sides of the stitch. The edge
+	// approaches the stitch gradually, without the 2x2 blocks of nearest-neighbour scaling.
+	const auto red = [&](int x) { return result.rgba()[(4 * 18 + x) * 4]; };
+	CHECK(red(4) - red(2) >= 26);
+	CHECK(red(8) - red(6) >= 50);
+	CHECK(red(6) < red(7) && red(7) < red(8));
+	ei::surface::authoredMips2x(result, source);
+	CHECK(result.mips.size() == 5 && result.mips[1] == source.rgba());
+	ei::mmp::generateMips(source);
+	CHECK(std::equal(source.mips.begin(), source.mips.end(), result.mips.begin() + 1));
+	// An unrelated colour under a transparent texel cannot bleed onto a visible edge.
+	source.mips[0][3] = 0;
+	auto other = source;
+	other.mips[0][0] = 255;
+	auto a = guide, b = guide;
+	ei::surface::reconstruct2x(source, a, true);
+	ei::surface::reconstruct2x(other, b, true);
+	CHECK(a.rgba() == b.rgba());
+	ei::mmp::generateMips(source);
+	ei::mmp::generateMips(other);
+	ei::surface::authoredMips2x(a, source);
+	ei::surface::authoredMips2x(b, other);
+	CHECK(a.mips == b.mips);
+	CHECK(a.mips[1][0] == 100 && a.mips[1][3] == 0);
+	ei::surface::authoredMips2x(b, other, false);
+	CHECK(b.mips[1] == other.rgba()); // zero terrain material height, not an alpha cutout
+}
+
+EI_TEST_CASE(testArtRock, "sharper artwork retains the pitted stone when the prediction has smoothed it away") {
+	// The dark panels of altar00 have a fine stipple. In a denoised area the correction
+	// must recover the contrast of adjacent flecks, even when both axes alternate.
+	ei::Image stone, prediction;
+	stone.width = stone.height = 16;
+	prediction.width = prediction.height = 32;
+	stone.mips.emplace_back(16 * 16 * 4, 255);
+	prediction.mips.emplace_back(32 * 32 * 4, 255);
+	for (int y = 0; y < 16; ++y) for (int x = 0; x < 16; ++x) {
+		for (int c = 0; c < 3; ++c) {
+			const int value = 96 - 12 * c;
+			stone.mips[0][(y * 16 + x) * 4 + c] = uint8_t(value + ((x + y) % 2 ? 11 : -11));
+			for (int dy = 0; dy < 2; ++dy) for (int dx = 0; dx < 2; ++dx)
+				prediction.mips[0][((2 * y + dy) * 32 + 2 * x + dx) * 4 + c] = uint8_t(value - 1 + 2 * dx);
+		}
+	}
+	ei::surface::reconstruct2x(stone, prediction, true);
+	CHECK(prediction.rgba()[1] != prediction.rgba()[5]); // subpixel edge still present
+	ei::mmp::generateMips(prediction);
+	CHECK(prediction.mips[1] == stone.rgba());
+}
+
+EI_TEST_CASE(testArtWeave, "sharper artwork keeps staggered mail links when the prediction invents stripes") {
+	// The links repeat every third texel and shift by one on alternate rows.
+	// A sharp striped prediction has plenty of local contrast but no stagger.
+	for (bool transpose : {false, true}) {
+		ei::Image cloth, guide;
+		cloth.width = cloth.height = 12;
+		guide.width = guide.height = 24;
+		cloth.mips.emplace_back(12 * 12 * 4, 255);
+		guide.mips.emplace_back(24 * 24 * 4, 255);
+		const int links[] = {30, 170, 241};
+		const int bands[] = {20, 92, 207, 204, 172, 70};
+		const auto at = [transpose](int x, int y, int width) { return 4 * (transpose ? x * width + y : y * width + x); };
+		for (int y = 0; y < 12; ++y) for (int x = 0; x < 12; ++x) {
+			for (int c = 0; c < 3; ++c) {
+				cloth.mips[0][at(x, y, 12) + c] = uint8_t(links[(x + y % 2) % 3] - c * 6);
+				for (int j = 0; j < 2; ++j) for (int i = 0; i < 2; ++i)
+					guide.mips[0][at(x * 2 + i, y * 2 + j, 24) + c] = uint8_t(bands[(x * 2 + i) % 6] - c * 6);
+			}
+		}
+		ei::surface::reconstruct2x(cloth, guide, true);
+		ei::mmp::generateMips(guide);
+		int error = 0;
+		for (size_t i = 0; i < cloth.rgba().size(); ++i)
+			if (i % 4 != 3) error += std::abs(int(guide.mips[1][i]) - cloth.rgba()[i]);
+		CHECK(error < 12 * 12 * 3 * 10);
+		CHECK(guide.mips[1][at(0, 1, 12)] > guide.mips[1][at(0, 0, 12)] + 115);
+		CHECK(guide.mips[1][at(2, 0, 12)] > guide.mips[1][at(2, 1, 12)] + 180);
+	}
+	// All these guides have a 140-level edge in the central footprint.
+	// Keep it intact for a single stroke, across a cutout, and when its
+	// mean already matches. Only the continuous alternating rows warrant
+	// damping that edge.
+	const auto edge = [](int middle, int outer, int hole) {
+		ei::Image mark, guide;
+		mark.width = 1; mark.height = 5;
+		guide.width = 2; guide.height = 10;
+		mark.mips.emplace_back(5 * 4, 255);
+		guide.mips.emplace_back(2 * 10 * 4, 255);
+		for (int y = 0; y < 5; ++y) {
+			const int value = y == 2 ? middle : y % 2 ? 20 : outer;
+			std::fill_n(mark.mips[0].begin() + y * 4, 3, uint8_t(value));
+			if (y == hole) mark.mips[0][y * 4 + 3] = 0;
+			for (int i = 0; i < 4; ++i)
+				std::fill_n(guide.mips[0].begin() + (y * 4 + i) * 4, 3, uint8_t(i % 2 ? 180 : 40));
+		}
+		ei::surface::reconstruct2x(mark, guide, false);
+		return guide.rgba()[9 * 4] - guide.rgba()[8 * 4];
+	};
+	CHECK(edge(200, 20, -1) == 140);
+	CHECK(edge(200, 200, 0) == 140);
+	CHECK(edge(200, 200, 1) == 140);
+	CHECK(edge(110, 110, -1) == 140);
+	CHECK(edge(200, 200, -1) == 70);
+}
+
+EI_TEST_CASE(testArtTile, "sharper artwork wraps across the seam and clamps isolated borders") {
+	// A repeated texture must reconstruct identically at the edge and inside a 3x3 tiling.
+	for (const auto& [w, h] : {std::pair{1, 1}, {1, 3}, {5, 1}, {6, 2}, {9, 7}}) {
+		auto tiled = [w, h](int copies, int scale) {
+			ei::Image image;
+			image.width = w * copies * scale;
+			image.height = h * copies * scale;
+			image.mips.emplace_back(size_t(image.width) * image.height * 4);
+			for (int y = 0; y < image.height; ++y) for (int x = 0; x < image.width; ++x) {
+				const size_t at = size_t(y * image.width + x) * 4;
+				const int sx = (x / scale) % w, sy = (y / scale) % h;
+				for (int c = 0; c < 3; ++c)
+					image.mips[0][at + c] = uint8_t(36 + (sx * 37 + sy * 47 + c * 71 + x % scale + scale * 59) % 181);
+				image.mips[0][at + 3] = uint8_t((sx + sy) % 4 ? 255 : 0);
+			}
+			return image;
+		};
+		auto wrap = tiled(1, 2), clamp = wrap, surrounded = tiled(3, 2);
+		ei::surface::reconstruct2x(tiled(1, 1), wrap, true);
+		ei::surface::reconstruct2x(tiled(1, 1), clamp, false);
+		ei::surface::reconstruct2x(tiled(3, 1), surrounded, false);
+		for (int y = 0; y < h * 2; ++y) {
+			const auto row = wrap.rgba().begin() + y * w * 8;
+			const auto middle = surrounded.rgba().begin() + ((h * 2 + y) * 3 + 1) * w * 8;
+			CHECK(std::equal(row, row + w * 8, middle));
+		}
+		if (w > 1 && h > 1) CHECK(wrap.rgba() != clamp.rgba());
+	}
 }
 
 namespace {
@@ -683,4 +876,37 @@ EI_TEST_CASE(testSurfaceSoftLayer, "surface soft ground layer and dense tiles") 
 	CHECK(near(layer.trackMask({7.0f, 7.0f}, installed), 1.0f) && near(layer.trackMask({7.99f, 7.0f}, installed), 0.0f, 0.01f));
 	CHECK(near(layer.trackMask({6.01f, 7.0f}, installed), 0.0f, 0.01f) && layer.trackMask({9.0f, 7.0f}, installed) == 0.0f);
 	CHECK(near(layer.trackMask({7.99f, 7.0f}), 1.0f));  // all dense tiles: no edge there
+}
+
+EI_TEST_CASE(testObjectRelief, "stone relief retains pits, excludes cutouts and follows the original atlas") {
+	using namespace ei::surface;
+	CHECK(near(objectProfile("Altar00.mmp").relief, Masonry.relief));
+	CHECK(!detailFingerprint("stone03").empty() && detailFingerprint("stone03") != detailFingerprint("columnruins01"));
+	CHECK(!detailFingerprint("bridge00").empty() && detailFingerprint("stone04").empty());
+	ei::Image stone;
+	stone.width = stone.height = 8;
+	auto& pixels = stone.mips.emplace_back(8*8*4, 255);
+	const int centre = 3*8+3;
+	for (int c = 0; c < 3; ++c) pixels[4*centre+c] = 0;
+	const ei::Image raised = objectRelief(stone, Stone);
+	CHECK(raised.valid() && raised.mips.size() == 4);
+	if (!raised.valid()) return;
+	const auto& p = raised.rgba();
+	CHECK(p[4*(centre-1)] == 251 && p[4*(centre+1)] == 5);
+	CHECK(p[4*(centre-8)+1] == 251 && p[4*(centre+8)+1] == 5);
+	CHECK(p[4*centre] == 128 && p[4*centre+1] == 128);
+	CHECK(p[4*centre+2] == 214 && p[4*centre+3] == 0);
+	pixels[4*centre+3] = 0;
+	const ei::Image cutout = objectRelief(stone, Masonry);
+	CHECK(cutout.valid());
+	if (cutout.valid()) {
+		for (size_t i = 0; i < cutout.rgba().size(); i += 4)
+			CHECK(cutout.rgba()[i] == 128 && cutout.rgba()[i+1] == 128);
+	}
+	for (int c = 0; c < 3; ++c) pixels[c] = 0;
+	const ei::Image wrap = objectRelief(stone, Stone);
+	CHECK(wrap.valid() && wrap.rgba()[4*7] == 251 && wrap.rgba()[4*56+1] == 251);
+	CHECK(!objectRelief(stone, Dull).valid());
+	pixels.pop_back();
+	CHECK(!objectRelief(stone, Stone).valid());
 }

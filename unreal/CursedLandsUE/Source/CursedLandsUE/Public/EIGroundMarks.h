@@ -184,6 +184,7 @@ private:
         TWeakObjectPtr<UDecalComponent> ContactBlob;
 		// ground_marks.gd StepState: the terminal foot parts and each one's last planted contact.
 		FString FootTemplate;
+		TMap<FString, ei::Vec2> LastPlant;  // last print centre per foot, independent of snow deformation
 		TArray<FString> FootParts;
 		TArray<FVector2f> FootAt;
 		TArray<bool> FootGrounded;

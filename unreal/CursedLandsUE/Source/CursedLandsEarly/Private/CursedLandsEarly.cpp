@@ -14,9 +14,19 @@
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
+#include "EIServerLaunch.h"
 
 namespace
 {
+// GH-309. Shipping rebuilds the command line after FileSystemReady when the
+// bootstrap executable passes the project name. Install server flags after
+// that rewrite and before AppInit caches FApp::CanEverRender.
+const FDelayedAutoRegisterHelper ServerLaunch(EDelayedRegisterRunPhase::TaskGraphSystemReady, []
+{
+	if (EIServer::Requested())
+		FCommandLine::Append(TEXT(" -nullrhi -nosound -nosplash -RenderOffscreen -unattended -EINoStartMovies -EINoShaderWarmup -EINoRT"));
+});
+
 #if PLATFORM_ANDROID
 // A phone draws at its screen's own size, as Godot does: the engine's device profiles draw 1280 wide and upsample,
 // which looked blurry against Godot (owner, 2026-11-08). render_scale still scales the 3D view from there. A
@@ -41,6 +51,7 @@ const FDelayedAutoRegisterHelper NativePhoneResolution(EDelayedRegisterRunPhase:
 #if PLATFORM_DESKTOP
 const FDelayedAutoRegisterHelper MigrateLocalSaves(EDelayedRegisterRunPhase::PreRHIInit, []
 {
+	if (EIServer::Requested()) return;
 	FString CustomProfile;
 	if (!FApp::IsInstalled() || FParse::Value(FCommandLine::Get(), TEXT("UserDir="), CustomProfile) || IsRunningCommandlet()) return;
 	const FString Local = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Saved"));
@@ -93,6 +104,7 @@ const FDelayedAutoRegisterHelper MigrateLocalSaves(EDelayedRegisterRunPhase::Pre
 // the renderer starts (r.WarnOfBadDrivers is read there). A new driver, or a profile without the note, checks again.
 const FDelayedAutoRegisterHelper KnownDriverPrompt(EDelayedRegisterRunPhase::PreRHIInit, []
 {
+	if (EIServer::Requested()) return;
 	FString Text;
 	TArray<FString> Lines;
 	if (!FFileHelper::LoadFileToString(Text, *FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("EIDriverWarning.txt")))
@@ -113,6 +125,7 @@ const FDelayedAutoRegisterHelper KnownDriverPrompt(EDelayedRegisterRunPhase::Pre
 // The plugin registers the variable after this module loads; both are done before the renderer.
 const FDelayedAutoRegisterHelper FsrSwapChainChoice(EDelayedRegisterRunPhase::PreRHIInit, []
 {
+	if (EIServer::Requested()) return;
 	IConsoleVariable* Proxy = IConsoleManager::Get().FindConsoleVariable(TEXT("r.FidelityFX.FI.OverrideSwapChainDX12"));
 	if (!Proxy || Proxy->TestFlags(ECVF_Unregistered))
 	{

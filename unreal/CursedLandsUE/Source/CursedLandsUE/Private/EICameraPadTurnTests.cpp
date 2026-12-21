@@ -3,6 +3,11 @@
 // the Modern tick read: the Original style zoomed with the stick but never turned. camera_rig.gd feeds pad_turn into
 // the Original tick's yaw as well, with Reverse X. The same input turns both styles the same way.
 #include "EICameraPawn.h"
+#include "EIPlayerController.h"
+#include "EICoopPlayerController.h"
+#include "HAL/FileManager.h"
+#include "Misc/CommandLine.h"
+#include "Misc/Paths.h"
 #include "Misc/App.h"
 #include "EIFormats_arena_terrain.h"
 #include "EIMapActor.h"
@@ -11,6 +16,60 @@
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+
+// The store and recall counts in the options smoke must refer to actual changes.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICameraSlotWritesTest, "CursedLands.Campaign.Camera.ViewSlotWrites",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICameraSlotWritesTest::RunTest(const FString& Parameters)
+{
+	const FString Root = FPaths::Combine(FPaths::ProjectSavedDir(), FGuid::NewGuid().ToString());
+	const FString Options = FPaths::Combine(Root, TEXT("options.cfg"));
+	const FString File = FPaths::Combine(Root, TEXT("EICameraViews.cfg"));
+	const FString Line = FCommandLine::Get();
+	const int32 Style = EIOptions::Get("camera_style");
+	IFileManager& Files = IFileManager::Get();
+	const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+		.CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+	if (!TestNotNull(TEXT("isolated camera world"), World)) return false;
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT
+	{
+		FCommandLine::Set(*Line);
+		EIOptions::Set("camera_style", Style);
+		if (Files.DirectoryExists(*File)) Files.DeleteDirectory(*File);
+		else if (Files.FileExists(*File)) Files.Delete(*File);
+		Files.DeleteDirectory(*Root);
+		World->DestroyWorld(false);
+		GEngine->DestroyWorldContext(World);
+	};
+	auto* Camera = World->SpawnActor<AEICameraPawn>();
+	auto* Seat = World->SpawnActor<AEIPlayerController>();
+	auto* Guest = World->SpawnActor<AEICoopPlayerController>();
+	if (!TestTrue(TEXT("guest has its own camera"), Guest && Guest->PrepareHUDCamera() && Guest->SeatCamera() != Camera))
+		return false;
+	if (!TestTrue(TEXT("isolated view file"), Seat && Camera && FCommandLine::Set(*FString::Printf(TEXT(" -EIOptionsFile=\"%s\""), *Options))
+		&& EIOptions::Path() == Options && Files.MakeDirectory(*File, true))) return false;
+	EIOptions::Set("camera_style", 1);
+	Seat->Possess(Camera);
+	TestFalse(TEXT("an unwritable slot did not store anything"), AEIPlayerController::ViewSlotOn(Camera, 1, true));
+	TestFalse(TEXT("the controller reports the failed store"), Seat->FieldViewSlot(1, true));
+	TestFalse(TEXT("the failed store left no modern view"), Seat->FieldViewSlot(1, false));
+	TestFalse(TEXT("the guest refuses the unwritable slot too"), Guest->FieldViewSlot(1, true));
+	TestTrue(TEXT("neither action was counted"), Seat->ViewStores == 0 && Seat->ViewRecalls == 0 && Guest->ViewStores == 0);
+	if (!TestTrue(TEXT("the path is writable again"), Files.DeleteDirectory(*File))) return false;
+	Camera->SetStyleView(2100.f, 19.f, true);
+	TestTrue(TEXT("the camera now saves its view"), Seat->FieldViewSlot(1, true) && Files.FileSize(*File) > 0);
+	TestTrue(TEXT("the guest can recall that view"), Guest->FieldViewSlot(1, false));
+	TestEqual(TEXT("the guest reads the saved distance"), Guest->SeatCamera()->GetCameraDistance(), 2100.f, .1f);
+	Guest->SeatCamera()->SetStyleView(1600.f, 15.f, true);
+	TestTrue(TEXT("the guest can store its own view"), Guest->FieldViewSlot(2, true));
+	TestTrue(TEXT("the host can read the other slot"), Seat->FieldViewSlot(2, false));
+	TestEqual(TEXT("the host reads the guest's distance"), Camera->GetCameraDistance(), 1600.f, .1f);
+	TestTrue(TEXT("each seat counts only its own successful use"),
+		Seat->ViewStores == 1 && Seat->ViewRecalls == 1 && Guest->ViewStores == 1 && Guest->ViewRecalls == 1);
+	return !HasAnyErrors();
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICameraPadTurnTest, "CursedLands.Campaign.Camera.PadTurnsEitherStyle",
 	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext |

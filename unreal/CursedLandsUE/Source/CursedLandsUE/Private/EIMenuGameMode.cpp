@@ -952,6 +952,8 @@ void AEIMenuGameMode::PrepareArtwork()
 	}
 	if (!EIArtUpscale::Enabled())
 	{
+		if (bCheckingArtwork) EIArtUpscale::Cancel();
+		bCheckingArtwork = false;
 		ArtworkCheckedRoot.Reset();
 		return;
 	}
@@ -961,19 +963,28 @@ void AEIMenuGameMode::PrepareArtwork()
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
 	if (!Viewport || !PC || !Data || !Data->IsOpen()) return;
 	const FString Root = Data->CampaignRoot();
-	if (ArtworkCheckedRoot == Root) return;
-	ArtworkCheckedRoot = Root;
-	TArray<FString> Roots;
-	CampaignRoots().GenerateValueArray(Roots);
-	TArray<FString> InterfaceArt;
-	for (const TCHAR* Category : {TEXT("items"), TEXT("portraits")})
+	if (ArtworkCheckedRoot != Root)
 	{
-		const FString Directory = EIArenaUi::AssetRoot(Category);
-		TArray<FString> Filenames;
-		IFileManager::Get().FindFiles(Filenames, *(Directory / TEXT("*.png")), true, false);
-		for (const FString& File : Filenames) InterfaceArt.Add(Directory / File);
+		if (EIArtUpscale::Progress().bRunning) return;
+		ArtworkCheckedRoot = Root;
+		TArray<FString> Roots;
+		CampaignRoots().GenerateValueArray(Roots);
+		TArray<FString> InterfaceArt;
+		for (const TCHAR* Category : {TEXT("items"), TEXT("portraits")})
+		{
+			const FString Directory = EIArenaUi::AssetRoot(Category);
+			TArray<FString> Filenames;
+			IFileManager::Get().FindFiles(Filenames, *(Directory / TEXT("*.png")), true, false);
+			for (const FString& File : Filenames) InterfaceArt.Add(Directory / File);
+		}
+		bCheckingArtwork = EIArtUpscale::Start(Data->Game(), Roots, InterfaceArt);
 	}
-	if (!EIArtUpscale::Start(Data->Game(), Roots, InterfaceArt)) return;
+	if (!bCheckingArtwork) return;
+	// Reading a previous version's index and adopting cached predictions never blocks the menu.
+	const auto Status = EIArtUpscale::Progress();
+	if (Status.bRunning && !Status.bPreparing) return;
+	bCheckingArtwork = false;
+	if (!Status.bRunning && !Status.Failed) return;
 
 	bBusy = true;
 	TSharedPtr<SButton> Action;
@@ -1247,9 +1258,9 @@ void AEIMenuGameMode::RestoreMenuInput()
 
 void AEIMenuGameMode::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (bCheckingArtwork || ArtworkOverlay) EIArtUpscale::Cancel();
 	if (ArtworkOverlay)
 	{
-		EIArtUpscale::Cancel();
 		if (UGameViewportClient* Viewport = GetWorld()->GetGameViewport())
 			Viewport->RemoveViewportWidgetContent(ArtworkOverlay.ToSharedRef());
 		ArtworkOverlay.Reset();
@@ -2571,6 +2582,7 @@ void AEIMenuGameMode::WriteLog()
 	if (const UEILoadingScreen* Loading = UEILoadingScreen::Get(this)) Loading->Fields(*J);
 	if (const UEIDiagnostics* Diagnostics = UEIDiagnostics::Get(this)) Diagnostics->Fields(*J);
 	J->SetStringField(TEXT("footer_version"), EIFooter::Version());
+	J->SetStringField(TEXT("footer_available"), EIFooter::AvailableVersion());
 	J->SetNumberField(TEXT("crash_box_with_scene"), CrashBoxWithScene);  // -1: not offered; 0: before the 3D menu
 	if (const UEIGameDataSubsystem* CampaignData = UEIGameDataSubsystem::Get(this)) J->SetStringField(TEXT("menu_campaign"), CampaignData->CampaignId());
 	J->SetStringField(TEXT("save_transfer"), SaveTransferResult);

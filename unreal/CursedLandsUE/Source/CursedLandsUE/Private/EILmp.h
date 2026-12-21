@@ -130,8 +130,6 @@ public:
 	int32 LeaderRespawns = 0;
 	// Session._lmp_respawn: bodies stay in the zone a dead hero leaves; the body's money
 	// goes back to its owner's purse; a looter must be that owner (Session.lootable).
-	static bool MayLoot(const UObject* Context, const AEIUnit* Corpse, const AEIUnit* Looter);
-	void TakeBodyMoney(const UObject* Context, int64 Owner, TArray<FString>& Loot);
 	int32 BodiesLeft = 0, BodiesLooted = 0;
 
 	int32 QuestsTaken = 0, QuestsCompleted = 0, Tolls = 0, PartiesSent = 0, PartiesSaved = 0;
@@ -166,6 +164,9 @@ private:
 	friend class FEILmpDepartureProjectionTest;
 	friend class FEICoopNetworkXpTest;
 	friend class FEILmpBagKeptTest;
+	friend class FEICoopGuestQuestItemsTest;
+	friend class FEILmpFieldPurseTest;
+	friend class FEICoopGuestFollowersTest;
 	friend class FEILmpSeatRecordTest;  // CursedLands.Coop.Lmp.SeatRecordKeepsSwapEscrow (CL-400)
 	friend class FEICoopTravelRefusalTest;
 	friend class FEICoopOneQuickRuleTest;  // CL-994
@@ -250,7 +251,14 @@ std::string ExitVar(const UObject* Context, const std::string& To);
 // Session._exit_is_open: exit N of this zone leads somewhere and its variable is not 1, or it is one of
 // the LiA Portal cellar's two return passages (story_compat.gd portal_cellar_return_open).
 bool ExitOpen(const UObject* Context, const ei::daylight::Zone& Zone, int32 N);
-// _party_exit: the open exit every living hero of this party stands in, or -1 (CL-341: the host's exit tick and
+// A tagged move or a steering corridor also admits a visiting hero's own return (GH-314).
+// This does not open the story gate for the party, objectives or another unit.
+bool MovementExitOpen(const UObject* Context, const ei::daylight::Zone& Zone, int32 N);
+// Mode.Party is the save roster. A remote hero is deployed separately and its hired heroes can be
+// in that roster. The exit belongs to the player who currently commands them.
+TArray<const class AEIUnit*> ExitParty(const AEIPlayGameMode& Mode, int64 Owner, const AEIUnit* Primary = nullptr);
+// _party_exit: the open exit every living hero of this party stands in (in a village its first member alone, as in
+// _village_exit_check), or -1 (CL-341: the host's exit tick and
 // the guests' alone-exit check ask it the same way).
 int32 PartyExit(const UObject* Context, const ei::daylight::Zone& Zone, const TArray<const class AEIUnit*>& Party);
 // CL-391: Session "leave_exit" (session.gd), one rule for the host's yes (AEIPlayerController::SeatLeaveAnswered) and a

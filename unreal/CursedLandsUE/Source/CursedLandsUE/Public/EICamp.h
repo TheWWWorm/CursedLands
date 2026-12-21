@@ -110,6 +110,9 @@ public:
 	// CampView._press on an item from "bag", "worn" (weapon or armour) or "belt";
 	// on the skills screen a spell container from the bag or "known" (a hero's
 	// spell in the top row).
+	// Shared by the dressing screen's bag icons and the actual press (GH-356).
+	static ei::camp::Press EquipmentPress(const ei::Database& Db, const FEICharacterView& View,
+		const std::string& Id, const std::string& Kind, bool bFromBag, bool bBelt);
 	void Press(const FString& Item, const FString& Where);
 	// The skills screen's press (_press_accepts mode 1, Session "learn" /
 	// "unlearn"): a bag spell the hero can use (Spells.usable_by) joins its

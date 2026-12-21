@@ -363,7 +363,7 @@ bool FEITacticalGroundPickTest::RunTest(const FString& Parameters)
         && StaticHit.GetActor() == Crown)) return false;
     FVector Target;
     TestTrue(TEXT("tactical cursor picks the bridge deck behind the canopy"),
-        Controller->GroundUnderCursor(Target) && Target.Equals(Surface, 0.1));
+        Controller->FieldPointerGround(Target) && Target.Equals(Surface, 0.1));
     return !HasAnyErrors();
 }
 
@@ -435,6 +435,8 @@ bool FEILeverPickOncePerFrameTest::RunTest(const FString& Parameters)
     Controller->GetViewportSize(Width, Height);
     if (!TestTrue(TEXT("the campaign camera has a viewport"), Width > 0 && Height > 0 && Controller->PlayerCameraManager)) return false;
     const float X = Width * 0.5f, Y = Height * 0.5f;
+    // The cursor can already have asked for the centre this frame. Begin at a known different pointer.
+    EIPickLever(*Controller, X - 3.0f, Y);
     const int32 Start = GEIPickLeverScans;
     const AEILever* First = EIPickLever(*Controller, X, Y);
     TestEqual(TEXT("the first pick scans the levers"), GEIPickLeverScans - Start, 1);

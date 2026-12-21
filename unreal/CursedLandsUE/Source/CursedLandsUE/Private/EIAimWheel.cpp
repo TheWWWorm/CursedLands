@@ -257,7 +257,7 @@ void AEICampaignViewController::FieldHoverAimWheel()
 {
 	// pad_field.gd _input's mouse motion (wheel.hover) on every seat (CL-417): the seat's pointer is its primitive.
 	float X = 0.0f, Y = 0.0f;
-	if (!AimWheel.IsValid() || !SeatAimWheelPointer(X, Y)) return;
+	if (!AimWheel.IsValid() || !FieldPointerAt(X, Y)) return;
 	int32 W = 0, H = 0;
 	GetViewportSize(W, H);
 	AimWheel->Refit(W, H);  // hover's _geom: the window's size now (AUD-996feb8)
@@ -270,16 +270,12 @@ int32 AEICampaignViewController::FieldAimWheelPart() const
 	return AimWheel.IsValid() ? AimWheel->Selected : -1;
 }
 
-// The host's wheel primitives (FieldAimWheelMayShow above, FieldAimWheelTick in EIFieldSeat.cpp).
-bool AEIPlayerController::SeatFieldOpen() const
+bool AEICampaignViewController::SeatFieldOpen() const
 {
-	// FieldTakesInput's host primitive, the wheel's and the pad's (CL-419): its camera, the campaign's field with no
-	// state over it (CampaignFieldOpen: the camera as the view, a shot or film takes it; an Esc load, the game over,
-	// the ending, a pending travel, its menus, objectives, route map, options, saves and message box: GameHUD
-	// blocks_input) and no screen (FieldScreenUp: the loading cover, the leave box, a talk, a film) or panel
-	// (PanelOverField: GameHUD._panel_open) over it. Not the wheel itself: an open wheel must not close itself; the
-	// pad's frame asks for the wheel beside it.
-	return CameraPawn() && EIControlGuide::CampaignFieldOpen(*this) && !FieldScreenUp() && !PanelOverField();
+	// An open wheel must still see the field under it. The field's other screens always take precedence,
+	// including when a guest already has a camera but does not yet resolve through its network session.
+	const auto* Camera = SeatCamera();
+	return Camera && GetViewTarget() == Camera && !FieldScreenUp() && !SeatGameOverUp() && !SeatCampaignCovered();
 }
 
 bool AEICampaignViewController::FieldDirectAimKeys(TArray<FKey>& Keys) const
@@ -299,7 +295,7 @@ void AEICampaignViewController::FieldOpenAimWheel(bool bDirectView)
 	// the look on the mouse. A held stick walk ends (_stop_moving), a buffered direct strike is dropped (_fire = false)
 	// and mouse look lets the pointer go (direct_control.gd _capture(false)).
 	float X = 0.0f, Y = 0.0f;
-	SeatAimWheelPointer(X, Y);
+	FieldPointerAt(X, Y);
 	if (!bCentred) GamepadStopSteering();
 	SeatCancelDirectInput();
 	SeatReleaseMouseLook();
@@ -318,9 +314,8 @@ void AEICampaignViewController::FieldOpenAimWheel(bool bDirectView)
 	// warp is no mouse use: the pad keeps the device (pad_ui.gd PadInput.ignore_mouse_until).
 	if (!PlacedCursor.IsSet())
 	{
-		if (ei::enemybars::InputUse* Use = SeatInputUse()) Use->ignoreMouseUntil = FPlatformTime::Seconds() + 0.2;
 		++AimWheelWarps;
-		SetMouseLocation(FMath::RoundToInt(AimWheel->Geom().x), FMath::RoundToInt(AimWheel->Geom().y));
+		WarpFieldCursor(FMath::RoundToInt(AimWheel->Geom().x), FMath::RoundToInt(AimWheel->Geom().y));
 	}
 	SeatAimWheelOpened();
 }
@@ -352,13 +347,14 @@ void AEICampaignViewController::FieldRemoveAimWheel()
 		AimWheel.Reset();
 	}
 	bAimWheelOpen = false;
+	bAimWheelHoldsPause = false;  // A disappearing map takes its paused clock with it.
 }
 
-void AEIPlayerController::SeatAimWheelOpened()
+void AEICampaignViewController::SeatAimWheelOpened()
 {
 	// _hold_pause: a single player game holds the pause while it is open, in every view. CL-412: the owner wants the
 	// direct views (first and third person) paused as the tactical one is; Godot's _hold_pause(not direct) skipped them.
-	// A network game never pauses for the wheel (a guest seat has no such hold).
+	// A network game never pauses for the wheel.
 	bAimWheelHoldsPause = GetNetMode() == NM_Standalone && EIOptions::Get("pad_wheel_pause") != 0;
 	if (bAimWheelHoldsPause)
 	{
@@ -367,25 +363,13 @@ void AEIPlayerController::SeatAimWheelOpened()
 	}
 }
 
-void AEIPlayerController::SeatAimWheelClosed()
+void AEICampaignViewController::SeatAimWheelClosed()
 {
 	if (bAimWheelHoldsPause)
 	{
 		bAimWheelHoldsPause = false;
 		SetPause(bAimWheelPausedBefore);
 	}
-}
-
-void AEIPlayerController::RemoveAimWheel()
-{
-	// The level is going: its widgets go with it, and so does any pause it held.
-	FieldRemoveAimWheel();
-	bAimWheelHoldsPause = false;  // DirectUsable keeps the view only under an open wheel's own pause (CL-412)
-}
-
-void AEIPlayerController::FinishAimWheel()
-{
-	FieldFinishAimWheel();
 }
 
 void AEIPlayerController::AimWheelFields(FJsonObject& J) const

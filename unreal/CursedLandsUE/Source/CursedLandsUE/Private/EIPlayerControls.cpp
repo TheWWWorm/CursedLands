@@ -47,6 +47,7 @@
 #include "EIGridNav.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
+#include "EIUnitFog.h"
 #include "EIUnrealConvert.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/Texture2D.h"
@@ -66,17 +67,6 @@ namespace
 constexpr double DoubleClickSeconds = 0.5;
 constexpr float ExitCheckSeconds = 0.25f;  // Session._exit_t
 }
-static ei::controls::Circle VillageMoveLimit(const UObject* Context);
-
-bool AEIPlayerController::HasSelection() const
-{
-	return FirstSelected() != nullptr;
-}
-
-AEIUnit* AEIPlayerController::FirstSelected() const
-{
-	return FirstOf(Selected);
-}
 
 AEIUnit* AEIPlayerController::FirstOf(const TArray<TWeakObjectPtr<AEIUnit>>& Units)
 {
@@ -91,36 +81,8 @@ AEIUnit* AEIPlayerController::FirstOf(const TArray<TWeakObjectPtr<AEIUnit>>& Uni
 	return nullptr;
 }
 
-bool AEIPlayerController::ClickIsDouble()
-{
-    return FieldGesture.doubleClick(FPlatformTime::Seconds());
-}
-
-bool AEIPlayerController::CommandAllowed(ei::controls::Command Command, int32 Gait, bool bSwarm) const
-{
-	return ei::controls::commandAllowed(UEIBriefingSubsystem::IsVillage(this), Command, Gait, bSwarm);
-}
-
 // FieldScreenUp's host primitives (CL-329; the list itself is every seat's). The zone objectives and the death notice
 // had not been on the host's list; a guest's had them.
-bool AEIPlayerController::SeatObjectivesUp() const
-{
-	const AEIPlayGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
-	return Mode && (Mode->bObjectivesPending || Mode->IsObjectivesOpen());
-}
-
-bool AEIPlayerController::SeatNoticeUp() const
-{
-	const AEIPlayGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
-	return Mode && Mode->DeathNoticeUp();
-}
-
-bool AEIPlayerController::SeatMapUp() const
-{
-	const AEIPlayGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
-	return Mode && Mode->TravelMap && Mode->TravelMap->IsOpen();
-}
-
 bool AEIPlayerController::SeatEndingUp() const
 {
 	const AEIPlayGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
@@ -133,17 +95,6 @@ bool AEIPlayerController::SeatGameOverUp() const
 	return Mode && Mode->GameOverBlocksField();
 }
 
-bool AEIPlayerController::PanelOverField() const
-{
-	// GameHUD._panel_open.
-	const AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
-	const UEICampSubsystem* Camp = UEICampSubsystem::Get(this);
-	const AEIHUD* Hud = Cast<AEIHUD>(GetHUD());
-	const SEISideQuests* Offers = EISideQuests::Find(GetWorld());  // a query makes no panel (AUD-f0420a9)
-	return (Camp && Camp->IsOpen()) || (Hud && Hud->IsJournalOpen()) || (Offers && Offers->IsUp())
-		|| (Mode && (Mode->GameOverBlocksField() || Mode->IsObjectivesOpen()));
-}
-
 // ---------------------------------------------------------------- clicks
 
 void AEIPlayerController::DoubleStand(AEIUnit* Unit, bool bRun, const FVector& At, float ReachCm)
@@ -154,45 +105,29 @@ void AEIPlayerController::DoubleStand(AEIUnit* Unit, bool bRun, const FVector& A
 	}
 }
 
-bool EICoopCommand::CanFollow(const AEIUnit* Unit, const AEIUnit* Leader)
+bool EICoopCommand::CanFollow(const AEIUnit* Unit, const AEIUnit* Leader, ei::coop::Action Action)
 {
 	// PAR-f32faf8: Unit == Leader is game.exe's Follow sent to the clicked unit of the selection (ei-rebuild ui_battle
 	// PendingAction::Follow: every selected member; CommandFollow 0x5d3de0 releases a unit's own leader when it is told to
 	// follow itself), so a hero following B, selected with B and Follow clicked on it, stops following B.
+	// The leader of an automatic formation was one of this player's selected units. Check again at
+	// execution because the script can transfer command between the stick press and delivery.
+	if (Action == ei::coop::Action::FormationFollow && (!Unit || !Leader || Unit == Leader || !Leader->bPlayerUnit
+		|| Leader->bScriptHidden || !Commands(Commander(Unit), Leader))) return false;
 	return Unit && Unit->IsAlive() && Leader && Leader->IsAlive()
 		&& Cast<AEIUnitAI>(Unit->GetController()) && AEIPlayerController::Obeys(Unit, "follow");
 }
 
-void EICoopCommand::IssueFollow(AEIUnit* Unit, AEIUnit* Leader, bool bFeedback, int64 CommandOwner, AEIPlayerController* Presenter)
+bool EICoopCommand::IssueFollow(AEIUnit* Unit, AEIUnit* Leader, ei::coop::Action Action, bool bFeedback, int64 CommandOwner, AEIPlayerController* Presenter)
 {
-	if (!CanFollow(Unit, Leader)) return;
+	if (!CanFollow(Unit, Leader, Action)) return false;
 	CastChecked<AEIUnitAI>(Unit->GetController())->OrderFollow(Leader, VillageMoveLimit(Unit));
-	if (bFeedback && Unit != Leader)
+	if (bFeedback && Action == ei::coop::Action::Follow && Unit != Leader)
 	{
 		UEIAudioSubsystem::Ack(Unit, ei::acks::FOLLOW);
 		if (Presenter) Presenter->ShowOrderMarks(Unit, Leader->GetActorLocation(), ei::marks::Follow, 200.0f, CommandOwner);
 	}
-}
-
-void AEIPlayerController::IssueFollowOrder(AEIUnit* Unit, AEIUnit* Leader, bool bFeedback, int64 CommandOwner)
-{
-	EICoopCommand::IssueFollow(Unit, Leader, bFeedback, CommandOwner, this);
-}
-
-void AEIPlayerController::FollowOn(AEIUnit* Clicked)
-{
-	// Game.cast_on FOLLOW: a living unit; the selected units follow it, and the clicked unit, if selected, drops its own
-	// leader (OrderFollow on itself, PAR-f32faf8).
-	if (!Clicked || !Clicked->IsAlive())
-	{
-		return;
-	}
-	for (const TWeakObjectPtr<AEIUnit>& U : Selected)
-	{
-		IssueFollowOrder(U.Get(), Clicked, true);
-	}
-	OrderPoint = Clicked->GetActorLocation();
-	OrderTime = GetWorld()->GetRealTimeSeconds();
+	return true;
 }
 
 bool AEIPlayerController::StealOrder(AEIUnit* Thief, AEIUnit* Target, bool bDouble)
@@ -201,8 +136,10 @@ bool AEIPlayerController::StealOrder(AEIUnit* Thief, AEIUnit* Target, bool bDoub
 	// thief, not hidden; the command allowed (no theft in a village); a thief not held by a script; the approach to
 	// just inside the reach (a double order stands up first) and the order's acknowledgement.
 	AEIUnitAI* AI = Thief ? Cast<AEIUnitAI>(Thief->GetController()) : nullptr;
-	if (!AI || !Thief->IsAlive() || !Target || Target == Thief || !Target->IsAlive() || Target->bPlayerUnit || Target->IsHidden()
+	if (!AI || !Thief->IsAlive() || !Target || Target == Thief || !Target->IsAlive() || Target->bPlayerUnit
 		|| !Obeys(Thief, "steal") || !ei::controls::commandAllowed(UEIBriefingSubsystem::IsVillage(Thief), ei::controls::Command::Steal)) return false;
+	const int64 Issuer = EICoopCommand::Commander(Thief);
+	if (!UEIUnitFogSubsystem::VisibleToPlayer(Target, Issuer)) return false;
 	DoubleStand(Thief, bDouble, Target->GetActorLocation(), FMath::Max(30.0f, AI->OrderStealReach(Target) - 10.0f));
 	AI->OrderSteal(Target, bDouble);
 	UEIAudioSubsystem::Ack(Thief, ei::acks::STEAL);
@@ -219,102 +156,46 @@ bool AEIPlayerController::OrderStealBy(AEIUnit* Thief, AEIUnit* Target, bool bDo
 }
 
 // FieldScienceOn's host primitives (CL-343): the shared flow decides; the first selected unit steals or uses.
-bool AEIPlayerController::SeatScienceVictim(uint64 Unit, const AActor* Body) const
+void AEIPlayerController::SeatStealOn(uint64 Thief, uint64 Unit, AActor* Body, bool bDouble)
 {
-	const AEIUnit* U = Cast<AEIUnit>(Body);
-	return U && U->IsAlive() && !U->bPlayerUnit;
-}
-void AEIPlayerController::SeatStealOn(uint64 Unit, AActor* Body, bool bDouble)
-{
-	if (AEIUnit* First = FirstSelected()) OrderStealBy(First, Cast<AEIUnit>(Body), bDouble);
-}
-void AEIPlayerController::SeatScienceLever(AEILever& Lever, bool bDouble)
-{
-	OrderLeverUse(&Lever, bDouble, true);
+	OrderStealBy(UnitByKey(Thief), Cast<AEIUnit>(Body), bDouble);
 }
 
-void AEIPlayerController::ForcedClick(ei::controls::Forced Mode, AEIUnit* Clicked, bool bDouble)
+bool AEICampaignViewController::FieldDirectUseBlocked(const AEILever& Lever) const
 {
-	// Game.forced_on on every seat (FieldForcedOn, CL-333): the clicked unit as the host has it and the ground under
-	// the pointer when the rule may need it.
-	FEIForcedTarget On;
-	if (Clicked)
-	{
-		On.Unit = uint64(Clicked->GetUniqueID());
-		On.Body = Clicked;
-		On.bAlive = Clicked->IsAlive();
-		On.Feet = Clicked->GetActorLocation();
-	}
-	FVector Ground;
-	const bool bNeedGround = Mode == ei::controls::Forced::Alt ? !Clicked : !On.bAlive;
-	const bool bGround = bNeedGround && GroundUnderCursor(Ground);
-	FieldForcedOn(Mode, On, bGround ? &Ground : nullptr, bDouble, HeldAim());
+	// PAR-2baef0c: game.exe's IsDirectUseBlocked leaves a flagged door to Use/Steal or a key.
+	// GH-365: a key in the campaign bag unlocks that same door for the ordinary pointer.
+	if (!Lever.bDoor) return false;
+	return !ei::play::leverKeyFits(Lever.Rules.science, SeatLeverQuestIds());
 }
 
-void AEIPlayerController::SeatForcedAttack(const FEIForcedTarget& On, bool bRun, int32 Aim)
-{
-	// FieldForcedOn's host primitive (CL-333): the selection attacks that unit at the part.
-	AEIUnit* Clicked = Cast<AEIUnit>(On.Body);
-	if (!Clicked) return;
-	ApplyTargetSelection(Selected, Clicked, ei::controls::Order::Attack, bRun, Aim, 0);
-	OrderPoint = Clicked->GetActorLocation();
-	OrderTime = GetWorld()->GetRealTimeSeconds();
-}
-
-AEILever* AEIPlayerController::SeatPointerLever()
+AEILever* AEICampaignViewController::FieldPointerLever(bool bPlain) const
 {
 	float X = 0.0f, Y = 0.0f;
-	return CursorPosition(X, Y) ? PickLever(X, Y) : nullptr;
+	AEILever* Lever = FieldPointerAt(X, Y) ? EIPickLever(*this, X, Y) : nullptr;
+	return Lever && bPlain && FieldDirectUseBlocked(*Lever) ? nullptr : Lever;
 }
 
-bool AEIPlayerController::SeatClickOrder(uint64 Unit, AActor* Body, bool bAdd, bool bDouble, const FVector* Ground, AEILever* Lever)
+TArray<TWeakObjectPtr<AEIUnit>> AEIPlayerController::ResolveActors(const TArray<uint64>& Units)
 {
-	AEIUnit* Clicked = Cast<AEIUnit>(Body);
-	return Clicked && ApplyClickOrder(0, nullptr, Selected, Clicked, bAdd, bDouble, Ground, Lever) != ei::controls::Order::None;
+	TArray<TWeakObjectPtr<AEIUnit>> Actors;
+	for (uint64 Id : Units)
+		if (AEIUnit* U = UnitByKey(Id)) Actors.Add(U);
+	return Actors;
 }
 
-bool AEIPlayerController::SeatUseLever(AEILever& Lever, bool bRun)
+bool AEIPlayerController::SeatClickOrder(uint64 Unit, const TArray<uint64>& Units, bool bAdd, bool bDouble, const FVector* Ground, AEILever* Lever)
 {
-	OrderLeverUse(&Lever, bRun, false);
+	return IssueClick(0, RevivesOrdered, nullptr, ResolveActors(Units), UnitByKey(Unit), bAdd, bDouble, Ground, Lever);
+}
+
+bool AEIPlayerController::SeatUseLever(AEILever& Lever, bool bRun, const TArray<uint64>& Units)
+{
+	if (!ApplyLeverSelection(ResolveActors(Units), &Lever, bRun, 0)) return false;
+	OrderPoint = Lever.GetActorLocation();
+	OrderTime = GetWorld()->GetRealTimeSeconds();
 	return true;
 }
-
-bool AEIPlayerController::SeatGroundMove(const FVector& To, bool bRun)
-{
-	OrderMove(To, bRun, true);  // a ground click: tagged as an exit click
-	return true;
-}
-
-void AEIPlayerController::SeatVillageMove(uint64 Leader, const FVector& Goal, bool bRun)
-{
-	if (AEIUnit* U = PartyUnitById(Leader))
-	{
-		TGuardValue<TArray<TWeakObjectPtr<AEIUnit>>> Restore(Selected, {U});
-		OrderMove(Goal, bRun, true);
-	}
-}
-
-bool AEIPlayerController::SeatSelectClicked(uint64 Unit, AActor* Body, bool bAdd)
-{
-	AEIUnit* Clicked = Cast<AEIUnit>(Body);
-	if (!Clicked) return false;
-	if (bAdd && Selected.Contains(Clicked))
-	{
-		Clicked->SetSelected(false);
-		Selected.Remove(Clicked);
-		return false;
-	}
-	if (bAdd) AddToSelection(Clicked);
-	else SelectOnly(Clicked);
-	return true;
-}
-
-void AEIPlayerController::SeatSaySelected(uint64 Unit, AActor* Body)
-{
-	++SelectAcks;
-	UEIAudioSubsystem::Ack(Cast<AEIUnit>(Body), ei::acks::SELECTED);
-}
-
 
 void AEIPlayerController::ApplyTargetSelection(const TArray<TWeakObjectPtr<AEIUnit>>& Units, AEIUnit* Clicked,
 	ei::controls::Order Order, bool bRun, int32 Aim, int64 CommandOwner)
@@ -322,24 +203,32 @@ void AEIPlayerController::ApplyTargetSelection(const TArray<TWeakObjectPtr<AEIUn
 	const bool Loot = Order == ei::controls::Order::Loot;
 	for (const auto& U : Units)
 	{
-		if (!U.IsValid() || !U->IsAlive() || U.Get() == Clicked || !Obeys(U.Get(), Loot ? "loot" : "attack")) continue;
+		if (!Loot)
+		{
+			EICoopCommand::IssueAttack(U.Get(), Clicked, Aim, bRun, true, CommandOwner, this);
+			continue;
+		}
+		if (!U.IsValid() || !U->IsAlive() || U.Get() == Clicked || !Obeys(U.Get(), "loot")) continue;
 		auto* AI = Cast<AEIUnitAI>(U->GetController());
 		if (!AI) continue;
-		if (Loot)
-		{
-			DoubleStand(U.Get(), bRun, Clicked->GetActorLocation(), AI->LootApproachRadius(Clicked));
-			AI->OrderLoot(Clicked, bRun);
-			UEIAudioSubsystem::Ack(U.Get(), ei::acks::LOOT);
-			break;
-		}
-		const float Reach = IssueAttackOrder(*U.Get(), *AI, *Clicked, Aim, bRun, true, CommandOwner ? nullptr : &BigAttackAcks);
-		ShowOrderMarks(U.Get(), Clicked->GetActorLocation(), ei::marks::Attack, Reach, CommandOwner);
+		DoubleStand(U.Get(), bRun, Clicked->GetActorLocation(), AI->LootApproachRadius(Clicked));
+		AI->OrderLoot(Clicked, bRun);
+		UEIAudioSubsystem::Ack(U.Get(), ei::acks::LOOT);
+		break;
 	}
 }
 
 void AEIPlayerController::OrderOn(AEIUnit* Clicked, bool bAdd, bool bDouble, bool bPointer)
 {
 	FieldOrderOn(Clicked ? uint64(Clicked->GetUniqueID()) : 0, Clicked, bAdd, bDouble, bPointer);  // every seat's (CL-338)
+}
+
+bool AEIPlayerController::IssueClick(int64 CommandOwner, int32& ReviveCount, AEIUnit* Hero,
+	const TArray<TWeakObjectPtr<AEIUnit>>& Selection, AEIUnit* Clicked, bool bAdd, bool bDouble, const FVector* Ground, AEILever* Lever)
+{
+	const auto Order = ApplyClickOrder(CommandOwner, Hero, Selection, Clicked, bAdd, bDouble, Ground, Lever);
+	if (Order == ei::controls::Order::Revive) ++ReviveCount;
+	return Order != ei::controls::Order::None;
 }
 
 ei::controls::Order AEIPlayerController::ApplyClickOrder(int64 CommandOwner, AEIUnit* Hero, const TArray<TWeakObjectPtr<AEIUnit>>& Selection,
@@ -350,9 +239,8 @@ ei::controls::Order AEIPlayerController::ApplyClickOrder(int64 CommandOwner, AEI
 	UEIBriefingSubsystem* Talk = UEIBriefingSubsystem::Get(this);
 	auto C = EICoopCommand::UnitClick(this, Clicked, FirstOf(Selection), CommandOwner);
 	C.add = bAdd;  // Game.order_on: "not add and revive_target(u)"
-	// Revive.order's helper (ONE-revive): a party body and the nearest selected helper. The asker is the seat primitive:
-	// the host's own click counts its party even when the world does not list its controller (SelectedReviver).
-	AEIUnit* Helper = C.alive ? nullptr : CommandOwner ? ReviverFor(Clicked, Selection) : SelectedReviver(Clicked);
+	// Use precisely the same actors that judged hostility. The local authority also knows its unlisted party.
+	AEIUnit* Helper = C.alive ? nullptr : ReviverFor(Clicked, Selection, CommandOwner);
 	C.revivable = Helper != nullptr;
 	C.lever = !C.village && Lever != nullptr;
 	// The host's own click also shows its order point (the cursor's flash, OrderPoint): its seat's presentation.
@@ -369,7 +257,6 @@ ei::controls::Order AEIPlayerController::ApplyClickOrder(int64 CommandOwner, AEI
 	case Order::Revive:
 		if (!StartRevive(Helper, Clicked, bDouble)) return Order::None;
 		Point(Clicked->GetActorLocation());
-		if (bHostSeat) ++RevivesOrdered;
 		return Decided;
 	case Order::Talk:
 		// Transport: the host's list opens here; a guest's goes to that player (Briefings.interact's "topics" event).
@@ -390,7 +277,7 @@ ei::controls::Order AEIPlayerController::ApplyClickOrder(int64 CommandOwner, AEI
 	{
 		// The ground under the pointer, else the unit's place (no pointer); running on a double click.
 		const FVector Goal = Ground ? *Ground : Clicked->GetActorLocation();
-		const int32 Slot = ApplyGroundSelection(Selection, Goal, bDouble, false, {}, CommandOwner);
+		const int32 Slot = ApplyGroundSelection(Selection, Goal, bDouble, -1, {}, CommandOwner);
 		if (bHostSeat) NoteMoveOrder(Goal, Slot > 0, false);
 		if (Slot > 0) Point(Goal);
 		return Slot > 0 ? Decided : Order::None;
@@ -558,12 +445,12 @@ std::vector<int> EILeverQuestIds(const ei::Database* Db, const TMap<FString, int
 	return Ids;
 }
 
-std::vector<int> EICampaignLeverQuestIds(const UObject* Context)
+std::vector<int> EICampaignLeverQuestIds(const UObject* Context, int64 Owner)
 {
-	// CL-393: the session's campaign bag while it hosts; otherwise (and while the host's purse stands) the game state's.
-	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(Context);
-	const TMap<FString, int32>* Bag = Session ? Session->CampaignBagNow() : nullptr;
-	if (!Bag)
+	UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(Context);
+	const TMap<FString, int32>* Bag = Session ? Session->QuestBagNow(Owner) : nullptr;
+	// Only a standalone player may fall back to the game state. An absent guest has no keys.
+	if (!Bag && Owner <= 0)
 	{
 		const UWorld* World = Context ? Context->GetWorld() : nullptr;
 		const AEIPlayGameState* State = World ? World->GetGameState<AEIPlayGameState>() : nullptr;
@@ -630,12 +517,12 @@ bool EIFormatLeverSkillTip(const ei::GameData& Data, const AEILever& Lever, cons
 	return true;
 }
 
-AEIUnit* AEIPlayerController::LeverOperator(const TArray<TWeakObjectPtr<AEIUnit>>& Selection, AEILever* Lever) const
+AEIUnit* AEIPlayerController::LeverOperator(const TArray<TWeakObjectPtr<AEIUnit>>& Selection, AEILever* Lever, int64 CommandOwner) const
 {
 	// Session._lever_unit: a selected unit that may use it and can get to it.
 	TArray<AEIUnit*> Units;
 	std::vector<ei::controls::LeverActor> Actors;
-	const std::vector<int> Ids = EICampaignLeverQuestIds(this);
+	const std::vector<int> Ids = EICampaignLeverQuestIds(this, CommandOwner);
 	for (const TWeakObjectPtr<AEIUnit>& W : Selection)
 	{
 		AEIUnit* U = W.Get();
@@ -662,20 +549,10 @@ AEIUnit* AEIPlayerController::LeverOperator(const TArray<TWeakObjectPtr<AEIUnit>
 	return Units.IsEmpty() ? nullptr : Units[ei::controls::leverOperator(Actors)];
 }
 
-void AEIPlayerController::OrderLeverUse(AEILever* Lever, bool bRun, bool bFirstOnly)
-{
-	const TArray<TWeakObjectPtr<AEIUnit>> Leader = {FirstSelected()};
-	if (ApplyLeverSelection(bFirstOnly ? Leader : Selected, Lever, bRun, 0))
-	{
-		OrderPoint = Lever->GetActorLocation();
-		OrderTime = GetWorld()->GetRealTimeSeconds();
-	}
-}
-
 bool AEIPlayerController::ApplyLeverSelection(const TArray<TWeakObjectPtr<AEIUnit>>& Actors, AEILever* Lever, bool bRun, int64 CommandOwner)
 {
 	if (!Lever || !Lever->IsUsable() || Lever->IsHidden() || !CommandAllowed(ei::controls::Command::Use)) return false;
-	AEIUnit* U = LeverOperator(Actors, Lever);
+	AEIUnit* U = LeverOperator(Actors, Lever, CommandOwner);
 	if (AEIUnitAI* AI = U ? Cast<AEIUnitAI>(U->GetController()) : nullptr)
 	{
 		DoubleStand(U, bRun, Lever->GetActorLocation(), ei::controls::LeverStandReach * 100.0f);
@@ -687,138 +564,29 @@ bool AEIPlayerController::ApplyLeverSelection(const TArray<TWeakObjectPtr<AEIUni
 	return false;
 }
 
-bool AEIPlayerController::LeverTip(TArray<FString>& OutLines) const
+const int64* AEIPlayerController::SeatPersona(uint64 Unit) const
 {
-	float X = 0.0f, Y = 0.0f;
-	return CursorPosition(X, Y) && FieldLeverTip(X, Y, OutLines);
+	const AEIUnit* U = UnitByKey(Unit);
+	return UEIBriefingSubsystem::VillagePersonaReady(U, UEIGameDataSubsystem::Get(this)) ? &U->ScriptId : nullptr;
 }
 
-bool AEIPlayerController::SeatLeverTipReady() const { return Cast<AEIHUD>(GetHUD()) != nullptr; }
-bool AEIPlayerController::SeatChoiceArmed() const { return !PendingSpell.IsEmpty(); }  // a belt item sets it too
-bool AEIPlayerController::SeatPointerOnUnit() const { return UnitUnderCursor() != nullptr; }
-bool AEIPlayerController::SeatHoverPersona(int64& ScriptId) const
+std::vector<int> AEIPlayerController::SeatLeverQuestIds() const
 {
-	const AEIUnit* U = HoveredUnit();
-	if (!UEIBriefingSubsystem::VillagePersonaReady(U, UEIGameDataSubsystem::Get(this))) return false;
-	ScriptId = U->ScriptId;
-	return true;
-}
-
-bool AEIPlayerController::SeatLeverSkill(uint64 Unit, float& Out) const
-{
-	for (const TWeakObjectPtr<AEIUnit>& U : Selected)
-		if (U.IsValid() && uint64(U->GetUniqueID()) == Unit)
-		{
-			Out = U->ScienceValue();
-			return true;
-		}
-	return false;
-}
-
-void AEIPlayerController::SeatLeverQuestIds(TArray<int32>& Out) const
-{
-	for (const int Id : EICampaignLeverQuestIds(this)) Out.Add(Id);
+	return EICampaignLeverQuestIds(this);
 }
 
 // ---------------------------------------------------------------- frames and faces
 
 AEIUnit* AEIPlayerController::BoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd)
 {
-	// AUD-51d6be1: Game.my_units' order, the face strip's: the roster (Party) first, then other commanded units in
-	// world order. The first hit is the first selected, whose belt, spells and commands the HUD shows; the actor
-	// iterator's spawn order had put an authored companion created before the protagonist first.
-	const auto Inside = EIFieldBodiesInBox<AEIUnit*>(*this, A, B, [&](auto Visit)
-	{
-		TSet<const AEIUnit*> Seen;
-		for (const TWeakObjectPtr<AEIUnit>& Member : Party)
-		{
-			AEIUnit* Unit = Member.Get();
-			if (!Unit || Seen.Contains(Unit)) continue;
-			Seen.Add(Unit);
-			if (CommandsUnit(Unit) && Unit->IsAlive()) Visit(Unit, Unit);
-		}
-		for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
-			if (!Seen.Contains(*It) && CommandsUnit(*It) && It->IsAlive()) Visit(*It, *It);
-	});
-    if(Inside.empty())return nullptr;
-    std::vector<AEIUnit*> Before;
-    for(const auto& Unit:Selected)if(Unit.IsValid())Before.push_back(Unit.Get());
-    const auto After=ei::controls::frameSelection(Before,Inside,bAdd);
-    ClearSelection();for(auto* Unit:After)AddToSelection(Unit);
-    return Inside.front();
-
-}
-
-bool AEIPlayerController::SeatBoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd, uint64& First, AActor*& FirstBody)
-{
-	AEIUnit* U = BoxSelect(A, B, bAdd);
-	First = U ? uint64(U->GetUniqueID()) : 0;
-	FirstBody = U;
-	return U != nullptr;
-}
-
-bool AEIPlayerController::PortraitTargetValid(AEIUnit* Unit)
-{
-	if (!Unit || !Unit->IsAlive())
-	{
-		return false;
-	}
-	return StripFollowOn() ? HasSelection() : CastOn(Unit, nullptr, true);
-}
-
-bool AEIPlayerController::CastPortrait(AEIUnit* Unit)
-{
-	// Game.cast_portrait: an unfit target leaves it armed.
-	if (!PortraitTargetValid(Unit))
-	{
-		return false;
-	}
-	if (StripFollowOn())
-	{
-		FollowOn(Unit);
-		SetFollowMode(false);
-	}
-	else
-	{
-		CastOn(Unit, nullptr);
-		PendingSpell.Reset();
-		PendingBelt.Reset();
-	}
-	ArmedAim = -1;
-	WheelAim = -1;
-	return true;
+	uint64 First = 0;
+	AActor* Body = nullptr;
+	return SeatBoxSelect(A, B, bAdd, First, Body) ? Cast<AEIUnit>(Body) : nullptr;
 }
 
 // ---------------------------------------------------------------- spell keys
 
 // The spell keys' flow is the seats' own (FieldSpellShortcut, EIFieldSeat.cpp); these are the host's primitives.
-bool AEIPlayerController::SeatCasterSpell(uint64 Caster, int32 Slot, FString& Spell)
-{
-	// The caster's unit (FieldDirectLeader's key, CL-450; this had read the first valid selected unit).
-	AEIUnit* U = Cast<AEIUnit>(SeatDirectBody(Caster));
-	if (!U || Slot < 0 || Slot >= FMath::Min(8, U->Spells.Num())) return false;
-	Spell = U->Spells[Slot];
-	return true;
-}
-
-bool AEIPlayerController::SeatSelfCastState(uint64 Caster, const FString& Spell, bool& bStarted, float& ClipTime, float& ClipLength, bool& bWaiting)
-{
-	AEIUnit* Unit = Cast<AEIUnit>(SeatDirectBody(Caster));  // the caster's unit (CL-450)
-	const AEIUnitAI* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr;
-	if (!AI || !Unit->IsAlive() || Unit->bScriptBlocked || !Unit->CanUseSpell(Spell)) return false;
-	bStarted = AI->IsCasting() && AI->CastPhaseNow() >= 2 && Unit->Figure;
-	bWaiting = AI->IsCasting() && !bStarted;
-	ClipTime = bStarted ? Unit->Figure->ClipTime() : 0.0f;
-	ClipLength = bStarted ? Unit->Figure->ClipLength() : 0.0f;
-	return true;
-}
-
-bool AEIPlayerController::SeatCastOnCaster(uint64 Caster)
-{
-	AEIUnit* Unit = Cast<AEIUnit>(SeatDirectBody(Caster));  // the caster's unit (CL-450)
-	return Unit && CastPortrait(Unit);
-}
-
 // ---------------------------------------------------------------- the zone's edge
 
 bool AEIPlayerController::CampaignField() const
@@ -832,17 +600,25 @@ static int32 VillageExitAt(const UObject* Context, const FVector& At, bool bOpen
 	const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(Context);
 	if (!Day) return -1;
 	const int32 N = ei::controls::exitAt(Day->Zone, float(At.X) / 100.0f, -float(At.Y) / 100.0f);
-	return bOpenOnly && !EILmp::ExitOpen(Context, Day->Zone, N) ? -1 : N;
+	return bOpenOnly && !EILmp::MovementExitOpen(Context, Day->Zone, N) ? -1 : N;
 }
 
-int32 AEIPlayerController::ExitAtPoint(const FVector& At) const
+int32 AEICampaignViewController::ExitAtPoint(const FVector& At) const
 {
 	return VillageExitAt(this, At, false);
 }
 
-int32 AEIPlayerController::OpenExitAt(const FVector& At) const
+bool AEICampaignViewController::FieldPointerExit(bool bOpenOnly)
 {
-	return VillageExitAt(this, At, true);
+	FVector At;
+	return FieldPointerGround(At) && (bOpenOnly ? OpenExitAt(At) : ExitAtPoint(At)) >= 0;
+}
+
+int32 AEICampaignViewController::OpenExitAt(const FVector& At) const
+{
+	// A guest can lead the way back even if the village's usual exit is locked (#314).
+	const int32 N = ExitAtPoint(At);
+	return N >= 0 && (SeatLabelExitOpen(N) || SeatLeadsExit(N)) ? N : -1;
 }
 
 ei::controls::Circle EICoopCommand::MoveOrderLimit(const UObject* Context, const FVector& Goal, bool bExitClick)
@@ -851,12 +627,12 @@ ei::controls::Circle EICoopCommand::MoveOrderLimit(const UObject* Context, const
 	return VillageMoveLimit(Context);
 }
 
-ei::controls::Circle AEIPlayerController::VillageLimit() const
+ei::controls::Circle AEICampaignViewController::VillageLimit() const
 {
-	return VillageMoveLimit(this);
+	return EICoopCommand::VillageMoveLimit(this);
 }
 
-static ei::controls::Circle VillageMoveLimit(const UObject* Context)
+ei::controls::Circle EICoopCommand::VillageMoveLimit(const UObject* Context)
 {
 	const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(Context);
 	if (!Day)
@@ -881,11 +657,11 @@ static ei::controls::Circle VillageMoveLimit(const UObject* Context)
 	return ei::controls::villageCircle(Day->Zone);
 }
 
-bool AEIPlayerController::OnVillageExitPath(const FVector& At) const
+bool AEIPlayerController::OnVillageExitPath(const UObject* Context, const FVector& At)
 {
-	// Session.village_exit_path: each open exit's corridor from the circle.
-	const ei::controls::Circle Limit = VillageLimit();
-	const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(this);
+	// Session.village_exit_path: each open exit's corridor in the moving unit's world.
+	const ei::controls::Circle Limit = EICoopCommand::VillageMoveLimit(Context);
+	const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(Context);
 	if (!Day || Limit.r <= 0.0f)
 	{
 		return false;
@@ -893,7 +669,7 @@ bool AEIPlayerController::OnVillageExitPath(const FVector& At) const
 	for (int32 N = 0; N < int32(Day->Zone.exits.size()); ++N)
 	{
 		const ei::daylight::ZoneExit& Exit = Day->Zone.exits[size_t(N)];
-		const bool bOpen = EILmp::ExitOpen(this, Day->Zone, N);
+		const bool bOpen = EILmp::MovementExitOpen(Context, Day->Zone, N);
 		if (ei::controls::onExitPath(Limit, Exit, bOpen, float(At.X) / 100.0f, -float(At.Y) / 100.0f))
 		{
 			return true;
@@ -902,19 +678,19 @@ bool AEIPlayerController::OnVillageExitPath(const FVector& At) const
 	return false;
 }
 
-bool AEIPlayerController::OutsideVillageStep(const FVector& From, const FVector& To) const
+bool AEIPlayerController::OutsideVillageStep(const AEIUnit& Unit, const FVector& From, const FVector& To)
 {
-	// GameUnit._outside_village_move for a direct_move: its steps may take the corridor.
-	const ei::controls::Circle Limit = VillageLimit();
-	return Limit.r > 0.0f && !OnVillageExitPath(To)
+	// A direct step may take a corridor in this unit's current village, including in a held world.
+	const ei::controls::Circle Limit = EICoopCommand::VillageMoveLimit(&Unit);
+	return Limit.r > 0.0f && !OnVillageExitPath(&Unit, To)
 		&& ei::controls::outsideCircle(Limit, float(From.X) / 100.0f, -float(From.Y) / 100.0f, float(To.X) / 100.0f, -float(To.Y) / 100.0f);
 }
 
-FVector AEIPlayerController::VillageSteerGoal(const FVector& Goal) const
+FVector AEIPlayerController::VillageSteerGoal(const AEIUnit* Leader, const FVector& Goal)
 {
 	// Session "move" with "walk_exit" (the stick's moves): inside the circle unless on the way out.
-	const ei::controls::Circle Limit = VillageLimit();
-	if (Limit.r <= 0.0f || OnVillageExitPath(Goal))
+	const ei::controls::Circle Limit = EICoopCommand::VillageMoveLimit(Leader);
+	if (Limit.r <= 0.0f || OnVillageExitPath(Leader, Goal))
 	{
 		return Goal;
 	}
@@ -923,37 +699,29 @@ FVector AEIPlayerController::VillageSteerGoal(const FVector& Goal) const
 	return FVector(X * 100.0, -Y * 100.0, Goal.Z);
 }
 
-bool AEIPlayerController::NoteTacticalVillageMove(const FVector& Goal)
+bool EICoopCommand::WalkingToExit(const AEIUnit* Leader, int32 ExitIndex)
 {
-	const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(this);
-	if (!Day || Day->Zone.type != "brief" || !CampaignField())
-	{
+	// Session.walking_to_exit belongs to the unit. Reading the held route here also sees PadWalkTick's
+	// renewed goal and generation, including a walk that finished between periodic exit checks.
+	const auto* AI = Leader ? Cast<AEIUnitAI>(Leader->GetController()) : nullptr;
+	if (!AI || !Leader->IsAlive()) return false;
+	if (AI->bDirectControlled) return true;
+	if (!AI->PadWalkSerial || AI->MoveOrderSerial() != AI->PadWalkSerial || (!AI->OnPlainMove() && !AI->IsIdle()))
 		return false;
-	}
-	// Village steering replaces an old pointer arm without synthesizing an exit click.
-	NoteMoveOrder(Goal, true, false);
-	if (!EILmp::ExitOpen(this, Day->Zone, 0))
-	{
-		return false;
-	}
-	const auto& Exit = Day->Zone.exits[0];
-	const float X = float(Goal.X) / 100.0f, Y = -float(Goal.Y) / 100.0f;
+	const auto* Day = UEIDaylightSubsystem::Get(Leader);
+	if (!Day || Day->Zone.type != "brief" || !EILmp::MovementExitOpen(Leader, Day->Zone, ExitIndex)) return false;
+	const auto& Exit = Day->Zone.exits[size_t(ExitIndex)];
+	const float X = float(AI->PadWalkGoal.X / 100.), Y = float(-AI->PadWalkGoal.Y / 100.);
 	return ei::controls::exitHas(Exit, X, Y)
-		|| ei::controls::onExitPath(VillageLimit(), Exit, true, X, Y);
+		|| ei::controls::onExitPath(VillageMoveLimit(Leader), Exit, true, X, Y);
 }
 
 bool AEIPlayerController::HasTacticalVillageExitIntent(const AEIUnit* Leader) const
 {
-	if (!bPadWalkingToVillageExit || !Leader || PadWalk.actor().Get() != Leader || DirectLeader() != Leader)
-	{
-		return false;
-	}
-	const auto* AI = Cast<AEIUnitAI>(Leader->GetController());
+	// Only the local seat can check physical release before its next gamepad sample.
 	const auto* Pad = UEIGamepadSubsystem::Get(this);
-	// A completed route may already be idle when the periodic exit check sees
-	// the leader enter. A cancelled or replaced move has a different serial.
-	return AI && AI->MoveOrderSerial() == PadMoveOrderSerial && (AI->OnPlainMove() || AI->IsIdle())
-		&& Pad && Pad->Driving() && !Pad->Pointer() && Pad->State.movement().length() >= .01;
+	return Leader && PadWalker.Get() == Leader && DirectLeader() == Leader && Pad && Pad->Driving()
+		&& !Pad->Pointer() && Pad->State.movement().length() >= .01 && EICoopCommand::WalkingToExit(Leader, 0);
 }
 
 void AEIPlayerController::NoteMoveOrder(const FVector& At, bool bHasUnits, bool bExitClick)
@@ -1012,16 +780,11 @@ void AEIPlayerController::TickExits(float DeltaTime)
 	F.busy = bBusy;
 	F.armedOpen = ExitState.armed >= 0 && ExitState.armed < int32(Zone.exits.size()) && IsOpen(ExitState.armed);
 	F.allInArmed = true;
-	TArray<const AEIUnit*> Heroes;
-	for (const TWeakObjectPtr<AEIUnit>& W : Party)
+	const auto Heroes = EILmp::ExitParty(*Mode, 0);
+	for (const AEIUnit* U : Heroes)
 	{
-		const AEIUnit* U = W.Get();
-		if (!U || !U->IsAlive() || !U->IsPartyHero())
-		{
-			continue;
-		}
+		if (!U->IsAlive() || !U->IsPartyHero()) continue;
 		F.anyHero = true;
-		Heroes.Add(U);
 		const float X = float(U->GetActorLocation().X) / 100.0f, Y = -float(U->GetActorLocation().Y) / 100.0f;
 		F.allInArmed = F.allInArmed && F.armedOpen && ei::controls::exitHas(Zone.exits[size_t(ExitState.armed)], X, Y);
 	}
@@ -1032,19 +795,6 @@ void AEIPlayerController::TickExits(float DeltaTime)
 	if (Ask >= 0 && !EILmp::TripHeld(*Mode, true))
 	{
 		FieldAskLeave(Ask);
-	}
-}
-
-bool AEIPlayerController::IsLeaveBoxUp() const
-{
-	return LeaveBox.IsValid() && LeaveBox->IsUp();
-}
-
-void AEIPlayerController::AnswerLeaveBox(bool bYes)
-{
-	if (IsLeaveBoxUp())
-	{
-		LeaveBox->Answer(bYes);
 	}
 }
 
@@ -1060,36 +810,7 @@ void AEIPlayerController::SelectAllParty()
 	}
 }
 
-// The host's leave box primitives (FieldAskLeave decides): its Esc menu and end-of-game box, its widget, the
-// single player's pause while the box is up, and the answer that leaves through the exit.
-bool AEIPlayerController::SeatLeaveBoxMayShow() const
-{
-	const AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
-	return Mode && !Mode->IsEscMenuOpen() && !Mode->IsGameOver() && GetWorld()->GetGameViewport() && FSlateApplication::IsInitialized();
-}
-
-SEIMessageBox* AEIPlayerController::SeatLeaveBox()
-{
-	UGameViewportClient* Viewport = GetWorld()->GetGameViewport();
-	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
-	if (!Viewport || !Data || !Data->IsOpen()) return nullptr;
-	if (!LeaveBoxTexture.IsValid())
-	{
-		const ei::Image Frame = Data->Game().loadImage("saveload");
-		if (Frame.valid())
-		{
-			LeaveBoxTexture.Reset(EIUnreal::MakeTexture(Frame, true, true));
-		}
-	}
-	if (!LeaveBox.IsValid())
-	{
-		LeaveBox = SNew(SEIMessageBox);
-		LeaveBox->SetTexture(LeaveBoxTexture.Get());
-		Viewport->AddViewportWidgetContent(LeaveBox.ToSharedRef(), 40);
-	}
-	return LeaveBox.Get();
-}
-
+// The authority owns the single-player pause while the zone confirmation is open.
 void AEIPlayerController::SeatLeaveBoxOpened()
 {
 	// The original pauses its single-player game under the box; the pause comes back as it was.
@@ -1107,26 +828,13 @@ void AEIPlayerController::SeatLeaveAnswered(int32 Exit, bool bYes, bool bAsked)
 	AEIPlayGameMode* M = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
 	// "leave_exit": ✓ leaves through it (Session.leave_zone); ✗ only closes.
 	// The same rule and leave as a guest's order (EILmp::LeaveExitAllowed, LeaveWithEveryone, CL-391).
-	TArray<const AEIUnit*> Heroes;
-	for (const TWeakObjectPtr<AEIUnit>& W : Party) Heroes.Add(W.Get());
-	if (bYes && M && Day && EILmp::LeaveExitAllowed(*M, Day->Zone, Exit, 0, Heroes))
+	if (!bYes || !M || !Day) return;
+	const auto Heroes = EILmp::ExitParty(*M, 0);
+	if (EILmp::LeaveExitAllowed(*M, Day->Zone, Exit, 0, Heroes))
 	{
 		++ExitsLeft;
 		EILmp::LeaveWithEveryone(*M, Day->Zone, Exit, 0);
 	}
-}
-
-void AEIPlayerController::ReleaseLeaveBox()
-{
-	if (LeaveBox.IsValid())
-	{
-		if (UGameViewportClient* Viewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr)
-		{
-			Viewport->RemoveViewportWidgetContent(LeaveBox.ToSharedRef());
-		}
-		LeaveBox.Reset();
-	}
-	LeaveBoxTexture.Reset();
 }
 
 void AEIPlayerController::SyncClock()
@@ -1254,7 +962,7 @@ void AEIPlayerController::VillageLimitSmoke()
 		Place(Free, Limit.x + (Limit.r - 3.0f) * Dir.X, Limit.y + 2.0f);
 		Place(Leader, Limit.x + (Limit.r + 12.0f) * Dir.X, Limit.y);
 		SelectOnly(Follower);
-		FollowOn(Leader);
+		SeatFollowClick({KeyOf(Leader), Leader});
 		FreeAI->OrderFollow(Leader);
 		break;
 	}
@@ -1269,7 +977,7 @@ void AEIPlayerController::VillageLimitSmoke()
 	{
 		// The stick's goal, far out of the circle, comes back to its edge.
 		const FVector Far((Limit.x + Limit.r + 40.0f) * 100.0, -Limit.y * 100.0, Leader->GetActorLocation().Z);
-		const FVector Goal = VillageSteerGoal(Far);
+		const FVector Goal = VillageSteerGoal(Leader, Far);
 		Log(FString::Printf(TEXT("stick_goal_out=%.2f"), FMath::Sqrt(FMath::Square(Goal.X / 100.0 - Limit.x) + FMath::Square(-Goal.Y / 100.0 - Limit.y))));
 		// A goal on the way to an open exit is left alone.
 		bool bFree = true;
@@ -1278,7 +986,7 @@ void AEIPlayerController::VillageLimitSmoke()
 		{
 			if (!Exit.hasRemove) continue;
 			const FVector Into((Exit.removeRect[0] + Exit.removeRect[2]) * 50.0, -(Exit.removeRect[1] + Exit.removeRect[3]) * 50.0, Leader->GetActorLocation().Z);
-			if (OpenExitAt(Into) >= 0) bFree &= VillageSteerGoal(Into).Equals(Into, 1.0);
+			if (OpenExitAt(Into) >= 0) bFree &= VillageSteerGoal(Leader, Into).Equals(Into, 1.0);
 		}
 		Log(FString::Printf(TEXT("stick_exit_free=%d"), bFree ? 1 : 0));
 		// The stick itself, on a pad's device: the leader near the edge, to the camera's right
@@ -1307,7 +1015,7 @@ void AEIPlayerController::VillageLimitSmoke()
 	{
         if (const auto* Pad = UEIGamepadSubsystem::Get(this))
             Log(FString::Printf(TEXT("stick_axis=%.2f,stick_direct=%d,stick_last_order=%u,stick_gamepad_order=%u"),
-                Pad->State.movement().length(), DirectSelected(), CastChecked<AEIUnitAI>(Leader->GetController())->MoveOrderSerial(), PadMoveOrderSerial));
+                Pad->State.movement().length(), DirectSelected(), CastChecked<AEIUnitAI>(Leader->GetController())->MoveOrderSerial(), CastChecked<AEIUnitAI>(Leader->GetController())->PadWalkSerial));
 		InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_LeftX, IE_Axis, 0.0f, 1, FInputDeviceId::CreateFromInternalId(7)));
 		InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Gamepad_LeftY, IE_Axis, 0.0f, 1, FInputDeviceId::CreateFromInternalId(7)));
         if (const auto* Pad = UEIGamepadSubsystem::Get(this))
@@ -1316,7 +1024,7 @@ void AEIPlayerController::VillageLimitSmoke()
 		Log(FString::Printf(TEXT("stick_walked_out=%.2f"), OutOf(Leader)));
 		// The direct views' step: out of the circle refused, back in free.
 		const FVector Edge((Limit.x + Limit.r) * 100.0, -Limit.y * 100.0, 0.0), Out(Edge.X + 30.0, Edge.Y, 0.0), Beyond(Edge.X + 300.0, Edge.Y, 0.0), Back(Edge.X + 270.0, Edge.Y, 0.0);
-		Log(FString::Printf(TEXT("step_out_refused=%d,step_in_free=%d"), OutsideVillageStep(Edge, Out) ? 1 : 0, OutsideVillageStep(Beyond, Back) ? 0 : 1));
+		Log(FString::Printf(TEXT("step_out_refused=%d,step_in_free=%d"), OutsideVillageStep(*Leader, Edge, Out) ? 1 : 0, OutsideVillageStep(*Leader, Beyond, Back) ? 0 : 1));
 		Step = -1;
 		break;
 	}
@@ -1334,7 +1042,7 @@ void AEIPlayerController::ControlsSmoke()
 	const UEICampaignSubsystem* Trips = UEICampaignSubsystem::Get(this);
 	if (bFast && Trips && Trips->Travels == 0 && Trips->FieldSpeed == 0)
 	{
-		SetClockSector(2);
+		FieldClock(2);
 	}
 	// -EIPlayClockSave=fast|pause: the clock set, saved, set back, then the save loaded: what the
 	// loaded world shows came from the file. Its fields go out through ControlsFields.
@@ -1367,8 +1075,8 @@ void AEIPlayerController::ControlsSmoke()
 		{
 		case 0:
 			ClockStep = 1;
-			if (ClockCase == TEXT("fast") || bKeep) SetClockSector(2);
-			else if (ClockCase == TEXT("pause")) SetClockSector(0);
+			if (ClockCase == TEXT("fast") || bKeep) FieldClock(2);
+			else if (ClockCase == TEXT("pause")) FieldClock(0);
 			else if (Clock) Clock->FieldSpeed = 1;
 			break;
 		case 1:
@@ -1378,8 +1086,8 @@ void AEIPlayerController::ControlsSmoke()
 			break;
 		case 2:
 			ClockStep = 3;
-			if (ClockCase == TEXT("pause")) SetClockSector(0);
-			else if (!bKeep) SetClockSector(1);
+			if (ClockCase == TEXT("pause")) FieldClock(0);
+			else if (!bKeep) FieldClock(1);
 			if (Clock && !bKeep) Clock->FieldSpeed = 0;
 			ClockLog += TEXT(" | before load ") + Shown();
 			break;
@@ -1403,11 +1111,11 @@ void AEIPlayerController::ControlsSmoke()
 			if (!bKeep) break;
 			ClockStep = 7;
 			ClockKeptLog() += TEXT(" | after load ") + Pace(); ClockLog = ClockKeptLog();
-			SetClockSector(1);
+			FieldClock(1);
 			break;
 		case 7:
 			ClockStep = 8;
-			SetClockSector(2);
+			FieldClock(2);
 			ClockKeptLog() += TEXT(" | toggled ") + Shown(); ClockLog = ClockKeptLog();
 			PaceStart();
 			break;
@@ -1477,7 +1185,7 @@ void AEIPlayerController::ControlsSmoke()
 				Hero->bAggressive = false;
 			}
 			SelectOnly(Hero);
-			SetSelectionGait(2);
+			FieldSetGait(2);
 			Cam->PanBy(Hero->GetActorLocation() - Cam->GetActorLocation());
 			Cam->SetView(2000.0f, 70.0f);
 			P.Origin = Hero->GetActorLocation();
@@ -1500,7 +1208,7 @@ void AEIPlayerController::ControlsSmoke()
 					|| !ProjectWorldLocationToScreen(Goal, Pixel) || Pixel.X < W * .16 || Pixel.X > W * .84
 					|| Pixel.Y < H * .16 || Pixel.Y > H * .80) continue;
 				PlaceCursor(FMath::RoundToInt(Pixel.X), FMath::RoundToInt(Pixel.Y));
-				if (UnitUnderCursor() || !GroundUnderCursor(Hit) || FVector::Dist2D(Hit, Goal) > 60.0
+				if (UnitUnderCursor() || !FieldPointerGround(Hit) || FVector::Dist2D(Hit, Goal) > 60.0
 					|| !EINavQuery::LineClear(this, Hero, From, Hit, true, nullptr, Hero->GetController())) continue;
 				P.GaitClick = Pixel;
 				P.Set(TEXT("gait_goal"), Hit.ToString());
@@ -1604,6 +1312,15 @@ void AEIPlayerController::ControlsSmoke()
 	{
 		InputKey(FInputKeyEventArgs::CreateSimulated(K, bDown ? IE_Pressed : IE_Released, bDown ? 1.0f : 0.0f));
 	};
+	const auto Pan = [&](int32 Direction)
+	{
+		// Hold the actual configured keys so the speed and pause probes use the player's input path.
+		for (const int32 Sign : {-1, 1})
+		{
+			const auto Keys = OptionKeysNow(Sign < 0 ? TEXT("camera_left") : TEXT("camera_right"));
+			if (Keys.Num()) Key(Keys[0], Sign == Direction);
+		}
+	};
 	const auto Dist = [](const FVector& A, const FVector& B) { return FVector::Dist2D(A, B) / 100.0; };
 	// The steps test the clicks, not this zone's first-arrival story: its
 	// conversation is skipped with the box's own key, its block on the hero lifted.
@@ -1634,12 +1351,12 @@ void AEIPlayerController::ControlsSmoke()
 			// The village gate: refused commands change nothing.
 			const bool bAggressive = First->bAggressive;
 			SelectOnly(First);
-			ToggleAggression();
+			FieldToggleAggression();
 			P.Set(TEXT("village_aggression_refused"), First->bAggressive == bAggressive ? TEXT("1") : TEXT("0"));
 			const int32 Stance = First->Stance;
-			SetSelectionGait(0);
+			FieldSetGait(0);
 			P.Set(TEXT("village_crawl_refused"), First->Stance == Stance ? TEXT("1") : TEXT("0"));
-			SetClockSector(2);
+			FieldClock(2);
 			P.Set(TEXT("village_speed_refused"), GameSpeed == 0 ? TEXT("1") : TEXT("0"));
 			// The camera's look-at point held in the circle.
 			Cam->Follow(nullptr);
@@ -1659,7 +1376,7 @@ void AEIPlayerController::ControlsSmoke()
 		{
 			FVector Ground;
 			PlaceCursor(W / 2, H * 3 / 4);
-			P.Set(TEXT("village_ground_under_cursor"), GroundUnderCursor(Ground) ? TEXT("1") : TEXT("0"));
+			P.Set(TEXT("village_ground_under_cursor"), FieldPointerGround(Ground) ? TEXT("1") : TEXT("0"));
 			P.Set(TEXT("village_unit_under_cursor"), UnitUnderCursor() ? *UnitUnderCursor()->MobName : TEXT(""));
 			SmokeClick();
 			break;
@@ -1753,7 +1470,7 @@ void AEIPlayerController::ControlsSmoke()
 			P.Set(TEXT("friend_under_cursor"), UnitUnderCursor() == P.Friend.Get() ? TEXT("1") : TEXT("0"));
 			First->bScriptBlocked = false;  // the zone's opening story blocks the hero for a moment
 			float LX = 0.0f, LY = 0.0f;
-			CursorPosition(LX, LY);
+			FieldPointerAt(LX, LY);
 			const AEILever* Near = PickLever(LX, LY);
 			P.Set(TEXT("friend_lever"), Near ? Near->Template : FString());
 			P.Set(TEXT("friend_obeys"), Obeys(First, "move") ? TEXT("1") : TEXT("0"));
@@ -1872,16 +1589,16 @@ void AEIPlayerController::ControlsSmoke()
 		// Screens over the field take its keys and clicks (Controls 5).
 		Mode->OpenEscMenu();
 		P.Set(TEXT("esc_blocks_field"), FieldInputBlocked() ? TEXT("1") : TEXT("0"));
-		P.Set(TEXT("esc_blocks_camera"), CameraInputBlocked() ? TEXT("1") : TEXT("0"));
+		P.Set(TEXT("esc_blocks_camera"), FieldCameraBlocked() ? TEXT("1") : TEXT("0"));
 		// GPA-controls-5: the pan is held behind the menu; the camera must not move.
 		Cam->Follow(nullptr);
 		P.Origin = Cam->GetActorLocation();
-		PanInput = FVector2D(1.0, 0.0);
+		Pan(1);
 		break;
 	case 11:
 	{
 		P.Set(TEXT("esc_pan_moved_cm"), FString::Printf(TEXT("%.1f"), FVector::Dist2D(Cam->GetActorLocation(), P.Origin)));
-		PanInput = FVector2D::ZeroVector;
+		Pan(0);
 		const int32 Stance = First->Stance;
 		Key(EKeys::C, true);
 		Key(EKeys::C, false);
@@ -2007,16 +1724,16 @@ void AEIPlayerController::ControlsSmoke()
 		}
 		// Real-time camera (Controls 14): pan distance per real second at both speeds.
 		Cam->Follow(nullptr);
-		SetClockSector(1);
+		FieldClock(1);
 		P.Origin = Cam->GetActorLocation();
 		P.PanFrom = Now;
-		PanInput = FVector2D(1.0, 0.0);
+		Pan(1);
 		break;
 	case 14:
 		P.PanNormal = float(FVector::Dist2D(Cam->GetActorLocation(), P.Origin) / (Now - P.PanFrom));
-		SetClockSector(2);
+		FieldClock(2);
 		P.Set(TEXT("field_speed_fast"), FString::Printf(TEXT("%d %.3f"), GameSpeed, UGameplayStatics::GetGlobalTimeDilation(this)));
-		PanInput = FVector2D(-1.0, 0.0);
+		Pan(-1);
 		P.Origin = Cam->GetActorLocation();
 		P.PanFrom = Now;
 		break;
@@ -2026,8 +1743,8 @@ void AEIPlayerController::ControlsSmoke()
 		// And in the active pause, with the pan slider 25 higher (GPA-controls-14: x2).
 		PanSlider = EIOptions::Get("cam_pan_speed");
 		EIOptions::Set("cam_pan_speed", PanSlider + 25);
-		SetClockSector(0);
-		PanInput = FVector2D(1.0, 0.0);
+		FieldClock(0);
+		Pan(1);
 		P.Origin = Cam->GetActorLocation();
 		P.PanFrom = Now;
 		break;
@@ -2037,8 +1754,8 @@ void AEIPlayerController::ControlsSmoke()
 		P.Set(TEXT("camera_pause_was_on"), IsPaused() ? TEXT("1") : TEXT("0"));
 		P.Set(TEXT("camera_pan_slider"), FString::Printf(TEXT("%d %d"), PanSlider, EIOptions::Get("cam_pan_speed")));
 		EIOptions::Set("cam_pan_speed", PanSlider);
-		PanInput = FVector2D::ZeroVector;
-		SetClockSector(0);
+		Pan(0);
+		FieldClock(0);
 		// A zone exit: every living hero in it after the deliberate click: the box (Story 1).
 		int32 Exit = -1;
 		for (int32 I = 0; I < int32(Day->Zone.exits.size()) && Exit < 0; ++I)

@@ -74,6 +74,34 @@ EI_TEST_CASE(testReleaseVersions, "release check versions") {
 	CHECK(versionParts("v1.2.3-rc.1").valid);
 }
 
+EI_TEST_CASE(testPlatformRelease, "GH-347 the Android patch carries the old desktop builds") {
+	using namespace ei::diagnostics;
+	using Platform = ReleasePlatform;
+	const std::vector<std::string> files = {
+		"CursedLands-2.3.0-game-windows-x86_64.zip", "CursedLands-2.3.0-linux-x86_64.tar.gz",
+		"CursedLands-2.3.0-macos-arm64.zip", "CursedLands-2.3.0-windows-x86_64.zip",
+		"CursedLands-2.3.1-android-arm64.apk", "CursedLands-Launcher-9.0.0-windows-x86_64.zip",
+		"launcher-update.json", "SHA256SUMS.txt"};
+	const auto windows = platformVersion(files, Platform::Windows);
+	CHECK(windows == "2.3.0" && !newerStable(windows, "2.3.0") && newerStable(windows, "2.2.9"));
+	CHECK(platformVersion(files, Platform::Linux) == "2.3.0");
+	CHECK(platformVersion(files, Platform::Mac) == "2.3.0");
+	CHECK(platformVersion(files, Platform::Android) == "2.3.1");
+	CHECK(platformVersion(files, Platform::Unknown).empty());
+	CHECK(platformVersion({"CursedLands-2.3.1-android-arm64.apk", "CursedLands-3.0.0-rc-windows-x86_64.zip",
+		"CursedLands-4.0.0-windows-x86_64.zip.sha256"}, Platform::Windows).empty());
+	CHECK(platformVersion({"CursedLands-2.10.0-game-windows-x86_64.zip", "CursedLands-2.9.4-windows-x86_64.zip"},
+		Platform::Windows) == "2.10.0");
+	for (const auto& old : {"", packageSuffix(Platform::Android)}) {
+		ReleaseCache cache{"v2.3.1", 100, true, 600};
+		restorePlatformRelease(cache, old, Platform::Windows, 120);
+		CHECK(cache.tag.empty() && !cache.ok && cache.retryAt == 600 && cache.attempt == 100);
+	}
+	ReleaseCache current{windows, 100, true, 0};
+	restorePlatformRelease(current, packageSuffix(Platform::Windows), Platform::Windows, 120);
+	CHECK(current.tag == windows && current.ok);
+}
+
 EI_TEST_CASE(testReleaseCheckTiming, "release_check.gd: daily checks, 15-minute retries, clicks and rate limits") {
 	using namespace ei::diagnostics;
 	ReleaseCache c;

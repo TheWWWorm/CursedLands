@@ -15,6 +15,7 @@ class CURSEDLANDSUE_API UEILocalPlayer : public ULocalPlayer
 	GENERATED_BODY()
 
 public:
+	virtual FString GetGameLoginOptions() const override;
 	virtual bool CalcSceneViewInitOptions(struct FSceneViewInitOptions& ViewInitOptions, FViewport* Viewport,
 		class FViewElementDrawer* ViewDrawer = nullptr, int32 StereoViewIndex = INDEX_NONE) override;
 

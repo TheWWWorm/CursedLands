@@ -23,6 +23,13 @@ bool FEIGuestLoadLatestTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("the quick keys keep their own bits"), ei::netmenu::commandPermission(ei::netmenu::PermLoad), int(ei::netmenu::PermLoad));
     TestEqual(TEXT("no permission bit is the command"), ei::netmenu::GuestLoadLatest & ei::netmenu::PermAll, 0);
 
+    for (const int Command : {int(ei::netmenu::PermPause), int(ei::netmenu::PermSpeed), int(ei::netmenu::PermAll),
+         int(ei::netmenu::GuestLoadLatest) | int(ei::netmenu::PermSave), 255})
+    {
+        TestEqual(*FString::Printf(TEXT("invalid quick request %d does not ask a permission"), Command),
+            ei::netmenu::commandPermission(Command), 0);
+    }
+
     // The player's own quick save and autosave are put back afterwards.
     struct FKept { FString Path; bool bHad = false; TArray<uint8> Bytes; FDateTime When; };
     TArray<FKept> Kept;

@@ -13,7 +13,7 @@
 #include "Engine/World.h"
 #include "ProceduralMeshComponent.h"
 #include "EICoopBroadcast.h"
-#include "EICoopSessionSubsystem.h"
+#include "EICoopCommandFacade.h"
 
 void UEISpellSubsystem::EndVisionFog(int64 Seat)
 {
@@ -40,10 +40,10 @@ void UEISpellSubsystem::EndVisionFog(int64 Seat)
 
 void UEISpellSubsystem::StartVisionFog(AEIUnit* Caster, AEIUnit* Target, float Seconds)
 {
-	// game.gd's effect recipient: a guest's cast is shown on that guest's screen, not the host's (AUD-bba1c6f).
-	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
-	const int64 GuestOwner = Session && Caster ? Session->GuestOwnerOf(Caster) : -1;
-	StartVisionFogFor(GuestOwner > 0 ? GuestOwner : 0, Caster, Target, Seconds);
+	// Spells.vision_fog addresses the caster's current controller. A script observer
+	// without a player keeps its local overlay.
+	const int64 Player = EICoopCommand::Commander(Caster);
+	StartVisionFogFor(FMath::Max<int64>(0, Player), Caster, Target, Seconds);
 }
 
 void UEISpellSubsystem::StartVisionFogFor(int64 Seat, AEIUnit* Caster, AEIUnit* Target, float Seconds)

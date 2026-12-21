@@ -47,6 +47,29 @@ bool FEIEquipmentViewTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("the drawn duplicate belt cell is preserved"),EIEquipmentView::ResolveQuick(Remote,Remote,2),2);
     Changed=Recharged;Changed.Quick.Swap(0,2);
     TestEqual(TEXT("a reordered belt follows the drawn item on the same actor"),EIEquipmentView::ResolveQuick(Remote,Changed,2),0);
+    // Hold the wheel open across a recharge. Both charge strings change while the two wands stay in their cells.
+    Unit->QuickItems = {TEXT("wand@0~40"), TEXT("Potion@2"), TEXT("wand@0~10")};
+    Record.QuickItems = Unit->QuickItems;
+    const auto HostWheel = EIEquipmentView::FromNative(Unit);
+    const auto GuestWheel = EIEquipmentView::FromRecord(Record, true, 99, 7);
+    Unit->QuickItems = {TEXT("wand@0~39"), TEXT("Potion@2"), TEXT("wand@0~9")};
+    Record.QuickItems = Unit->QuickItems;
+    TestEqual(TEXT("host: the wheel keeps the second wand through recharge"),
+        EIEquipmentView::ResolveQuick(HostWheel, EIEquipmentView::FromNative(Unit), 2), 2);
+    TestEqual(TEXT("guest: the wheel keeps the second wand through recharge"),
+        EIEquipmentView::ResolveQuick(GuestWheel, EIEquipmentView::FromRecord(Record, true, 99, 7), 2), 2);
+    auto SameCharge = GuestWheel;
+    SameCharge.Quick[0] = SameCharge.Quick[2];
+    TestEqual(TEXT("the wheel keeps the cell when the items match exactly"),
+        EIEquipmentView::ResolveQuick(SameCharge, SameCharge, 2), 2);
+    auto DifferentWorld = SameCharge;
+    ++DifferentWorld.Epoch;
+    TestEqual(TEXT("a new world cannot reuse the same drawn belt"),
+        EIEquipmentView::ResolveQuick(SameCharge, DifferentWorld, 2), INDEX_NONE);
+    auto Missing = GuestWheel;
+    Missing.Quick = {TEXT("Potion@2")};
+    TestEqual(TEXT("a different item cannot inherit the drawn wheel action"),
+        EIEquipmentView::ResolveQuick(GuestWheel, Missing, 2), INDEX_NONE);
     Changed=Recharged;Changed.Allowed=false;
     TestEqual(TEXT("script hold is checked at dispatch"),EIEquipmentView::Resolve(Remote,Changed,2),INDEX_NONE);
     Changed=Recharged;Changed.Instances.Reset();

@@ -1,7 +1,8 @@
-// Co-op menu driver: overlay, combat feedback, corpse pool, loading cover and interaction commands.
+// Co-op menu driver: bridge crossing, overlay, combat feedback, corpse pool, loading cover and interaction commands.
 #include "EICoopMenuDriver.h"
 #include "EICoopMenuDriverInternal.h"
 #include "EICoopZoneAhead.h"
+#include "EICoopSessionIdentity.h"
 #include "EIQuestLights.h"
 #include "EILoadingScreen.h"
 #include "EIUnitFog.h"
@@ -33,6 +34,235 @@ TArray<FString> EIJournalShownLines(const AEIHUD& Hud);
 
 namespace EICoopMenuDriver
 {
+// "sciencechoice TAG" / "sciencesteal" (CL-343, Q-94): the shared FieldScienceChoice on this seat for its own hero, the
+// partner's hero and the nearest living unit not of the players, each named by the seat's own id and body; and the
+// Use/Steal click on that unit through the shared FieldScienceOn. On the host, TAG_npc_state is its leader's AI state
+// and TAG_guest_state the guest hero's.
+bool RunScienceCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGameMode* Mode,
+	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result)
+{
+	if (Cmd != TEXT("sciencechoice") && Cmd != TEXT("sciencesteal") && Cmd != TEXT("sciencenear")) return false;
+	UWorld* World = Instance->GetWorld();
+	auto* Field = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
+	struct FPick { uint64 Id = 0; AActor* Body = nullptr; };
+	FPick Own, Partner, Npc;
+	if (Mode)
+	{
+		const auto* Session = UEICoopSessionSubsystem::Get(World);
+		AEIUnit* Main = AEIPlayGameMode::MainHero(Mode);
+		const auto Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
+		AEIUnit* Near = nullptr;
+		for (AEIUnit* U : Mode->Units)
+			if (U && Main && U->IsAlive() && !U->bPlayerUnit && !U->bScriptHidden && (!Near || FVector::DistSquared(U->GetActorLocation(), Main->GetActorLocation())
+				< FVector::DistSquared(Near->GetActorLocation(), Main->GetActorLocation()))) Near = U;
+		// Pass the same seat key as the host's pointer. The session's replica id belongs to the guest.
+		const auto Pick = [](AEIUnit* U) { return FPick{AEIPlayerController::KeyOf(U), U}; };
+		Own = Pick(Main);
+		Partner = Pick(Guests.IsEmpty() ? nullptr : Guests[0]);
+		Npc = Pick(Near);
+	}
+	else if (PC)
+	{
+		const int64 Mine = OwnHeroEntity(PC);
+		const AActor* MineBody = PC->HUDSubject(Mine);
+		Own = FPick{uint64(Mine), PC->HUDSubject(Mine)};
+		double Best = -1;
+		for (const int64 Id : PC->HUDSubjects())
+		{
+			const auto* V = PC->HUDView(Id);
+			AActor* Body = PC->HUDSubject(Id);
+			if (!V || !Body || Id == Mine) continue;
+			if (V->party && PC->HUDHero(Id) && V->identity.owner != PC->HUDContext().player) Partner = FPick{uint64(Id), Body};
+			const double Dist = MineBody ? FVector::DistSquared(Body->GetActorLocation(), MineBody->GetActorLocation()) : 0;
+			if (V->alive && !V->party && (Best < 0 || Dist < Best)) { Best = Dist; Npc = FPick{uint64(Id), Body}; }
+		}
+	}
+	if (Cmd == TEXT("sciencenear"))
+	{
+		// The host's fixture: both heroes stand a few metres from the nearest living unit, so it is in their sight
+		// (a unit out of sight is hidden, and neither the pointer nor the steal order takes it).
+		AEIUnit* Target = Cast<AEIUnit>(Npc.Body);
+		const auto* Map = AEIMapActor::Find(World);
+		if (!Mode || !Target || !Map) Result = TEXT("no living unit");
+		else
+		{
+			// CL-343: keep the runner beside both heroes for the two real clicks.
+			// Otherwise the guest can be told to pick its already hidden replica.
+			const bool bHold = Rest == TEXT("hold");
+			if (bHold)
+			{
+				if (auto* AI = Cast<AEIUnitAI>(Target->GetController())) AI->ScriptStop();
+				ei::spells::Buff Hold;
+				Hold.ticks = 120;
+				Hold.stun = true;
+				Target->AddBuff("stun", Hold);
+			}
+			const double Distance = bHold ? 650.0 : 400.0;
+			int32 Side = 0;
+			for (AEIUnit* Hero : {Cast<AEIUnit>(Own.Body), Cast<AEIUnit>(Partner.Body)})
+			{
+				if (!Hero) continue;
+				FVector Feet = Target->GetActorLocation() + FVector(Side++ ? -Distance : Distance, 0, 0);
+				Feet.Z = Map->HeightAtEI(Feet.X / 100, -Feet.Y / 100) * 100 + Hero->GetSimpleCollisionHalfHeight();
+				if (auto* AI = Cast<AEIUnitAI>(Hero->GetController())) AI->ScriptResetTarget();
+				Hero->SetActorLocationAndRotation(Feet, (Target->GetActorLocation() - Feet).GetSafeNormal2D().Rotation(),
+					false, nullptr, ETeleportType::TeleportPhysics);
+				Hero->SetLogicSpot(Hero->GetActorLocation());
+				Hero->NoteLogicDrawn(Hero->GetActorLocation());
+			}
+		}
+	}
+	else if (!Field) Result = TEXT("no field seat");
+	else if (Cmd == TEXT("sciencesteal"))
+	{
+		if (!Npc.Id) Result = TEXT("no living unit");
+		else
+		{
+			const auto* Session = UEICoopSessionSubsystem::Get(World);
+			const int64 Target = Mode && Session ? Session->EntityOf(Cast<AEIUnit>(Npc.Body)) : int64(Npc.Id);
+			D.Report->SetNumberField(TEXT("science_click_entity"), double(Target));
+			D.Report->SetBoolField(TEXT("science_click_hidden"), Npc.Body && Npc.Body->IsHidden());
+			Field->FieldScienceOn(Npc.Id, Npc.Body, false, nullptr, false);
+		}
+	}
+	else
+	{
+		const auto Choice = [Field](const FPick& P) { return P.Id ? int32(Field->FieldScienceChoice(P.Id)) : -1; };
+		D.Report->SetNumberField(Rest + TEXT("_own"), Choice(Own));
+		D.Report->SetNumberField(Rest + TEXT("_partner"), Choice(Partner));
+		D.Report->SetNumberField(Rest + TEXT("_npc"), Choice(Npc));
+		if (Mode)
+		{
+			const AEIUnit* Main = AEIPlayGameMode::MainHero(Mode);
+			const auto* AI = Main ? Cast<AEIUnitAI>(Main->GetController()) : nullptr;
+			D.Report->SetStringField(Rest + TEXT("_npc_state"), AI ? AI->StateName() : FString());
+			D.Report->SetBoolField(Rest + TEXT("_village"), Main && UEIBriefingSubsystem::IsVillage(Main));
+			D.Report->SetBoolField(Rest + TEXT("_npc_hidden"), Npc.Body && Npc.Body->IsHidden());
+			D.Report->SetBoolField(Rest + TEXT("_obeys"), Main && AEIPlayerController::Obeys(Main, "steal"));
+			D.Report->SetStringField(Rest + TEXT("_npc_proto"), Npc.Body ? Cast<AEIUnit>(Npc.Body)->Prototype : FString());
+			D.Report->SetNumberField(Rest + TEXT("_npc_m"), Npc.Body && Main ? FVector::Dist2D(Npc.Body->GetActorLocation(), Main->GetActorLocation()) / 100.0 : -1.0);
+			// The guest's steal arrives as an order to its hero here, on the authority.
+			const auto* GuestAI = Partner.Body ? Cast<AEIUnitAI>(Cast<AEIUnit>(Partner.Body)->GetController()) : nullptr;
+			D.Report->SetStringField(Rest + TEXT("_guest_state"), GuestAI ? GuestAI->StateName() : FString());
+			// A hero may finish or lose the mark before the other seat's chat reply.
+			// Count the order at acceptance and the actual theft separately.
+			for (const AEIUnitAI* Thief : {AI, GuestAI})
+			{
+				if (!Thief) continue;
+				const FString Prefix = Rest + (Thief == GuestAI ? TEXT("_guest_") : TEXT("_host_"));
+				Record(D, Prefix + TEXT("orders"), Thief->StealOrders);
+				Record(D, Prefix + TEXT("done"), Thief->StealsDone);
+				Record(D, Prefix + TEXT("gave_up"), Thief->StealsGaveUp);
+			}
+			const auto* Session = UEICoopSessionSubsystem::Get(World);
+			if (Session && Npc.Body) D.Report->SetNumberField(Rest + TEXT("_npc_entity"), double(Session->EntityOf(Cast<AEIUnit>(Npc.Body))));
+		}
+	}
+	return true;
+}
+
+void FBridgeWalkSample::Observe()
+{
+	if (!Walker.IsValid() || !Bridge.IsValid()) return;
+	const auto* Map = AEIMapActor::Find(Walker->GetWorld());
+	EIUnitView::Presentation View;
+	if (!Map || Walker->IsHidden() || !EIUnitView::ReadPresentation(Walker.Get(), View) || !View.Figure) return;
+	const FVector Feet = View.Feet;
+	const double Along = FVector::DotProduct(Feet - Bridge->GetActorLocation(), Bridge->GetActorForwardVector());
+	MinAlong = FMath::Min(MinAlong, Along);
+	MaxAlong = FMath::Max(MaxAlong, Along);
+	// The lowered panel and the approaches either side of it. Ground on the shore is not a deck.
+	if (Along < -980 || Along > 230) return;
+	const double Deck = Map->StandableHeightAtEI(float(Feet.X / 100), float(-Feet.Y / 100)) * 100;
+	Below = FMath::Max(Below, Deck - Feet.Z);
+	Above = FMath::Max(Above, Feet.Z - Deck);
+	FigureError = FMath::Max(FigureError, FMath::Abs(View.Figure->GetComponentLocation().Z - Feet.Z));
+	if (Samples++) Step = FMath::Max(Step, FMath::Abs(Feet.Z - PrevZ));
+	PrevZ = Feet.Z;
+}
+
+bool RunBridgeCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGameMode* Mode,
+	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result)
+{
+	if (!Cmd.StartsWith(TEXT("bridge_"))) return false;
+	auto& Sample = D.BridgeWalk;
+	if (Cmd == TEXT("bridge_report"))
+	{
+		Record(D, Rest + TEXT("_samples"), Sample.Samples);
+		Record(D, Rest + TEXT("_from"), Sample.MinAlong);
+		Record(D, Rest + TEXT("_to"), Sample.MaxAlong);
+		Record(D, Rest + TEXT("_below"), Sample.Below);
+		Record(D, Rest + TEXT("_above"), Sample.Above);
+		Record(D, Rest + TEXT("_step"), Sample.Step);
+		Record(D, Rest + TEXT("_figure"), Sample.FigureError);
+		if (Sample.Bridge.IsValid())
+		{
+			Record(D, Rest + TEXT("_panel"), Sample.Bridge->FigureT());
+			Record(D, Rest + TEXT("_collision"), Sample.Bridge->CollisionT());
+		}
+		Sample = {};
+		return true;
+	}
+	UWorld* World = Instance->GetWorld();
+	const auto* Map = AEIMapActor::Find(World);
+	AEILever* Bridge = Map ? Map->FindLever(FCString::Atoi64(*Rest)) : nullptr;
+	if (!Bridge || Bridge->Template != TEXT("stbr9")) { Result = TEXT("missing drawbridge"); return true; }
+	AEIUnit* Hero = nullptr;
+	if (Mode)
+	{
+		const auto* Session = UEICoopSessionSubsystem::Get(World);
+		const auto Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
+		if (!Guests.IsEmpty()) Hero = Guests[0];
+	}
+	const FVector Axis = Bridge->GetActorForwardVector();
+	const auto Spot = [&](double Along)
+	{
+		FVector Feet = Bridge->GetActorLocation() + Axis * Along;
+		Feet.Z = Map->StandableHeightAtEI(float(Feet.X / 100), float(-Feet.Y / 100)) * 100;
+		return Feet;
+	};
+	if (Cmd == TEXT("bridge_lower") && Hero)
+	{
+		Bridge->SetState(0);
+		if (auto* AI = Cast<AEIUnitAI>(Hero->GetController())) AI->ScriptStop();
+		Hero->bAggressive = false;
+		const FVector Start = Spot(-1150) + FVector::UpVector * Hero->GetSimpleCollisionHalfHeight();
+		Hero->SetActorLocationAndRotation(Start, Axis.Rotation(), false, nullptr, ETeleportType::TeleportPhysics);
+		Hero->SetLogicSpot(Start);
+		Hero->NoteLogicDrawn(Start);
+		if (auto* Grid = UEIGridNav::Get(World)) Grid->SyncPlacedUnit(Hero);
+	}
+	else if (Cmd == TEXT("bridge_watch"))
+	{
+		auto* Host = Cast<AEIPlayerController>(Instance->GetFirstLocalPlayerController(World));
+		AEICameraPawn* Camera = PC ? PC->HUDCameraPawn() : Host ? Host->CameraPawn() : nullptr;
+		Sample = {};
+		Sample.Walker = PC ? PC->HUDSubject(OwnHeroEntity(PC)) : Hero;
+		Sample.Bridge = Bridge;
+		if (!Camera || !Sample.Walker.IsValid()) Result = TEXT("missing bridge walker or camera");
+		else
+		{
+			Camera->Follow(nullptr);
+			Camera->SetYaw(Axis.Rotation().Yaw + 90);
+			Camera->SetDistance(1700);
+			Camera->Focus(Spot(-360));
+		}
+	}
+	else if (Cmd == TEXT("bridge_cross") && PC)
+	{
+		const int64 Own = OwnHeroEntity(PC);
+		const FVector Goal = Spot(550);
+		ei::coop::Command Move;
+		Move.action = ei::coop::Action::Move;
+		Move.actor = uint64(Own);
+		Move.x = Goal.X / 100;
+		Move.y = -Goal.Y / 100;
+		if (!PC->SelectHUD(Own) || !PC->SubmitHUD(Move)) Result = TEXT("bridge order refused");
+	}
+	else Result = TEXT("bridge command needs its player");
+	return true;
+}
+
 bool RunOverlayCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld* World, const TSharedPtr<SEICoopOverlay>& Overlay,
 	const FString& Cmd, const FString& Rest, FString& Result)
 {
@@ -386,13 +616,11 @@ bool RunOverlayCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld*
 	// "quests open|close": this process's quest screen, as Tab opens it on the host or a guest (GitHub #191).
 	else if (Cmd == TEXT("quests"))
 	{
-		AEIPlayGameMode* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
-		auto* Guest = World ? Cast<AEICoopSessionPlayerController>(Instance->GetFirstLocalPlayerController(World)) : nullptr;
-		const TSharedPtr<SEIZoneObjectives> Screen = Mode ? Mode->Objectives : Guest ? Guest->GuestObjectives() : nullptr;
+		auto* QuestSeat = World ? Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World)) : nullptr;
+		const auto Screen = QuestSeat ? QuestSeat->FieldObjectives() : nullptr;
 		if (Rest == TEXT("open"))
 		{
-			if (Mode) Mode->OpenQuests();
-			else if (Guest) Guest->GuestOpenQuests();
+			if (QuestSeat) QuestSeat->SeatOpenQuests();
 			else Result = TEXT("no game");
 		}
 		else if (Screen.IsValid() && Screen->IsUp() && Rest.StartsWith(TEXT("select ")))
@@ -472,7 +700,7 @@ bool RunCombatFeedbackCommand(FCoopMenuDriverState& D, UGameInstance* Instance, 
 	if (Cmd == TEXT("beltaim") && PC)
 	{
 		// "beltaim LABEL METRES": belt cell 0 armed (GuestUseBelt, as its click) and aimed at the nearest unit the
-		// guest's hero is hostile to at least METRES away, through the HUD's own path (HUDAimedClick on that unit).
+		// guest's hero is hostile to at least METRES away, through the HUD's own path (FieldCastPortrait on that unit).
 		// "beltaim raw LABEL METRES" sends the aimed order with the direct view's in-place flag straight to the host,
 		// past the guest's own check.
 		const bool bRaw = Rest.StartsWith(TEXT("raw "));
@@ -495,7 +723,7 @@ bool RunCombatFeedbackCommand(FCoopMenuDriverState& D, UGameInstance* Instance, 
 			const double Dist = FVector2D::Distance(FVector2D(Hero->feet[0], Hero->feet[1]), FVector2D(V->feet[0], V->feet[1])) / 100.0;
 			if (Dist >= Nearest && Dist < Best) { Best = Dist; Target = Id; }
 		}
-		if (PC->GuestBeltPending().IsEmpty()) PC->GuestUseBelt(0, false);
+		if (PC->GuestBeltPending().IsEmpty()) PC->FieldBeltUse(0, false);
 		const FString Item = PC->GuestBeltPending();
 		auto* Data = UEIGameDataSubsystem::Get(World);
 		double Range = -1.0;
@@ -504,7 +732,7 @@ bool RunCombatFeedbackCommand(FCoopMenuDriverState& D, UGameInstance* Instance, 
 		Record(D, Label + TEXT("_distance"), Target ? Best : -1.0);
 		Record(D, Label + TEXT("_range"), Range);
 		D.Report->SetStringField(Label + TEXT("_hostile"), Seen);
-		D.Report->SetBoolField(Label + TEXT("_inplace"), PC->GuestBeltInPlace());
+		D.Report->SetBoolField(Label + TEXT("_inplace"), PC->FieldCastInPlace());
 		D.Report->SetBoolField(Label + TEXT("_armed"), !Item.IsEmpty());
 		const int32 Refused = PC->BeltRefusals, Aims = PC->GuestBeltAims;
 		if (!Target || Item.IsEmpty()) Result = TEXT("no target or item");
@@ -519,7 +747,7 @@ bool RunCombatFeedbackCommand(FCoopMenuDriverState& D, UGameInstance* Instance, 
 			Order.Number = 1;
 			PC->SendGuestOrder(Order);
 		}
-		else PC->HUDAimedClick(Target, true);
+		else PC->FieldCastPortrait(uint64(Target));
 		Record(D, Label + TEXT("_refused"), PC->BeltRefusals - Refused);
 		Record(D, Label + TEXT("_aims"), PC->GuestBeltAims - Aims);
 		return true;
@@ -529,7 +757,7 @@ bool RunCombatFeedbackCommand(FCoopMenuDriverState& D, UGameInstance* Instance, 
 		// "guestdirect N": the guest's own hero in view mode N (1 tactical, 2 third person, 3 first person).
 		const int64 Own = OwnHeroEntity(PC);
 		if (!Own || !PC->SelectHUD(Own)) Result = TEXT("own hero unavailable");
-		else PC->SetGuestDirectMode(FCString::Atoi(*Rest));
+		else PC->SeatPadView(FCString::Atoi(*Rest));
 		return true;
 	}
 	if (Cmd == TEXT("modifierheld"))
@@ -540,12 +768,23 @@ bool RunCombatFeedbackCommand(FCoopMenuDriverState& D, UGameInstance* Instance, 
 		else D.Report->SetBoolField(TEXT("modifier_") + Rest, Local->FieldModifierHeld());
 		return true;
 	}
+	if (Cmd == TEXT("guidehold") && Mode)
+	{
+		auto* Session = UEICoopSessionSubsystem::Get(World);
+		const auto Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
+		auto* Hero = AEIPlayGameMode::MainHero(Mode);
+		auto* Other = Guests.IsEmpty() ? nullptr : Guests[0];
+		if (!Hero || !Other || !Hero->IsAlive() || !Other->IsAlive() || (Rest != TEXT("1") && Rest != TEXT("0")))
+			Result = TEXT("two living leaders and a guide hold state required");
+		else Hero->bScriptBlocked = Other->bScriptBlocked = Rest == TEXT("1");
+		return true;
+	}
 	if (Cmd == TEXT("hostclock") && Mode)
 	{
 		// "hostclock N": the host's clock dial sector N (0 pause, 1 slower, 2 faster), as its own click.
 		auto* Host = Cast<AEIPlayerController>(World->GetFirstPlayerController());
 		if (!Host) Result = TEXT("host controller unavailable");
-		else Host->SetClockSector(FCString::Atoi(*Rest));
+		else Host->FieldClock(FCString::Atoi(*Rest));
 		return true;
 	}
 	if (Cmd == TEXT("feedbackseed") && Mode)
@@ -790,7 +1029,7 @@ bool RunCorpsePoolCommand(FCoopMenuDriverState& D, UWorld* World, AEICoopSession
 		else
 		{
 			RecordPool(D, World, Args[1], PoolNear(World, At, 1.0), Entity, PC->PresentationActor(Entity) != nullptr);
-			PC->GuestLookAt(At);
+			PC->FieldLookAt(At);
 			if (auto* Camera = PC->HUDCameraPawn())
 			{
 				// Capture the ground from above the ruins rather than through the columns.
@@ -813,6 +1052,16 @@ bool RunLoadingCoverCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UW
 		if (!D.CoverAckMode.IsEmpty() || (Rest != TEXT("initial") && Rest != TEXT("refresh") && Rest != TEXT("world")))
 			Result = TEXT("invalid cover hold");
 		else D.CoverAckMode = Rest;
+	}
+	else if (Cmd == TEXT("coverretry"))
+	{
+		// GH-360: a Hello sent while waiting for the first roster reaches the host after
+		// it has sent that roster. Hold the gameplay ack so the reply lands before activation.
+		FEICoopManifest Manifest;
+		FString Error;
+		if (!PC || !D.CoverAck || !EICoopSessionIdentity::Manifest(PC, Manifest, Error))
+			Result = TEXT("no pending guest");
+		else PC->ServerSessionHello(Manifest, PC->SessionDisplayName(), FGuid());
 	}
 	else if (Cmd == TEXT("coverrelease"))
 	{
@@ -1002,7 +1251,7 @@ bool RunInteractionProbe(FCoopMenuDriverState& D,UWorld* World,AEIPlayGameMode* 
         if(Rest==TEXT("start")) {
             const int64 Own=OwnHeroEntity(PC);
             if(!Own || !PC->SelectHUD(Own))Result=TEXT("interaction actor unavailable");
-            else PC->SetGuestDirectMode(2);
+            else PC->SeatPadView(2);
         } else if(Rest==TEXT("down") || Rest==TEXT("up")) {
             const auto Keys=AEIPlayerController::OptionKeysNow(TEXT("direct_interact"));
             if(Keys.IsEmpty())Result=TEXT("interact has no key");
@@ -1011,7 +1260,7 @@ bool RunInteractionProbe(FCoopMenuDriverState& D,UWorld* World,AEIPlayGameMode* 
             const auto Pick=PC->FieldDirectInteractionTarget(true);
             int32 W=0,H=0;PC->GetViewportSize(W,H);
             Record(D,TEXT("interaction_target"),double(Pick.Unit));
-            Record(D,TEXT("interaction_crosshair"),double(PC->HUDUnitAt(W*.5f,H*.5f,int64(PC->FieldDirectLeader()))));  // CL-460
+            Record(D,TEXT("interaction_crosshair"),double(PC->FieldUnitAtScreen(FVector2D(W*.5f,H*.5f),PC->FieldDirectLeader())));  // CL-460
             Record(D,TEXT("interaction_inputs"),PC->FieldDirectInteracts);
             if(const auto* HUD=Cast<AEIHUD>(PC->GetHUD())) {
                 HUD->ControlGuideFields(*D.Report);
@@ -1019,14 +1268,14 @@ bool RunInteractionProbe(FCoopMenuDriverState& D,UWorld* World,AEIPlayGameMode* 
                 D.Report->SetStringField(TEXT("reticle_status"),HUD->ReticleStatus);
             }
             const auto* View=Pick.Unit?PC->HUDView(Pick.Unit):nullptr;
-            D.Report->SetBoolField(TEXT("interaction_loot_candidate"),View && !View->alive && (View->targetTraits&ei::unitview::trait(ei::unitview::TargetTrait::Lootable)));
+            D.Report->SetBoolField(TEXT("interaction_loot_candidate"),View && !View->alive && ei::unitview::hasTrait(View->targetTraits, ei::unitview::TargetTrait::Lootable));
             if(!View)Result=TEXT("no nearby interaction candidate");
         } else Result=TEXT("unknown interaction probe");
     }
     else if(Cmd==TEXT("producerpause") && Mode) {
         auto* Host=Cast<AEIPlayerController>(World->GetFirstPlayerController());
         if(!Host)Result=TEXT("host controller unavailable");
-        else {Host->SetClockSector(0);if(!Host->IsPaused())Result=TEXT("pause refused");}
+        else {Host->FieldClock(0);if(!Host->IsPaused())Result=TEXT("pause refused");}
     }
     else if(Cmd==TEXT("interactionreport") && Mode) {
         const auto* Session=UEICoopSessionSubsystem::Get(World);

@@ -1,14 +1,22 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICoopSessionIdentity.h"
 #include "EICameraPawn.h"
+#include "EICoopTestSeat.h"
+#include "EICoopReplica.h"
+#include "EICoopState.h"
+#include "EICoopViewWire.h"
+#include "EIGameData.h"
+#include "EIMapActor.h"
 #include "EICoopHudState.h"
 #include "EICoopSessionPlayerController.h"
 #include "EIOptions.h"
+#include "Misc/FileHelper.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
 #include "Engine/Engine.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -81,7 +89,7 @@ bool DirectCoverSeats(FAutomationTestBase& Test, FEIDirectCoverSeats& S)
     (S).Guest->HUDCamera = (S).GuestCam; \
     (S).Host->Selected.Reset();(S).Host->Selected.Add((S).Leader); \
     (S).Host->DirectMode = 3;(S).Host->DirectUnit = (S).Leader; \
-    (S).Guest->GuestDirect.Mode = 3;(S).Guest->GuestDirect.Entity = 41; \
+    (S).Guest->DirectMode = 3;(S).Guest->GuestDirect.Entity = 41; \
     (S).Guest->GuestState.Clock = 1
 
 // CL-451: a held direct view whose control usable() refuses had two copies: the host's TickDirectView covered it (no
@@ -120,7 +128,7 @@ bool FEICoopOneDirectCoverTest::RunTest(const FString& Parameters)
 
     // An Esc load refuses usable(): the host's held view is covered.
     S.Mode->bEscLoading = true;
-    TestTrue(TEXT("host: an Esc load covers the held view"), Host->FieldDirectCovered());
+    TestTrue(TEXT("host: an Esc load covers the held view"), Host->FieldDirectCovered(Host->FieldDirectBody()));
     // Before the view has taken its leader the cover holds the stick too (not can: _neutral).
     Host->DirectUnit.Reset();
     Host->bDirectWaitNeutral = false;
@@ -149,7 +157,7 @@ bool FEICoopOneDirectCoverTest::RunTest(const FString& Parameters)
     Host->SetPause(true);
     if (TestTrue(TEXT("host: its world pauses"), Host->FieldDirectPaused()))
     {
-        TestFalse(TEXT("host: the pause does not cover the held view (before: it did)"), Host->FieldDirectCovered());
+        TestFalse(TEXT("host: the pause does not cover the held view (before: it did)"), Host->FieldDirectCovered(Host->FieldDirectBody()));
         TestFalse(TEXT("host: no strike or use in the pause"), Host->FieldDirectControlAllowed());
     }
     Host->SetPause(false);
@@ -188,14 +196,72 @@ bool FEICoopOneDirectCoverTest::RunTest(const FString& Parameters)
 
     // A guest without its leader drawn holds no view to cover; its covered control is the same function.
     TestNull(TEXT("guest without a drawn leader: no body"), Guest->FieldDirectBody());
-    TestFalse(TEXT("guest without a drawn leader: nothing covered"), Guest->FieldDirectCovered());
-    Guest->GuestDirect.WaitNeutral = false;
-    Guest->GuestDirect.PostureHeld = 0.5f;
+    TestFalse(TEXT("guest without a drawn leader: nothing covered"), Guest->FieldDirectCovered(Guest->FieldDirectBody()));
+    Guest->bDirectWaitNeutral = false;
+    Guest->PostureHeld = 0.5f;
     Guest->bShowMouseCursor = false;
     Guest->FieldCoverDirect();
-    TestTrue(TEXT("guest: the covered view waits for neutral"), Guest->GuestDirect.WaitNeutral);
-    TestEqual(TEXT("guest: the posture's hold ends"), Guest->GuestDirect.PostureHeld, -1.0f);
+    TestTrue(TEXT("guest: the covered view waits for neutral"), Guest->bDirectWaitNeutral);
+    TestEqual(TEXT("guest: the posture's hold ends"), Guest->PostureHeld, -1.0f);
     TestTrue(TEXT("guest: the pointer is freed"), Guest->bShowMouseCursor);
+
+    // A window focus change can flush input between the key down and up.
+    if (auto* AI = Cast<AEIUnitAI>(Leader->GetController()))
+    {
+        Host->PostureHeld = Guest->PostureHeld = .75f;
+        AI->DirectInputs.post({1, 0, 0, -1});
+        TestTrue(TEXT("host queues a strike before focus loss"), AI->DirectInputPending());
+        Host->FlushPressedKeys();
+        Guest->FlushPressedKeys();
+        TestFalse(TEXT("host cancels the queued strike on focus loss"), AI->DirectInputPending());
+        TestEqual(TEXT("host drops the posture hold on focus loss"), Host->PostureHeld, -1.0f);
+        TestEqual(TEXT("guest drops the posture hold on focus loss"), Guest->PostureHeld, -1.0f);
+    }
+
+    // The old leader is gone and the next living selection has not arrived yet.
+    // Even with no body left to release, neither view can retain an input hold.
+    S.Mode->bEscLoading = false;
+    Host->Selected.Reset();
+    Host->DirectUnit.Reset();
+    Guest->GuestDirect.Entity = 0;
+    Host->bShowMouseCursor = Guest->bShowMouseCursor = false;
+    Host->PostureHeld = Guest->PostureHeld = .75f;
+    Host->TickDirectView(0.0f);
+    Guest->TickDirectView(0.0f);
+    TestTrue(TEXT("host frees the pointer with no remaining leader"), Host->bShowMouseCursor);
+    TestTrue(TEXT("guest frees the pointer with no remaining leader"), Guest->bShowMouseCursor);
+    TestEqual(TEXT("host drops the posture hold with no leader"), Host->PostureHeld, -1.0f);
+    TestEqual(TEXT("guest drops the posture hold with no leader"), Guest->PostureHeld, -1.0f);
+
+    // Real controller lifetime, including a guest whose driver has already gone. Do not
+    // let that seat keep a captured viewport, a held leader or a drag on the next map.
+    Host->Player = NewObject<ULocalPlayer>(GEngine);
+    Guest->Player = NewObject<ULocalPlayer>(GEngine);
+    if (!TestTrue(TEXT("each simulated seat owns a local player"), Host->IsLocalController() && Guest->IsLocalController())) return false;
+    Host->DispatchBeginPlay();
+    Guest->DispatchBeginPlay();
+    if (!TestTrue(TEXT("both controllers began"), Host->HasActorBegunPlay() && Guest->HasActorBegunPlay())) return false;
+    TestEqual(TEXT("the authority enters field input once at start"), Host->FieldInputModes, 1);
+    TestEqual(TEXT("the unadmitted seat cannot take input"), Guest->FieldInputModes, 0);
+    EI_DIRECT_COVER_DRIVE(S);
+    Host->bDirectCaptured = Guest->bDirectCaptured = true;
+    Host->bDirectWalking = Guest->bDirectWalking = true;
+    Host->FieldActivateInput(false);
+    Guest->FieldActivateInput(false);
+    TestEqual(TEXT("a refresh respects host mouse look"), Host->FieldInputModes, 1);
+    TestEqual(TEXT("a refresh respects guest mouse look"), Guest->FieldInputModes, 0);
+    Host->FieldGesture.active = Guest->FieldGesture.active = true;
+    Host->PostureHeld = Guest->PostureHeld = .75f;
+    Host->RouteEndPlay(EEndPlayReason::LevelTransition);
+    Guest->RouteEndPlay(EEndPlayReason::LevelTransition);
+    TestFalse(TEXT("host releases the viewport on travel"), Host->bDirectCaptured);
+    TestFalse(TEXT("guest releases the viewport on travel"), Guest->bDirectCaptured);
+    TestFalse(TEXT("host disarms its field drag on travel"), Host->FieldGesture.active);
+    TestFalse(TEXT("guest disarms its field drag on travel"), Guest->FieldGesture.active);
+    TestFalse(TEXT("host releases its leader on travel"), Host->DirectUnit.IsValid() || Host->bDirectWalking);
+    TestFalse(TEXT("guest releases its leader on travel"), Guest->GuestDirect.Entity != 0 || Guest->bDirectWalking);
+    TestEqual(TEXT("host clears held posture on travel"), Host->PostureHeld, -1.0f);
+    TestEqual(TEXT("guest clears held posture on travel"), Guest->PostureHeld, -1.0f);
     return !HasAnyErrors();
 }
 
@@ -219,7 +285,7 @@ bool FEICoopOneDirectTakeTest::RunTest(const FString& Parameters)
     if (!TestNotNull(TEXT("a second party unit"), Other)) return false;
     if (!Other->GetController()) Other->SpawnDefaultController();
     Other->bPlayerUnit = true;
-    ON_SCOPE_EXIT {Host->DirectMode = 1;Host->DirectUnit.Reset();Host->Selected.Reset();Guest->GuestDirect.Entity = 0;Guest->GuestDirect.Mode = 1;};
+    ON_SCOPE_EXIT {Host->DirectMode = 1;Host->DirectUnit.Reset();Host->Selected.Reset();Guest->GuestDirect.Entity = 0;Guest->DirectMode = 1;};
     // The host's leader stays selected: the way back centres on the hero the view held, not on the selection.
     Host->Selected.Reset();Host->Selected.Add(S.Leader);
     struct FSeat
@@ -235,10 +301,10 @@ bool FEICoopOneDirectTakeTest::RunTest(const FString& Parameters)
             [Host](int32 M) { Host->DirectMode = M; },
             [Host] { return Host->DirectTilt; }, [Host](float T) { Host->DirectTilt = T; }},
         {Guest, S.GuestCam, TEXT("guest"), 41, 42,
-            [Guest] { return Guest->GuestDirect.Pointer; }, [Guest](bool b) { Guest->GuestDirect.Pointer = b; },
-            [Guest] { return Guest->GuestDirect.WaitNeutral; }, [Guest](bool b) { Guest->GuestDirect.WaitNeutral = b; },
-            [Guest](int32 M) { Guest->GuestDirect.Mode = M; },
-            [Guest] { return Guest->GuestDirect.Tilt; }, [Guest](float T) { Guest->GuestDirect.Tilt = T; }},
+            [Guest] { return Guest->bDirectPointer; }, [Guest](bool b) { Guest->bDirectPointer = b; },
+            [Guest] { return Guest->bDirectWaitNeutral; }, [Guest](bool b) { Guest->bDirectWaitNeutral = b; },
+            [Guest](int32 M) { Guest->DirectMode = M; },
+            [Guest] { return Guest->DirectTilt; }, [Guest](float T) { Guest->DirectTilt = T; }},
     };
     for (const FSeat& Seat : Seats)
     {
@@ -247,9 +313,60 @@ bool FEICoopOneDirectTakeTest::RunTest(const FString& Parameters)
         Seat.Cam->SetPose(FVector(900, -1900, 0), 30.0f, 1500.0f, 10.0f);
         FVector At; float Yaw, Distance, Tilt;
         Seat.Cam->GetPose(At, Yaw, Distance, Tilt);
+        AActor* First = S.Leader;
+        AActor* Second = Other;
+        if (Seat.Field == Guest)
+        {
+            // Drive the real replicas. The guest used to take the host's actors without checking their identities.
+            const auto Stats = S.World->GetGameInstance()->GetSubsystem<UEIGameDataSubsystem>()->UnitStats(TEXT("Human Hero"));
+            Guest->ReplicaMap = S.World->SpawnActor<AEIMapActor>();
+            Guest->bHeldPresentation = true;
+            auto& Client = *Guest->CoopClient;
+            Client.Baseline = true;Client.Epoch = 3;Client.LocalPlayer = 1;Client.Owned = 41;
+            const auto Show = [&](AEIUnit& U, int64 Entity) -> AActor*
+            {
+                EICoopTestSeat::Set(S.World, NM_Standalone);
+                U.Stats.MaxHP = 30;U.HP = 20;
+                auto Meta = EICoopViewWire::Capture(U, Entity, 1);
+                Meta.Version = 1;Meta.Owner = 1;Meta.Party = true;Meta.MaxHealth = 30;
+                Meta.Look.Prototype = TEXT("Human Hero");Meta.Look.Template = Stats.Figure;Meta.Look.Complexion = Stats.Complexion;
+                const auto Motion = EICoopViewWire::CaptureMotion(U, Entity, 1);
+                EICoopTestSeat::Set(S.World, NM_Client);
+                auto* Replica = S.World->SpawnActor<AEICoopReplica>();
+                if (!Replica || !Replica->InitializeReadView(EICoopViewWire::Decode(Meta, 3), Motion, 1)) return nullptr;
+                Guest->Replicas.Add(Entity, Replica);
+                return Replica;
+            };
+            First = Show(*S.Leader, 41);
+            Second = Show(*Other, 42);
+            if (!TestTrue(TEXT("two guest bodies"), First && Second && Guest->HUDSubject(41) == First && Guest->HUDSubject(42) == Second)) return false;
+        }
         // The view's first leader keeps the tactical pose.
-        Seat.Field->FieldDirectTake(Seat.Cam, S.Leader, Seat.First);
+        Seat.Field->FieldDirectTake(Seat.Cam, First, Seat.Second);
+        TestTrue(N + TEXT(": a mismatched body and key cannot take control"),
+            !Seat.Field->SeatDirectHeld() && !Seat.Field->DirectPose.bSaved);
+        Seat.Field->FieldDirectTake(Seat.Cam, First, Seat.First);
         TestTrue(N + TEXT(": the view holds its leader"), Seat.Field->SeatDirectHeld() == Seat.First);
+        if (Seat.Field == Host)
+        {
+            // Moving the aim-wheel cursor must not send a look to the idle leader. Movement is still available.
+            const double Before = S.Leader->GetActorRotation().Yaw;
+            Host->DirectHeading = 63.147f;
+            Host->bAimWheelOpen = true;
+            Host->FieldDirectLegs({}, false, .03f);
+            TestTrue(TEXT("the open wheel does not turn the idle host"), FMath::IsNearlyEqual(S.Leader->GetActorRotation().Yaw, Before, .001));
+            Host->bAimWheelOpen = false;
+            Host->FieldDirectLegs({}, false, .03f);
+            TestTrue(TEXT("the returning look keeps local precision"), FMath::IsNearlyEqual(S.Leader->GetActorRotation().Yaw, 63.147, .001));
+            ei::direct::ControlFrame Forward;
+            Forward.moving = true;
+            Forward.x = .6f;
+            Forward.y = -.8f;
+            Host->FieldDirectLegs(Forward, true, .03f);
+            TestTrue(TEXT("the first held actor steers in world space"), S.Leader->IsDirectSteering()
+                && S.Leader->DirectSteer.Equals(FVector2D(.6, -.8), .001));
+            TestTrue(TEXT("a local move needs no packet timeout"), S.Leader->DirectSteerUntil < 0);
+        }
         TestTrue(N + TEXT(": the tactical pose is kept"), Seat.Field->DirectPose.bSaved);
         TestTrue(N + TEXT(": the stick waits for neutral"), Seat.Neutral());
         // The leader switch: the pointer stays, the stick waits again, the kept pose is the tactical one.
@@ -257,9 +374,17 @@ bool FEICoopOneDirectTakeTest::RunTest(const FString& Parameters)
         Seat.SetPointer(true);
         Seat.SetNeutral(false);
         Seat.SetTilt(-31.0f);  // the pitch the player set in the view
-        Seat.Field->FieldDirectTake(Seat.Cam, Other, Seat.Second);
+        Seat.Field->FieldDirectTake(Seat.Cam, Second, Seat.First);
+        TestTrue(N + TEXT(": a stale switch cannot drop the previous leader or reset input"),
+            Seat.Field->SeatDirectHeldBody() == First && !Seat.Neutral());
+        Seat.Field->FieldDirectTake(Seat.Cam, Second, Seat.Second);
         TestEqual(N + TEXT(": PAR-0aad55f: the switch keeps the player's pitch (before: -7)"), Seat.Tilt(), -31.0f);
         TestTrue(N + TEXT(": the view takes the other leader"), Seat.Field->SeatDirectHeld() == Seat.Second);
+        if (Seat.Field == Host)
+        {
+            const auto* AI = Cast<AEIUnitAI>(S.Leader->GetController());
+            TestTrue(TEXT("the former leader stops and returns to its AI"), AI && !AI->bDirectControlled && !S.Leader->IsDirectSteering());
+        }
         TestTrue(N + TEXT(": the switch waits for neutral (before: the host's did not)"), Seat.Neutral());
         TestTrue(N + TEXT(": the switch keeps the pointer (before: a guest's dropped it)"), Seat.Pointer());
         // The way back: the tactical view, the kept pose, centred on the hero held.
@@ -274,9 +399,9 @@ bool FEICoopOneDirectTakeTest::RunTest(const FString& Parameters)
         TestEqual(N + TEXT(": the tactical yaw returns"), BackYaw, Yaw);
         TestEqual(N + TEXT(": the tactical distance returns"), BackDistance, Distance);
         TestEqual(N + TEXT(": the tactical tilt returns"), BackTilt, Tilt);
+        TestTrue(N + TEXT(": both seats centre on the body held"), FVector2D(BackAt).Equals(FVector2D(Second->GetActorLocation()), 1.0));
     }
-    // A guest's held replica is not drawn here (no client world): its centring is a pair run's. The host's centres on
-    // the hero it held.
+    EICoopTestSeat::Set(S.World, NM_Standalone);
     FVector HostAt; float HostYaw, HostDistance, HostTilt;
     S.HostCam->GetPose(HostAt, HostYaw, HostDistance, HostTilt);
     TestTrue(TEXT("host: centred on the hero held (before: on the selected leader)"),
@@ -327,7 +452,7 @@ bool FEICoopOneCancelPressTest::RunTest(const FString& Parameters)
     // In a direct view's mouse look the right press is the view's (direct.handle_input), on every seat.
     Host->Selected.Reset();Host->Selected.Add(S.Leader);
     Host->DirectMode = 3;Host->DirectUnit = S.Leader;Host->bDirectPointer = false;
-    Guest->GuestDirect.Mode = 3;Guest->GuestDirect.Entity = 41;Guest->GuestDirect.Pointer = false;
+    Guest->DirectMode = 3;Guest->GuestDirect.Entity = 41;Guest->bDirectPointer = false;
     for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
     {
         const FString N = Seat == Host ? TEXT("host") : TEXT("guest");
@@ -508,7 +633,8 @@ bool FEICoopOneWorldClickTest::RunTest(const FString& Parameters)
     Host->PendingSpell = TEXT("fireball");
     Host->FieldWorldClick(A, B, true, false);
     TestTrue(TEXT("host: the picked spell takes the frame and ends"), Host->PendingSpell.IsEmpty());
-    Guest->GuestBelt = TEXT("potion");
+    if (!EICoopTestSeat::PickGuestPotion(*this, *Guest, *S.Leader)) return false;
+    ON_SCOPE_EXIT { EICoopTestSeat::Set(S.World, NM_Standalone); };
     Guest->FieldWorldClick(A, B, true, false);
     TestTrue(TEXT("guest: the picked belt item takes the frame and ends"), Guest->GuestBelt.IsEmpty());
     return !HasAnyErrors();
@@ -576,9 +702,9 @@ bool FEICoopOneDirectSwitchTest::RunTest(const FString& Parameters)
 
     // A guest outside the session's world: its tactical request waits.
     TestFalse(TEXT("guest outside the session's world: no view change"), Guest->FieldDirectSwitchReady());
-    Guest->SetGuestDirectMode(1);
-    Guest->TickGuestDirect(0.0f);
-    TestEqual(TEXT("guest: the request waits for can_switch (before: it went through)"), Guest->GuestDirectMode(), 3);
+    Guest->SeatPadView(1);
+    Guest->TickDirectView(0.0f);
+    TestEqual(TEXT("guest: the request waits for can_switch (before: it went through)"), Guest->DirectViewMode(), 3);
     TestEqual(TEXT("guest: the saved view stays (before: tactical was kept)"), EIOptions::Get("control_mode"), 3);
 
     // The open aim wheel refuses can_switch (wheel.visible) on every seat.
@@ -596,8 +722,9 @@ bool FEICoopOneDirectSwitchTest::RunTest(const FString& Parameters)
     // under the open wheel too (before: batch 11's gate held a guest's Auto and option view; the host's had held them
     // behind its usable view).
     EIOptions::Keep("control_mode", 2);
-    Guest->TickGuestDirect(0.0f);
-    TestEqual(TEXT("guest: the option's view needs no can_switch"), Guest->GuestDirectMode(), 2);
+    Guest->ApplyControlMode();
+    Guest->TickDirectView(0.0f);
+    TestEqual(TEXT("guest: the option's view needs no can_switch"), Guest->DirectViewMode(), 2);
     Host->ApplyControlMode();
     Host->TickDirectView(0.0f);
     if (Host->FieldPadReady()) TestEqual(TEXT("host: the option's view needs no can_switch"), Host->DirectMode, 2);
@@ -618,23 +745,23 @@ bool FEICoopOneDirectKeysTest::RunTest(const FString& Parameters)
     EI_DIRECT_COVER_DRIVE(S);
     AEIPlayerController* Host = S.Host;
     AEICoopSessionPlayerController* Guest = S.Guest;
-    ON_SCOPE_EXIT {Host->bAimWheelOpen = false;Guest->bAimWheelOpen = false;Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
+    ON_SCOPE_EXIT {Host->bAimWheelOpen = false;Guest->bAimWheelOpen = false;Host->bDirectPointer = false;Guest->bDirectPointer = false;
         Host->DirectMode = 1;Host->DirectUnit.Reset();Host->Selected.Reset();};
 
     // A guest outside the session's world: its direct keys are refused and the posture's hold ends.
-    Guest->GuestDirect.PostureHeld = 0.5f;
+    Guest->PostureHeld = 0.5f;
     TestFalse(TEXT("guest outside the session's world: no direct keys"), Guest->FieldDirectControlAllowed());
-    Guest->TickGuestKeys(0.0f);
-    TestEqual(TEXT("guest outside the session's world: the posture's hold ends (before: kept)"), Guest->GuestDirect.PostureHeld, -1.0f);
+    Guest->TickDirectView(0.0f);
+    TestEqual(TEXT("guest outside the session's world: the posture's hold ends (before: kept)"), Guest->PostureHeld, -1.0f);
 
     // The Tab pointer and the open wheel refuse them on every seat; the click that closed the wheel does not.
-    Host->bDirectPointer = true;Guest->GuestDirect.Pointer = true;
+    Host->bDirectPointer = true;Guest->bDirectPointer = true;
     TestFalse(TEXT("host: the pointer refuses the direct keys"), Host->FieldDirectControlAllowed());
     TestFalse(TEXT("guest: the pointer refuses the direct keys"), Guest->FieldDirectControlAllowed());
     Host->PostureHeld = 0.5f;
     Host->TickDirectView(0.0f);
     TestEqual(TEXT("host: a refused key gate ends the posture's hold"), Host->PostureHeld, -1.0f);
-    Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
+    Host->bDirectPointer = false;Guest->bDirectPointer = false;
     Host->bAimWheelOpen = true;Guest->bAimWheelOpen = true;
     TestFalse(TEXT("host: the wheel up refuses the direct keys"), Host->FieldDirectControlAllowed());
     TestFalse(TEXT("guest: the wheel up refuses the direct keys"), Guest->FieldDirectControlAllowed());
@@ -649,25 +776,25 @@ bool FEICoopOneDirectKeysTest::RunTest(const FString& Parameters)
     // CL-499: direct_control.gd "direct_pointer" was two copies, the host's TickDirectView block and the guest's
     // ToggleGuestDirectPointer. Every seat runs FieldDirectTogglePointer: the pointer flips, the posture's hold ends and
     // the stick waits for neutral.
-    const auto Pointer = [&](AEICampaignViewController* Seat) { return Seat == Host ? Host->bDirectPointer : Guest->GuestDirect.Pointer; };
+    const auto Pointer = [&](AEICampaignViewController* Seat) { return Seat->HasDirectPointer(); };
     for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
     {
         const FString Who = Seat == Host ? TEXT("host") : TEXT("guest");
-        Host->bDirectWaitNeutral = false;Guest->GuestDirect.WaitNeutral = false;
-        Host->PostureHeld = 0.5f;Guest->GuestDirect.PostureHeld = 0.5f;
+        Host->bDirectWaitNeutral = false;Guest->bDirectWaitNeutral = false;
+        Host->PostureHeld = 0.5f;Guest->PostureHeld = 0.5f;
         const bool bWas = Pointer(Seat);
         const int32 Toggles = Seat->FieldDirectPointerToggles;
         Seat->FieldDirectTogglePointer();
         TestEqual(Who + TEXT(": the toggle flips the pointer"), Pointer(Seat), !bWas);
         TestEqual(Who + TEXT(": through the shared toggle"), Seat->FieldDirectPointerToggles, Toggles + 1);
-        TestTrue(Who + TEXT(": the stick waits for neutral"), Seat == Host ? Host->bDirectWaitNeutral : Guest->GuestDirect.WaitNeutral);
-        TestEqual(Who + TEXT(": the posture's hold ends"), Seat == Host ? Host->PostureHeld : Guest->GuestDirect.PostureHeld, -1.0f);
+        TestTrue(Who + TEXT(": the stick waits for neutral"), Seat == Host ? Host->bDirectWaitNeutral : Guest->bDirectWaitNeutral);
+        TestEqual(Who + TEXT(": the posture's hold ends"), Seat == Host ? Host->PostureHeld : Guest->PostureHeld, -1.0f);
         Seat->FieldDirectTogglePointer();
         TestEqual(Who + TEXT(": a second toggle hides it again"), Pointer(Seat), bWas);
     }
 
     // CL-956. A pad press belongs to the direct tick so simultaneous keyboard and pad input can toggle only once.
-    Host->DirectMode = Guest->GuestDirect.Mode = 2;
+    Host->DirectMode = Guest->DirectMode = 2;
     for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
     {
         const FString Who = Seat == Host ? TEXT("host") : TEXT("guest");
@@ -684,16 +811,16 @@ bool FEICoopOneDirectKeysTest::RunTest(const FString& Parameters)
         TestFalse(Who + TEXT(": the second pad tap hides the pointer"), Seat->GamepadPointer());
     }
     // CL-957. Each seat owns its tactical pointer. The direct view reads its own pointer instead.
-    Host->DirectMode = Guest->GuestDirect.Mode = 1;
+    Host->DirectMode = Guest->DirectMode = 1;
     Host->FieldPadAction(TEXT("pointer"), 0, false);
     TestTrue(TEXT("host: tactical pointer toggles immediately"), Host->GamepadPointer());
     TestFalse(TEXT("guest: a host tap leaves this pointer off"), Guest->GamepadPointer());
     Guest->FieldPadAction(TEXT("pointer"), 0, false);
     TestTrue(TEXT("guest: tactical pointer toggles immediately"), Guest->GamepadPointer());
-    Host->DirectMode = Guest->GuestDirect.Mode = 3;
+    Host->DirectMode = Guest->DirectMode = 3;
     TestFalse(TEXT("host: tactical pointer stays out of first person"), Host->GamepadPointer());
     TestFalse(TEXT("guest: tactical pointer stays out of first person"), Guest->GamepadPointer());
-    Host->DirectMode = Guest->GuestDirect.Mode = 1;
+    Host->DirectMode = Guest->DirectMode = 1;
     TestTrue(TEXT("both tactical pointers are retained"), Host->GamepadPointer() && Guest->GamepadPointer());
     Host->FieldPadAction(TEXT("pointer"), 0, false);
     Guest->FieldPadAction(TEXT("pointer"), 0, false);
@@ -714,7 +841,7 @@ bool FEICoopOneDirectKeysTest::RunTest(const FString& Parameters)
         Seat->PlayerInput->InputKey(FInputKeyEventArgs::CreateSimulated(EKeys::Tab, IE_Pressed, 1.0f));
         Seat->PlayerInput->ProcessInputStack({}, 0.0f, false);
     };
-    Host->DirectMode = 3;Guest->GuestDirect.Mode = 3;  // both seats in first person (the tick above may have left it)
+    Host->DirectMode = 3;Guest->DirectMode = 3;  // both seats in first person (the tick above may have left it)
     PressTab(Host);
     PressTab(Guest);
     if (!TestTrue(TEXT("Tab is down on both seats"), Host->IsInputKeyDown(EKeys::Tab) && Guest->IsInputKeyDown(EKeys::Tab))) return false;
@@ -730,9 +857,9 @@ bool FEICoopOneDirectKeysTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("guest: the wheel up: Tab is not the pointer's (before: it was)"), Guest->FieldTabIsPointer());
     Host->bAimWheelOpen = Guest->bAimWheelOpen = false;
     Guest->GuestDirect.Entity = 0;  // the direct view chosen, its leader not taken yet
-    Guest->GuestDirect.Pointer = true;
+    Guest->bDirectPointer = true;
     TestTrue(TEXT("guest: a missing body does not change the direct pointer read"), Guest->GamepadPointer());
-    Guest->GuestDirect.Pointer = false;
+    Guest->bDirectPointer = false;
     TestEqual(TEXT("guest: a direct view's Tab is the pointer's before it drives, when the view can switch (before: only while driving)"),
         Guest->FieldTabIsPointer(), Guest->FieldDirectSwitchReady());
     // PAR-3b189a7: the pointer on another key (Q) takes that key, not the literal Tab: "obj" on Q stays out.
@@ -747,7 +874,7 @@ bool FEICoopOneDirectKeysTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("guest: Q is the pointer's (before: obj ran too)"), Guest->FieldTabIsPointer(), Guest->FieldDirectSwitchReady());
     }
     BindPointer("Tab");
-    Host->DirectMode = 1;Guest->GuestDirect.Mode = 1;
+    Host->DirectMode = 1;Guest->DirectMode = 1;
     TestFalse(TEXT("host: the tactical view's Tab opens the quests"), Host->FieldTabIsPointer());
     TestFalse(TEXT("guest: the tactical view's Tab opens the quests"), Guest->FieldTabIsPointer());
 
@@ -759,54 +886,56 @@ bool FEICoopOneDirectKeysTest::RunTest(const FString& Parameters)
         for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
         {
             const FString Who = FString::Printf(TEXT("%s %d to %d"), Seat == Host ? TEXT("host") : TEXT("guest"), C.From, C.To);
-            Host->bDirectPointer = true;Guest->GuestDirect.Pointer = true;
-            Host->bDirectWaitNeutral = false;Guest->GuestDirect.WaitNeutral = false;
+            Host->bDirectPointer = true;Guest->bDirectPointer = true;
+            Host->bDirectWaitNeutral = false;Guest->bDirectWaitNeutral = false;
             const int32 Changes = Seat->FieldDirectViewChanges;
             Seat->FieldDirectViewChange(C.From, C.To);
             TestEqual(Who + TEXT(": through the shared change"), Seat->FieldDirectViewChanges, Changes + 1);
             TestFalse(Who + TEXT(": the pointer hides"), Pointer(Seat));
             TestEqual(Who + TEXT(": the stick waits for neutral only to or from tactical (before: a guest always waited)"),
-                Seat == Host ? Host->bDirectWaitNeutral : Guest->GuestDirect.WaitNeutral, C.bWaits);
+                Seat == Host ? Host->bDirectWaitNeutral : Guest->bDirectWaitNeutral, C.bWaits);
         }
     Host->bDirectPointer = true;
     Host->FieldDirectViewChange(3, 3);
     TestTrue(TEXT("host: the same view changes nothing"), Host->bDirectPointer);
-    Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
+    Host->bDirectPointer = false;Guest->bDirectPointer = false;
 
     // CL-495: the shoulder view's wheel zoom asks direct_control.gd handle_input's gate (usable() and not pointer) on
     // every seat. A guest outside the session's world (no FieldPadReady) and a pointer refuse it. Before, the guest
     // zoomed whenever it drove a unit without the pointer and its own world was not paused.
-    Host->DirectMode = 2;Guest->GuestDirect.Mode = 2;Guest->GuestDirect.Entity = 41;
+    Host->DirectMode = 2;Guest->DirectMode = 2;Guest->GuestDirect.Entity = 41;
     for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
     {
         const FString Who = Seat == Host ? TEXT("host") : TEXT("guest");
         AEICameraPawn* Cam = Seat == Host ? S.HostCam : S.GuestCam;
         for (const bool bPointer : {false, true})
         {
-            Host->bDirectPointer = bPointer;Guest->GuestDirect.Pointer = bPointer;
+            Host->bDirectPointer = bPointer;Guest->bDirectPointer = bPointer;
             const bool bAllowed = Seat->FieldDirectControlAllowed();
             if (bPointer) TestFalse(Who + TEXT(": the pointer refuses direct control"), bAllowed);
             const float Was = Cam->DirectShoulderDistance();
             const float Notch = Was > 300.0f ? 1.0f : -1.0f;
-            if (Seat == Host) Host->ApplyCameraWheel(Cam, Notch, Host->DirectMode, false);
-            else Guest->ApplyCameraWheel(Cam, Notch, Guest->GuestDirect.Mode, false);
+            Seat->FieldCameraWheel(Notch);
             TestEqual(Who + (bPointer ? TEXT(" with the pointer") : TEXT("")) + TEXT(": the wheel zooms exactly when direct control is allowed"),
                 Cam->DirectShoulderDistance() != Was, bAllowed);
         }
     }
     TestFalse(TEXT("guest outside the session's world: no direct control, so no zoom"), Guest->FieldDirectControlAllowed());
-    Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
+    Host->bDirectPointer = false;Guest->bDirectPointer = false;
 
     // CL-496: the tactical camera's gate is camera_rig.gd _input_blocked on every seat (FieldCameraBlocked). The open aim
     // wheel stops it on both; before, a guest panned under it.
-    Host->DirectMode = 1;Host->DirectUnit.Reset();Guest->GuestDirect.Mode = 1;Guest->GuestDirect.Entity = 0;
+    Host->DirectMode = 1;Host->DirectUnit.Reset();Guest->DirectMode = 1;Guest->GuestDirect.Entity = 0;
     Host->bAimWheelOpen = true;Guest->bAimWheelOpen = true;
-    TestTrue(TEXT("host: the aim wheel stops the tactical camera"), Host->CameraInputBlocked() && Host->FieldCameraBlocked());
-    TestTrue(TEXT("guest: the aim wheel stops the tactical camera"), Guest->FieldCameraBlocked());
-    TestFalse(TEXT("guest: its camera takes no keys under the aim wheel (before: it panned)"), Guest->GuestTacticalCameraOn());
-    Host->bAimWheelOpen = false;Guest->bAimWheelOpen = false;
-    TestEqual(TEXT("host: its camera block is the shared one"), Host->CameraInputBlocked(), Host->FieldCameraBlocked());
-    TestEqual(TEXT("guest: its camera takes keys exactly when the shared gate is clear"), Guest->GuestTacticalCameraOn(), !Guest->FieldCameraBlocked());
+    for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
+    {
+        const FString Who = Seat == Host ? TEXT("host") : TEXT("guest");
+        auto* Camera = Seat == Host ? S.HostCam : S.GuestCam;
+        TestTrue(Who + TEXT(": the aim wheel blocks the camera"), Seat->FieldCameraBlocked());
+        TestFalse(Who + TEXT(": no tactical input while aiming"), Seat->FieldTacticalInput(*Camera));
+        Seat->bAimWheelOpen = false;
+        TestEqual(Who + TEXT(": camera keys follow the field gate"), Seat->FieldTacticalInput(*Camera), !Seat->FieldCameraBlocked());
+    }
 
     // CL-500: direct_control.gd focus_portrait and view_target on every seat (FieldDirectFocusPortrait,
     // FieldDirectViewTarget): the pointer shows and the face is watched while it lives, a dead one skipped but kept,
@@ -819,26 +948,26 @@ bool FEICoopOneDirectKeysTest::RunTest(const FString& Parameters)
     for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
     {
         const FString Who = Seat == Host ? TEXT("host") : TEXT("guest");
-        Host->DirectMode = 1;Host->DirectUnit.Reset();Guest->GuestDirect.Mode = 1;Guest->GuestDirect.Entity = 0;
-        Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
+        Host->DirectMode = 1;Host->DirectUnit.Reset();Guest->DirectMode = 1;Guest->GuestDirect.Entity = 0;
+        Host->bDirectPointer = false;Guest->bDirectPointer = false;
         Seat->FieldDirectFocusPortrait(Mate);
         TestFalse(Who + TEXT(": the tactical view watches no face"), Seat->FieldDirectWatch.IsValid() || Pointer(Seat));
-        Host->DirectMode = 3;Host->DirectUnit = S.Leader;Guest->GuestDirect.Mode = 3;Guest->GuestDirect.Entity = 41;
-        Host->bDirectWaitNeutral = false;Guest->GuestDirect.WaitNeutral = false;
+        Host->DirectMode = 3;Host->DirectUnit = S.Leader;Guest->DirectMode = 3;Guest->GuestDirect.Entity = 41;
+        Host->bDirectWaitNeutral = false;Guest->bDirectWaitNeutral = false;
         Seat->FieldDirectFocusPortrait(Mate);
         TestTrue(Who + TEXT(": a double-clicked face shows the pointer"), Pointer(Seat));
         TestFalse(Who + TEXT(": the stick does not wait for neutral (before: the guest's waited)"),
-            Seat == Host ? Host->bDirectWaitNeutral : Guest->GuestDirect.WaitNeutral);
+            Seat == Host ? Host->bDirectWaitNeutral : Guest->bDirectWaitNeutral);
         TestTrue(Who + TEXT(": the living face is viewed"), Seat->FieldDirectViewTarget(S.Leader) == Mate);
         Mate->Kill();
         TestTrue(Who + TEXT(": a dead face gives the view back to the leader"), Seat->FieldDirectViewTarget(S.Leader) == S.Leader);
         TestTrue(Who + TEXT(": and stays watched (before: the guest forgot it)"), Seat->FieldDirectWatch.Get() == Mate);
         Mate->Rise(1.0f);
-        Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
+        Host->bDirectPointer = false;Guest->bDirectPointer = false;
         TestTrue(Who + TEXT(": the pointer away, the leader is viewed"), Seat->FieldDirectViewTarget(S.Leader) == S.Leader);
         TestFalse(Who + TEXT(": and the watch is gone"), Seat->FieldDirectWatch.IsValid());
     }
-    Host->DirectMode = 1;Host->DirectUnit.Reset();Guest->GuestDirect.Mode = 1;Guest->GuestDirect.Entity = 0;
+    Host->DirectMode = 1;Host->DirectUnit.Reset();Guest->DirectMode = 1;Guest->GuestDirect.Entity = 0;
     return !HasAnyErrors();
 }
 
@@ -873,7 +1002,7 @@ bool FEICoopOneAimWheelClickTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("host: the release takes the closing click"), Host->FieldTakeAimWheelClick());
     TestFalse(TEXT("host: once"), Host->FieldTakeAimWheelClick());
     Guest->bAimWheelClickHeld = true;
-    Guest->HUDLeftRelease();
+    Guest->FieldRelease();
     TestFalse(TEXT("guest: its release takes the closing click (before: its aim tick did later)"), Guest->bAimWheelClickHeld);
     return !HasAnyErrors();
 }
@@ -891,7 +1020,7 @@ bool FEICoopOneViewKeyTest::RunTest(const FString& Parameters)
     EI_DIRECT_COVER_DRIVE(S);
     AEIPlayerController* Host = S.Host;
     AEICoopSessionPlayerController* Guest = S.Guest;
-    Host->DirectMode = 1;Guest->GuestDirect.Mode = 1;  // Tactical
+    Host->DirectMode = 1;Guest->DirectMode = 1;  // Tactical
     ON_SCOPE_EXIT {Host->DirectMode = 1;Host->DirectUnit.Reset();Host->Selected.Reset();};
     // The view key moved onto M, the Classic minimap's key (the binding editor allows the pair).
     const ei::options::KeyMap Before = EIOptions::Keys();
@@ -904,8 +1033,8 @@ bool FEICoopOneViewKeyTest::RunTest(const FString& Parameters)
     Host->DirectKeys.Reset();
     for (const ei::options::Action& A : ei::options::actions())
         if (A.group == ei::options::DirectKeysGroup) Host->DirectKeys.Add(UTF8_TO_TCHAR(A.name), AEIPlayerController::DirectBinding(UTF8_TO_TCHAR(A.name)));
-    Guest->GuestDirect.Keys.Reset();
-    Guest->TickGuestDirect(0.0f);  // the guest's direct keys, read from the same bindings
+    Guest->DirectKeys.Reset();
+    Guest->TickDirectView(0.0f);  // the guest's direct keys, read from the same bindings
     const auto Press = [](APlayerController* Seat, const FKey& Key)
     {
         if (!Seat->PlayerInput) Seat->PlayerInput = NewObject<UPlayerInput>(Seat);
@@ -932,6 +1061,8 @@ bool FEICoopOneViewKeyTest::RunTest(const FString& Parameters)
     return !HasAnyErrors();
 }
 
+namespace EIOptions { extern bool GWriteFailsForTest; }
+
 // CL-464: switch_view and cycle_view save the chosen view as control_mode through _set_view_mode (direct_control.gd:
 // 302-340); active()'s wants (Auto following the input in use, the option's view: direct_control.gd:138-148) save
 // nothing. The host's TickDirectView saved for a chosen view or outside Auto, a guest's TickGuestDirect on every
@@ -947,8 +1078,29 @@ bool FEICoopOneViewSaveTest::RunTest(const FString& Parameters)
     AEIPlayerController* Host = S.Host;
     AEICoopSessionPlayerController* Guest = S.Guest;
     const int32 SavedView = EIOptions::Get("control_mode");
-    ON_SCOPE_EXIT {EIOptions::Keep("control_mode", SavedView);};
+    const int32 SavedHints = EIOptions::Get("direct_hints");
+    ON_SCOPE_EXIT {EIOptions::Keep("direct_hints", SavedHints); EIOptions::Keep("control_mode", SavedView);};
     ON_SCOPE_EXIT {Host->DirectMode = 1;Host->DirectUnit.Reset();Host->Selected.Reset();};
+    // CL-1006: a live guide preview is independent of the chosen camera preference.
+    TestTrue(TEXT("save the full control guide"), EIOptions::Keep("direct_hints", 2));
+    TestTrue(TEXT("preview the compact guide"), EIOptions::Set("direct_hints", 1));
+    TestTrue(TEXT("save Auto"), EIOptions::Keep("control_mode", 0));
+    auto CheckProfile = [&](const TCHAR* Who, int32 View)
+    {
+        FString Text;
+        if (!TestTrue(TEXT("read the actual preferences"), FFileHelper::LoadFileToString(Text, *EIOptions::Path()))) return;
+        const auto Saved = ei::options::parse(TCHAR_TO_UTF8(*Text), {});
+        TestTrue(FString(Who) + TEXT(": the camera choice reached disk"), Saved.count("control_mode") && Saved.at("control_mode") == View);
+        TestTrue(FString(Who) + TEXT(": the guide on disk stayed full"), Saved.count("direct_hints") && Saved.at("direct_hints") == 2);
+        TestEqual(FString(Who) + TEXT(": the live guide stayed compact"), EIOptions::Get("direct_hints"), 1);
+    };
+    CheckProfile(TEXT("Auto"), 0);
+    {
+        TGuardValue<bool> WriteFails(EIOptions::GWriteFailsForTest, true);
+        TestFalse(TEXT("a refused write is reported"), EIOptions::Keep("control_mode", 2));
+    }
+    TestEqual(TEXT("a refused write leaves Auto active"), EIOptions::Get("control_mode"), 0);
+    CheckProfile(TEXT("refusal"), 0);
     EIOptions::Keep("control_mode", 0);
 
     for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
@@ -963,20 +1115,35 @@ bool FEICoopOneViewSaveTest::RunTest(const FString& Parameters)
             TestEqual(*Say(TEXT("and save nothing")), EIOptions::Get("control_mode"), 0);
             continue;
         }
+        {
+            TGuardValue<bool> WriteFails(EIOptions::GWriteFailsForTest, true);
+            TestEqual(*Say(TEXT("a refused pad write cannot enter first person")), Seat->FieldChooseView(2, 3, false), 0);
+            TestEqual(*Say(TEXT("a refused key write cannot change the camera")), Seat->FieldChooseView(1, -1, true), 0);
+            CheckProfile(Name, 0);
+        }
         TestEqual(*Say(TEXT("the pad's chosen view")), Seat->FieldChooseView(2, 3, false), 3);
         TestEqual(*Say(TEXT("is saved: a chosen view leaves Auto")), EIOptions::Get("control_mode"), 3);
+        CheckProfile(Name, 3);
         EIOptions::Keep("control_mode", 0);
         TestEqual(*Say(TEXT("the key cycles from the view")), Seat->FieldChooseView(3, -1, true), 1);
         TestEqual(*Say(TEXT("and saves it")), EIOptions::Get("control_mode"), 1);
         EIOptions::Keep("control_mode", 0);
     }
 
-    // A guest outside the session's world: its chosen view waits and saves nothing; Auto's want takes its view.
+    // A rejected choice must not suppress Auto for a frame. Use a cover on the host
+    // and a guest outside the session world, both with a stale first-person view.
+    S.Mode->bEscLoading = true;
+    TestFalse(TEXT("host under a cover: no view change"), Host->FieldDirectSwitchReady());
+    Host->SeatPadView(3);
+    Host->TickDirectView(0.0f);
+    TestEqual(TEXT("host: a refused chosen view saves nothing"), EIOptions::Get("control_mode"), 0);
+    TestEqual(TEXT("host: its view is Auto's want"), Host->DirectViewMode(), Host->FieldViewFor(0));
+    S.Mode->bEscLoading = false;
     TestFalse(TEXT("guest outside the session's world: no view change"), Guest->FieldDirectSwitchReady());
-    Guest->SetGuestDirectMode(3);
-    Guest->TickGuestDirect(0.0f);
+    Guest->SeatPadView(3);
+    Guest->TickDirectView(0.0f);
     TestEqual(TEXT("guest: a refused chosen view saves nothing"), EIOptions::Get("control_mode"), 0);
-    TestEqual(TEXT("guest: its view is Auto's want"), Guest->GuestDirectMode(), Guest->FieldViewFor(0));
+    TestEqual(TEXT("guest: its view is Auto's want"), Guest->DirectViewMode(), Guest->FieldViewFor(0));
     // The host's Auto want (no chosen view) takes its view and keeps Auto.
     Host->DirectMode = 1;
     Host->DirectUnit.Reset();
@@ -1018,7 +1185,7 @@ bool FEICoopOneClickRefusedTest::RunTest(const FString& Parameters)
     // The tactical views: the wheel takes the press, shown or with its closing click held, on every seat.
     Host->DirectMode = 1;
     Host->DirectUnit.Reset();
-    Guest->GuestDirect.Mode = 1;
+    Guest->DirectMode = 1;
     Guest->GuestDirect.Entity = 0;
     for (AEICampaignViewController* Seat : Seats)
     {
@@ -1036,10 +1203,10 @@ bool FEICoopOneClickRefusedTest::RunTest(const FString& Parameters)
     // The host's press: with the closing click held it begins no field click; a free press begins one.
     Host->PlacedCursor = FVector2D(200.0, 150.0);
     Host->bAimWheelClickHeld = true;
-    Host->OnClickStart(FInputActionValue());
+    Host->FieldPress();
     TestFalse(TEXT("host: the held closing click begins no field click (before: it began one)"), Host->FieldGesture.active);
     Host->bAimWheelClickHeld = false;
-    Host->OnClickStart(FInputActionValue());
+    Host->FieldPress();
     TestTrue(TEXT("host: a free press begins the field's click"), Host->FieldGesture.active);
     return !HasAnyErrors();
 }
@@ -1072,18 +1239,39 @@ bool FEICoopOneSteerStartTest::RunTest(const FString& Parameters)
     Host->Party = {S.Leader, Follower, Stray};
     Host->Selected = {S.Leader, Follower};
     TestFalse(TEXT("nobody follows before the steering starts"), FollowerAI->FollowsPartyLeader());
-    Host->FieldSteerStart(uint64(S.Leader->GetUniqueID()));
+    Host->FieldDirectTake(S.HostCam, S.Leader, uint64(S.Leader->GetUniqueID()));
+    ei::direct::ControlFrame Forward;
+    Forward.x = 1.f;
+    Forward.moving = true;
+    Host->FieldDirectLegs(Forward, false, .03f);
     TestTrue(TEXT("host: the selected unit follows the steered leader"), FollowerAI->PartyLeaderUnit() == S.Leader);
     TestFalse(TEXT("host: the leader does not follow itself"), LeaderAI->FollowsPartyLeader());
     TestFalse(TEXT("host: an unselected unit keeps its own order"), StrayAI->FollowsPartyLeader());
+    const int32 FirstWalk = Host->FieldFollowOrders;
+    TestEqual(TEXT("one follow at the start of the walk"), FirstWalk, 1);
+    // Stopping the physical body between samples need not mean the player released the stick.
+    S.Leader->StopDirectSteering();
+    Host->FieldDirectLegs(Forward, true, .03f);
+    TestTrue(TEXT("body resumes steering"), S.Leader->IsDirectSteering());
+    TestEqual(TEXT("a held walk cannot issue follow twice after the body stops"), Host->FieldFollowOrders, FirstWalk);
+    Host->FieldDirectLegs({}, false, .03f);
+    Host->FieldDirectLegs(Forward, false, .03f);
+    TestEqual(TEXT("releasing and starting again issues a second follow"), Host->FieldFollowOrders, FirstWalk + 1);
+    Host->FieldDirectRelease(S.HostCam);
     // A leader that is not the seat's own unit gives no order.
     Host->Selected = {Stray};
     Host->FieldSteerStart(uint64(Stray->GetUniqueID()) + 100000);
     TestFalse(TEXT("host: an unknown leader orders nothing"), StrayAI->FollowsPartyLeader());
+    Stray->bPlayerUnit = false;
+    Host->FieldSteerStart(uint64(S.Leader->GetUniqueID()));
+    TestFalse(TEXT("host: a released unit cannot join a formation"), StrayAI->FollowsPartyLeader());
+    Stray->bPlayerUnit = true;
+    Host->FieldSteerStart(uint64(S.Leader->GetUniqueID()));
+    TestTrue(TEXT("host: control restores the formation order"), StrayAI->PartyLeaderUnit() == S.Leader);
     // A guest seat reaches the same function; its primitive is the FormationFollow command (no views here: none sent).
-    S.Guest->GuestFollowOrders = 0;
+    S.Guest->FieldFollowOrders = 0;
     S.Guest->FieldSteerStart(41);
-    TestEqual(TEXT("guest: no order without the leader's view"), S.Guest->GuestFollowOrders, 0);
+    TestEqual(TEXT("guest: no order without the leader's view"), S.Guest->FieldFollowOrders, 0);
     return !HasAnyErrors();
 }
 #endif

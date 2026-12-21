@@ -83,6 +83,52 @@ bool FEIDroppedEffectsMaxHpTest::RunTest(const FString& Parameters)
 		Look.Complexion = Stats.Complexion;
 		return Unit->SetupGear(Look) ? Unit : nullptr;
 	};
+	// CL-893. The controller has already paid for the spell. A temporary loss of capacity
+	// can stop recovery, but cannot spend current mana on a pulse, a resize or a reload.
+	{
+		auto* Unit = Hero();
+		if (!TestNotNull(TEXT("hero with a reduced mana limit"), Unit)) return false;
+		Unit->Stats.MaxMana = Unit->Mana = 80.f;
+		Unit->ScriptBaseMana = Unit->Stats.MaxMana;
+		Unit->ScriptMana = -15.f;
+		Unit->SetManaLimit(80.f);
+		FEISavedUnit Row;
+		Unit->SaveState(Row);
+		TestEqual(TEXT("the checkpoint keeps the normal limit"), Row.MaxManaBeforeScript, 80.f);
+		TestEqual(TEXT("the checkpoint also keeps the reduced limit"), Row.MaxMana, 65.f);
+		Unit->RegenPulse(ei::play::RegenSeconds);
+		TestEqual(TEXT("no pulse drains the excess"), Unit->Mana, 80.f);
+		auto* Loaded = Hero();
+		if (!TestNotNull(TEXT("hero after loading"), Loaded)) return false;
+		Loaded->RestoreState(Row);
+		TestEqual(TEXT("save keeps the amount above the temporary cap"), Loaded->Mana, 80.f);
+		TestEqual(TEXT("save keeps the temporary cap"), Loaded->Stats.MaxMana, 65.f);
+		Row.Mana = 9999.f;
+		Loaded->RestoreState(Row);
+		TestEqual(TEXT("a penalty cannot authorize more than the original capacity"), Loaded->Mana, 80.f);
+		EISavedEffects::Drop(Row);
+		auto* Plain = Hero();
+		if (!TestNotNull(TEXT("a fresh hero with an ordinary save"), Plain)) return false;
+		Plain->RestoreState(Row);
+		TestEqual(TEXT("ordinary saves still clamp invalid excess"), Plain->Mana, Plain->Stats.MaxMana);
+
+		Unit->TotalExperience = 5000.f;
+		Unit->bKeyedPools = true;
+		Unit->Stats.Dex = 20.f;
+		const float Base = ei::play::experiencePool(Unit->TotalExperience, Unit->Stats.Dex, Unit->Stats.ManaPerk, true);
+		Unit->Mana = Base;
+		Unit->ResizeKeyedPools();
+		TestEqual(TEXT("the reduced keyed maximum"), Unit->Stats.MaxMana, Base - 15.f);
+		TestEqual(TEXT("a keyed resize keeps current mana"), Unit->Mana, Base);
+		Unit->Mana = Base - 2.f;
+		Unit->RefreshExperiencePools();
+		TestEqual(TEXT("an experience refresh neither spends nor restores mana"), Unit->Mana, Base - 2.f);
+		Unit->Mana = 1.f;
+		Unit->Stats.ManaRegen = 5.f;
+		Unit->RegenPulse(ei::play::RegenSeconds);
+		TestEqual(TEXT("ordinary regeneration stops at the reduced maximum"), Unit->Mana, Base - 15.f);
+	}
+
 	for (const float Factor : {1.5f, 0.5f})
 	{
 		const FString Name = Factor > 1.0f ? TEXT("strength") : TEXT("weakness");

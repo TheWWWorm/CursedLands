@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/SaveGame.h"
 #include "EIGameData.h"
+#include "EIFieldLog.h"
 #include "EISaveGame.generated.h"
 
 // One unit of the zone snapshot (CampaignState zone "units" / hero record):
@@ -1003,6 +1004,7 @@ public:
 	// starts both empty. Absent in older saves: empty.
 	UPROPERTY() TArray<FString> LogLines;
 	UPROPERTY() TArray<FLinearColor> LogColors;
+	UPROPERTY() TArray<FEIFieldSource> LogSources;
 	UPROPERTY() TArray<FString> TrophyIds;
 	UPROPERTY() TArray<int32> TrophyCounts;
 	// The traders' records by id (older saves: none, every record restocks).

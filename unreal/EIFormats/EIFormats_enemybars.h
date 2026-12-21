@@ -15,23 +15,17 @@ constexpr double Range = 25.0, FadeSeconds = 0.25, HealthSeconds = 0.12;
 constexpr std::size_t Maximum = 12;
 enum Mode { Off, Auto, Always };
 inline bool shows(int mode, bool pad, bool touch) { return mode == Always || (mode == Auto && (pad || touch)); }
-// PadInput / TouchInput input ownership. Ignore bridge/compatibility events;
-// touch keeps its independent enabled flag until a real mouse moves40px after
-// the1s compatibility-event grace period (or a pad takes ownership).
+// The local pad adapter owns the active device and its warp grace. TouchInput.enabled also survives
+// keyboard use until 40 pixels of real mouse movement after the one second compatibility window.
 struct InputUse {
     bool pad = false, touch = false, pinnedTouch = false;
-    double padMouse = 0, touchMouse = 0, lastTouch = -100000, ignoreMouseUntil = 0;
-    void gamepad() { pad = true; touch = false; padMouse = 0; }
+    double touchMouse = 0, lastTouch = -100000;
+    void gamepad(bool driving = true) { pad = driving; if (pad) touch = false; }
     void touching(double now) { pad = false; touch = true; lastTouch = now; touchMouse = 0; }
-    void key(bool pressed = true, bool repeat = false, bool bridge = false) { if (pressed && !repeat && !bridge) pad = false; }
     void mouse(double x, double y, double now, bool emulated = false) {
-        if (emulated) return;
-        const double length = std::hypot(x,y);
-        if (pad && now >= ignoreMouseUntil) { padMouse += length; if (padMouse >= 40) pad = false; }
-        if (touch && !pinnedTouch && now-lastTouch >= 1) {
-            touchMouse += length;
-            if (touchMouse >= 40) { touch = false; touchMouse = 0; }
-        }
+        if (emulated || !touch || pinnedTouch || now - lastTouch < 1) return;
+        touchMouse += std::hypot(x, y);
+        if (touchMouse >= 40) { touch = false; touchMouse = 0; }
     }
 };
 struct Context {

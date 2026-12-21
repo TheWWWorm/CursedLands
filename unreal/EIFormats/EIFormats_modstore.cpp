@@ -525,6 +525,7 @@ Inspection inspectPackage(const fs::path& base, const Json& manifest, const std:
 			return result;
 		}
 		hashes.object[name] = Json::makeString(hash);
+		result.package.assetHashes[name] = hash;
 	}
 	Json whole = Json::makeObject();
 	whole.object["manifest"] = manifest;
@@ -1127,6 +1128,10 @@ Mounted mount(const Catalog& catalog, const ProfileMods& profile, const std::str
 				}
 				if (archive == "maps" && ModEndsWith(entry, ".mob")) out.missions.erase(entry.substr(0, entry.size()-4));
 				out.overrides[archive][entry] = archives::toUtf8(p.root / archives::fromUtf8(a.get("file")->string));
+				if (ModContains(ModResourceArchives, archive)) {
+					const auto hash = p.assetHashes.find(a.get("file")->string);
+					if (hash != p.assetHashes.end()) out.artHashes[out.overrides[archive][entry]] = hash->second;
+				}
 				// A later package's override replaces the file and its orientation together.
 				const Json* flip = a.get("flip_vertical") ? a.get("flip_vertical") : packageFlip;
 				if (ModContains(ModResourceArchives, archive) && flip && flip->boolean) out.flipped[archive].insert(entry);
@@ -1337,6 +1342,16 @@ Json gameplayPart(const Json& config) {
 }
 }
 
+// Add transfer availability only to the refusal sent to a joining client.
+// The compatibility signature and stored gameplay setup stay unchanged.
+std::string joinOffer(const std::string& host, bool share) {
+	if (share) return host;
+	Json config;
+	if (!modjson::parse(host, config) || !config.isObject()) return {};
+	config.object["allowModDownload"] = Json::makeBool(false);
+	return modjson::canonical(config);
+}
+
 JoinPlan planJoin(const std::string& host, const Catalog& installed, const std::vector<CatalogEntry>& entries) {
 	JoinPlan plan;
 	Json config;
@@ -1345,6 +1360,7 @@ JoinPlan planJoin(const std::string& host, const Catalog& installed, const std::
 		plan.error = "Invalid mod configuration.";
 		return plan;
 	}
+	if (const auto* share = config.get("allowModDownload")) plan.hostShares = share->isBool() && share->boolean;
 	std::set<std::string> ids;
 	for (const Json& p : packages->array) {
 		const Json* flag = p.get("gameplay");

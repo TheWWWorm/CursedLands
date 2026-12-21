@@ -1,4 +1,5 @@
 #include "EILoadingScreen.h"
+#include "EIServerLaunch.h"
 
 #include "Dom/JsonObject.h"
 #include "EICoopMenuDriver.h"
@@ -6,6 +7,7 @@
 #include "EICoopSessionPlayerController.h"
 #include "EICoopSessionSubsystem.h"
 #include "EIPlayGameMode.h"
+#include "EIPlayGameModeInternal.h"
 #include "EIGameData.h"
 #include "EIMovieSubsystem.h"
 #include "EISaveScreens.h"
@@ -499,6 +501,7 @@ void UEILoadingScreen::OpenMovie(const FString& Name)
 
 void UEILoadingScreen::Prepare(const FString& Zone, const FString& Allod, ei::loading::Kind InKind)
 {
+	if (EIServer::Requested()) return;
 	if (bUp)
 	{
 		Remove();
@@ -528,8 +531,15 @@ void UEILoadingScreen::PrepareSave(const FString& Slot)
 	Prepare(Info.Zone, Info.Allod, ei::loading::Kind::SavedZone);
 }
 
+void UEILoadingScreen::BeginZone(const FString& Zone, ei::loading::Kind InKind)
+{
+	const ei::daylight::Zone Record = TravelZoneRecord(this, Zone);
+	Begin(Zone, Record.found ? FString(UTF8_TO_TCHAR(Record.allod.c_str())) : FString(), InKind);
+}
+
 void UEILoadingScreen::Begin(const FString& Zone, const FString& Allod, ei::loading::Kind InKind)
 {
+	if (EIServer::Requested()) return;
 	if (!FailedWorld.IsExplicitlyNull()) Remove();
 	const FString Name = UTF8_TO_TCHAR(ei::loading::movieFor(TCHAR_TO_UTF8(*Zone), TCHAR_TO_UTF8(*Allod)).c_str());
 	if (bUp && !bFinishing && MovieName == Name)
@@ -547,7 +557,7 @@ void UEILoadingScreen::Begin(const FString& Zone, const FString& Allod, ei::load
 		FramesShown.Reset();
 		bUp = true;
 		bFinishing = false;
-		UE_LOG(LogTemp, Display, TEXT("EILoading cover up (load %d)"), Loads);
+		UE_LOG(LogTemp, Display, TEXT("EILoading cover up (load %d, %s)"), Loads, *Name);
 	}
 	Kind = InKind;
 	Attach();

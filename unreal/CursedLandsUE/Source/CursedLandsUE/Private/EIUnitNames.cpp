@@ -66,6 +66,16 @@ void RestoreName(AEIUnit& Unit,const FEISavedUnit& Record)
 {
     if(Record.bHasNameSource || !Record.DisplayName.IsEmpty())Unit.SetNameSource(Record.DisplayName,SavedName(Record));
 }
+// GH-364. Keep the script and save names intact. Both seats qualify the story actor in their own language.
+FString StoryLabel(FString Name, int32 Skin)
+{
+    if (Skin == ei::gear::PlainSkin) Name += TEXT(" (") + EIText::T(TEXT("NPC")) + TEXT(")");
+    return Name;
+}
+FString LocalizedName(const AEIUnit& Unit)
+{
+    return StoryLabel(Unit.DisplayName, Unit.SpawnRecord.Skin);
+}
 FString LocalizedName(const ei::unitview::Record& View,const UObject* Context)
 {
     const auto Data=UEIGameDataSubsystem::Get(Context);
@@ -77,6 +87,6 @@ FString LocalizedName(const ei::unitview::Record& View,const UObject* Context)
         return std::string(TCHAR_TO_UTF8(*Data->TextLine(UTF8_TO_TCHAR(Key.c_str()))));
     };
     const auto Prototype=[Data](const std::string& Key){return Data && Data->IsOpen()?std::string(TCHAR_TO_UTF8(*Data->UnitTitle(UTF8_TO_TCHAR(Key.c_str())))):std::string();};
-    return UTF8_TO_TCHAR(ei::unitview::localizedName(View,Text,Prototype,Unknown).c_str());
+    return StoryLabel(UTF8_TO_TCHAR(ei::unitview::localizedName(View,Text,Prototype,Unknown).c_str()), View.appearance.skin);
 }
 }

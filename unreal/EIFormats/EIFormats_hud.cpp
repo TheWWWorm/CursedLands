@@ -1,4 +1,5 @@
 #include "EIFormats_hud.h"
+#include "EIFormats_controls.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -78,9 +79,7 @@ int tipId(DialKind kind, int hit) {
 }
 
 int common(const std::vector<int>& values) {
-	int v = -1;
-	for (int x : values) v = v == -1 ? x : v == x ? v : -2;
-	return v;
+	return controls::commonSelection(values);
 }
 
 std::vector<float> arrow(float sx, float sy, float a, float scale) {

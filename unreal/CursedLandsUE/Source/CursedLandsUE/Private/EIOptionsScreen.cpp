@@ -675,7 +675,7 @@ void SEIOptions::Open(TSharedPtr<FEIFrozenFrame> InFrame, bool bSlide)
 	}
 }
 
-void SEIOptions::Close()
+void SEIOptions::Close(bool bDiscarded)
 {
 	DropRow = -1;
 	if (!bUp)
@@ -696,7 +696,7 @@ void SEIOptions::Close()
 	BoardMaterial.Reset();
 	if (OnClosed)
 	{
-		OnClosed();
+		OnClosed(bDiscarded);
 	}
 }
 
@@ -753,6 +753,9 @@ void SEIOptions::ShowGroup(int32 G)
 		if (ei::path_presets::tuningRow(O.name) && !EIPTPresets::Tuning()) continue;
 		FRow R;
 		R.Name = Utf(O.name);
+#if !PLATFORM_WINDOWS
+		if (R.Name == TEXT("auto_vram")) continue; // Only the DXGI budget is monitored.
+#endif
 		R.Kind = O.kind == 0 ? ei::options::RowKind::Slider : ei::options::RowKind::Switch;
 		R.Max = O.max;
 		R.bApplied = ei::options::applied(O.name);
@@ -818,8 +821,6 @@ void SEIOptions::ShowGroup(int32 G)
             R.Label=L;R.Tip=Format2(EIText::T(TEXT("%s\n%s\n(Remake option.)")),L,H);
             for(const auto& Choice:ei::options::choices(O.name))R.Choices.Add(EIText::T(UTF8_TO_TCHAR(Choice.c_str())));
             if(EIGraphicsSettings::AppliesNextZone(R.Name))R.Tip+=TEXT("\n")+EIText::T(TEXT("Applies from the next zone load."));
-            // CL-545: the video memory reading on the two rows a full memory lowers.
-            if(R.Name==TEXT("q_shadows") || R.Name==TEXT("gfx_hd_textures"))if(const FString Vram=EIVideoMemory::HelpLine(R.Name);!Vram.IsEmpty())R.Tip+=TEXT("\n")+Vram;
             if(const TCHAR* Reason=EIGraphicsSettings::SelectionBlock(R.Name,World.Get())){R.bApplied=false;R.Tip+=TEXT("\n")+EIText::T(Reason);}
         }
 		else if (EIGamepadSettings::Texts(R.Name,L,H))
@@ -1778,8 +1779,6 @@ bool SEIOptions::Finish()
   });
  };
  if(PadChanged && !UEIGamepadSubsystem::SaveBindings(PadKeys)){SaveError();return false;}
- // CL-545: saved graphics rows start from what the player chose again; the watcher lowers them anew if memory is full.
- EIVideoMemory::ResetCaps();
 	const bool Committed = bPathPresetTouched ? EIOptions::CommitPreset(ToFile, &Changed, bDisplayModePicked) :
 		bLegacyLightingChanged ? EIOptions::CommitLegacyLighting(ToFile, &Changed, bDisplayModePicked) :
 		EIOptions::Commit(ToFile, &Changed, bDisplayModePicked);
@@ -1804,14 +1803,7 @@ bool SEIOptions::Finish()
 	// EIKeymap.set_bindings: the controller's map follows at once.
 	if (UWorld* W = World.Get())
 	{
-		if (AEIPlayerController* PC = Cast<AEIPlayerController>(W->GetFirstPlayerController()))
-		{
-			PC->ApplyKeyBindings();
-		}
-		else if (AEICoopPlayerController* Guest = Cast<AEICoopPlayerController>(W->GetFirstPlayerController()))
-		{
-			Guest->ApplyGuestKeyBindings();  // AUD-4758e0b
-		}
+		if (auto* Seat = Cast<AEICampaignViewController>(W->GetFirstPlayerController())) Seat->ApplyKeyBindings();
 	}
  return true;
 }
@@ -1880,7 +1872,7 @@ void SEIOptions::Cancel()
 					return;
 				}
 				S->Restore();
-				S->Close();
+				S->Close(true);
 			}
 		}, [Self]
 		{
@@ -1891,7 +1883,7 @@ void SEIOptions::Cancel()
 	}
 	Sound(TEXT("messbox\\cancel"));
 	Restore();
-	Close();
+	Close(true);
 }
 
 std::map<int, ei::options::Row> SEIOptions::HitRows() const
@@ -2110,7 +2102,14 @@ FString SEIOptions::TipAt(const FVector2f& P) const
 	case ei::options::Hit::None:
 		return FString();
 	default:
-		return Rows.Contains(H.index) ? Rows[H.index].Tip : FString();
+		// The watcher can lower another level while this page stays open.
+		if (const FRow* Row = Rows.Find(H.index))
+		{
+			if (Row->Name == TEXT("q_shadows") || Row->Name == TEXT("gfx_hd_textures") || Row->Name == TEXT("auto_vram"))
+				if (const FString Vram = EIVideoMemory::HelpLine(Row->Name); !Vram.IsEmpty()) return Row->Tip + TEXT("\n") + Vram;
+			return Row->Tip;
+		}
+		return FString();
 	}
 }
 
@@ -2316,7 +2315,8 @@ int32 SEIOptions::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRec
         if(ObservePath){PathDraw.Choices=Row.Choices;PathDraw.Name=Row.Name;PathDraw.Help=Row.Tip;PathDraw.bApplied=Row.bApplied;PathDraw.bLink=Row.Kind==ei::options::RowKind::Link;const auto Found=Values.find(Row.Name==TEXT("lighting")?std::string("pt_mode"):std::string(TCHAR_TO_UTF8(*Row.Name)));PathDraw.PendingValue=Found==Values.end()?0:Found->second;PathDraw.ChoiceIndex=ChoiceIndex(Row);PathDraw.LabelSlot=FBox2D(FVector2D(F.x(260),F.y(Y+2)),FVector2D(F.x(PathDraw.bLink?690:520),F.y(Y+24)));PathDraw.ValueSlot=FBox2D(FVector2D(F.x(530),F.y(Y+2)),FVector2D(F.x(690),F.y(Y+24)));}
 
         if(ObserveGraphics){GraphicsDraw.Name=Row.Name;GraphicsDraw.Help=Row.Tip;GraphicsDraw.bApplied=Row.bApplied;GraphicsDraw.PendingValue=Values.at(TCHAR_TO_UTF8(*Row.Name));GraphicsDraw.ChoiceIndex=ChoiceIndex(Row);GraphicsDraw.LabelSlot=FBox2D(FVector2D(F.x(260),F.y(Y+2)),FVector2D(F.x(520),F.y(Y+24)));GraphicsDraw.ValueSlot=FBox2D(FVector2D(F.x(530),F.y(Y+2)),FVector2D(F.x(690),F.y(Y+24)));}
-		Label(Row.Label, 260.0f, Y + 4.0f, Row.Kind == ei::options::RowKind::Link ? 430.0f : 260.0f, Font1, Col, false, Layer + 5,ObserveGraphics?&GraphicsDraw.Label:ObservePath?&PathDraw.Label:nullptr);
+		const bool bLimited = Group == 0 && !EIVideoMemory::LimitValue(Row.Name).IsEmpty();
+		Label(bLimited ? Row.Label + TEXT(" *") : Row.Label, 260.0f, Y + 4.0f, Row.Kind == ei::options::RowKind::Link ? 430.0f : 260.0f, Font1, Col, false, Layer + 5,ObserveGraphics?&GraphicsDraw.Label:ObservePath?&PathDraw.Label:nullptr);
 		const auto It = Values.find(TCHAR_TO_UTF8(*Row.Name));
 		const float V = It != Values.end() ? float(It->second) : 0.0f;
 		// Original look: the original's checkbox and On / Off (options_panel.gd).
@@ -2410,6 +2410,19 @@ int32 SEIOptions::OnPaint(const FPaintArgs&, const FGeometry& G, const FSlateRec
 		}
         if(ObserveGraphics){GraphicsPaintRows.Add(GraphicsDraw);GraphicsPaintFrame=GFrameCounter;}
         if(ObservePath){PathPaintRows.Add(PathDraw);PathPaintFrame=GFrameCounter;}
+	}
+	// GH-345. Keep the saved choices in the controls. Show the live caps as read-only values.
+	if (Group == ei::options::AdvancedGroup && !bHideText)
+	{
+		int32 Line = 7;
+		for (const TCHAR* Name : {TEXT("q_shadows"), TEXT("gfx_hd_textures")})
+		{
+			const FString Limit = EIVideoMemory::LimitValue(Name);
+			if (Limit.IsEmpty()) continue;
+			const float Y = ei::options::rowY(Line++) + 4.0f;
+			Label(EIVideoMemory::LimitLabel(Name), 260.0f, Y, 260.0f, Font1, OptText, false, Layer + 5);
+			Label(Limit, 530.0f, Y, 160.0f, Font1, OptText, false, Layer + 5);
+		}
 	}
 	Rect(SaveloadBrush, ei::options::OkRect, ei::options::OkUv, Layer + 6, FColor::White);
 	Rect(SaveloadBrush, ei::options::CancelRect, ei::options::CancelUv, Layer + 6, FColor::White);

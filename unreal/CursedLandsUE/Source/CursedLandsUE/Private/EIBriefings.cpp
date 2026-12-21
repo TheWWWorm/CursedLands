@@ -1,4 +1,5 @@
 #include "EIBriefings.h"
+#include "EIServer.h"
 #include "EIFigureComponent.h"
 
 #include "Camera/CameraActor.h"
@@ -15,6 +16,7 @@
 #include "EIFormats.h"
 #include "EIFormats_talk.h"
 #include "EIFormats_talkoffers.h"
+#include "EIFormats_training.h"
 #include "EIPlayGameMode.h"
 #include "EIRenderLighting.h"
 #include "EIGameData.h"
@@ -562,7 +564,9 @@ TArray<TPair<FString, FString>> UEIBriefingSubsystem::Topics(const AEIUnit* Unit
 	// GitHub #315: in the co-op campaign the story is the host's main hero's; a guest seat keeps trade, hire and paid
 	// rows (ei::talkoffers::seatTopics). One rule for both seats: the guest's list and the host's check of its pick
 	// (TopicBy) both come from here. A network quest game (LMP) keeps every player's topics.
-	const bool bGuestOfCampaign = Owner > 0 && Session && !(Lmp && Lmp->Active());
+	// The player commanding the main hero makes that hero's story choices
+	// when there is no local host. The same check runs again at selection.
+	const bool bGuestOfCampaign = Owner > 0 && Session && !(Lmp && Lmp->Active()) && Owner != Session->CampaignLeader();
 	// GitHub #314 stage 2 (owner Q-93, Q-97): a base whose story is frozen while a guest visits it alone keeps only the
 	// trader; every other row ends in a script handler that does not run there.
 	const std::vector<ei::talk::Topic> Offered = ei::talkoffers::buyerTopics(Visible, Buyer);
@@ -765,7 +769,9 @@ bool UEIBriefingSubsystem::TopicBy(int64 Owner, AEIUnit* Hero, AEIUnit* Partner,
 	// briefings.gd topic: the buyer may have spent or received money since the list opened; a paid offer plays its
 	// authored response for the purse now (one path for the host's click and a guest's request).
 	const TArray<TPair<FString, FString>> Rows = Topics(Partner, Owner);
-	const FString Chosen = EIUnreal::Wide(ei::talkoffers::buyerSelection(TopicsOf(Rows), BuyerFor(this, Partner, Owner), EIUnreal::Utf8(Var)));
+	const auto Available = TopicsOf(Rows);
+	const auto Buyer = BuyerFor(this, Partner, Owner);
+	const FString Chosen = EIUnreal::Wide(ei::talkoffers::buyerSelection(Available, Buyer, EIUnreal::Utf8(Var)));
 	const bool bRemapped = !Chosen.Equals(Var, ESearchCase::CaseSensitive);
 	if (!Rows.ContainsByPredicate([&Chosen, bRemapped](const TPair<FString, FString>& R)
 		{ return bRemapped ? R.Key.Equals(Chosen, ESearchCase::CaseSensitive) : R.Key == Chosen; }))
@@ -781,6 +787,20 @@ bool UEIBriefingSubsystem::TopicBy(int64 Owner, AEIUnit* Hero, AEIUnit* Partner,
 		return true;
 	}
 	const UEIScriptSubsystem* Story = UEIScriptSubsystem::Get(this);
+	// GH-315, GH-354. Story and mercenary scenes use the campaign hero's
+	// recorded lines. The player who chose the offer still owns the hire.
+	if (const auto* Session = UEICoopSessionSubsystem::Get(this); Owner > 0 && Session)
+	{
+		const bool bMerc = !EILmp::Active(this) && ei::training::mercTopic(EIUnreal::Utf8(Chosen)).first > 0;
+		for (const auto& T : Available)
+		{
+			if (EIUnreal::Wide("b." + T.owner + "." + T.id) != Chosen) continue;
+			if (!bMerc && (Owner != Session->CampaignLeader() || ei::talkoffers::guestMayTake(T, Buyer))) break;
+			Hero = Story ? Story->Hero() : nullptr;
+			if (!Hero || !Hero->IsAlive()) return false;
+			break;
+		}
+	}
 	SpeakerOwner = Owner;
 	bSpeakerChosen = true;
 	TalkingHero = Hero;
@@ -977,10 +997,10 @@ void UEIBriefingSubsystem::Play(const FString& Id, const FString& VarName, AEIUn
 		Complete(Var);
 		return;
 	}
-	EnsurePanel();
-	if (!Panel.IsValid())
+	if (!EIServer::Requested())
 	{
-		return;
+		EnsurePanel();
+		if (!Panel.IsValid()) return;
 	}
 	Names.Reset();
 	for (const std::string& Actor : B.actors)
@@ -1042,7 +1062,7 @@ void UEIBriefingSubsystem::Play(const FString& Id, const FString& VarName, AEIUn
 		bStaging = true;
 		StagingSeconds = 0.0f;
 		++Staged;
-		Panel->ShowStaging();
+		if (Panel.IsValid()) Panel->ShowStaging();
 		if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this))
 		{
 			FEICoopGuestEvent Event;
@@ -1333,9 +1353,9 @@ void UEIBriefingSubsystem::StartPhrases()
 	}
 	bStaging = false;
 	Movers.Reset();
-	if (Panel.IsValid() && !Active.IsEmpty())
+	if (!Active.IsEmpty() && (Panel.IsValid() || EIServer::Requested()))
 	{
-		Panel->ShowBriefing(Active, Brief, PendingPhrases, PendingSpeakers);
+		if (Panel.IsValid()) Panel->ShowBriefing(Active, Brief, PendingPhrases, PendingSpeakers);
 		// Session.broadcast "dialog": every peer shows the conversation, with its
 		// own language's text. The cast is named by the session's entities.
 		if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this))
@@ -1521,7 +1541,7 @@ void UEIBriefingSubsystem::GiveRewards(const FString& Id, int64 Owner)
 	}
 	// Briefings._rewards: in campaign co-op the quest items are the campaign's one list (LMP: the owner's bag), not
 	// the private bag a guest's purse scope stands in (AUD-213f1a7).
-	UEICoopSessionSubsystem* QuestSession = EILmp::Active(this) ? nullptr : UEICoopSessionSubsystem::Get(this);
+	UEICoopSessionSubsystem* QuestSession = UEICoopSessionSubsystem::Get(this);
 	for (const std::string& Spec : R.giveItems)
 	{
 		const ei::play::Stack St = ei::play::parseStack(Spec);

@@ -193,6 +193,7 @@ inline const std::vector<Option>& table() {
         // Defaults are what the port draws today (the accepted look), not Godot's phone-first
         // "off by default": the first-run test or a preset lowers them per machine.
         {"auto_graphics", 1, 2, HiddenGroup, 4, 1}, {"graphics_preset", 1, 9, 0, 0, 0},
+        {"auto_vram", 1, 2, AdvancedGroup, 5, 1},
         {"q_aa", 1, 6, HiddenGroup, 44, 5},
         {"gfx_hd_textures", 1, 2, 0, 5, 1}, {"gfx_materials", 1, 2, WorldGroup, 0, 1},
         {"gfx_sharp_units", 1, 2, WorldGroup, 1, 1}, {"gfx_detailed_heads", 1, 2, WorldGroup, 2, 1},
@@ -252,6 +253,7 @@ inline const Option* find(const std::string& name) {
 inline bool applied(const std::string& name) {
 	static const char* const A[] = {"show_player_status", "coop_full_xp", "coop_scale", "coop_share_loot", "coop_player_names", "net_upnp", "coop_clock", "coop_guest_clock", "coop_guest_saves", "volume_sfx", "volume_stream", "volume_voice", "volume_master", "display_mode", "fps_limit", "vsync",
 		"gfx_grass", "gfx_vegetation_interaction", "show_fps", "pt_mode", "gfx_clouds", "gfx_ssao", "gfx_contact_shadows",
+		"auto_vram",
 		"auto_graphics", "graphics_preset", "q_aa", "gfx_hd_textures", "gfx_materials", "gfx_sharp_units", "gfx_detailed_heads", "gfx_sky", "gfx_far_view", "q_aniso", "gfx_ambient_wildlife", "gfx_ambient_particles",
 		"gfx_terrain", "gfx_wind", "gfx_soft_ground", "gfx_ground_contact", "gfx_terrain_cliffs", "gfx_terrain_surface", "gfx_firelight", "gfx_torch_glow", "gfx_lava_light", "gfx_foliage_light", "gfx_volumetric", "gfx_bloom", "gfx_depth_of_field", "q_shadows", "figure_lighting",
 		"rt_shadows", "rt_gi", "q_rt_lighting", "pt_accumulation", "pt_restir", "pt_target_fps", "pt_sharc", "pt_refraction", "gfx_water", "gfx_water_reflections", "gfx_water_interaction", "gfx_water_caustics", "gfx_water_current", "gfx_water_waves", "gfx_waterfalls",
@@ -292,7 +294,7 @@ inline std::vector<std::string> choices(const std::string& name) {
     if(name=="gfx_water_reflections")return {"Off","Natural","Mirror","Ray traced"};
     if(name=="gfx_terrain")return {"Original","Detailed","Natural transitions"};
     if(name=="graphics_preset")return {"Original","Very low","Low","Medium","High","Very high","Ultra"};
-    if(name.rfind("gfx_",0)==0 || name=="auto_graphics" || name=="rt_shadows" || name=="rt_gi")return {"Off","On"};
+    if(name.rfind("gfx_",0)==0 || name=="auto_graphics" || name=="auto_vram" || name=="rt_shadows" || name=="rt_gi")return {"Off","On"};
 	if (name == "pad_glyphs") return {"Automatic", "Xbox", "PlayStation", "Nintendo", "Steam Deck"};
 	if (name == "camera_style") return {"Original", "Modern"};
 	if (name == "control_mode") return {"Auto (gamepad)", "Classic", "Third person", "First person"};

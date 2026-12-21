@@ -71,24 +71,16 @@ UTexture2D* AEIHUD::StripGlow(const TCHAR* Name)
 
 int32 AEICampaignViewController::FieldStripCells() const
 {
-	// action_strip.gd _process on every seat (CL-463; action_strip.gd:66-74): the selection's valid units; exactly one,
-	// living, shows Follow and Use/Steal, any other selection Follow alone. AEIHUD::StripCells had a host branch (its
-	// Selection(), DirectSelected) and a guest branch (its HUD selection's records, its raw view mode) with the same
-	// results. A direct view shows the strip too, as Godot's (its strip asks no view; Q-57, owner 2026-11-29); both
-	// branches had hidden it there.
-	TArray<TPair<uint64, bool>> Units;
-	SeatSelectedStates(Units);
-	return Units.IsEmpty() ? 0 : Units.Num() == 1 && Units[0].Value ? 2 : 1;
+	// action_strip.gd _process. One living selection adds Use/Steal to Follow, also in a direct view.
+	TArray<FEISeatMember> Units;
+	SeatOwnUnitStates(Units, true);
+	return Units.IsEmpty() ? 0 : Units.Num() == 1 && Units[0].bAlive ? 2 : 1;
 }
 
 int32 AEICampaignViewController::FieldStripScienceLevel() const
 {
-	// action_strip.gd _get_tooltip on every seat (CL-472): _hero() is selected[0] while it lives (action_strip.gd:83-87),
-	// its level Skills.unit_level(u, "science") (action_strip.gd:122). AEIHUD::ActionStripTip had read a guest's party
-	// record and the host's first selected unit by two branches.
-	TArray<TPair<uint64, bool>> Units;
-	SeatSelectedStates(Units);
-	return Units.IsEmpty() || !Units[0].Value ? -1 : SeatUnitScience(Units[0].Key);
+	const auto First = FieldFirstSelection();
+	return First.bAlive ? SeatCharacter(First.Unit).ScienceLevel() : -1;
 }
 
 int32 AEIHUD::StripCells(APlayerController* PC) const

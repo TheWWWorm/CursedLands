@@ -137,7 +137,7 @@ public:
 	int32 DollsBuilt = 0, DollCaptures = 0;
 	// GitHub #329: the dressing doll's idle wraps (each one picks again) and the wraps that changed the idle.
 	int32 DollIdleRepicks = 0, DollIdleChanges = 0;
-	FString DollKey;      // the shown look: template|prototype|armour|weapons|build
+	FString DollKey;      // The visible outfit, build and face.
 	FString DollClip;     // its idle clip
 	float DollClipTime() const;  // where its idle is now (GitHub #282: it moves under a held world too)
 	static constexpr int32 WeaponSlotBase = 0;
@@ -294,7 +294,6 @@ private:
 	void PrepareDollMesh(FDollView& V, UMeshComponent* Mesh);
 	// The lit view's two lights around the figure's drawn box, seen from the capture.
 	void LightDoll(FDollView& V);
-	TWeakObjectPtr<AEIUnit> CampDollSubject;
 	TMap<FString, FDollView> Boards;
 	struct FSlotView : FDollView
 	{
@@ -320,7 +319,6 @@ private:
 	void PlaceBoard(FDollView& V);
 	// The look's key (template|prototype|armour|weapons) and a new figure for it; false when none.
 	static FString DollLook(const AEIUnit* Unit);
-	bool BuildDoll(FDollView& V, AEIUnit* Unit, float Rate);
     bool BuildDollAppearance(FDollView& V,const ei::unitview::Record& Look,const FString& Key,float Rate);
     TSharedPtr<struct FEICharacterView> CampCharacterSubject;
 	void ReleaseView(FDollView& V);

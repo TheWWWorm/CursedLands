@@ -97,9 +97,11 @@ bool FEICoopHudPlayerTest::RunTest(const FString& Parameters)
     auto World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
     if(!TestNotNull(TEXT("actual isolated actor world"),World))return false;
     auto& Context=GEngine->CreateNewWorldContext(EWorldType::Game);Context.SetCurrentWorld(World);World->SetGameInstance(GI);
+    const auto OriginalCursor = Viewport->GetSoftwareCursorWidget(EMouseCursor::Custom);
     ULocalPlayer* Player=nullptr;AEICoopPlayerController* PC=nullptr;
     ON_SCOPE_EXIT
     {
+        Viewport->SetSoftwareCursorWidget(EMouseCursor::Custom, OriginalCursor);
         if(PC)PC->Player=nullptr;
         if(Player){Player->PlayerRemoved();Player->PlayerController=nullptr;Player->ViewportClient=nullptr;}
         const bool Begun=World->HasBegunPlay();TestEqual(TEXT("fixture EndPlay before destruction"),World->EndPlay(EEndPlayReason::Quit),Begun);
@@ -172,15 +174,15 @@ bool FEICoopHudPlayerTest::RunTest(const FString& Parameters)
     auto Cells=ei::coophud::faces({{PC->HUDView(10),true,0},{PC->HUDView(20),true,1}},PC->HUDContext());
     if(!TestEqual(TEXT("both actual player faces represented"),int32(Cells.size()),2))return false;
     const auto Foreign=ei::coophud::pixels(Cells[1].cell,float(W),float(H));const float X=Foreign.x+Foreign.w*.5f,Y=Foreign.y+Foreign.h*.5f;
-    TestTrue(TEXT("foreign face consumes normal HUD click"),HUD->ClickCoopHud(PC,X,Y));
+    TestTrue(TEXT("foreign face consumes normal HUD click"),HUD->ClickHud(X,Y));
     TestTrue(TEXT("foreign face single click preserves command selection"),PC->HUDSelection().selected()==std::vector<uint64_t>{10});
-    TestTrue(TEXT("foreign double click uses normal follow action"),HUD->ClickCoopHud(PC,X,Y) && PC->HUDSelection().followed()==20);
+    TestTrue(TEXT("foreign double click uses normal follow action"),HUD->ClickHud(X,Y) && PC->HUDSelection().followed()==20);
     {
         // CL-532: the shared routing's unit panel body (UnitPanel._has_point, 185 x 225) takes the press on every seat;
         // the guest's own copy stopped at 180 x 220.
         const float K=ei::hud::topScale(float(W),float(H));
-        TestTrue(TEXT("the unit panel's body edge takes a guest's press"),HUD->ClickCoopHud(PC,183.f*K,223.f*K));
-        TestFalse(TEXT("past the body the press reaches the field"),HUD->ClickCoopHud(PC,188.f*K,300.f*K));
+        TestTrue(TEXT("the unit panel's body edge takes a guest's press"),HUD->ClickHud(183.f*K,223.f*K));
+        TestFalse(TEXT("past the body the press reaches the field"),HUD->ClickHud(188.f*K,300.f*K));
     }
     if (auto* Day = UEIDaylightSubsystem::Get(World))
     {
@@ -188,36 +190,48 @@ bool FEICoopHudPlayerTest::RunTest(const FString& Parameters)
         ON_SCOPE_EXIT { Day->Zone = PreviousZone; };
         Day->Zone.type = "brief";
         TestFalse(TEXT("campaign briefing removes field widgets"), HUD->FieldWidgetsVisible());
-        TestEqual(TEXT("a hidden portrait cannot aim at an ally"), HUD->CoopFaceAt(PC,X,Y,W,H), int64(0));
-        TestFalse(TEXT("a hidden unit panel cannot consume a village click"), HUD->ClickCoopHud(PC,5,5));
+        TestEqual(TEXT("a hidden portrait cannot aim at an ally"), HUD->FieldFaceKeyAt(*PC,X,Y,W,H), uint64(0));
+        TestFalse(TEXT("a hidden unit panel cannot consume a village click"), HUD->ClickHud(5,5));
         TestFalse(TEXT("a hidden panel does not override the village cursor"), HUD->CursorOverHud(5,5,W,H));
     }
     if(!TestTrue(TEXT("actual native spell requirements permit known fixture spell"),Own->CanUseSpell(TEXT("healing"))))return false;
-    PC->HUDSpell(0);if(!TestTrue(TEXT("normal spell key arms only owned caster"),PC->HUDSelection().pendingSpell()=="healing"))return false;
-    TestTrue(TEXT("the hovered party portrait is a legal unit-spell target"),HUD->CoopFaceAt(PC,X,Y,W,H)==20 && PC->HUDCastRequest(20,nullptr).has_value());
+    PC->HUDSpell(0);if(!TestTrue(TEXT("normal spell key arms only owned caster"),PC->SeatArmedSpell()==TEXT("healing")))return false;
+    TestTrue(TEXT("the hovered party portrait is a legal unit-spell target"),HUD->FieldFaceKeyAt(*PC,X,Y,W,H)==20 && PC->HUDCastRequest(20,nullptr).has_value());
     const FVector Ground(1200,-2300,0);
     TestFalse(TEXT("ground hover is invalid for a unit spell"),PC->HUDCastRequest(0,&Ground).has_value());
     ei::coop::Command NoTarget;NoTarget.actor=10;NoTarget.action=ei::coop::Action::Cast;NoTarget.spell="healing";NoTarget.x=12;NoTarget.y=23;
     TestFalse(TEXT("unit spell on ground is consumed without sending an invalid authority request"),PC->SubmitHUD(NoTarget));
     TestEqual(TEXT("invalid target consumes no sequence"),State.LocalSequence,uint64(0));
-    TestTrue(TEXT("armed normal face click targets before selection/follow"),HUD->ClickCoopHud(PC,X,Y));
+    TestTrue(TEXT("armed normal face click targets before selection/follow"),HUD->ClickHud(X,Y));
     if(!TestEqual(TEXT("one normal UI request enters the authority queue"),State.Pending.Num(),1))return false;
     const auto& Input=State.Pending[0];
     TestTrue(TEXT("actual UI cast keeps owned actor and foreign target"),Input.LocalHost && Input.Value.command.actor==10 && Input.Value.command.target==20 && Input.Value.command.action==ei::coop::Action::Cast);
     TestTrue(TEXT("portrait target converts actual UE centimetres to EI metres"),Input.Value.command.x==22 && Input.Value.command.y==33);
-    TestTrue(TEXT("successful cast clears targeting without changing selection"),PC->HUDSelection().pendingSpell().empty() && PC->HUDSelection().selected()==std::vector<uint64_t>{10});
+    TestTrue(TEXT("successful cast clears targeting without changing selection"),PC->SeatArmedSpell().IsEmpty() && PC->HUDSelection().selected()==std::vector<uint64_t>{10});
     Own->Buffs["fixture-silence"].noCast=true;
     Mode->MetadataFor(10,Own);
     const auto* Silenced=PC->HUDView(10);
     TestTrue(TEXT("a temporary silence preserves learned-spell usability in the HUD view"),
         Silenced && Silenced->spells.size()==1 && Silenced->spells[0].usable);
     PC->HUDSpell(0);
-    TestTrue(TEXT("silenced spell cannot arm or dispatch"),PC->HUDSelection().pendingSpell().empty() && State.Pending.Num()==1);
+    TestTrue(TEXT("silenced spell cannot arm or dispatch"),PC->SeatArmedSpell().IsEmpty() && State.Pending.Num()==1);
     Own->Buffs.clear();
     Mode->MetadataFor(10,Own);
     PC->HUDSpell(0);
     TestTrue(TEXT("spell can be aimed when silence wears off"),PC->HUDCastRequest(20,nullptr).has_value());
     PC->CancelHUDTarget();
+    {
+        const int32 Queued=State.Pending.Num();
+        PC->SelfCastKey={};
+        PC->HUDSpell(0);
+        TestTrue(TEXT("the field aim previews a self cast"),PC->FieldCanAimPending(10));
+        TestEqual(TEXT("preview starts no self-cast hold"),PC->SelfCastKey.Caster,uint64(0));
+        TestTrue(TEXT("the field aim submits a self cast"),PC->FieldAimPending(10, nullptr));
+        TestEqual(TEXT("direct aim and the portrait cast start the same self-cast hold"),PC->SelfCastKey.Caster,uint64(10));
+        TestEqual(TEXT("one submission from the field"),State.Pending.Num(),Queued+1);
+        State.Pending.SetNum(Queued);
+        PC->SelfCastKey={};
+    }
     {
         // CL-468: the spell keys run game.gd _spell_shortcut on this seat as on every other (FieldSpellShortcut): the
         // first tap picks the spell, the second casts a friendly one on the caster (the double tap's self-cast).
@@ -228,7 +242,7 @@ bool FEICoopHudPlayerTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("the shortcut reads the caster's spell on this seat"),PC->SeatCasterSpell(10,0,Spell) && Spell==TEXT("healing"));
         const int32 Queued=State.Pending.Num(),Taps=PC->SpellDoubleTaps;
         PC->FieldSpellShortcut(0,false);
-        TestTrue(TEXT("the first tap picks the spell"),PC->HUDSelection().pendingSpell()=="healing" && State.Pending.Num()==Queued);
+        TestTrue(TEXT("the first tap picks the spell"),PC->SeatArmedSpell()==TEXT("healing") && State.Pending.Num()==Queued);
         PC->FieldSpellShortcut(0,false);
         TestEqual(TEXT("the second tap casts on the caster"),PC->SpellDoubleTaps,Taps+1);
         if(TestEqual(TEXT("one cast request"),State.Pending.Num(),Queued+1))
@@ -277,10 +291,10 @@ bool FEICoopHudPlayerTest::RunTest(const FString& Parameters)
     EIOptions::Keep("control_mode", 0);
     Pad->State.driving = true;
     PC->Tick(0.f);
-    TestEqual(TEXT("Auto enters third person for the local guest pad"), PC->GuestDirectMode(), 2);
+    TestEqual(TEXT("Auto enters third person for the local guest pad"), PC->DirectViewMode(), 2);
     Pad->State.driving = false;
     PC->Tick(0.f);
-    TestEqual(TEXT("Auto returns to tactical when the guest uses its keyboard"), PC->GuestDirectMode(), 1);
+    TestEqual(TEXT("Auto returns to tactical when the guest uses its keyboard"), PC->DirectViewMode(), 1);
     auto* Camera = PC->HUDCameraPawn();
     if (!TestNotNull(TEXT("local field camera"), Camera)) return false;
     // AUD-e309a92: with Camera follow off a guest's follow is one centring on the place its subject stood at. Before, it
@@ -298,9 +312,19 @@ bool FEICoopHudPlayerTest::RunTest(const FString& Parameters)
         };
         EIOptions::Set("cam_follow", 0);
         EIOptions::Set("camera_style", 1);
-        if (!TestFalse(TEXT("the field takes this seat's camera"), PC->HUDFieldBlocked())) return false;
+        if (!TestFalse(TEXT("the field takes this seat's camera"), PC->FieldViewBlocked())) return false;
         TestTrue(TEXT("the other hero is followed"), PC->FollowHUD(20));
+        PC->PlacedCursor = FVector2D(W / 2, H / 2);
+        PC->bShowMouseCursor = true;
         PC->TickHUD(0.f);
+        PC->PlacedCursor.Reset();
+        const auto Installed = Viewport->GetSoftwareCursorWidget(EMouseCursor::Custom);
+        TestTrue(TEXT("the local player owns the viewport"), PC->GetLocalPlayer() == Player && Player->ViewportClient == Viewport);
+        TestTrue(TEXT("the tactical guest has the pointer"), PC->bShowMouseCursor);
+        TestTrue(TEXT("the guest installs a software cursor"), Installed.IsValid());
+        TestTrue(TEXT("the guest uses its own widget"), Installed != OriginalCursor);
+        TestEqual(TEXT("the guest selects the game strip"), int32(PC->CurrentMouseCursor.GetValue()), int32(EMouseCursor::Custom));
+        TestEqual(TEXT("the guest asks Slate for the game strip"), int32(PC->GetMouseCursor()), int32(EMouseCursor::Custom));
         TestTrue(TEXT("the camera centres once"), Camera->IsCentring() && !Camera->IsFollowing());
         TestTrue(TEXT("on where the hero stood"), Camera->CentringGoal().Equals(Stood, 1.0));
         Other->SetActorLocation(Stood + FVector(500, 0, 0));
@@ -314,43 +338,43 @@ bool FEICoopHudPlayerTest::RunTest(const FString& Parameters)
     ON_SCOPE_EXIT { EIOptions::Set("cam_zoom_speed", SavedZoom); };
     EIOptions::Set("cam_zoom_speed", 75);
     Camera->SetDistance(2400.f);
-    PC->HUDWheel(1.f);
+    PC->FieldCameraWheel(1.f);
     TestEqual(TEXT("modern guest wheel uses double speed at 75"), Camera->GetCameraDistance(), 2400.f * .85f * .85f, .01f);
-    PC->HUDWheel(-1.f);
+    PC->FieldCameraWheel(-1.f);
     TestEqual(TEXT("opposite tactical notch restores distance"), Camera->GetCameraDistance(), 2400.f, .01f);
     TestEqual(TEXT("device changes preserve the Auto preference"), EIOptions::Get("control_mode"), 0);
     // A chosen view is switch_view's: it waits for can_switch (FieldDirectSwitchReady, CL-452; direct_control.gd:309-310),
     // which this world, not the session's, never gives. The option's view is active()'s wants and asks nothing.
     const bool bCanSwitch = PC->FieldDirectSwitchReady();
-    PC->SetGuestDirectMode(2);PC->Tick(0.f);
+    PC->SeatPadView(2);PC->Tick(0.f);
     TestEqual(TEXT("manual view selection leaves Auto when the field can switch"), EIOptions::Get("control_mode"), bCanSwitch ? 2 : 0);
-    if (!bCanSwitch) {EIOptions::Keep("control_mode", 2);PC->Tick(0.f);}
+    if (!bCanSwitch) {EIOptions::Keep("control_mode", 2);PC->ApplyControlMode();PC->Tick(0.f);}
     TestEqual(TEXT("the third-person option holds"), EIOptions::Get("control_mode"), 2);
-    TestEqual(TEXT("normal controller enters direct targeting"),PC->GuestDirectMode(),2);
+    TestEqual(TEXT("normal controller enters direct targeting"),PC->DirectViewMode(),2);
     FMinimalViewInfo BeforeWheel, AfterWheel;
     Camera->CalcCamera(0.f, BeforeWheel);
-    PC->HUDWheel(1.f);
+    PC->FieldCameraWheel(1.f);
     Camera->CalcCamera(0.f, AfterWheel);
     // CL-495: the shoulder zoom asks direct_control.gd handle_input's gate (FieldDirectControlAllowed), which this
     // isolated world may refuse (the pad's field gate); the tactical distance is kept either way.
     TestEqual(TEXT("shoulder wheel moves the eye forward by 30 cm where direct control is allowed"),
         FVector::DotProduct(AfterWheel.Location - BeforeWheel.Location, BeforeWheel.Rotation.Vector()), PC->FieldDirectControlAllowed() ? 30. : 0., .1);
     TestEqual(TEXT("shoulder wheel preserves tactical distance"), Camera->GetCameraDistance(), 2400.f, .01f);
-    PC->GuestDirect.Pointer = true;
-    PC->HUDWheel(-1.f);
+    PC->bDirectPointer = true;
+    PC->FieldCameraWheel(-1.f);
     Camera->CalcCamera(0.f, BeforeWheel);
     TestTrue(TEXT("pointer wheel preserves shoulder view"), BeforeWheel.Location.Equals(AfterWheel.Location, .01));
-    PC->GuestDirect.Pointer = false;
-    PC->SetGuestDirectMode(3); PC->Tick(0.f);
-    PC->HUDWheel(-1.f);
+    PC->bDirectPointer = false;
+    PC->SeatPadView(3); PC->Tick(0.f);
+    PC->FieldCameraWheel(-1.f);
     TestEqual(TEXT("first-person wheel preserves tactical distance"), Camera->GetCameraDistance(), 2400.f, .01f);
-    PC->SetGuestDirectMode(2); PC->Tick(0.f);
-    PC->ArmHUDSpell(TEXT("healing"));
+    PC->SeatPadView(2); PC->Tick(0.f);
+    PC->HUDSpell(0);
     // These teleports occur in one automation frame; invalidate its cached pose.
     const FVector OriginalTarget=Other->GetActorLocation();
     Other->SetActorLocation(Own->GetActorLocation()+FVector((Healing.range+10)*100,0,0));Mode->MetadataFor(20,Other);State.HUDViews.erase(20);
     TestFalse(TEXT("direct cast refuses target outside spell range"),PC->HUDCastRequest(20,nullptr).has_value());
-    TestTrue(TEXT("refused direct cast keeps the selected spell"),PC->HUDSelection().pendingSpell()=="healing");
+    TestTrue(TEXT("refused direct cast keeps the selected spell"),PC->SeatArmedSpell()==TEXT("healing"));
     Other->SetActorLocation(Own->GetActorLocation()+FVector(100,0,0));Mode->MetadataFor(20,Other);State.HUDViews.erase(20);
     const auto DirectCast=PC->HUDCastRequest(20,nullptr);
     if(TestTrue(TEXT("direct cast admits a nearby target in place"),DirectCast.has_value() && DirectCast->inPlace))

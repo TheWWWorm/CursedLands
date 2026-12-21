@@ -9,6 +9,7 @@
 #include "EIGameplaySettings.h"
 #include "EIPlayGameMode.h"
 #include "EIUnit.h"
+#include "EIPlayerController.h"
 #include "EIUnitAI.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -46,6 +47,9 @@ bool FEIReviveKneelTest::RunTest(const FString& Parameters)
 		GEngine->DestroyWorldContext(World);
 	};
 	World->InitializeActorsForPlay(FURL());
+	auto* Host = World->SpawnActor<AEIPlayerController>();
+	if (!TestNotNull(TEXT("party controller for revival"), Host)) return false;
+	World->AddController(Host);
 	FEIUnitSpawn Spawn;
 	Spawn.Prototype = TEXT("Human Hero");
 	Spawn.Template = Data->UnitStats(Spawn.Prototype).Figure;
@@ -60,6 +64,7 @@ bool FEIReviveKneelTest::RunTest(const FString& Parameters)
 		Spawn.Location = FVector(-Gap, Row, 0.0);
 		Helper = AEIPlayGameMode::SpawnUnitIn(World, Spawn, true);
 		if (!Body || !Helper) return nullptr;
+		Host->SetParty({Helper, Body});
 		Helper->SetActorRotation(FRotator::ZeroRotator);
 		Helper->TurnRate = 720.0f;
 		Body->Kill();

@@ -20,6 +20,7 @@
 #include "EIPortraits.h"
 #include "EIFigureComponent.h"
 #include "EIText.h"
+#include "EITextKeyed.h"
 #include "EIUIFont.h"
 #include "EIUnrealConvert.h"
 #include "Async/Async.h"
@@ -879,7 +880,7 @@ bool WaitForPreviewWrites(double TimeoutSeconds)
 	return true;
 }
 
-bool Readable(const FString& Slot, FString* Error)
+bool Readable(const FString& Slot, FString* Error, bool bKeyed)
 {
 	const UEISaveGame* Save = DecodeKeptSave(Slot);
 	const bool bDecoded = Save && UEISaveGame::Readable(Save->Version) && !Save->Map.IsEmpty();
@@ -890,7 +891,7 @@ bool Readable(const FString& Slot, FString* Error)
 		: !EIScriptIdentity::ValidateArchive(*Save) ? TEXT("This save contains inconsistent character data and could not be loaded.") : nullptr;
 	if (Error)
 	{
-		*Error = Failure ? EIText::T(Failure) : FString();
+		*Error = !Failure ? FString() : bKeyed ? EIText::Keyed(Failure) : EIText::T(Failure);
 	}
 	return Failure == nullptr;
 }

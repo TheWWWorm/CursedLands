@@ -1,4 +1,6 @@
 #include "EIMapActor.h"
+#include "Misc/App.h"
+#include "EIServerLaunch.h"
 #include "EILightRadius.h"
 #include "EILocalPlayer.h"
 #include "EIArtUpscale.h"
@@ -26,6 +28,7 @@
 #include "EIFormats_gfx.h"
 #include "EIFormats_mobimport.h"
 #include "EIFormats_surface.h"
+#include "EIFormats_codec.h"
 #include "EIMods.h"
 #include "EIGameData.h"
 #include "EIFormats_lights.h"
@@ -128,6 +131,8 @@ struct FEISharedFigureTexture
 {
 	TWeakObjectPtr<UTexture2D> Texture;
 	bool bMasked = false, bUpscaled = false;
+	TWeakObjectPtr<UTexture2D> Detail;
+	bool bAuthoredDetail = false;
 };
 
 struct FEIMapData
@@ -139,6 +144,7 @@ struct FEIMapData
 	// Arena courtyards from the same archives share their objects' textures as they share the atlas (CL-74):
 	// each board kept decoding and upscaling the same pictures again, 0.4 s of every board's load.
 	TSharedPtr<TMap<FString, FEISharedFigureTexture>> SharedFigureTextures;
+	TSet<UMaterialInstanceDynamic*> ReliefMaterials;
 	ei::Mob Mob;
 	ei::catacomb::Relocations CatacombMoves;
 	// The active side quest merged into this zone (SideQuests.spawn_units /
@@ -201,6 +207,12 @@ int32 KeptMapUses = 0;
 
 bool KeptMenuKey(const FString& Key) { return Key.StartsWith(TEXT("menu|")); }
 
+bool ObjectReliefEnabled()
+{
+	return GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5 && EIGraphicsSettings::On("gfx_materials")
+		&& !FParse::Param(FCommandLine::Get(), TEXT("EINoObjectRelief"));
+}
+
 FString KeptMapKey(const FString& MapName, const std::string& Root)
 {
 	const bool bMenu = MapName.StartsWith(TEXT("zonemainmenu"), ESearchCase::IgnoreCase);
@@ -210,8 +222,8 @@ FString KeptMapKey(const FString& MapName, const std::string& Root)
 	const EIArtUpscale::FProgress Art = EIArtUpscale::Progress();
 	if (Art.bRunning) return FString();
 	// A mounted mod may replace the map's land or figure textures.
-	return FString::Printf(TEXT("%s|%s|%s|%d|%d|%d|%d|%d|%llu"), bMenu ? TEXT("menu") : TEXT("zone"), UTF8_TO_TCHAR(Root.c_str()),
-		*MapName.ToLower(), EIArtUpscale::Enabled() ? 1 : 0, EIArtUpscale::TextureLimit(), Art.Processed,
+	return FString::Printf(TEXT("%s|%s|%s|%d|%d|%d|%d|%d|%d|%llu"), bMenu ? TEXT("menu") : TEXT("zone"), UTF8_TO_TCHAR(Root.c_str()),
+		*MapName.ToLower(), EIArtUpscale::Enabled() ? 1 : 0, EIArtUpscale::TextureLimit(), Art.Processed, ObjectReliefEnabled() ? 1 : 0,
 		EIGraphicsSettings::On("gfx_hd_textures") ? 1 : 0, FParse::Param(FCommandLine::Get(), TEXT("EINoHDTextures")) ? 1 : 0,
 		static_cast<unsigned long long>(EIMods::MountRevision()));
 }
@@ -278,6 +290,9 @@ void PrepareTerrainAtlas(FEIPreparedTerrainAtlas& Out, const ei::GameData& Game,
 	// Keep a texture pack's larger atlases. The material samples in normalised UVs.
 	const int32 AtlasSource = Out.SourceSize = EIUnreal::FitAtlasesToSource(Atlases, Terrain.textureSize);
 	Out.Packed = EIUnreal::PackAtlasesVertically(Atlases, AtlasSource);
+	// GH-344. Filter only the visible 48/64 of each tile. Keep the decoded inputs intact for
+	// the neural cache, whose keys are hashes of the complete original images.
+	ei::surface::extendTileEdges(Out.Packed);
 	Out.LoadMs = Ms(Step);
 	Step = FPlatformTime::Seconds();
 	// Only the drawn albedo grows. Relief, tile means and water colours use Packed.
@@ -299,6 +314,7 @@ void PrepareTerrainAtlas(FEIPreparedTerrainAtlas& Out, const ei::GameData& Game,
 			const double LayerStart = FPlatformTime::Seconds();
 			ON_SCOPE_EXIT { LayerMs[size_t(I)] = Ms(LayerStart); };
 			if (bSharperAtlas) Larger[size_t(I)] = EIArtUpscale::Resolve(Atlases[size_t(I)], false, ArtLimit);
+			else ei::surface::extendTileEdges(Atlases[size_t(I)]); // before the legacy resampler
 		});
 		// Legacy HD: every layer's row bands share one ParallelFor (ei::surface::Upscaler2x). Per layer in one task,
 		// a 512 px zone1 layer took ~300 ms, and threads of its own started inside the workers were starved.
@@ -332,7 +348,11 @@ void PrepareTerrainAtlas(FEIPreparedTerrainAtlas& Out, const ei::GameData& Game,
 			bAllReady &= !Atlases[I].valid() || Larger[I].valid();
 			bHasArt |= Larger[I].valid();
 		}
-		if (bHasArt && bAllReady) Drawn = EIUnreal::PackAtlasesVertically(Larger, AtlasSource * 2);
+		if (bHasArt && bAllReady)
+		{
+			Drawn = EIUnreal::PackAtlasesVertically(Larger, AtlasSource * 2);
+			ei::surface::extendTileEdges(Drawn);
+		}
 	}
 	Out.UpscaleMs = Ms(Step);
 	const double TransitionStart = FPlatformTime::Seconds();
@@ -352,8 +372,12 @@ void PrepareTerrainAtlas(FEIPreparedTerrainAtlas& Out, const ei::GameData& Game,
 	}
 	Out.HeightsMs = Ms(Step);
 	Step = FPlatformTime::Seconds();
-	if (Drawn.valid()) ei::mmp::generateMips(Drawn);
 	ei::mmp::generateMips(Out.Packed);
+	if (Drawn.valid())
+	{
+		if (bSharperAtlas) ei::surface::authoredMips2x(Drawn, Out.Packed, false);
+		else ei::mmp::generateMips(Drawn);
+	}
 	Out.MipsMs = Ms(Step);
 	Out.DrawnSize = Drawn.valid() ? AtlasSource * 2 : AtlasSource;
 	Out.PendingDrawn = std::move(Drawn);
@@ -812,17 +836,21 @@ UMaterialInterface* AEIMapActor::Base(const TCHAR* Path) const
 
 UMaterialInstanceDynamic* AEIMapActor::FigureMaterial(const FString& Texture)
 {
+	if (EIServer::Requested()) return nullptr;
 	if (TObjectPtr<UMaterialInstanceDynamic>* Found = FigureMaterials.Find(Texture))
 	{
 		return *Found;
 	}
 	UTexture2D* SharedTexture = nullptr;
+	UTexture2D* Detail = nullptr;
 	FPreparedImage Prepared;
 	if (const FEISharedFigureTexture* Shared = Data && Data->SharedFigureTextures ? Data->SharedFigureTextures->Find(Texture) : nullptr; Shared && Shared->Texture.IsValid())
 	{
 		SharedTexture = Shared->Texture.Get();
 		Prepared.bMasked = Shared->bMasked;
 		Prepared.bUpscaled = Shared->bUpscaled;
+		Detail = Shared->Detail.Get();
+		Prepared.bAuthoredDetail = Shared->bAuthoredDetail;
 		++SharedTextureUses;
 	}
 	else
@@ -843,7 +871,9 @@ UMaterialInstanceDynamic* AEIMapActor::FigureMaterial(const FString& Texture)
 		if (UTexture2D* T = SharedTexture ? SharedTexture : EIUnreal::MakeTexture(Image, true, false, true, false))
 		{
 			Textures.Add(T);
-			if (!SharedTexture && Data && Data->SharedFigureTextures) Data->SharedFigureTextures->Add(Texture, {T, bMasked, Prepared.bUpscaled});
+			if (Prepared.Detail.valid()) Detail = EIUnreal::MakeTexture(Prepared.Detail, false, false, true, false);
+			if (!SharedTexture && Data && Data->SharedFigureTextures)
+				Data->SharedFigureTextures->Add(Texture, {T, bMasked, Prepared.bUpscaled, Detail, Prepared.bAuthoredDetail});
 			M->SetTextureParameterValue(TexParam, T);
 			static const FString Probe = []
 			{
@@ -855,6 +885,8 @@ UMaterialInstanceDynamic* AEIMapActor::FigureMaterial(const FString& Texture)
 			{
 				Stats.Add(TEXT("figure_texture_width"), T->GetSizeX());
 				Stats.Add(TEXT("figure_texture_height"), T->GetSizeY());
+				Stats.Add(TEXT("figure_detail_width"), Detail ? Detail->GetSizeX() : 0);
+				Stats.Add(TEXT("figure_detail_authored"), Detail && Prepared.bAuthoredDetail ? 1 : 0);
 			}
 		}
 	}
@@ -866,6 +898,14 @@ UMaterialInstanceDynamic* AEIMapActor::FigureMaterial(const FString& Texture)
 	}
 	// gfx_materials: the atlas family's surface (surface_materials.gd object_profile).
 	const ei::surface::Profile Profile = ei::surface::objectProfile(TCHAR_TO_UTF8(*Texture.ToLower()));
+	if (Detail)
+	{
+		Textures.Add(Detail);
+		M->SetTextureParameterValue(TEXT("Surface"), Detail);
+		M->SetVectorParameterValue(TEXT("ObjectDetail"), FLinearColor(Prepared.bAuthoredDetail ? 1.f : Profile.relief,
+			Prepared.bAuthoredDetail ? 1.f : 0.f, float(Detail->GetSizeX()), float(Detail->GetSizeY())));
+		Data->ReliefMaterials.Add(M);
+	}
 	// gfx_materials off: every object the same matt surface, as the original.
 	const bool bSurface = EIGraphicsSettings::On("gfx_materials");
 	M->SetScalarParameterValue(TEXT("Roughness"), bSurface ? Profile.roughness : 1.0f);
@@ -883,8 +923,10 @@ UMaterialInstanceDynamic* AEIMapActor::FigureMaterial(const FString& Texture)
 
 void AEIMapActor::PrepareFigureImages(const TArray<FString>& Names)
 {
+	if (EIServer::Requested()) return;
 	const bool bHD = !FParse::Param(FCommandLine::Get(), TEXT("EINoHDTextures")) && EIGraphicsSettings::On("gfx_hd_textures");
 	const bool bSharperArt = EIArtUpscale::Enabled();
+	const bool bRelief = ObjectReliefEnabled();
 	const int32 TextureLimit = EIArtUpscale::TextureLimit();
 	TArray<FString> Todo;
 	for (const FString& N : Names)
@@ -908,12 +950,36 @@ void AEIMapActor::PrepareFigureImages(const TArray<FString>& Names)
 			return;
 		}
 		P.bMasked = P.Image.hasTransparency();
+		// Detail belongs to the original UV atlas. Never derive it from a smoothed
+		// prediction, and never apply our authored islands to a replacement texture.
+		if (bRelief && !bFromOverride)
+		{
+			const auto& Name = P.Image.name;
+			const auto Hash = ei::surface::detailFingerprint(Name);
+			if (!Hash.empty())
+			{
+				const auto Source = Game.textures->read(Name + ".mmp");
+				if (ei::codec::sha256Hex(Source.data(), Source.size()) == Hash)
+				{
+					P.Detail = EIUnreal::LoadObjectDetail(Name);
+					P.bAuthoredDetail = P.Detail.valid();
+				}
+			}
+			if (!P.bAuthoredDetail) P.Detail = ei::surface::objectRelief(P.Image, ei::surface::objectProfile(Name));
+		}
 		// Legacy HD prepares the original scenery atlases. A mounted pack
 		// already supplies the desired size, so use its authored pixels directly.
 		ei::Image Sharp = bSharperArt ? EIArtUpscale::Resolve(P.Image, true, TextureLimit) : ei::Image();
-		if (Sharp.valid() || (!bSharperArt && bHD && !bFromOverride))
+		if (Sharp.valid())
 		{
-			P.Image = Sharp.valid() ? MoveTemp(Sharp) : ei::surface::upscale2x(P.Image, true);
+			ei::surface::authoredMips2x(Sharp, MoveTemp(P.Image));
+			P.Image = MoveTemp(Sharp);
+			P.bUpscaled = true;
+			return;
+		}
+		if (!bSharperArt && bHD && !bFromOverride)
+		{
+			P.Image = ei::surface::upscale2x(P.Image, true);
 			P.bUpscaled = true;
 		}
 		ei::mmp::generateMips(P.Image);
@@ -1201,7 +1267,7 @@ static UStaticMesh* FinishLeafMesh(UObject* Outer, FEILeafRender&& Leaf, UMateri
 	{
 		Render->InitializeRayTracingRepresentationFromRenderingLODs();
 	}
-	Mesh->InitResources();
+	if (FApp::CanEverRender()) Mesh->InitResources();
 	Render->Bounds = FBoxSphereBounds(FBox(Box));
 	Mesh->CalculateExtendedBounds();
 	Render->ScreenSize[0].Default = 1.0f;
@@ -3110,6 +3176,7 @@ void AEIMapActor::PlaceAddedScenery(const ei::Mob& Extra)
 		ei::scenery::Geometry Geometry;
 		const auto Bounds=ei::scenery::append(Geometry,Built,ei::scenery::localAt(P,P.objectPosition),bSways,Stiff,bGroundContact);
 		EIUnreal::FMeshInput In;
+		In.bUVTangents = Data->ReliefMaterials.Contains(Material);
 		In.Positions = &Geometry.Mesh.positions;
 		In.Normals = &Geometry.Mesh.normals;
 		In.UV = &Geometry.Mesh.uv;
@@ -3718,6 +3785,7 @@ bool AEIMapActor::LoadHeights(const FString& GameRoot, const FString& MapName, F
 
 void AEIMapActor::PrefetchStartAtlas(const UObject* Context, const FString& MapName)
 {
+	if (EIServer::Requested()) return;
 	if (FParse::Param(FCommandLine::Get(), TEXT("EINoStartPrefetch")) || MapName.IsEmpty()) return;
 	UEIGameDataSubsystem* Shared = UEIGameDataSubsystem::Get(Context);
 	if (!Shared || !Shared->IsOpen()) return;
@@ -3746,63 +3814,56 @@ void AEIMapActor::PrefetchStartAtlas(const UObject* Context, const FString& MapN
 	AtlasPrefetch() = MoveTemp(Prefetch);
 }
 
-bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const FString& MobName, bool bUnits,
-	bool bLightShadows, FString& OutError, const AEIMapActor* ArenaAtlasSource)
+void AEIMapActor::AddTerrainHull(UStaticMesh* Hull)
 {
-	const double Start = FPlatformTime::Seconds();
-	Data = MakeShared<FEIMapData>();
-	std::string Error;
-	// -EIMapOriginalArchives is the test's control: the map as it was, on the original archives.
-	static const bool bOriginalArchives = FParse::Param(FCommandLine::Get(), TEXT("EIMapOriginalArchives"));
-	if (UEIGameDataSubsystem* Shared = !bOriginalArchives ? UEIGameDataSubsystem::Get(this) : nullptr;
-		Shared && Shared->CanShareMapData(GameRoot))
-	{
-		// The open game's archives and database, mods mounted, instead of opening all of them again for each map
-		// (load audit LDP: three opens per campaign switch, nine for an Autochess tournament's courtyards).
-		Data->Game.share(Shared->Game());
-	}
-	else
-	{
-		if (!Data->Game.open(TCHAR_TO_UTF8(*GameRoot), &Error))
-		{
-			OutError = UTF8_TO_TCHAR(Error.c_str());
-			return false;
-		}
-		// The map's own copy of the data reads the mounted packages too (issue 152).
-		if (!bOriginalArchives) EIMods::ApplyMounted(Data->Game);
-	}
-	const std::string Map = TCHAR_TO_UTF8(*MapName.ToLower());
-	std::unique_ptr<ei::ResArchive> Mpr = ei::ResArchive::open(Data->Game.findFile("maps/" + Map + ".mpr"));
-	if (!Mpr)
-	{
-		OutError = FString::Printf(TEXT("Cannot open maps/%s.mpr under %s"), *MapName, *GameRoot);
-		return false;
-	}
-	Stats.Add(TEXT("archives_ms"), Ms(Start));
-	double T = FPlatformTime::Seconds();
-	Data->Terrain = TerrainFactory ? TerrainFactory(*Mpr, Map) : ei::Terrain::load(*Mpr, Map);
-	if (!Data->Terrain)
-	{
-		OutError = FString::Printf(TEXT("Bad terrain header in %s.mpr"), *MapName);
-		return false;
-	}
-	const ei::Terrain& Terrain = *Data->Terrain;
-	// AUD-87ffd75: like Godot (terrain.gd "Missing sector"), a map with missing or short sectors still loads, flat
-	// there, and says so.
-	Stats.Add(TEXT("terrain_missing_sectors"), double(Terrain.missingSectors));
-	if (Terrain.missingSectors > 0)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("maps/%s.mpr: %d of %d terrain sectors are missing or short; they load flat"),
-			*MapName, Terrain.missingSectors, Terrain.sectorsX * Terrain.sectorsY);
-	}
-	// A held LMP zone builds while the player plays; the player's cover is not its (AUD-039769e).
-	UEILoadingScreen* Loading = EILmpWorlds::IsSubWorld(GetWorld()) || bReferenceOnly ? nullptr : UEILoadingScreen::Get(this);
-	if (Loading) Loading->MapRead();
-	Data->QueryHeights.build(Terrain);
-	Stats.Add(TEXT("quantized_height_cells"), double(Data->QueryHeights.width()) * Data->QueryHeights.height());
-	Stats.Add(TEXT("terrain_decode_ms"), Ms(T));
+	UStaticMeshComponent* H = NewObject<UStaticMeshComponent>(this);
+	H->SetMobility(EComponentMobility::Static);
+	H->SetStaticMesh(Hull);
+	H->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+	H->SetVisibility(false);
+	H->SetHiddenInGame(true);
+	H->SetCastShadow(false);
+	H->SetupAttachment(RootComponent);
+	H->RegisterComponent();
+	AddInstanceComponent(H);
+}
 
-	T = FPlatformTime::Seconds();
+FString AEIMapActor::LoadTerrainMeshes(const FString& MapName, const AEIMapActor* ArenaAtlasSource)
+{
+	const ei::Terrain& Terrain = *Data->Terrain;
+	if (EIServer::Requested())
+	{
+		// Detailed cliffs and snow use the authored triangles for collisions.
+		// Cook those same hulls without an atlas, shader inputs or water meshes.
+		if (!bCollision) return {};
+		TArray<UStaticMesh*> Hulls;
+		int32 Needed = 0;
+		EIUnreal::BeginPhysicsCooks();
+		for (const ei::TerrainSector& Sector : Terrain.sectors)
+		{
+			if (Sector.land.empty()) continue;
+			++Needed;
+			EIUnreal::FMeshInput In;
+			In.Positions = &Sector.land.positions;
+			In.Normals = &Sector.land.normals;
+			In.UV = &Sector.land.uv;
+			In.Indices = &Sector.land.indices;
+			if (UStaticMesh* Hull = EIUnreal::BuildMesh(this, In, nullptr, true))
+			{
+				Meshes.Add(Hull);
+				Hulls.Add(Hull);
+			}
+		}
+		EIUnreal::FinishPhysicsCooks();
+		int32 Cooked = 0;
+		for (UStaticMesh* Hull : Hulls)
+			if (EIUnreal::HasCookedTriangles(Hull)) {AddTerrainHull(Hull); ++Cooked;}
+		Stats.Add(TEXT("terrain_build_cooked_meshes"), Cooked);
+		Stats.Add(TEXT("terrain_build_cook_failures"), Needed - Cooked);
+		UE_LOG(LogEIMap, Display, TEXT("Server terrain %s: %d/%d collision sectors"), *MapName, Cooked, Needed);
+		return {};
+	}
+	double T = FPlatformTime::Seconds();
 	const int32 AtlasCount = FMath::Max(1, Terrain.texturesCount);
 	TSharedPtr<FEIPreparedTerrainAtlas> Atlas;
 	const bool bSameCourtyard = bArenaCoordinates && ArenaAtlasSource && ArenaAtlasSource->bArenaCoordinates && ArenaAtlasSource->Data
@@ -3918,6 +3979,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 			{
 				ei::surface::relief::buildRows(Packed, PerRow, Terrain.tileTypes, Relief.mips[0], I * Chunk, (I + 1) * Chunk, bMaterialHeights);
 			});
+			ei::surface::extendTileEdges(Relief);
 			ei::mmp::generateMips(Relief);
 			ReliefTexture = EIUnreal::MakeTexture(Relief, false, true, true);
 			if (ReliefTexture)
@@ -4062,10 +4124,6 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 					FLinearColor(float(Field.width), float(Field.height), (Field.junctions > 0 ? 1.0f : 0.0f) + (bRows ? 2.0f : 0.0f),
 						bMaterialHeights ? 1.0f : 0.0f));
 				LandMaterial->SetScalarParameterValue(TEXT("TerrainDetail"), float(TerrainDetail));
-				// The original draws only each tile's interior (its 8 px gutters at 512 px are never shown), so the
-				// Detailed / Natural edge-blend taps are mirrored back inside it for every atlas, the stock size too
-				// (GitHub #228: at 512 px they still read the neighbour's gutter, repeating patterns along the joins).
-				LandMaterial->SetScalarParameterValue(TEXT("ExpandedAtlas"), 1.0f);
 				// -EITransitionDebug: the plain tile_sample path, which must reproduce the base terrain. -EISteepDebug: the land
 				// in false colour by its steep treatment (red the wall rock's projection, green the steep fill, blue the
 				// stretch the plain tile keeps there: 1 / up - 1, full at 60 degrees).
@@ -4657,16 +4715,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 			const bool bSolid = bCollision && Layer == 0;
 			if (UStaticMesh* HullMesh = L.HullMesh)
 			{
-				UStaticMeshComponent* H = NewObject<UStaticMeshComponent>(this);
-				H->SetMobility(EComponentMobility::Static);
-				H->SetStaticMesh(HullMesh);
-				H->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
-				H->SetVisibility(false);
-				H->SetHiddenInGame(true);
-				H->SetCastShadow(false);
-				H->SetupAttachment(RootComponent);
-				H->RegisterComponent();
-				AddInstanceComponent(H);
+				AddTerrainHull(HullMesh);
 			}
 			UStaticMesh* Mesh = L.Mesh;
 			if (!Mesh)
@@ -4765,6 +4814,66 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 	}
 	Stats.Add(TEXT("cliff_refined_triangles"), Walls.valid() ? Walls.refinedTriangles() : 0);
 	Stats.Add(TEXT("cliff_snow_bevelled"), Walls.valid() ? double(Walls.snowBevelled()) : 0.0);
+	return KeepKey;
+}
+
+bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const FString& MobName, bool bUnits,
+	bool bLightShadows, FString& OutError, const AEIMapActor* ArenaAtlasSource)
+{
+	const double Start = FPlatformTime::Seconds();
+	Data = MakeShared<FEIMapData>();
+	std::string Error;
+	// -EIMapOriginalArchives is the test's control: the map as it was, on the original archives.
+	static const bool bOriginalArchives = FParse::Param(FCommandLine::Get(), TEXT("EIMapOriginalArchives"));
+	if (UEIGameDataSubsystem* Shared = !bOriginalArchives ? UEIGameDataSubsystem::Get(this) : nullptr;
+		Shared && Shared->CanShareMapData(GameRoot))
+	{
+		// The open game's archives and database, mods mounted, instead of opening all of them again for each map
+		// (load audit LDP: three opens per campaign switch, nine for an Autochess tournament's courtyards).
+		Data->Game.share(Shared->Game());
+	}
+	else
+	{
+		if (!Data->Game.open(TCHAR_TO_UTF8(*GameRoot), &Error))
+		{
+			OutError = UTF8_TO_TCHAR(Error.c_str());
+			return false;
+		}
+		// The map's own copy of the data reads the mounted packages too (issue 152).
+		if (!bOriginalArchives) EIMods::ApplyMounted(Data->Game);
+	}
+	const std::string Map = TCHAR_TO_UTF8(*MapName.ToLower());
+	std::unique_ptr<ei::ResArchive> Mpr = ei::ResArchive::open(Data->Game.findFile("maps/" + Map + ".mpr"));
+	if (!Mpr)
+	{
+		OutError = FString::Printf(TEXT("Cannot open maps/%s.mpr under %s"), *MapName, *GameRoot);
+		return false;
+	}
+	Stats.Add(TEXT("archives_ms"), Ms(Start));
+	double T = FPlatformTime::Seconds();
+	Data->Terrain = TerrainFactory ? TerrainFactory(*Mpr, Map) : ei::Terrain::load(*Mpr, Map);
+	if (!Data->Terrain)
+	{
+		OutError = FString::Printf(TEXT("Bad terrain header in %s.mpr"), *MapName);
+		return false;
+	}
+	const ei::Terrain& Terrain = *Data->Terrain;
+	// AUD-87ffd75: like Godot (terrain.gd "Missing sector"), a map with missing or short sectors still loads, flat
+	// there, and says so.
+	Stats.Add(TEXT("terrain_missing_sectors"), double(Terrain.missingSectors));
+	if (Terrain.missingSectors > 0)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("maps/%s.mpr: %d of %d terrain sectors are missing or short; they load flat"),
+			*MapName, Terrain.missingSectors, Terrain.sectorsX * Terrain.sectorsY);
+	}
+	// A held LMP zone builds while the player plays; the player's cover is not its (AUD-039769e).
+	UEILoadingScreen* Loading = EILmpWorlds::IsSubWorld(GetWorld()) || bReferenceOnly ? nullptr : UEILoadingScreen::Get(this);
+	if (Loading) Loading->MapRead();
+	Data->QueryHeights.build(Terrain);
+	Stats.Add(TEXT("quantized_height_cells"), double(Data->QueryHeights.width()) * Data->QueryHeights.height());
+	Stats.Add(TEXT("terrain_decode_ms"), Ms(T));
+
+	const FString KeepKey = LoadTerrainMeshes(MapName, ArenaAtlasSource);
 	if (bCollision)
 	{
 		BuildWaterNavigation();
@@ -5223,6 +5332,8 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 				AlignedNormals += ei::gfx::alignNormals(Built.positions, Built.normals, Built.indices);
 			}
 			EIUnreal::FMeshInput In;
+			// MeshCache is keyed by geometry, not material. A later instance may use relief.
+			In.bUVTangents = !P.isUnit && ObjectReliefEnabled();
 			In.Positions = &Built.positions;
 			In.Normals = &Built.normals;
 			In.UV = &Built.uv;
@@ -5316,6 +5427,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 		{
 			MergedFills[Index].Material = std::get<0>(Key);
 			EIUnreal::FMeshInput& In = MergedFills[Index++].In;
+			In.bUVTangents = Data->ReliefMaterials.Contains(std::get<0>(Key));
 			In.Positions = &Group.Mesh.positions;
 			In.Normals = &Group.Mesh.normals;
 			In.UV = &Group.Mesh.uv;
@@ -5570,7 +5682,7 @@ bool AEIMapActor::LoadMap(const FString& GameRoot, const FString& MapName, const
 			Texels[I * 4] = Cover[I];
 			Covered += Cover[I] > ei::surface::Uncovered;
 		}
-		UTexture2D* X = Cover.empty() ? nullptr : UTexture2D::CreateTransient(CW, CH, PF_A32B32G32R32F);
+		UTexture2D* X = Cover.empty() || !TerrainMaterial ? nullptr : UTexture2D::CreateTransient(CW, CH, PF_A32B32G32R32F);
 		if (X && TerrainMaterial)
 		{
 			X->SRGB = false;

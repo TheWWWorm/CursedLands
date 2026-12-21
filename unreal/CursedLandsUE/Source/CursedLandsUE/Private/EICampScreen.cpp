@@ -421,6 +421,10 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 			++PulseCells;
 			PulseLog.Add(FString::Printf(TEXT("%s %d %.0f,%.0f,%.0f"), *Item, Spin.Pulse, P.addColor.r * 255.0f, P.addColor.g * 255.0f, P.addColor.b * 255.0f));
 		}
+		// Multiplying a dark model by red can still leave it black. The item
+		// material adds this light only on the figure, preserving its alpha.
+		if (Mode == TEXT("weapons") && Tint != FLinearColor::White)
+			P.addColor.r = FMath::Max(P.addColor.r, 0.45f);
 		const bool bTurns = P.spin.x != 0.0f || P.spin.y != 0.0f || P.spin.z != 0.0f;
 		ei::hud::spinStep(Spin.S, bTurns && HoverItem == Item && Slot.contains(Pointer.X, Pointer.Y), Dt);
 		P.angle = Spin.S.angle;
@@ -455,9 +459,15 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 		const std::string Id = TCHAR_TO_UTF8(*Item);
 		const std::string K = ei::shops::kind(*Db, Id);
 		const bool bPiece = K == "spell" || K == "keystone" || K == "rune";
+		bool bEquipmentRefused = false;
+		if (Mode == TEXT("weapons") && U && !Item.IsEmpty())
+		{
+			const auto Press = UEICampSubsystem::EquipmentPress(*Db, *U, Id, K, true, false);
+			bEquipmentRefused = Press == ei::camp::Press::Refuse || Press == ei::camp::Press::Full;
+		}
 		// The item constructor: a material the piled blueprint is not made of (issue 125).
 		// The skills screen: a bag item a press would not take into the hands (GitHub #122).
-		const bool bRed = (IsSpellConstr() && bPiece && !ei::camp::spellAccepts(*Db, Spell, Id, SpellLimitsFor(Item)))
+		const bool bRed = bEquipmentRefused || (IsSpellConstr() && bPiece && !ei::camp::spellAccepts(*Db, Spell, Id, SpellLimitsFor(Item)))
 			|| (IsConstr() && !Item.IsEmpty() && ei::camp::constrRefused(*Db, Constr, Id))
 			|| (IsSkills() && Owner.IsValid() && Owner->BagSpellRefused(Item));
 		RedRows += bRed ? 1 : 0;
@@ -623,7 +633,8 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 				// rank may move another ability into that row.
 				if (bHoldUnlearn && bHoldPerk)
 				{
-					HoldSkill = UTF8_TO_TCHAR(ei::training::highestRank((PendingUnit && PendingUnit->SameCharacter(*U)) ? PreviewTraining : TrainingFrom(*U), ei::training::family(TCHAR_TO_UTF8(*HoldSkill))).c_str());
+					const FTrainingDraft* Draft = DraftFor(U);
+					HoldSkill = UTF8_TO_TCHAR(ei::training::highestRank(Draft ? Draft->Preview : TrainingFrom(*U), ei::training::family(TCHAR_TO_UTF8(*HoldSkill))).c_str());
 				}
 				const bool bDone = bAtCamp && !HoldSkill.IsEmpty() && StageTraining(*U, bHoldUnlearn && bHoldPerk, bHoldUnlearn, HoldSkill);
 				if (!bDone)
@@ -636,16 +647,16 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 				}
 			}
 		}
-		const bool bPreview = (PendingUnit && PendingUnit->SameCharacter(*U));
-		const ei::play::Training T = bPreview ? PreviewTraining : TrainingFrom(*U);
-		const float Experience = bPreview ? PreviewExperience : U->Experience;
+		const FTrainingDraft* Draft = DraftFor(U);
+		const ei::play::Training T = Draft ? Draft->Preview : TrainingFrom(*U);
+		const float Experience = Draft ? Draft->Experience : U->Experience;
 		// PAR-8a7f111: only the first ranks whose attribute floors this hero meets are offered (0x5260a0).
 		const std::array<float, 3> Attributes = ei::training::heroAttributes(*Db, TCHAR_TO_UTF8(*U->Prototype), T);
 		Skills = ei::camp::skillsView(*PerkPrices, T, Experience, bAtCamp, true, KnownScroll, AvailScroll, &Attributes);
 		ei::play::Training Start;
 		const bool bStart = U->StartingTraining(Owner.Get(),Start);
 		Refund = ei::camp::refundButton(*PerkPrices, T, Experience, bStart ? &Start : nullptr, true, !U->IsAlive(), bAtCamp);
-		Refund.enabled &= !bPreview;
+		Refund.enabled &= !Draft;
 		bShowRefund = EIOptions::Get("skill_reset_button") != 0;
 		KnownScroll = Skills.knownScroll;
 		AvailScroll = Skills.availScroll;
@@ -736,7 +747,8 @@ void SEICampScreen::TickScreen(const FVector2D& ViewportSize, float Dt)
 			const std::string Fam = ei::training::family(L.code);
 			Split(Full("perk " + Fam + "0"), DescTitle, DescBody);
 			// PAR-0bd7aaa: the training the rows show (the pending preview), not the live hero's ranks.
-			const ei::play::Training Shown = (PendingUnit && PendingUnit->SameCharacter(*U)) ? PreviewTraining : TrainingFrom(*U);
+			const FTrainingDraft* Draft = DraftFor(U);
+			const ei::play::Training Shown = Draft ? Draft->Preview : TrainingFrom(*U);
 			const std::vector<int64_t> Costs = ei::camp::perkDescCosts(*PerkPrices, Shown, Fam);
 			const int32 KnownRanks = L.kind == ei::camp::SkillLine::Known ? L.level : 0;
 			const std::vector<ei::training::Perks::Rank> Ranks = PerkPrices->ranks(Fam);
@@ -869,7 +881,6 @@ void SEICampScreen::SetMode(const FString& M)
 	}
 	// The trade piles go back when the screen changes (_rows_returned). GitHub #324 item 6: the item and spell
 	// constructors keep theirs until the shop closes (UEICampSubsystem::Close), with the parts still at hand.
-	DropTraining();
 	ReturnPiles();
 	ClearTradePiles();
 	Mode = M;
@@ -982,7 +993,7 @@ bool SEICampScreen::UnlearnAt(float X, float Y)
 void SEICampScreen::OpenResetDialog()
 {
 	const FEICharacterView* U = Owner.IsValid() ? Owner->Character() : nullptr;
-	if (!U || !PerkPrices || bResetDialog || !PendingTraining.IsEmpty())
+	if (!U || !PerkPrices || bResetDialog || DraftFor(U))
 	{
 		return;
 	}
@@ -1562,8 +1573,8 @@ ei::camp::TradeDeal SEICampScreen::Deal() const
 	if (IsSkills())
 	{
 		// deal_info "spells": the pending training's cost under its label (GitHub #292), ✓ and ✗ while there is one.
-		const FEICharacterView* Unit = PendingUnit.Get();
-		return ei::camp::trainingDeal(Unit ? FMath::RoundToInt(Unit->Experience - PreviewExperience) : 0, !PendingTraining.IsEmpty());
+		const FTrainingDraft* Draft = DraftFor(Camp ? Camp->Character() : nullptr);
+		return ei::camp::trainingDeal(Draft ? FMath::RoundToInt(Draft->Unit->Experience - Draft->Experience) : 0, Draft != nullptr);
 	}
 	// deal_info: outside the skills screen no deal beyond the purse.
 	if (!IsSkills())
@@ -1783,57 +1794,72 @@ bool SEICampScreen::ApplyTrainingChoice(const FPendingTrain& Choice, ei::play::T
 		: ei::training::raiseSkill(Training, Experience, ei::training::skillIndex(Code));
 }
 
+int32 SEICampScreen::DraftIndex(const FEICharacterView* Unit) const
+{
+	return Unit ? PendingTraining.IndexOfByPredicate([Unit](const FTrainingDraft& Draft) {
+		return Draft.Unit->SameCharacter(*Unit);
+	}) : INDEX_NONE;
+}
+
+const SEICampScreen::FTrainingDraft* SEICampScreen::DraftFor(const FEICharacterView* Unit) const
+{
+	const int32 Index = DraftIndex(Unit);
+	return Index == INDEX_NONE ? nullptr : &PendingTraining[Index];
+}
+
 bool SEICampScreen::StageTraining(const FEICharacterView& Unit, bool bPerk, bool bUnlearn, const FString& Target)
 {
 	if (!Owner.IsValid() || !Owner->CampAvailable() || !Unit.IsAlive() || !Unit.HasTraining()) return false;
 	const FPendingTrain Choice{bPerk, bUnlearn, Target};
-	const bool bPreview = (PendingUnit && PendingUnit->SameCharacter(Unit));
-	if (!bPreview && !PendingTraining.IsEmpty()) DropTraining();
-	ei::play::Training Training = bPreview ? PreviewTraining : TrainingFrom(Unit);
-	float Experience = bPreview ? PreviewExperience : Unit.Experience;
+	const int32 Index = DraftIndex(&Unit);
+	ei::play::Training Training = Index == INDEX_NONE ? TrainingFrom(Unit) : PendingTraining[Index].Preview;
+	float Experience = Index == INDEX_NONE ? Unit.Experience : PendingTraining[Index].Experience;
 	if (!ApplyTrainingChoice(Choice, Training, Experience)) return false;
-	PreviewTraining = MoveTemp(Training);
-	PreviewExperience = Experience;
-	PendingTraining.Add(Choice);
-	PendingUnit = MakeShared<FEICharacterView>(Unit);
+	FTrainingDraft& Draft = Index == INDEX_NONE ? PendingTraining.AddDefaulted_GetRef() : PendingTraining[Index];
+	if (Index == INDEX_NONE) Draft.Unit = MakeShared<FEICharacterView>(Unit);
+	Draft.Preview = MoveTemp(Training);
+	Draft.Experience = Experience;
+	Draft.Choices.Add(Choice);
 	return true;
 }
 
-void SEICampScreen::DropTraining()
+void SEICampScreen::DropTraining(const FEICharacterView* Unit)
 {
-	PendingTraining.Reset();
-	PendingUnit.Reset();
+	if (!Unit) PendingTraining.Reset();
+	else if (const int32 Index = DraftIndex(Unit); Index != INDEX_NONE) PendingTraining.RemoveAtSwap(Index);
 	HoldSkill.Reset();
 }
 
 void SEICampScreen::Accept()
 {
 	UEICampSubsystem* Camp = Owner.Get();
-	if (Camp && IsSkills() && !PendingTraining.IsEmpty())
+	if (Camp && IsSkills())
 	{
 		const FEICharacterView* Unit = Camp->Character();
-		if (!Unit || !PendingUnit || !PendingUnit->SameCharacter(*Unit) || !Unit->IsAlive() || !Unit->HasTraining() || !Camp->CampAvailable())
+		const FTrainingDraft* Draft = DraftFor(Unit);
+		if (!Draft) return;
+		if (!Unit->IsAlive() || !Unit->HasTraining() || !Camp->CampAvailable())
 		{
-			DropTraining();
+			DropTraining(Unit);
 			return;
 		}
 		// Recheck the complete deal against the current hero before issuing any training orders.
 		ei::play::Training Training = TrainingFrom(*Unit);
 		float Experience = Unit->Experience;
-		for (const FPendingTrain& Choice : PendingTraining)
+		for (const FPendingTrain& Choice : Draft->Choices)
 		{
 			if (!ApplyTrainingChoice(Choice, Training, Experience))
 			{
-				DropTraining();
+				DropTraining(Unit);
 				return;
 			}
 		}
-		for (const FPendingTrain& Choice : PendingTraining)
+		for (const FPendingTrain& Choice : Draft->Choices)
 		{
 			if (!Camp->TrainCharacter(*Unit,Choice.bPerk,Choice.bUnlearn,Choice.Target)) break;
 		}
 		Camp->Sound(TEXT("buttons\\camp\\buy.wav"));
-		DropTraining();
+		DropTraining(Unit);
 		return;
 	}
 	if (!Camp || !Deal().can || Camp->GuestDealPending())
@@ -1970,7 +1996,7 @@ void SEICampScreen::GuestSettled(uint8 Kind, bool bDone, const FString& Op, cons
 
 void SEICampScreen::CancelDeal()
 {
-	DropTraining();
+	if (IsSkills() && Owner.IsValid()) DropTraining(Owner->Character());
 	ReturnPiles();
 	ClearPiles();
 }
@@ -1984,7 +2010,6 @@ void SEICampScreen::ClearPiles()
 
 void SEICampScreen::ClearTradePiles()
 {
-	DropTraining();
 	BuyPile.Reset();
 	SellPile.Reset();
 	RepairPile.Reset();
@@ -2198,6 +2223,7 @@ bool SEICampScreen::ClickAt(float X, float Y, bool bShift)
 	// The hero widget's arrows.
 	if (const int32 Step = bCanStepHero && IsHeroMode() ? ei::camp::heroStepAt(X, Y) : 0)
 	{
+		HoldSkill.Reset();
 		Camp->StepHero(Step);
 		return false;
 	}

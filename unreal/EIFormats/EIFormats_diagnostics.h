@@ -142,12 +142,41 @@ inline bool newerStable(const std::string& candidate, const std::string& current
 	return !installed.preview.empty();
 }
 
+// GH-347. A release can carry unchanged builds for the other platforms.
+// The version belongs to the game archive, independently of the release and launcher versions.
+enum class ReleasePlatform { Windows, Linux, Mac, Android, Unknown };
+inline const char* packageSuffix(ReleasePlatform platform) {
+	switch (platform) {
+		case ReleasePlatform::Windows: return "-windows-x86_64.zip";
+		case ReleasePlatform::Linux: return "-linux-x86_64.tar.gz";
+		case ReleasePlatform::Mac: return "-macos-arm64.zip";
+		case ReleasePlatform::Android: return "-android-arm64.apk";
+		default: return "";
+	}
+}
+inline std::string platformVersion(const std::vector<std::string>& names, ReleasePlatform platform) {
+	const std::string prefix = "CursedLands-", suffix = packageSuffix(platform);
+	std::string latest;
+	if (suffix.empty()) return latest;
+	for (const auto& name : names) {
+		if (name.size() <= prefix.size() + suffix.size() || name.compare(0, prefix.size(), prefix) != 0
+			|| name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
+		std::string v = name.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+		// The Windows launcher also has a game-only archive.
+		if (platform == ReleasePlatform::Windows && v.size() > 5 && v.compare(v.size() - 5, 5, "-game") == 0)
+			v.resize(v.size() - 5);
+		const VersionParts parts = versionParts(v);
+		if (parts.valid && parts.preview.empty() && (latest.empty() || newerStable(v, latest))) latest = v;
+	}
+	return latest;
+}
+
 // ReleaseCheck's timing (platform/release_check.gd): a check succeeded is
 // repeated after a day, a failed one after 15 minutes, a click after a minute;
 // GitHub's 403 / 429 answers push the next try to Retry-After or the rate
 // limit's reset (at least 15 minutes, at most a day). Unix seconds.
 struct ReleaseCache {
-	std::string tag;      // the newest stable release seen
+	std::string tag;      // the newest stable game package for this platform
 	int64_t attempt = 0;  // the last attempt (0 none)
 	bool ok = false;      // it succeeded
 	int64_t retryAt = 0;
@@ -163,6 +192,14 @@ inline void sanitizeRelease(ReleaseCache& c, int64_t now) {
 	if (!versionParts(c.tag).valid || !versionParts(c.tag).preview.empty()) c.tag.clear();
 	if (c.attempt > now + 300 || c.attempt < 0) c.attempt = 0;
 	c.retryAt = std::clamp<int64_t>(c.retryAt, 0, now + CheckInterval);
+}
+inline void restorePlatformRelease(ReleaseCache& c, const std::string& cachedSuffix, ReleasePlatform platform, int64_t now) {
+	// Older caches stored a release-wide tag. Keep the retry and rate-limit clocks.
+	if (cachedSuffix.empty() || cachedSuffix != packageSuffix(platform)) {
+		c.tag.clear();
+		c.ok = false;
+	}
+	sanitizeRelease(c, now);
 }
 // _completed for 403 / 429: Retry-After seconds and X-RateLimit-Reset (a time), -1 when absent.
 inline int64_t releaseRetry(int64_t now, int64_t retryAfter, int64_t rateReset) {

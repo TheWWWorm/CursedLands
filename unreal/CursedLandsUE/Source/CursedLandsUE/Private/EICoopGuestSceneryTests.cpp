@@ -3,6 +3,7 @@
 // levers, added .mob files and moved objects reach a guest's map built from the same zone.
 #include "EIFormats_arena_terrain.h"
 #include "EICoopGuest.h"
+#include "EICoopTestSeat.h"
 #include "EICoopSessionPlayerController.h"
 #include "EIFormats_coop_snapshots.h"
 #include "EIGameData.h"
@@ -17,6 +18,36 @@
 #include "Misc/ScopeExit.h"
 #include "UObject/Class.h"
 #include <algorithm>
+
+// Isolated guest worlds use the same small, real terrain. Only the scenery test needs collision and levers.
+AEIMapActor* EICoopTestSeat::LoadGuestMap(UWorld* World, FAutomationTestBase& Test, const ei::Mob* Scenery)
+{
+    auto* Data = UEIGameDataSubsystem::Get(World);
+    auto* Map = World->SpawnActor<AEIMapActor>();
+    if (!Test.TestTrue(TEXT("guest map and campaign data"), Map && Data && Data->IsOpen())) return nullptr;
+    Map->SceneryFactory = [Fixture = Scenery ? *Scenery : ei::Mob{}] { return Fixture; };
+    Map->bCollision = Scenery != nullptr;
+    Map->bWind = false;
+    Map->TerrainFactory = [](const ei::ResArchive& Archive, const std::string& Name)
+    {
+        auto Terrain = ei::arena::courtyardHeader(Archive.read(ei::Terrain::resolvePrefix(Archive, Name) + ".mp"), false);
+        if (Terrain)
+        {
+            Terrain->texturesCount = 0;
+            Terrain->textureSize = Terrain->tileSize = 1;
+            std::fill(Terrain->heights.begin(), Terrain->heights.end(), 0.0f);
+            std::fill(Terrain->heightSamples.begin(), Terrain->heightSamples.end(), 0);
+        }
+        return Terrain;
+    };
+    FString Error;
+    if (!Map->LoadMap(Data->CampaignRoot(), TEXT("zone7"), TEXT("zone7"), false, false, Error))
+    {
+        Test.AddError(Error);
+        return nullptr;
+    }
+    return Map;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopGuestSceneryTest, "CursedLands.Coop.Guest.Scenery",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -76,37 +107,11 @@ bool FEICoopGuestSceneryTest::RunTest(const FString& Parameters)
     if (!TestNotNull(TEXT("campaign mode actor"), Mode)) return false;
     Mode->CurrentZone = TEXT("gz7g");
     Mode->CurrentMap = Mode->CurrentMob = TEXT("zone7");
-    const auto Load = [&](AEIMapActor*& Out) -> bool
-    {
-        Out = World->SpawnActor<AEIMapActor>();
-        if (!Out) return false;
-        Out->SceneryFactory = [Fixture] { return Fixture; };
-        Out->bCollision = true;
-        Out->bWind = false;
-        Out->TerrainFactory = [](const ei::ResArchive& Archive, const std::string& Name)
-        {
-            auto Terrain = ei::arena::courtyardHeader(Archive.read(ei::Terrain::resolvePrefix(Archive, Name) + ".mp"), false);
-            if (Terrain)
-            {
-                Terrain->texturesCount = 0;
-                Terrain->textureSize = Terrain->tileSize = 1;
-                std::fill(Terrain->heights.begin(), Terrain->heights.end(), 0.0f);
-                std::fill(Terrain->heightSamples.begin(), Terrain->heightSamples.end(), 0);
-            }
-            return Terrain;
-        };
-        FString Error;
-        if (!Out->LoadMap(Data->CampaignRoot(), TEXT("zone7"), TEXT("zone7"), false, false, Error))
-        {
-            AddError(Error);
-            return false;
-        }
-        return true;
-    };
-    AEIMapActor *Host = nullptr, *Guest = nullptr;
-    if (!Load(Host)) return false;
+    auto* Host = EICoopTestSeat::LoadGuestMap(World, *this, &Fixture);
+    if (!Host) return false;
     Mode->Map = Host;
-    if (!Load(Guest)) return false;
+    auto* Guest = EICoopTestSeat::LoadGuestMap(World, *this, &Fixture);
+    if (!Guest) return false;
     AEILever *HostMoving = Host->FindLever(MovingId), *HostLocked = Host->FindLever(LockedId);
     AEILever *GuestMoving = Guest->FindLever(MovingId), *GuestLocked = Guest->FindLever(LockedId);
     if (!TestTrue(TEXT("both maps register both fixture levers"), HostMoving && HostLocked && GuestMoving && GuestLocked
@@ -239,6 +244,50 @@ bool FEICoopGuestSceneryTest::RunTest(const FString& Parameters)
         const FEICoopGuestScenery Repeated = Ship(EICoopGuest::CaptureScenery(*Host, 3, 7, 5, -1));
         TestTrue(TEXT("the same rows again apply"), EICoopGuest::ApplyScenery(*Guest, Repeated, false, bQuestApplied));
         TestEqual(TEXT("a row already sounded stays silent"), GuestMoving->SwitchSoundsPlayed, Played + 1);
+    }
+
+    // levers.gd restore_science handles both saved and replicated rows. A malformed change to the lock
+    // must not grant access or prevent a separate permission change. The guest already shows this state.
+    {
+        FEISavedLever Row;
+        HostLocked->Capture(Row);
+        FEICoopGuestScenery Update;
+        Update.Epoch = 3;
+        Update.Baseline = 7;
+        Update.LeverRevision = 5;
+        const auto Import = [&](TArray<int32> Science, bool bEnabled)
+        {
+            Row.Science = MoveTemp(Science);
+            Row.bEnabled = bEnabled;
+            HostLocked->Apply(Row);
+            // Send the original row, so a correct save restore cannot mask a broken permission-only update.
+            Update.Levers = {Row};
+            ++Update.LeverRevision;
+            if (!TestTrue(TEXT("same-state permission row reaches the guest"),
+                EICoopGuest::ApplyScenery(*Guest, Ship(Update), false, bQuestApplied))) return false;
+            for (const AEILever* Lever : {HostLocked, GuestLocked})
+            {
+                const FString Seat = Lever == HostLocked ? TEXT("host ") : TEXT("guest ");
+                TestEqual(Seat + TEXT("permission applied independently of the lock"), Lever->IsUsable(), bEnabled);
+                // The effective Use/Steal value is rounded to nearest even. A second eligible operator
+                // or the right quest key removes the requirement.
+                TArray<FString> Lines;
+                TestFalse(Seat + TEXT("42.5 cannot open a lock requiring 43"),
+                    ei::play::leverScienceOk(Lever->Rules.science, 42.5f, {}));
+                TestTrue(Seat + TEXT("42.75 is enough"), ei::play::leverScienceOk(Lever->Rules.science, 42.75f, {}));
+                TestTrue(Seat + TEXT("the campaign key fits"), ei::play::leverScienceOk(Lever->Rules.science, 0.0f, {77}));
+                if (!bEnabled) continue;
+                TestTrue(Seat + TEXT("the weaker actor alone sees a requirement"),
+                    EIFormatLeverSkillTip(Data->Game(), *Lever, {42.5f}, {}, Lines));
+                TestFalse(Seat + TEXT("the stronger selected actor clears the hint"),
+                    EIFormatLeverSkillTip(Data->Game(), *Lever, {42.5f, 42.75f}, {}, Lines));
+                TestFalse(Seat + TEXT("the key clears the hint"),
+                    EIFormatLeverSkillTip(Data->Game(), *Lever, {42.5f}, {77}, Lines));
+            }
+            return true;
+        };
+        if (!Import({9, 77, 43}, true) || !Import({-1, 0, 0}, false)
+            || !Import({17, 0, 0}, true) || !Import({1, 0}, true)) return false;
     }
 
     // AUD-d616d73: the lever AddMob brought in answers SetCP and a scripted removal like a zone lever (before: no

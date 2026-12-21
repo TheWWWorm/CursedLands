@@ -3,6 +3,8 @@
 #include "EIGameMode.h"
 #include "EIOptions.h"
 #include "EIMenuGameMode.h"
+#include "EICoopSessionGameMode.h"
+#include "EIServerLaunch.h"
 #include "Engine/World.h"
 #include "Engine/GameViewportClient.h"
 #include "Kismet/GameplayStatics.h"
@@ -33,6 +35,7 @@ bool IsMenuStartup(TSubclassOf<AGameModeBase> GameModeClass, const FString& MapN
 void UEIGameInstance::Init()
 {
 	Super::Init();
+	if (EIServer::Requested()) return;
 	// CL-636: the window the engine creates next takes the player's stored display mode.
 	EIOptions::StageLaunchDisplayMode();
 	// CL-715: restore explicit limits once the real window and its monitor are known.
@@ -46,6 +49,7 @@ TSubclassOf<AGameModeBase> UEIGameInstance::OverrideGameModeClass(TSubclassOf<AG
 {
 	if (IsMenuStartup(GameModeClass, MapName, Options, FCommandLine::Get()))
 	{
+		if (EIServer::Requested()) return AEICoopSessionGameMode::StaticClass();
 		return AEIMenuGameMode::StaticClass();
 	}
 	return Super::OverrideGameModeClass(GameModeClass, MapName, Options, Portal);

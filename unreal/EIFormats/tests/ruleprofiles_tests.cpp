@@ -1,14 +1,41 @@
 #include "../EIFormats_rule_profiles.h"
 #include "ei_test.h"
 #include <chrono>
+#include <stdexcept>
 namespace {
 struct RulesDirectory {
- std::filesystem::path path;
- RulesDirectory(){static int serial=0;path=std::filesystem::temp_directory_path()/std::filesystem::u8path("EI rules üЖ "+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+"-"+std::to_string(++serial));std::filesystem::create_directory(path);}
- ~RulesDirectory(){std::error_code ec;if(path.parent_path()==std::filesystem::temp_directory_path()&&ei::ruleprofiles::pathUtf8(path.filename()).rfind("EI rules ",0)==0)std::filesystem::remove_all(path,ec);}
+ static std::filesystem::path create() {
+  static int serial=0;
+  const auto name=std::filesystem::u8path("EI rules üЖ "+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+"-"+std::to_string(++serial));
+  const auto folder=std::filesystem::temp_directory_path()/name;
+  if(!std::filesystem::create_directory(folder)) throw std::runtime_error("rules fixture directory already exists");
+  return folder;
+ }
+ // Only own a freshly created directory. Comparing parent_path() with the Windows temp
+ // path loses its trailing separator and can silently skip cleanup.
+ const std::filesystem::path path=create();
+ RulesDirectory()=default;
+ RulesDirectory(const RulesDirectory&)=delete;
+ RulesDirectory& operator=(const RulesDirectory&)=delete;
+ ~RulesDirectory() {
+  std::error_code ec;
+  std::filesystem::remove_all(path,ec);
+ }
 };
 std::string rulesFile(const std::filesystem::path& p){std::ifstream f(p,std::ios::binary);return {std::istreambuf_iterator<char>(f),{}};}
 const std::string A="p0123456789abcdef01234567",B="pfedcba9876543210fedcba98";
+}
+EI_TEST_CASE(testRulesProfilesCleanup,"rules profile fixtures remove their own temporary tree on exit") {
+ std::filesystem::path folder;
+ {
+  RulesDirectory dir;
+  folder=dir.path;
+  const auto nested=folder/"campaign";
+  CHECK(std::filesystem::create_directory(nested));
+  CHECK(ei::ruleprofiles::atomicWrite(nested/"profiles.cfg","temporary"));
+  CHECK(std::filesystem::is_regular_file(nested/"profiles.cfg"));
+ }
+ CHECK(!std::filesystem::exists(folder));
 }
 EI_TEST_CASE(testRulesProfilesValidation,"rules profiles validate complete supported schema and path identities") {
  using namespace ei::ruleprofiles;auto r=defaults();CHECK(r.size()==8&&r["revive"]==1&&r["start_zones"]==1);

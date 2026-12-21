@@ -42,7 +42,7 @@ bool FEIDirectSteerStaminaTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("the AI is idle and the unit stands still"), AI->IsIdle() && Unit->GetVelocity().Size2D() <= 10.0f)) return false;
 
 	// Steering held into a wall: the input is on, nothing moves.
-	Unit->ApplyDirectSteering(*AI, nullptr, FVector(1.0, 0.0, 0.0), false, TOptional<float>(), 0.05f);
+	Unit->ApplyDirectSteering(*AI, FVector(1.0, 0.0, 0.0), false, TOptional<float>(), 0.05f);
 	if (!TestTrue(TEXT("steering is held"), Unit->IsDirectSteering())) return false;
 	Unit->RegenPulse(ei::play::RegenSeconds * 3.0f);
 	TestEqual(TEXT("held steering recovers no idle stamina"), Unit->Mana, 40.0f);

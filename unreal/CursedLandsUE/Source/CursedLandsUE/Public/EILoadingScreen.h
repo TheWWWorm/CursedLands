@@ -47,6 +47,7 @@ public:
 	void PrepareSave(const FString& Slot);
 	// LoadingScreen.begin, at the load's start: keeps a Prepare for the same movie.
 	void Begin(const FString& Zone, const FString& Allod, ei::loading::Kind InKind);
+	void BeginZone(const FString& Zone, ei::loading::Kind InKind);
 	void Step(int32 Frame);
 	void MapRead();
 	// StartupScreen: the launch picture, over the menu while it builds; End plays its

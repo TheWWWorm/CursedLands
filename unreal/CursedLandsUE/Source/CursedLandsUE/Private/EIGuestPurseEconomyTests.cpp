@@ -7,6 +7,7 @@
 #include "EILmp.h"
 #include "EICamp.h"
 #include "EICharacterView.h"
+#include "EICoopCommandFacade.h"
 #include "EICoopSessionGameplayState.h"
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionState.h"
@@ -14,8 +15,12 @@
 #include "EIFormats.h"
 #include "EIFormats_shops.h"
 #include "EIGameData.h"
+#include "EIOptions.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayGameState.h"
+#include "EIPlayerController.h"
+#include "EIUnitAI.h"
+#include "EIUnitFog.h"
 #include "EISaveGame.h"
 #include "EIScriptSubsystem.h"
 #include "EISpells.h"
@@ -281,6 +286,270 @@ bool FEIGuestBrokenGearTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("control: the host hero's broken piece is in the host's bag"), Holds(Fix.GS->Bag, Pieces[1]));
 	TestFalse(TEXT("and not in the guest's"), Holds(A.Guests.FindChecked(2).Bag, Pieces[1]));
 	TestEqual(TEXT("the host's purse stands again"), A.ActivePurse, int64(-1));
+	return !HasAnyErrors();
+}
+
+struct FEIPartyPurseWorld : FEIGuestPurseWorld
+{
+	FEICoopSessionAuthority::FPeer* GuestPeer = nullptr;
+	AEIUnit* GuestHero = nullptr;
+	AEIUnit* GuestHire = nullptr;
+	AEIUnit* HostHire = nullptr;
+	FEIUnitSpawn Row;
+
+	AEIUnit* Spawn(bool bPlayer = false, int64 Entity = 0)
+	{
+		auto* Unit = AEIPlayGameMode::SpawnUnitIn(World, Row, bPlayer);
+		if (Unit && Entity > 0)
+		{
+			Auth().Gameplay->Entities.Add(Entity, Unit);
+			Auth().Gameplay->EntityForUnit.Add(Unit, Entity);
+		}
+		return Unit;
+	}
+	bool Hire(FAutomationTestBase& Test)
+	{
+		auto& A = Auth();
+		A.Guests.FindOrAdd(2).bOwnPurse = true;
+		auto Peer = MakeUnique<FEICoopSessionAuthority::FPeer>();
+		Peer->Handle = ei::cooprost::Connection{101};
+		Peer->Owner = ei::cooprost::Owner{2};
+		Peer->Admitted = true;
+		GuestPeer = Peer.Get();
+		A.Peers.Add(MoveTemp(Peer));
+		Row.Prototype = TEXT("Human Hero");
+		const auto Stats = Data->UnitStats(Row.Prototype);
+		Row.Template = Stats.Figure;
+		Row.Complexion = Stats.Complexion;
+		Row.Texture = TEXT("default0");
+		Row.Side = 3;
+		GuestHero = Spawn(true, 7);
+		GuestHire = Spawn(false, 8);
+		HostHire = Spawn(false, 9);
+		if (!Test.TestTrue(TEXT("a hero and two hireable units"), GuestHero && GuestHire && HostHire)) return false;
+		A.Gameplay->OwnerEntity.Add(2, 7);
+		if (!Test.TestTrue(TEXT("each player hires a companion"), Mode->HireUnit(GuestHire, 3, 2)
+			&& Mode->HireUnit(HostHire, 4, 0))) return false;
+		return Test.TestEqual(TEXT("the guest commands its hire"), Session->FollowerCommanderOf(GuestHire), int64(2));
+	}
+};
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIHiredFollowerPurseTest, "CursedLands.Coop.Guest.HiredFollowerPurses",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIHiredFollowerPurseTest::RunTest(const FString& Parameters)
+{
+	FEIPartyPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this) || !Fix.Hire(*this)) return false;
+	const int32 Sharing = EIOptions::Get("coop_share_loot");
+	ON_SCOPE_EXIT { EIOptions::Set("coop_share_loot", Sharing); };
+	EIOptions::Set("coop_share_loot", 0);
+
+	auto& A = Fix.Auth();
+	auto& Guest = A.Guests.FindChecked(2);
+	const FString Piece = TEXT("uniquegipathadagan helm.iron|prot_fire{it}");
+	const std::string PieceId = TCHAR_TO_UTF8(*Piece);
+	const float Max = ei::play::itemMaxDurability(*Fix.Data->Game().db, PieceId);
+	if (!TestTrue(TEXT("breakable stock helmet"), Max > 0.0f)) return false;
+	const FString Worn = UTF8_TO_TCHAR(ei::camp::withWear(PieceId, Max).c_str());
+	const FString Potion = TEXT("tiny potion 1");
+	const auto Exercise = [&](const FString& Label, AEIUnit* Hire, bool bGuestFinds, bool bGuestGear)
+	{
+		Guest.Bag.Reset();
+		Fix.GS->Bag.Reset();
+		Guest.Money = 30;
+		Fix.GS->Money = 70;
+		auto* Target = Fix.Spawn();
+		if (!TestNotNull(Label + TEXT(" has a target"), Target)) return;
+		Hire->Stats.StealValue = 100.0f;
+		Target->Stats.StealValue = 0.0f;
+		Target->QuickItems = {Potion};
+		Target->SetPockets({Potion});
+		Fix.GS->TakeTheft(Hire, Target);
+		TestTrue(Label + TEXT(" steals the single belt item"), Target->QuickItems.IsEmpty() && !Target->bLooted);
+		TestEqual(Label + TEXT(" guest stolen potion"), Guest.Bag.FindRef(Potion), bGuestFinds ? 1 : 0);
+		TestEqual(Label + TEXT(" host stolen potion"), Fix.GS->Bag.FindRef(Potion), bGuestFinds ? 0 : 1);
+
+		Target->Kill();
+		Target->Loot = {TEXT("arrow.steel[5]"), TEXT("money[17]")};
+		TestTrue(Label + TEXT(" collects the body"), Fix.GS->TakeLoot(Hire, Target));
+		TestEqual(Label + TEXT(" guest stack"), Guest.Bag.FindRef(TEXT("arrow.steel")), bGuestFinds ? 5 : 0);
+		TestEqual(Label + TEXT(" host stack"), Fix.GS->Bag.FindRef(TEXT("arrow.steel")), bGuestFinds ? 0 : 5);
+		TestEqual(Label + TEXT(" guest gold"), Guest.Money, bGuestFinds ? 47 : 30);
+		TestEqual(Label + TEXT(" host gold"), Fix.GS->Money, bGuestFinds ? 70 : 87);
+
+		Hire->Armors = {Piece};
+		Hire->ArmorWear = {Max - 0.5f};
+		ei::play::Wear Blow;
+		Blow.armors = {{0, 5.0f}};
+		Hire->WearArmor(Blow);
+		TestTrue(Label + TEXT(" loses the helmet"), Hire->Armors.IsEmpty());
+		TestEqual(Label + TEXT(" guest broken helmet"), Guest.Bag.FindRef(Worn), bGuestGear ? 1 : 0);
+		TestEqual(Label + TEXT(" host broken helmet"), Fix.GS->Bag.FindRef(Worn), bGuestGear ? 0 : 1);
+		TestEqual(Label + TEXT(" restores the host purse"), A.ActivePurse, int64(-1));
+		TestEqual(Label + TEXT(" restores the message recipient"), A.MessageOwner, int64(-1));
+	};
+	Exercise(TEXT("Host hire"), Fix.HostHire, false, false);
+	Exercise(TEXT("Guest hire"), Fix.GuestHire, true, true);
+	// session.gd loot_player keeps a loan's finds for the absent owner. _on_item_worn uses the controller.
+	Fix.GuestPeer->Admitted = false;
+	TestTrue(TEXT("the host commands the loan while its owner is away"),
+		Fix.Session->FollowerCommanderOf(Fix.GuestHire) <= 0 && Fix.Session->PartyOwnerOf(Fix.GuestHire) == 2);
+	Exercise(TEXT("Lent hire"), Fix.GuestHire, true, false);
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEILmpFieldPurseTest, "CursedLands.Coop.Guest.LmpFieldPurse",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEILmpFieldPurseTest::RunTest(const FString& Parameters)
+{
+	FEIPartyPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this) || !Fix.Hire(*this)) return false;
+	const int32 Sharing = EIOptions::Get("coop_share_loot");
+	ON_SCOPE_EXIT { EIOptions::Set("coop_share_loot", Sharing); };
+	EIOptions::Set("coop_share_loot", 1);
+
+	auto* Lmp = UEILmpSubsystem::Get(Fix.World);
+	if (!TestNotNull(TEXT("multiplayer mode"), Lmp)) return false;
+	TGuardValue<bool> Campaign(Lmp->bActive, false);
+	TGuardValue<int32> CountBodies(Lmp->BodiesLooted, 0);
+	auto& Guest = Fix.Auth().Guests.FindChecked(2);
+	if (!TestEqual(TEXT("two connected players"), Fix.Session->PlayingCount(), 2)) return false;
+	const auto Body = [&](int64 Owner, const TArray<FString>& Loot)
+	{
+		auto* Target = Fix.Spawn();
+		if (Target)
+		{
+			Target->Kill();
+			Target->LmpBodyOwner = Owner;
+			Target->Loot = Loot;
+		}
+		return Target;
+	};
+	const FString Arrows = TEXT("arrow.steel");
+	for (const bool bLmp : {false, true})
+	{
+		TGuardValue<bool> Mode(Lmp->bActive, bLmp);
+		Guest.Money = 30;
+		Guest.Bag.Reset();
+		Fix.GS->Money = 70;
+		Fix.GS->Bag.Reset();
+		auto* Find = Body(-1, {TEXT("arrow.steel[5]"), TEXT("money[17]")});
+		if (!TestTrue(TEXT("guest takes a field find"), Find && Fix.GS->TakeLoot(Fix.GuestHero, Find))) return false;
+		TestEqual(TEXT("finder's gold"), Guest.Money, 47);
+		TestEqual(TEXT("finder's arrows"), Guest.Bag.FindRef(Arrows), 5);
+		TestEqual(TEXT("only the campaign copies gold"), Fix.GS->Money, bLmp ? 70 : 87);
+		TestEqual(TEXT("only the campaign copies arrows"), Fix.GS->Bag.FindRef(Arrows), bLmp ? 0 : 5);
+	}
+	TGuardValue<bool> Network(Lmp->bActive, true);
+	Fix.GS->Money = 70;
+	Fix.GS->Bag.Reset();
+	const int32 Smiles = Fix.GS->SmileUnits;
+	auto* Coins = Body(2, {TEXT("money[11]")});
+	if (!TestTrue(TEXT("the hero recovers its gold"), Coins && Fix.GS->TakeLoot(Fix.GuestHero, Coins))) return false;
+	TestEqual(TEXT("a money-only recovery smiles once"), Fix.GS->SmileUnits, Smiles + 1);
+	TestEqual(TEXT("recovered gold"), Guest.Money, 58);
+	auto* Own = Body(2, {TEXT("money[9]"), TEXT("arrow.steel[4]"), TEXT("money[3]")});
+	auto* Other = Body(0, {TEXT("money[6]")});
+	if (!Own || !Other) return false;
+	TestFalse(TEXT("no host hire on the guest body"), Fix.GS->TakeLoot(Fix.HostHire, Own));
+	TestFalse(TEXT("no guest hire on the host body"), EICoopCommand::UnitClick(Fix.World, Other, Fix.GuestHire, 2).lootable);
+	TestTrue(TEXT("the guest hire can retrieve its owner's pack"), EICoopCommand::UnitClick(Fix.World, Own, Fix.GuestHire, 2).lootable);
+	TestTrue(TEXT("the authority accepts the same guest hire"), Fix.GS->TakeLoot(Fix.GuestHire, Own));
+	TestEqual(TEXT("both stacks of coins were recovered"), Guest.Money, 70);
+	TestEqual(TEXT("the arrows went to the same purse"), Guest.Bag.FindRef(Arrows), 9);
+	TestEqual(TEXT("no host gold from a recovered bag"), Fix.GS->Money, 70);
+	TestFalse(TEXT("no host items from a recovered bag"), Fix.GS->Bag.Contains(Arrows));
+	TestTrue(TEXT("host hire can recover the host body"), Fix.GS->TakeLoot(Fix.HostHire, Other));
+	TestEqual(TEXT("host's own coins"), Fix.GS->Money, 76);
+	TestEqual(TEXT("one smile per recovery"), Fix.GS->SmileUnits, Smiles + 3);
+	TestEqual(TEXT("one recovery per owned body"), Lmp->BodiesLooted, 3);
+
+	// CL-1003. The authority's local drawing hides the guest's victim and shows the
+	// host's. The same steal order must use the eyes of the player who issued it.
+	AEIUnit* GuestMark = Fix.Spawn();
+	AEIUnit* HostMark = Fix.Spawn();
+	auto* Fog = UEIUnitFogSubsystem::Get(Fix.World);
+	if (!TestTrue(TEXT("two marks in per-player fog"), GuestMark && HostMark && Fog && Fog->IsActive())) return false;
+	const auto Place = [](AEIUnit* U, double X)
+	{
+		const FVector At(X, 0, 100);
+		U->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+		U->SetLogicSpot(At);
+		U->NoteLogicDrawn(At);
+	};
+	Place(Fix.GuestHero, 0);
+	Place(Fix.GuestHire, 200);
+	Place(GuestMark, 400);
+	Place(Fix.HostHire, 20000);
+	Place(HostMark, 20400);
+	Fog->TickAuthority(0.5f);
+	GuestMark->SnapFogFade();
+	HostMark->SnapFogFade();
+	if (!TestTrue(TEXT("opposite sight verdicts on host and guest"), GuestMark->IsHidden() && !HostMark->IsHidden()
+		&& Fog->FoggedFor(GuestMark, 0) && !Fog->FoggedFor(HostMark, 0)
+		&& !Fog->FoggedFor(GuestMark, 2) && Fog->FoggedFor(HostMark, 2))) return false;
+	for (AEIUnit* Thief : {Fix.GuestHero, Fix.GuestHire, Fix.HostHire})
+	{
+		const bool bGuest = Thief != Fix.HostHire;
+		auto* AI = Cast<AEIUnitAI>(Thief->GetController());
+		if (!TestNotNull(TEXT("authority handles the thief"), AI)) return false;
+		const int32 Before = AI->StealOrders;
+		TestFalse(TEXT("cannot steal through the other player's sight"),
+			AEIPlayerController::StealOrder(Thief, bGuest ? HostMark : GuestMark, false));
+		TestEqual(TEXT("unseen victim gets no order"), AI->StealOrders, Before);
+		AEIUnit* Visible = bGuest ? GuestMark : HostMark;
+		Visible->SetScriptHidden(true);
+		TestFalse(TEXT("script-hidden takes priority"), AEIPlayerController::StealOrder(Thief, Visible, false));
+		Visible->SetScriptHidden(false);
+		Visible->SetShotHidden(true);
+		TestFalse(TEXT("a hidden shot blocks the order"), AEIPlayerController::StealOrder(Thief, Visible, false));
+		Visible->SetShotHidden(false);
+		Visible->SnapFogFade();
+		TestTrue(TEXT("can steal from the unit seen by this player"), AEIPlayerController::StealOrder(Thief, Visible, false));
+		TestEqual(TEXT("one allowed order"), AI->StealOrders, Before + 1);
+	}
+	return !HasAnyErrors();
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIHireSpellControllerTest, "CursedLands.Coop.Guest.HireSpellController",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIHireSpellControllerTest::RunTest(const FString& Parameters)
+{
+	FEIPartyPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this) || !Fix.Hire(*this)) return false;
+	UEISpellSubsystem* Spells = UEISpellSubsystem::Get(Fix.World);
+	auto* First = Fix.Spawn();
+	auto* Second = Fix.Spawn();
+	if (!TestTrue(TEXT("spells and two targets"), Spells && First && Second)) return false;
+	const auto Pet = [&](AEIUnit* Target)
+	{
+		Target->Stats.TameSkills = 5;
+		for (int32 Stage = 1; Stage <= 3; ++Stage)
+			if (!TestTrue(TEXT("each cast advances one stage"),
+				Spells->Tame(Fix.GuestHire, Target, 100.0f) && Target->TameStage == Stage)) return false;
+		return TestTrue(TEXT("the pet is now a player unit"), Target->bPlayerUnit && Target->bPet);
+	};
+	Spells->Apply(Fix.GuestHire, TEXT("vision_fog"), First, First->GetActorLocation());
+	TestTrue(TEXT("a guest hire casts on the guest's map"), Spells->VisionFogOpenFor(2));
+	TestFalse(TEXT("no guest overlay on the host's map"), Spells->VisionFogOpenFor(0));
+	if (!Pet(First)) return false;
+	TestEqual(TEXT("a guest hire tames for the guest"), Fix.Session->PartyOwnerOf(First), int64(2));
+
+	Fix.GuestPeer->Admitted = false;
+	TestEqual(TEXT("the host commands the loan"), EICoopCommand::Commander(Fix.GuestHire), int64(0));
+	Spells->Apply(Fix.GuestHire, TEXT("vision_fog"), Second, Second->GetActorLocation());
+	TestTrue(TEXT("the loan opens the host's view without replacing the guest's"), Spells->VisionFogOpenFor(0)
+		&& Spells->VisionFogOpenFor(2));
+	if (!Pet(Second)) return false;
+	Fix.GuestPeer->Admitted = true;
+	TestEqual(TEXT("the first pet returns with its owner"), EICoopCommand::Commander(First), int64(2));
+	TestEqual(TEXT("the pet tamed during the loan stays with its tamer's commander"), EICoopCommand::Commander(Second), int64(0));
 	return !HasAnyErrors();
 }
 

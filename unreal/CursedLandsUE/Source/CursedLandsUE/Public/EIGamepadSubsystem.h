@@ -63,6 +63,7 @@ class CURSEDLANDSUE_API UEIGamepadSubsystem : public UTickableWorldSubsystem
     bool Key(FKey Key, bool Down, int32 Device, bool Simulated = false);
     bool Axis(FKey Key, float Value, int32 Device, bool Simulated = false);
     void Mouse(FVector2D Delta);
+    bool ObservingPointer() const { return Observer.IsValid(); }
     void Keyboard();
     void SuspendForLoading();
     void ReadDirectTrigger(AActor& Subject, bool bTargeting, bool& bHeld, bool& bPressed);
@@ -197,6 +198,10 @@ public:
     int32 LevelPulses = 0;  // level-up pulses given (PAR-740417a)
 
 private:
+#if WITH_DEV_AUTOMATION_TESTS
+    friend class FEICoopOnePadRumbleDispatchTest;
+    int32 SimulatedFeedbackUpdatesForTest = 0;
+#endif
     TMap<uint64, bool> PartyDeaths;
     ei::pad::Rumble LastRumble;
     int32 FeedbackController = -1;
@@ -208,12 +213,15 @@ private:
     TWeakObjectPtr<AActor> AimCaster;
     FString AimSpell;
     void UpdateSpellPoint(APlayerController* Owner, float RealDelta);
+    void FinishPadInput(int32 BeforeDevice, ei::pad::InputResult Result, bool Simulated);
     void Dispatch(const ei::pad::Event &Event);
     void BridgeKey(FKey Key, bool Down);
     void PointerClick(FKey Button);
     FString Family() const;
     static FString Hardware(int32 Device);
     void PointerStep(float RealDelta);
+    static bool WriteFeedback(IInputInterface& Output, int32 Controller, int32 DefaultController,
+                              const ei::pad::Rumble& Pulse);
     void StopFeedback();
     void StopFieldSteering();
     void OpenWheel(const std::string &Action);

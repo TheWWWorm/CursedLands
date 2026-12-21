@@ -10,9 +10,11 @@
 #include "EIGamepadRing.h"
 #include "EIControlGuide.h"
 #include "EIEquipmentView.h"
+#include "EIUnitView.h"
 #include "EIHUD.h"
 #include "EINetworkPanel.h"
 #include "EICoopFrontend.h"
+#include "EICoopCommandFacade.h"
 #include "EICoopSessionSubsystem.h"
 #include "EIOptions.h"
 #include "EIPlayGameMode.h"
@@ -25,95 +27,106 @@
 #include "EngineUtils.h"
 #include "NavigationSystem.h"
 
-void AEIPlayerController::UpdateForceFeedback(IInputInterface *InputInterface, const int32 ControllerId)
+void AEICampaignViewController::UpdateForceFeedback(IInputInterface *InputInterface, const int32 ControllerId)
 {
     if (auto *Pad = UEIGamepadSubsystem::Get(this); Pad && Pad->ApplyFeedback(InputInterface, ControllerId))
         return;
     Super::UpdateForceFeedback(InputInterface, ControllerId);
 }
-void AEIPlayerController::StopPadWalk(AEIUnit* Unit, uint32 OrderSerial)
+void AEIPlayerController::StopPadWalk(AEIUnit* Unit)
 {
-    auto* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr;
-    // The order the stick issued, or the one its walk was re-aimed to since (AEIUnitAI::PadWalkTick).
-    if (AI && AI->OnPlainMove() && (AI->MoveOrderSerial() == OrderSerial || AI->StickWalking())) AI->ScriptStop();
-    if (AI) AI->PadWalkSerial = 0;
+    if (auto* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr)
+    {
+        // StickWalking checks the latest re-aim against the live move generation. A replacement order wins.
+        if (AI->StickWalking()) AI->ScriptStop();
+        AI->PadWalkSerial = 0;
+    }
 }
 
-void AEIPlayerController::GamepadStopSteering()
+void AEICampaignViewController::GamepadStopSteering()
 {
     PadMoveInput = FVector2D::ZeroVector;
-    PadWalk.stop([this](TWeakObjectPtr<AEIUnit> Previous) { StopPadWalk(Previous.Get(), PadMoveOrderSerial); });
-    bPadWalkingToVillageExit = false;
+    bPadSteering = false;
+    PadWalk.stop([this](uint64 Previous) { FieldStickOrder(Previous); });
 }
+
 FEIQuickFacts AEIPlayerController::SeatQuickFacts() const { return UEICoopSessionSubsystem::QuickFacts(this, 0); }
 
-bool AEIPlayerController::SeatPadAimSource(AActor*& Caster, FString& Spell, TOptional<FVector>& Target) const
+void AEICampaignViewController::GamepadStep(const UEIGamepadSubsystem& Pad, float Dt)
 {
-	if (DirectSelected() || PendingSpell.IsEmpty()) return false;
-	Caster = PendingBeltUnit.IsValid() && !PendingBelt.IsEmpty() ? PendingBeltUnit.Get() : SpellCaster();
-	Spell = PendingBelt.IsEmpty() ? PendingSpell : PendingBelt;
-	if (!PadSoftTarget().IsEmpty()) Target = PadSoftTarget().At();
-	return true;
-}
-
-void AEIPlayerController::GamepadStep(UEIGamepadSubsystem &Pad, float Dt)
-{
-    PadMoveInput = FVector2D::ZeroVector;
-    if (!Pad.Driving() || !Pad.Field())
-        PadAim = -1;
-    if (!FieldPadSteers(Pad.Driving() && Pad.Field() && !Pad.Pointer()))  // every seat's gate (CL-497)
+    const bool bField = Pad.Driving() && Pad.Field();
+    if (!bField) PadAim = -1;
+    // PadField._process stops before sampling either stick when the field is covered.
+    if (!FieldPadSteers(bField && !GamepadPointer()))
     {
-        GamepadStopSteering();
+        if (bPadSteering || PadWalk.actor()) GamepadStopSteering();
         return;
     }
-    const auto Move=Pad.State.movement();
-    if (DirectSelected())
+    const auto Move = Pad.State.movement();
+    if (FieldDirectView())
     {
         GamepadStopSteering();
         PadMoveInput = Pad.DirectStickStep(Move, FirstPersonView(), Dt, DirectHeading, DirectTilt);
+        bPadSteering = true;
         return;
     }
-    AEICameraPawn *Cam = CameraPawn();
-    AEIUnit *Leader = DirectLeader();
-    if (!Cam || !Leader)
+    if (bPadSteering) GamepadStopSteering();
+    if (!SeatCamera() || Pad.AimingSpell() || Move.length() < .01)
     {
         GamepadStopSteering();
         return;
     }
-    // The soft target and the right stick's camera: FieldPadTacticalStep, the guest's too, before this (CL-381).
-    if (Pad.AimingSpell() || Move.length() < .01)
-    {
-        GamepadStopSteering();
-        return;
-    }
+    const uint64 Leader = FieldDirectLeader();
     const FVector Direction = PadStickGround(Move);
     PadWalk.step(Leader, {Direction.X, Direction.Y}, FPlatformTime::Seconds(), [&] {
-        FVector Goal;
-        if (!IssuePadWalk(Leader, Direction, Goal, PadMoveOrderSerial)) return false;
-        bPadWalkingToVillageExit = NoteTacticalVillageMove(Goal);
-        return true;
+        return FieldStickOrder(Leader, &Direction);
     }, [&] {
-        const FVector At = Leader->GetActorLocation();
-        FieldSteerStart(uint64(Leader->GetUniqueID()), &At);  // every seat's walk start (CL-502, ONE-padwalk)
-    }, [this](TWeakObjectPtr<AEIUnit> Previous) {
-        StopPadWalk(Previous.Get(), PadMoveOrderSerial);
-        bPadWalkingToVillageExit = false;
-    });
+        FVector At;
+        FieldSteerStart(Leader, SeatUnitFeet(Leader, At) ? &At : nullptr);
+    }, [this](uint64 Previous) { FieldStickOrder(Previous); });
 }
 
-bool AEIPlayerController::IssuePadWalk(AEIUnit* Leader, const FVector& Direction, FVector& Goal, uint32& OrderSerial)
+bool AEICampaignViewController::FieldStickOrder(uint64 Unit, const FVector* Direction)
+{
+    ei::coop::Command Order;
+    Order.actor = Unit;
+    Order.action = Direction ? ei::coop::Action::PadWalk : ei::coop::Action::PadRelease;
+    if (Direction)
+    {
+        Order.x = Direction->X;
+        Order.y = -Direction->Y;
+    }
+    return FieldSubmitOrder(Order);
+}
+
+bool AEIPlayerController::ApplyPadOrder(const UWorld* World, AEIUnit* Leader, const ei::coop::Command& Command, FVector& Goal)
+{
+    if (!World || !Leader || Leader->GetWorld() != World) return false;
+    if (Command.action == ei::coop::Action::PadRelease)
+    {
+        StopPadWalk(Leader);
+        return true;
+    }
+    return Command.action == ei::coop::Action::PadWalk && Leader->IsAlive() && !Leader->bScriptHidden
+        && IssuePadWalk(Leader, FVector(Command.x, -Command.y, 0).GetSafeNormal(), Goal);
+}
+
+bool AEIPlayerController::IssuePadWalk(AEIUnit* Leader, const FVector& Direction, FVector& Goal)
 {
     auto* AI = Leader ? Cast<AEIUnitAI>(Leader->GetController()) : nullptr;
     if (!AI || !Obeys(Leader, "move")) return false;
     const auto Issue = [&](const FVector& Wanted) {
-        Goal = VillageSteerGoal(Wanted);
+        Goal = VillageSteerGoal(Leader, Wanted);
         const uint32 Serial = AI->MoveOrderSerial() + 1;
         AI->OrderMove(Goal, Leader->bGaitRun, {}, true);  // PadField._submit_move(u, goal, true): a line order
         if (AI->MoveOrderSerial() != Serial) return false;
         // Session "move" with walk_exit: the circle stays on the order, its steps may take an open exit's corridor
         // (unit.gd _outside_village_move; AUD-d088680).
-        AI->LimitOrderToCircle(VillageLimit(), [this](const FVector& At) { return OnVillageExitPath(At); });
-        OrderSerial = Serial;
+        AI->LimitOrderToCircle(EICoopCommand::VillageMoveLimit(Leader), [Weak = TWeakObjectPtr<AEIUnit>(Leader)](const FVector& At)
+        {
+            const AEIUnit* Unit = Weak.Get();
+            return Unit && OnVillageExitPath(Unit, At);
+        });
         AI->PadWalkDirection = Direction;  // AUD-1627236: PadWalkTick re-aims it near its goal
         AI->PadWalkGoal = Goal;
         AI->PadWalkSerial = Serial;
@@ -123,7 +136,7 @@ bool AEIPlayerController::IssuePadWalk(AEIUnit* Leader, const FVector& Direction
     // Never translate the actor through collision or bypass AI rules. PadField._walk_goal:
     // first the points the leader can walk to straight, then the first walkable one. The turned points are tried
     // on the side last taken first (PadField._side, AUD-1627236).
-    const bool bGrid = EINavQuery::UsesGrid(this);
+    const bool bGrid = EINavQuery::UsesGrid(Leader);
     const float Side = AI->PadTurnSide < 0.f ? -1.f : 1.f;
     for (const bool bStraight : {true, false})
     {
@@ -135,9 +148,9 @@ bool AEIPlayerController::IssuePadWalk(AEIUnit* Leader, const FVector& Direction
                 const FVector At =
                     Leader->GetActorLocation() + Direction.RotateAngleAxis(Angle, FVector::UpVector) * Distance;
                 FVector Candidate = At;
-                if (!(bGrid && bStraight) && !EINavQuery::Project(this, nullptr, At, 0.0f, Candidate, FVector(70, 70, 250)))
+                if (!(bGrid && bStraight) && !EINavQuery::Project(Leader, nullptr, At, 0.0f, Candidate, FVector(70, 70, 250)))
                     continue;
-                if (bStraight && !EINavQuery::LineClear(this, Leader, Leader->GetActorLocation(), Candidate, true,
+                if (bStraight && !EINavQuery::LineClear(Leader, Leader, Leader->GetActorLocation(), Candidate, true,
                                                         AI->GetDefaultNavigationFilterClass(), AI))
                     continue;
                 if (!Issue(Candidate)) return false;
@@ -153,7 +166,7 @@ int32 AEIPlayerController::NextPadView(int32 Current, bool Tactical, int32& Last
     if (!Tactical && Current > 1) LastPerspective = Current == 3 ? 2 : 3;
     return LastPerspective;
 }
-void AEIPlayerController::GamepadAction(const FString &Action, int32 Index)
+void AEICampaignViewController::GamepadAction(const FString &Action, int32 Index)
 {
     const auto *Pad = UEIGamepadSubsystem::Get(this);
     if (!Pad || !Pad->Driving() || !Pad->Field())
@@ -162,18 +175,6 @@ void AEIPlayerController::GamepadAction(const FString &Action, int32 Index)
     FieldPadAction(Action, Index, Pad->ActionModifier());
 }
 
-// The host's pad primitives (FieldPadAction).
-void AEIPlayerController::SeatPadMenu()
-{
-    if (auto *Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>())
-        Mode->OpenEscMenu();
-}
-
-void AEIPlayerController::SeatPadPointerClick()
-{
-    OnClickStart(FInputActionValue());
-    OnClickEnd(FInputActionValue());
-}
 int32 EIGamepadRing::BuildPage(const APlayerController& Controller, const FString& Kind, int32 Page, const FPageState& State,
     TArray<FString>& Labels, TArray<FString>& Commands, TArray<int32>& Indices, TArray<AEIPlayerController::FPadEntryInfo>* Info)
 {
@@ -237,7 +238,7 @@ int32 EIGamepadRing::BuildPage(const APlayerController& Controller, const FStrin
                 Add(UTF8_TO_TCHAR(ei::play::itemTitle(Data->Game(), TCHAR_TO_UTF8(*Items[I])).c_str()),
                     Page % 2 ? TEXT("weapon") : TEXT("belt"), I);
                 Last().Item = Items[I];  // PadWheel._place_items: the item's own model in the cell
-                Last().bOn = Page % 2 ? State.Equipment->Active == I : State.PendingBelt == Items[I];
+                Last().bOn = Page % 2 ? State.Equipment->Active == I : State.PendingBeltSlot == I;
                 Last().Equipment = State.Equipment;
             }
     }
@@ -320,7 +321,7 @@ void AEICampaignViewController::FieldPadPageState(const FString& Kind, int32 Pag
     // pad_field.gd _page_entries, _system_entries and _gait_entries' facts (pad_field.gd:994-1093) on every seat
     // (CL-457; the host's GamepadEntries and a guest's GuestPadEntries each built them, the actions page's hero check
     // the host's IsPartyHero beside a guest's PartyHero trait): the village (Session.shop_available); leader()'s
-    // has_meta("hero") (pad_field.gd:1023, the ring's steal gate SeatRingLeaderIsHero); the selection's aggression
+    // has_meta("hero") (pad_field.gd:1023, the ring's steal gate FieldRingLeaderIsHero); the selection's aggression
     // (game_hud.gd:1068-1074 _selected_aggression, its value as it is: CL-469); leader()'s
     // known spells and game.pending_spell (a picked belt item's "@belt:" key names no spell, game.gd:1249-1263:
     // SeatArmedSpell); the leader's belt or weapons with its picked belt item; its gait; the game page's inventory,
@@ -331,25 +332,28 @@ void AEICampaignViewController::FieldPadPageState(const FString& Kind, int32 Pag
     const uint64 Leader = FieldDirectLeader();
     if (Kind == TEXT("actions"))
     {
-        State.bHeroLeads = SeatRingLeaderIsHero();
+        State.bHeroLeads = FieldRingLeaderIsHero();
         State.Aggression = SeatSelectionAggression();
-        State.bHasSpellList = Leader && SeatPadLeaderSpells(Leader, State.Spells);
-        if (State.bHasSpellList) State.PendingSpell = SeatArmedSpell();
+        // The spells page belongs to the leader, including a companion with no training.
+        State.bHasSpellList = Leader != 0;
+        if (Leader)
+        {
+            FieldSpells(Leader).CopyTo(State.Spells, false);
+            State.PendingSpell = SeatArmedSpell();
+        }
     }
     else if (Kind == TEXT("items"))
     {
-        if (Leader) SeatPadEquipment(Leader, Page % 2 == 1, State.Equipment, State.PendingBelt);
+        if (Leader) SeatPadEquipment(Leader, Page % 2 == 1, State.Equipment, State.PendingBeltSlot);
     }
     else if (Kind == TEXT("gait"))
     {
         // _gait_entries: the selection's mode, the leader's when they differ (CL-470: this had read the leader's alone).
-        std::vector<int> Gaits;
-        SeatSelectedGaits(Gaits);
-        State.Gait = ei::controls::selectionGait(Gaits, SeatLeaderGait());
+        State.Gait = FieldSelectedModes().WheelGait;
     }
     else if (Kind == TEXT("system"))
     {
-        State.bInventory = SeatPadInventoryReady();
+        State.bInventory = FieldInventoryReady();
         State.bSideQuests = State.bVillage;
         State.bSave = FieldQuickAllowed(true);
         State.bLoad = FieldQuickAllowed(false);
@@ -360,7 +364,7 @@ void AEICampaignViewController::FieldPadPageState(const FString& Kind, int32 Pag
     }
 }
 
-void AEIPlayerController::GamepadEntries(const FString &Kind, int32 Page, TArray<FString> &Labels,
+void AEICampaignViewController::GamepadEntries(const FString &Kind, int32 Page, TArray<FString> &Labels,
                                          TArray<FString> &Commands, TArray<int32> &Indices, TArray<FPadEntryInfo> *Info) const
 {
     if (Kind == TEXT("context"))
@@ -368,32 +372,18 @@ void AEIPlayerController::GamepadEntries(const FString &Kind, int32 Page, TArray
         PadRingEntries(Labels, Commands, Indices, Info, PadRingTitle);
         return;
     }
-    // The seats' one page facts (FieldPadPageState, CL-457); the host keeps its preselect.
+    // Page facts and preselection for the active player (CL-457).
     EIGamepadRing::FPageState State;
     FieldPadPageState(Kind, Page, State);
     PadWheelPreselect = EIGamepadRing::BuildPage(*this, Kind, Page, State, Labels, Commands, Indices, Info);
 }
 
-bool AEIPlayerController::SeatPadLeaderSpells(uint64 Leader, std::vector<ei::unitview::KnownSpell>& Out) const
+void AEICampaignViewController::SeatPadEquipment(uint64 Leader, bool bWeapons, TSharedPtr<const FEIEquipmentView>& Out, int32& BeltSlot) const
 {
-    // The host's part of the seats' spells page (CL-457): its leader's known spells, the first eight, usable or not.
-    AEIUnit* U = Cast<AEIUnit>(SeatDirectBody(Leader));
-    if (!U) return false;
-    for (int32 I = 0; I < FMath::Min(8, U->Spells.Num()); ++I)
-        Out.push_back({TCHAR_TO_UTF8(*U->Spells[I]), U->CanUseSpell(U->Spells[I])});
-    return true;
-}
-
-bool AEIPlayerController::SeatPadEquipment(uint64 Leader, bool bWeapons, TSharedPtr<const FEIEquipmentView>& Out, FString& Belt) const
-{
-    // The host's part of the seats' belt and weapons pages (CL-457): its leader's equipment (the weapon cells made
-    // first) and the belt item that unit has picked.
-    AEIUnit* U = Cast<AEIUnit>(SeatDirectBody(Leader));
-    if (!U) return false;
-    if (bWeapons) U->EnsureWeaponCellInstances();
-    Out = MakeShared<FEIEquipmentView>(EIEquipmentView::FromNative(U));
-    if (PendingBeltUnit == U) Belt = PendingBelt;
-    return true;
+    auto Gear = FieldEquipment(Leader, bWeapons);
+    if (!Gear.Ready) return;
+    BeltSlot = bWeapons ? INDEX_NONE : ArmedBeltSlot(Gear);
+    Out = MakeShared<FEIEquipmentView>(MoveTemp(Gear));
 }
 
 bool AEIPlayerController::SeatNetworkGame() const

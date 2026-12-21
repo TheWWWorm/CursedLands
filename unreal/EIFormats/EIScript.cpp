@@ -4,6 +4,7 @@
 #include "EIFormats_transitions.h"  // shared SHA-256
 #include "EIFormats_astralscript.h"
 #include "EIFormats_gipatarrival.h"
+#include "EIFormats_training.h"
 
 #include <functional>
 #include <algorithm>
@@ -1871,14 +1872,37 @@ void VM::spawn(const std::string& name, const std::vector<Value>& args) {
 	++spawned;
 }
 
+namespace {
+// A mercenary conversation changes the party immediately. In the village its
+// handler also confirms that change after a walk and turn. If the player has
+// since made another choice, only that old confirmation is obsolete. Keep
+// the handler's other work and keep the marker in its saved locals (GH-359).
+constexpr const char* SupersededPartyVar = "~supersededPartyVar";
+int mercChoice(const std::string& topic) {
+	const auto [slot, choice] = training::mercTopic(topic);
+	return choice == 1 || choice == 2 || choice == 3 || choice == 10 ? slot : 0;
+}
+}
+
 void VM::fireEvent(const std::string& name, const std::vector<Value>& args) {
 	// A merged script's handler of the same event is renamed "<name>_<mob>".
 	std::vector<std::string> names;
 	for (auto& s : prog.scripts)
 		if (s.first == name || s.first.rfind(name + "_", 0) == 0)
 			names.push_back(s.first);
-	for (auto& n : names)
+	const int slot = name == "#OnBriefingComplete" && args.size() > 1 ? mercChoice(text(args[1])) : 0;
+	for (const auto& n : names) {
+		const auto& params = prog.scripts.at(n).params;
+		if (slot > 0 && params.size() > 1) {
+			for (const auto& old : instances) {
+				if (old->name != n) continue;
+				const auto topic = old->locals.find(params[1]);
+				if (topic != old->locals.end() && mercChoice(text(topic->second)) == slot)
+					old->locals[SupersededPartyVar] = Value::string("apartyn" + std::to_string(slot));
+			}
+		}
 		spawn(n, args);
+	}
 }
 
 // ---------------------------------------------------------------- values
@@ -2296,6 +2320,8 @@ Value VM::call(const std::string& name, const std::vector<Node>& a, Instance& in
 	}
 	if (name == "GSSetVar") {
 		const std::string key = text(arg(1));
+		if (const auto old = inst.locals.find(SupersededPartyVar); old != inst.locals.end() && text(old->second) == key)
+			return Value();
 		// The x87 compare with 0 is unordered for NaN (Div(0, 0)) and takes the "== 0" branch: the write is a zero
 		// (original-parity-quest-commands set_nan_then_max; AUD-a9f766c: before, NaN was stored and won every maximum).
 		const float value = std::isnan(num(arg(2))) ? 0.f : num(arg(2));

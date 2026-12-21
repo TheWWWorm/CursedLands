@@ -46,6 +46,8 @@ private:
     void KeepHostControllerFirst();
     void BindHostController();
     bool NativeWorldBuilt=false,Completed=false;
+    bool bServerIdle=false;
+    bool bHadPlayers=false;
     double NextService=0;
     // A paused world does not tick the mode, so a shared pause stopped every delivery to the guests (motion, metadata,
     // orders, receipts). While paused this core ticker runs TickGameplay instead; unpaused, Tick does.

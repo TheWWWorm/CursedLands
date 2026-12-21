@@ -7,10 +7,9 @@
 #include "EIHUD.h"
 #include "EICoopFrontend.h"
 #include "EICoopSessionIdentity.h"
-#include "EICoopSessionPlayerController.h"
+#include "EICampaignViewController.h"
 #include "EINetworkPanel.h"
 #include "EIMovieSubsystem.h"
-#include "EIPlayerController.h"
 #include "EIPlayGameMode.h"
 #include "EISideQuests.h"
 #include "EISideQuestsPanel.h"
@@ -51,7 +50,6 @@ bool SEITouchActions::Enabled()
 
 void SEITouchActions::Construct(const FArguments& Args)
 {
-	GuestPC = Args._Guest;
 	PC = Args._Controller;
 	SetVisibility(EVisibility::SelfHitTestInvisible);
 	auto Visible = [](TFunction<bool()> When) { return TAttribute<EVisibility>::CreateLambda([When] { return When() ? EVisibility::Visible : EVisibility::Collapsed; }); };
@@ -113,7 +111,7 @@ TSharedRef<SWidget> SEITouchActions::Face(TAttribute<FText> Label, const FSlateB
 					SNew(SImage).Image_Lambda([Self, Icon, bAimButton]() -> const FSlateBrush*
 					{
 						if (Icon) return Icon;
-						if (!bAimButton || (!Self->PC.IsValid() && !Self->GuestPC.IsValid())) return nullptr;
+						if (!bAimButton || !Self->PC.IsValid()) return nullptr;
 						const int32 Armed = Self->ArmedPart();
 						return Self->StripBrush(Armed >= 0 ? Armed : 1, Armed >= 0);
 					})
@@ -134,7 +132,7 @@ TSharedRef<SWidget> SEITouchActions::Face(TAttribute<FText> Label, const FSlateB
 
 void SEITouchActions::LoadStrips()
 {
-	const UObject* Context = PC.IsValid() ? static_cast<const UObject*>(PC.Get()) : GuestPC.Get();
+	const UObject* Context = PC.Get();
 	if (bStripsTried || !Context)
 	{
 		return;
@@ -187,8 +185,7 @@ bool SEITouchActions::PartLit(int32 Part) const
 
 int32 SEITouchActions::ArmedPart() const
 {
-	if (PC.IsValid()) return PC->WheelAim;
-	return GuestPC.IsValid() ? GuestPC->WheelAim : -1;
+	return PC.IsValid() ? PC->WheelAim : -1;
 }
 
 void SEITouchActions::Entry(const FString& Name, TFunction<void()> Action, int32 Aim)
@@ -225,7 +222,7 @@ void SEITouchActions::Fill()
 	EntryParts.Reset();
 	// touch_actions.gd _show_menu / _show_aim: one entry table for the host and a guest; each entry calls the
 	// seat's primitive (its camp, menu, camera and units), ONE-touch.
-	AEICampaignViewController* Seat = PC.IsValid() ? static_cast<AEICampaignViewController*>(PC.Get()) : GuestPC.Get();
+	AEICampaignViewController* Seat = PC.Get();
 	if (!Seat) return;
 	TWeakObjectPtr<AEICampaignViewController> W = Seat;
 	if (bAimOpen)
@@ -244,11 +241,11 @@ void SEITouchActions::Fill()
 		}
 		return;
 	}
-	Entry(TEXT("Inventory"), [W] { if (W.IsValid()) W->SeatToggleCamp(); });
+	Entry(TEXT("Inventory"), [W] { if (W.IsValid()) W->FieldToggleCamp(); });
 	Entry(TEXT("Journal"), [W] { if (AEIHUD* Hud = W.IsValid() ? Cast<AEIHUD>(W->GetHUD()) : nullptr) Hud->ToggleJournal(); });
-	Entry(TEXT("Menu"), [W] { if (W.IsValid()) W->SeatPadMenu(); });
+	Entry(TEXT("Menu"), [W] { if (W.IsValid()) W->FieldOpenEscMenu(); });
 	Entry(TEXT("Select all"), [W] { if (W.IsValid()) W->SelectAllTouch(); });
-	Entry(TEXT("Centre"), [W] { if (W.IsValid() && W->SeatSelectedCount() > 0) W->SeatCameraFollowSelected(); });  // camera_track
+	Entry(TEXT("Centre"), [W] { if (W.IsValid() && W->SeatSelectedCount() > 0) W->FieldCameraFollowSelected(); });  // camera_track
 	Entry(TEXT("Cancel action"), [W] { if (W.IsValid()) W->CancelTouchTarget(); });
 	Entry(TEXT("Force move"), [W] { if (W.IsValid()) { W->CancelTouchTarget(); W->TouchForce = 1; } });
 	Entry(TEXT("Force attack"), [W] { if (W.IsValid()) { W->CancelTouchTarget(); W->TouchForce = 2; } });
@@ -296,7 +293,6 @@ void SEITouchActions::ToggleAim()
 	{
 		bPopup = false;
 		if (PC.IsValid()) PC->CancelTouchTarget();
-		else if (GuestPC.IsValid()) GuestPC->CancelTouchTarget();
 		return;
 	}
 	bAimOpen = true;
@@ -321,11 +317,10 @@ void SEITouchActions::Tick(const FGeometry& Geometry, const double CurrentTime, 
 {
 	SCompoundWidget::Tick(Geometry, CurrentTime, DeltaTime);
 	Size = FVector2D(Geometry.GetLocalSize());
-	AEIPlayerController* C = PC.Get();
-	AEICoopSessionPlayerController* G = C ? nullptr : GuestPC.Get();
+	const AEICampaignViewController* Field = PC.Get();
 	LoadStrips();  // the Aim button's picture
-	const UEIMovieSubsystem* Movie = C ? UEIMovieSubsystem::Get(C) : G ? UEIMovieSubsystem::Get(G) : nullptr;
-	const bool bOn = (C || (G && G->HasGameplayBaseline())) && !(Movie && Movie->IsPlaying());
+	const UEIMovieSubsystem* Movie = Field ? UEIMovieSubsystem::Get(Field) : nullptr;
+	const bool bOn = Field && Field->SeatFieldSession() && !(Movie && Movie->IsPlaying());
 	// TouchInput.target_pixels in this widget's units.
 	int32 Dpi = 160;
 #if PLATFORM_ANDROID || PLATFORM_IOS
@@ -343,21 +338,18 @@ void SEITouchActions::Tick(const FGeometry& Geometry, const double CurrentTime, 
 	const double W = Size.X, H = Size.Y;
 	// Beside the original top-left unit panel; the aim button left of the party faces.
 	MenuAt = FVector2D(FMath::Min(H * 195.0 / 600.0, W - Cell - 12.0), 6.0);
-	const AEIHUD* FaceHud = C ? Cast<AEIHUD>(C->GetHUD()) : G ? Cast<AEIHUD>(G->GetHUD()) : nullptr;
-	const int32 Faces = FMath::Max(C ? C->PartyUnits().Num() : 0, FaceHud ? FaceHud->FacesDrawn : 0);  // the other players' faces too
+	const AEIHUD* FaceHud = Field ? Cast<AEIHUD>(Field->GetHUD()) : nullptr;
+	// The roster can include fallen heroes. Only the cells actually drawn
+	// occupy space, including any portraits from another party.
+	const int32 Faces = FaceHud ? FaceHud->FacesDrawn : 0;
 	const double PartyWidth = FMath::Max(56.0, Faces * 56.0) * H / 600.0;
 	AimAt = FVector2D(W * 0.5 - PartyWidth * 0.5 - Cell - 8.0, H - Cell - 8.0);
 	// GameHUD.blocks_camera: a screen over the field (the camp, the journal, the Esc menu, a talk, ...).
-	const UEICampSubsystem* Camp = C ? UEICampSubsystem::Get(C) : G ? UEICampSubsystem::Get(G) : nullptr;
-	const AEIHUD* Hud = FaceHud;
-	// The seat's screens over the field, every seat's FieldInputBlocked (CL-329); a guest's field waits under the
-	// host's map too (transport: the authority's map is open for the session).
-	const AEICampaignViewController* Field = C ? static_cast<const AEICampaignViewController*>(C) : G;
-	const bool bBlocked = !Field || Field->FieldInputBlocked() || (G && G->GuestRecord().bMapOpen) || (Camp && Camp->IsOpen()) || (Hud && Hud->IsJournalOpen());
+	const UEICampSubsystem* Camp = Field ? UEICampSubsystem::Get(Field) : nullptr;
+	const bool bBlocked = !Field || Field->FieldInputBlocked() || (Camp && Camp->IsOpen()) || (FaceHud && FaceHud->IsJournalOpen());
 	bMenuShown = bOn && !bBlocked;
 	// Game.touch_aim on either seat; a village keeps the side-quest board instead (the same shop_available fact).
-	const AEICampaignViewController* Seat = C ? static_cast<const AEICampaignViewController*>(C) : G;
-	bAimShown = bOn && !bBlocked && Seat && !Seat->SeatVillage();
+	bAimShown = bMenuShown && !Field->SeatVillage();
 	if (!bMenuShown)
 	{
 		bPopup = false;

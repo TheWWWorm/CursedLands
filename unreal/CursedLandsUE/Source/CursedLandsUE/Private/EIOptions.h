@@ -31,6 +31,7 @@ void Override(const char* Name, int32& Value);
 bool Set(const char* Name, int32 Value);
 // The key actions the player changed from the defaults (engine key names).
 const ei::options::KeyMap& Keys();
+uint64 KeyRevision();
 // A quick local preference (the view keys): kept and saved, nothing applied again.
 bool Keep(const char* Name, int32 Value);
 // confine_mouse: the pointer stays in the window while the game has focus (either seat's

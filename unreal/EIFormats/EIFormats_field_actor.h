@@ -6,9 +6,16 @@ namespace ei::coopguest {
 inline bool fieldActorOrder(Order kind) {
     return kind==Order::Click || kind==Order::Lever || kind==Order::Steal || kind==Order::Belt || kind==Order::Weapon;
 }
+// Group orders can outlive a member. Never treat an ownership failure as a casualty.
+enum class FieldActor { Invalid, Fallen, Living };
+inline FieldActor fieldActor(int64_t requested,int64_t primary,int64_t followerOwner,
+                             int64_t owner,bool alive,bool party) {
+    if(requested<=0 || primary<=0 || owner<=0 || !party || (requested!=primary && followerOwner!=owner))
+        return FieldActor::Invalid;
+    return alive ? FieldActor::Living : FieldActor::Fallen;
+}
 inline bool fieldActorAllowed(int64_t requested,int64_t primary,int64_t followerOwner,
                               int64_t owner,bool alive,bool party) {
-    return requested>0 && primary>0 && owner>0 && alive && party
-        && (requested==primary || followerOwner==owner);
+    return fieldActor(requested,primary,followerOwner,owner,alive,party)==FieldActor::Living;
 }
 }

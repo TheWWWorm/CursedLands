@@ -74,9 +74,9 @@ bool FEICoopOneMouseLookPointerTest::RunTest(const FString& Parameters)
         Host->DirectMode = Mode;
         if (bDriving) Host->DirectUnit = Leader; else Host->DirectUnit.Reset();
         Host->bDirectPointer = bPointer;
-        Guest->GuestDirect.Mode = Mode;
+        Guest->DirectMode = Mode;
         Guest->GuestDirect.Entity = bDriving ? 41 : 0;
-        Guest->GuestDirect.Pointer = bPointer;
+        Guest->bDirectPointer = bPointer;
     };
     ON_SCOPE_EXIT
     {
@@ -223,7 +223,7 @@ bool FEICoopOneFieldReadyTest::RunTest(const FString& Parameters)
     Guest->SetViewTarget(GuestCam);
     Host->Selected.Reset();
     Host->DirectMode = 1;
-    Guest->GuestDirect.Mode = 1;
+    Guest->DirectMode = 1;
 
     const bool bLocal = EIControlGuide::LocalUIAvailable(*Host);
     if (!bLocal) AddWarning(TEXT("the window is not active: no field takes input; only the refusals are checked"));

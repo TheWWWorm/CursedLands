@@ -1,4 +1,5 @@
 #include "EIOrderMarks.h"
+#include "EIBriefings.h"
 
 #include "Components/CapsuleComponent.h"
 #include "EIFormats_marks.h"
@@ -83,52 +84,26 @@ float AEIOrderMarks::StandGroundAt(float X, float Y, float FeetZ)
 	return Floor ? FMath::Max(Terrain, Floor->height) : Terrain;
 }
 
+void AEICampaignViewController::FieldSelectionBodies(TSet<const AActor*>& Out) const
+{
+	TArray<FEISeatMember> Selection;
+	SeatOwnUnitStates(Selection, true);
+	for (const auto& Member : Selection)
+		if (const auto* Body = SeatMemberBody(Member.Unit); IsValid(Body)) Out.Add(Body);
+}
+
 void AEIOrderMarks::ViewerSelection(UWorld& World, TSet<const AActor*>& Out, bool& bDirect)
 {
 	Out.Reset();
-	bDirect = false;
-	if (const AEICoopSessionPlayerController* Guest = EICoopGuest::Guest(&World))
-	{
-		// A guest's world holds replicas; its selection is its HUD's, by host entity.
-		bDirect = Guest->FieldDirectView();  // every seat's direct view (CL-463)
-		TSet<int64> Ids;
-		for (const uint64 Id : Guest->HUDSelection().selected())
-		{
-			Ids.Add(int64(Id));
-		}
-		for (TActorIterator<AEICoopReplica> It(&World); It && !Ids.IsEmpty(); ++It)
-		{
-			if (Ids.Contains(It->Entity))
-			{
-				Out.Add(*It);
-			}
-		}
-		return;
-	}
-	const AEIPlayerController* ViewPC = Cast<AEIPlayerController>(World.GetFirstPlayerController());
-	bDirect = ViewPC && ViewPC->FieldDirectView();
-	for (TActorIterator<AEIUnit> It(&World); It; ++It)
-	{
-		if (It->IsSelected())
-		{
-			Out.Add(*It);
-		}
-	}
+	const auto* Seat = Cast<AEICampaignViewController>(World.GetFirstPlayerController());
+	bDirect = Seat && Seat->FieldDirectView();
+	if (Seat) Seat->FieldSelectionBodies(Out);
 }
 
 const AActor* AEIOrderMarks::ViewerHover(UWorld& World)
 {
-	if (const AEICoopSessionPlayerController* Guest = EICoopGuest::Guest(&World))
-	{
-		const int64 Entity = Guest->HUDUnderCursor();
-		for (TActorIterator<AEICoopReplica> It(&World); It && Entity != 0; ++It)
-		{
-			if (It->Entity == Entity) return *It;
-		}
-		return nullptr;
-	}
-	const AEIPlayerController* ViewPC = Cast<AEIPlayerController>(World.GetFirstPlayerController());
-	return ViewPC ? ViewPC->HoveredUnit() : nullptr;
+	const auto* Seat = Cast<AEICampaignViewController>(World.GetFirstPlayerController());
+	return Seat ? Seat->FieldPointerBody() : nullptr;
 }
 
 AEILever* AEIOrderMarks::ViewerHoverLever(UWorld& World)
@@ -143,7 +118,9 @@ void AEIOrderMarks::PresentSelection(const TSet<const AActor*>& Selected, bool b
 	const bool bGlow = ei::camera::selectionGlow(EIOptions::Get("selection_glow"), bDirect, EIOptions::Get("control_mode"));
 	const int32 OutlineMode = EIOptions::Get("hover_outline");
 	const int32 TalkMode = EIOptions::Get("talk_outline");
-	const bool bTriangle = EIOptions::Get("select_type") == 1;
+	// A village still has a party selection (including a new hire after
+	// shopping), but no field orders. Both seats use the local zone record.
+	const bool bTriangle = EIOptions::Get("select_type") == 1 && !UEIBriefingSubsystem::IsVillage(World);
 	// OrderMarks._process: SelectionType 1's band of six triangles under every
 	// selected unit, at its drawn place, the apex along its facing.
 	TArray<FVector> Vertices;

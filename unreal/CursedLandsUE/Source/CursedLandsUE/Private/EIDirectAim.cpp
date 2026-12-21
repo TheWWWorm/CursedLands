@@ -1,4 +1,5 @@
 #include "EIDirectAim.h"
+#include "EICampaignViewController.h"
 #include "EIUnit.h"
 #include "EIUnitView.h"
 #include "EICoopReplica.h"
@@ -30,7 +31,7 @@ FVector EIDirectAim::Muzzle(const AEIUnit* U)
     EIUnitView::Presentation View;View.Feet=U->FeetLocation();View.HalfHeight=U->GetSimpleCollisionHalfHeight();
     return Muzzle(View);
 }
-AEILever* EIDirectAim::NearbyLever(const APlayerController& PC, const EIUnitView::Presentation& Source, float Heading)
+AEILever* EIDirectAim::NearbyLever(const AEICampaignViewController& PC, const EIUnitView::Presentation& Source, float Heading)
 {
     FVector Eye;
     FRotator Look;
@@ -40,7 +41,7 @@ AEILever* EIDirectAim::NearbyLever(const APlayerController& PC, const EIUnitView
     double BestScore = TNumericLimits<double>::Max();
     for (TActorIterator<AEILever> It(PC.GetWorld()); It; ++It)
     {
-        if (!It->IsUsable() || It->IsHidden() || It->DirectUseBlocked()) continue;  // PAR-2baef0c
+        if (!It->IsUsable() || It->IsHidden() || PC.FieldDirectUseBlocked(**It)) continue;
         const FVector At = It->GetActorLocation() + FVector(0, 0, 60);
         const FVector Offset = (At - Source.Feet) * FVector(1, 1, 0);
         const double Distance = Offset.Size() / 100, Dot = FVector::DotProduct(Offset, Forward) / 100;
@@ -75,7 +76,7 @@ bool EIDirectAim::NearbyExit(const UObject* Context, const FVector& Feet, int32&
     return false;
 }
 
-EIDirectAim::Interaction EIDirectAim::InteractionTarget(const APlayerController& PC, const EIUnitView::Presentation& Source,
+EIDirectAim::Interaction EIDirectAim::InteractionTarget(const AEICampaignViewController& PC, const EIUnitView::Presentation& Source,
     float Heading, bool bVillage, bool bNearby, const FVector* CrosshairFeet, bool bUsable,
     TFunctionRef<void(TArray<FVector>&)> GatherLoot)
 {

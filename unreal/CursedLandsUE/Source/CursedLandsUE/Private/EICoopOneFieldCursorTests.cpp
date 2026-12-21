@@ -61,8 +61,8 @@ bool FEICoopOneFieldCursorTest::RunTest(const FString& Parameters)
     constexpr int32 W = 800, H = 600;
     constexpr float X = 3.0f, Y = 300.0f;  // on the left edge, halfway down
     const bool bEdges = !FPlatformMisc::SupportsTouchInput();
-    const auto View = [&](int32 Mode) {Host->DirectMode = Mode; Guest->GuestDirect.Mode = Mode;};
-    const auto Gesture = [&](bool bOn) {Host->FieldGesture.active = bOn; Guest->CoopHUD->FieldGesture.active = bOn;};
+    const auto View = [&](int32 Mode) {Host->DirectMode = Mode; Guest->DirectMode = Mode;};
+    const auto Gesture = [&](bool bOn) {Host->FieldGesture.active = bOn; Guest->FieldGesture.active = bOn;};
     const auto Force = [&](int32 Touch) {Host->TouchForce = Touch; Guest->TouchForce = Touch;};
     const auto Mode = [&](EIFieldTargetMode Target, bool bOn) {Host->SetFieldTargetMode(Target, bOn); Guest->SetFieldTargetMode(Target, bOn);};
     ON_SCOPE_EXIT {View(1); Gesture(false); Force(0); Mode(EIFieldTargetMode::Follow, false); Mode(EIFieldTargetMode::Science, false);};
@@ -180,7 +180,8 @@ bool FEICoopOneTouchAimLitTest::RunTest(const FString& Parameters)
     for (const bool bHost : {true, false})
     {
         const FString N = bHost ? TEXT("host") : TEXT("guest");
-        TSharedRef<SEITouchActions> Bar = bHost ? SNew(SEITouchActions).Controller(Host) : SNew(SEITouchActions).Guest(Guest);
+        AEICampaignViewController* Seat = bHost ? static_cast<AEICampaignViewController*>(Host) : Guest;
+        TSharedRef<SEITouchActions> Bar = SNew(SEITouchActions).Controller(Seat);
         int32& Armed = bHost ? Host->WheelAim : Guest->WheelAim;
         Armed = 0;  // "Head" armed before the popup opens again
         Bar->ToggleAim();

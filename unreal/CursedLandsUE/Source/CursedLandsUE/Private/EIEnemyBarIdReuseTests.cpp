@@ -18,7 +18,8 @@ bool FEIEnemyBarIdReuseTest::RunTest(const FString& Parameters)
 		.CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
 	UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
 	if (!TestNotNull(TEXT("world"), World)) return false;
-	ON_SCOPE_EXIT { World->DestroyWorld(false); };
+	GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+	ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
 	FActorSpawnParameters Spawn;
 	Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	AEIHUD* Hud = World->SpawnActor<AEIHUD>(Spawn);
@@ -33,7 +34,7 @@ bool FEIEnemyBarIdReuseTest::RunTest(const FString& Parameters)
 	Hud->EnemyBarState.alphaOrder.push_back(Id);
 	Hud->EnemyBarState.health[Id] = {7, 0.3, 0.3, 0.3, HealthSeconds};
 	Hud->EnemyBarPaints.Add(Id, {});
-	Old->Destroy();
+	if (!TestTrue(TEXT("the old unit retires"), Old->Destroy() && !IsValid(Old))) return false;
 	// The newcomer is read under that id, full health and not eligible.
 	const Unit Read = Hud->EnemyBarUnit(Newcomer);
 	TestTrue(TEXT("the newcomer has its own identity"), Read.id == Id && Read.instance != 7);

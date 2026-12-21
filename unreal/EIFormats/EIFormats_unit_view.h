@@ -26,11 +26,15 @@ inline int nearest(const Spot& origin, const std::vector<Spot>& candidates) {
     return best;
 }
 enum class Action : uint8_t { Move, Stop, Attack, Cast };
+// An action clip on a replica can be a scripted gesture. Only the authority knows when the cast is actually waiting.
+enum class CastStage : uint8_t { Idle, Queued, Playing };
+constexpr bool valid(CastStage stage) { return stage <= CastStage::Playing; }
 constexpr uint8_t bit(Action action) { return uint8_t(1u<<unsigned(action)); }
 // Target facts, not permission grants. Viewer-specific talk/revive/loot rules
 // remain in the session context and all commands are validated on authority.
 enum class TargetTrait : uint8_t { Lootable=1, PartyHero=2 };
 constexpr uint8_t trait(TargetTrait value){return uint8_t(value);}
+constexpr bool hasTrait(uint8_t traits, TargetTrait flag){return (traits & trait(flag)) != 0;}
 enum class NameKind { PrototypeTitle, TextKey, Literal };
 struct Name { NameKind kind=NameKind::PrototypeTitle; std::string value; };
 // Nonnegative signed64 durable owner; -1 is explicitly uncontrolled.
@@ -79,6 +83,7 @@ struct Record {
     std::array<double,3> feet{};
     float yaw=0;
     uint8_t stance=0;
+    CastStage castStage=CastStage::Idle;
     // The unit's own gait run and Aggressive/Defensive mode (unit.gd snapshot bits 23 and 13): the dials, posture
     // keys, pad gait and acks read them here on every seat, never from a saved-hero copy (CL-36).
     bool run=false,aggressive=true;
@@ -106,7 +111,7 @@ inline bool valid(const Record& view) {
         || !std::isfinite(view.stamina) || !std::isfinite(view.maxStamina)
         || !std::isfinite(view.radius) || !std::isfinite(view.yaw)
         || view.health<0 || view.maxHealth<=0 || view.stamina<0 || view.maxStamina<0 || view.radius<0
-        || view.stance>2 || view.targetTraits>3 || view.bodyOwner < -1 || view.level < 0 || !std::isfinite(view.sight) || view.sight < 0 || !valid(view.ground) || !valid(view.combat)
+        || view.stance>2 || !valid(view.castStage) || view.targetTraits>3 || view.bodyOwner < -1 || view.level < 0 || !std::isfinite(view.sight) || view.sight < 0 || !valid(view.ground) || !valid(view.combat)
         || view.spells.size()>8 || view.belt.size()>8) return false;
     if(view.hasPanelScale && (!std::isfinite(view.infoScale) || view.infoScale<=0 || !std::isfinite(view.altitude)))return false;
     for (double coordinate:view.feet) if(!std::isfinite(coordinate))return false;
@@ -127,8 +132,17 @@ inline float fraction(float current,float maximum) {
 inline bool canInspect(const Record& view,uint64_t epoch) {
     return valid(view) && view.identity.epoch==epoch && view.visible;
 }
+// Only active players can share control. In particular two unowned NPCs do not form a party.
+constexpr bool controlledBy(HumanOwner commander, HumanOwner player) {
+    return player>=0 && commander==player;
+}
+// Game._keep_selection keeps a living member while a script hides it. Picking
+// a new member or ordering one additionally requires current visibility.
+inline bool canKeepSelected(const Record& view,HumanOwner localPlayer,uint64_t epoch) {
+    return valid(view) && view.identity.epoch==epoch && view.party && view.alive && controlledBy(view.identity.owner,localPlayer);
+}
 inline bool canSelectOwned(const Record& view,HumanOwner localPlayer,uint64_t epoch) {
-    return canInspect(view,epoch) && view.party && view.alive && localPlayer>=0 && view.identity.owner==localPlayer;
+    return view.visible && canKeepSelected(view,localPlayer,epoch);
 }
 inline bool canRequest(const Record& view,HumanOwner localPlayer,uint64_t epoch,Action action) {
     return canSelectOwned(view,localPlayer,epoch) && (view.enabledActions&bit(action))!=0;

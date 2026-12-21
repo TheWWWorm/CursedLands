@@ -13,6 +13,7 @@
 #include "EIDaylightSubsystem.h"
 #include "EITestRolls.h"
 #include "EICoopGuest.h"
+#include "EICoopCommandFacade.h"
 #include "EIFormats_astralrewards.h"
 #include "EICoopSessionPlayGameMode.h"
 #include "EICoopSessionSubsystem.h"
@@ -826,8 +827,8 @@ bool AEIUnit::WearItem(TArray<FString>& List, TArray<float>& Lost, int32 Index, 
 	UEIAudioSubsystem::Ack(this, bWeapon ? ei::acks::WEAPON_BROKEN : ei::acks::ARMOR_BROKEN);
 	if (AEIPlayGameState* GS = GetWorld()->GetGameState<AEIPlayGameState>())
 	{
-		// Session._on_item_worn: the wearer's own bag and its owner's text window.
-		FEICoopPurseScope Purse(this, this, false);
+		// Session._on_item_worn: a loan's current commander receives the gear and message.
+		FEICoopPurseScope Purse(UEICoopSessionSubsystem::Get(this), EICoopCommand::Commander(this));
 		GS->Bag.FindOrAdd(Worn)++;
 		GS->AddOwnerMessage(Data->TextLine(TEXT("string combat_crippled")) + TEXT(" ") + Data->ItemLogText(Item));  // PAR-158e7c3
 	}
@@ -2136,8 +2137,7 @@ void AEIUnit::RefitTraining()
 	}
 	else
 	{
-		ei::play::setBodyMaxHp(Body, Stats.MaxHP);
-		HP = ei::play::bodyHp(Body);
+		ResizeBodyToMaxHP();
 	}
 	SetManaLimit(ei::play::experiencePool(TotalExperience, Stats.Dex, Stats.ManaPerk, true));
 	Mana = Stats.MaxMana * MpFraction;
@@ -2153,6 +2153,22 @@ float AEIUnit::ExperiencePool(bool bMana) const
 		bMana ? Stats.ManaPerk : Stats.HealthPerk, bMana);
 }
 
+void AEIUnit::ResizeBodyToMaxHP()
+{
+	// Keep the wound ratios for a later rise. Removing Strength or Weakness in EnterDeath
+	// can leave the part total negative after overkill, or positive after a scripted death.
+	// Neither changes the corpse's health. A negative value invalidates the whole pose (GH-367).
+	ei::play::setBodyMaxHp(Body, Stats.MaxHP);
+	HP = bDead ? 0.f : ei::play::bodyHp(Body);
+}
+
+// CL-893. A temporary Lua penalty changes how far regeneration can fill the pool.
+// Keep what the unit already has, bounded by the larger of its ordinary and effective limits.
+static float StoredManaLimit(const AEIUnit& Unit)
+{
+	return FMath::Max3(0.f, Unit.Stats.MaxMana, Unit.MaxManaWithoutScript());
+}
+
 void AEIUnit::ResizeKeyedPools()
 {
 	if (!bKeyedPools || bDead) return;
@@ -2160,11 +2176,10 @@ void AEIUnit::ResizeKeyedPools()
 	if (Body.empty) HP = FMath::Min(HP, Stats.MaxHP);
 	else
 	{
-		ei::play::setBodyMaxHp(Body, Stats.MaxHP);
-		HP = ei::play::bodyHp(Body);
+		ResizeBodyToMaxHP();
 	}
 	SetManaLimit(ExperiencePool(true));
-	Mana = FMath::Min(Mana, Stats.MaxMana);
+	Mana = FMath::Min(Mana, StoredManaLimit(*this));
 	++KeyedResizes;
 	RefreshSpeeds();
 }
@@ -2181,13 +2196,12 @@ void AEIUnit::RefreshExperiencePools()
 	else
 	{
 		// _set_max_hp: each part keeps its ratio; the wounds stay.
-		ei::play::setBodyMaxHp(Body, Stats.MaxHP);
-		HP = ei::play::bodyHp(Body);
+		ResizeBodyToMaxHP();
 	}
 	// The original XP write (0x5239b0) stores the new maximum stamina only; the current stamina stays, so an award
 	// grants none to spend (AUD-8d0d10e: before, it kept its fraction of the larger pool).
 	SetManaLimit(ExperiencePool(true));
-	Mana = FMath::Min(Mana, Stats.MaxMana);
+	Mana = FMath::Min(Mana, StoredManaLimit(*this));
 }
 
 void AEIUnit::AwardShare(float Share, float Total, int32 Count, const char* Source)
@@ -2236,8 +2250,7 @@ void AEIUnit::SetCoopScale(float HealthMul, float DamageMul)
 	if (Body.empty) HP *= Ratio;
 	else
 	{
-		ei::play::setBodyMaxHp(Body, Stats.MaxHP);
-		HP = ei::play::bodyHp(Body);
+		ResizeBodyToMaxHP();
 	}
 }
 
@@ -2601,6 +2614,15 @@ FString AEIUnit::VoicePrototype() const
 	return SpawnRecord.Voice.IsEmpty() ? Prototype : SpawnRecord.Voice;
 }
 
+void AEIUnit::SavePartyIdentity(FEISavedUnit& Out) const
+{
+	Out.TameStage = TameStage;
+	Out.bHasPetState = true;
+	Out.bPet = bPet;
+	Out.PetId = PetId;
+	Out.Merc = MercNumber;
+}
+
 void AEIUnit::SaveState(FEISavedUnit& Out) const
 {
 	Out.Voice = SpawnRecord.Voice;  // AUD-5a0db2b: every capture keeps the chosen voice
@@ -2630,14 +2652,10 @@ void AEIUnit::SaveState(FEISavedUnit& Out) const
 	Out.Side = Side;
 	Out.bControlled = bScriptControlled;
 	Out.ScriptControlId = bScriptControlled ? ScriptControlId : FGuid();
-	Out.TameStage = TameStage;
-	Out.bHasPetState = true;
-	Out.bPet = bPet;
-	Out.PetId = PetId;
+	SavePartyIdentity(Out);
 	Out.TameSide = TameSide;
 	Out.TameOriginalSide = TameOriginalSide;
 	Out.PeaceSides = PeaceSides;
-	Out.Merc = MercNumber;
 	Out.VillageSide = VillageSide;
 	Out.PartFractions.Reset();
 	Out.PartStates.Reset();
@@ -2944,7 +2962,7 @@ void AEIUnit::RestoreState(const FEISavedUnit& In)
 		ei::play::setBodyMaxHp(Body, Stats.MaxHP);
 		SetManaLimit(ExperiencePool(true));
 	}
-	Mana = FMath::Clamp(In.Mana, 0.0f, Stats.MaxMana);
+	Mana = FMath::Clamp(In.Mana, 0.0f, StoredManaLimit(*this));
 	if (FMath::IsFinite(In.RegenClock) && In.RegenClock >= 0.0f)
 	{
 		RegenClock = FMath::Min(In.RegenClock, ei::play::RegenSeconds);  // the next pulse when it was due (AUD-b4bcf38)
@@ -3228,32 +3246,6 @@ bool AEIUnit::ConsumeQuick(const FString& Item, int32 Slot)
 	return true;
 }
 
-bool AEIUnit::UseQuick(const FString& Item, AEIUnit* Target, int32 Slot, const FVector* At)
-{
-	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
-	const int32 I = FindQuick(Item, Slot);
-	if (I < 0 || !IsAlive() || !Data || !Data->IsOpen() || !Data->Game().db)
-	{
-		return false;
-	}
-	const FString Spell = UTF8_TO_TCHAR(ei::shops::beltSpell(*Data->Game().db, TCHAR_TO_UTF8(*QuickItems[I])).c_str());
-	const bool bWand = ei::shops::isWand(*Data->Game().db, TCHAR_TO_UTF8(*QuickItems[I]));
-	if (Spell.IsEmpty() || !ConsumeQuick(QuickItems[I], I))
-	{
-		return false;
-	}
-	LastQuickSpell = Spell;
-	if (UEISpellSubsystem* SpellSystem = UEISpellSubsystem::Get(this))
-	{
-		AEIUnit* T = Target ? Target : this;
-		SpellSystem->CastUnit(this, Spell, T, At ? *At : T->GetActorLocation());
-		// GitHub #255: a wand's cast ends in 54ee10 with the cast's noise. A potion never reaches it: 554f50 / 554d00 cast
-		// it and use it up at once, silently (PAR-391c819).
-		if (bWand) SpellSystem->CastNoise(this, Spell);
-	}
-	return true;
-}
-
 void AEIUnit::RechargeQuick()
 {
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
@@ -3510,7 +3502,11 @@ void AEIUnit::RegenPulse(float DeltaSeconds)
 		// _stamina_idle also asked for no clip and standing still). Held steering is not idle (unit.gd is_idle checks
 		// direct_steering: a stick held into a wall moves nothing; Port audit AUD-9411666).
 		const AEIUnitAI* AI = Cast<AEIUnitAI>(GetController());
-		const bool bIdle = (!AI || AI->IsIdle() || AI->WaitingForCastStamina()) && !IsDirectSteering();
+		// GH-361: a player's order moves to the spell queue during preparation. It stays busy until
+		// release or cancellation, including after a load. Waiting to afford the cast precedes that queue.
+		const auto* SpellQueue = UEISpellSubsystem::Get(this);
+		const bool bIdle = (!AI || AI->IsIdle() || AI->WaitingForCastStamina()) && !IsDirectSteering()
+			&& (!SpellQueue || !SpellQueue->HasPendingCast(this));
 		// The regeneration effect multiplies the health regained.
 		// The remake's stamina_regen: a party unit's stamina at the health rate while busy.
 		const bool bContinuous = IsPartyHero() && EIOptions::Get("stamina_regen") != 0;
@@ -3529,8 +3525,8 @@ void AEIUnit::RegenPulse(float DeltaSeconds)
 		}
 		RegenHealth += HP - Before;
 		const float ManaBefore = Mana;
-		// UnitVitals skips a full pool, even for a negative scripted share.
-		if (Mana < Stats.MaxMana || ScriptManaRegen >= 0.f)
+		// UnitVitals skips a full or over-limit pool, even for a negative scripted share.
+		if (Mana < Stats.MaxMana)
 			Mana = FMath::Min(Stats.MaxMana, Mana + R.stamina);
 		RegenStamina += Mana - ManaBefore;
 		++RegenSteps;
@@ -3539,7 +3535,7 @@ void AEIUnit::RegenPulse(float DeltaSeconds)
 	}
 }
 
-bool AEIUnit::ApplyDirectSteering(AEIUnitAI& AI, const AEIPlayerController* Navigator, const FVector& Direction,
+bool AEIUnit::ApplyDirectSteering(AEIUnitAI& AI, const FVector& Direction,
 	bool bRun, TOptional<float> Heading, float DeltaTime)
 {
 	auto* Movement = GetCharacterMovement();
@@ -3552,7 +3548,7 @@ bool AEIUnit::ApplyDirectSteering(AEIUnitAI& AI, const AEIPlayerController* Navi
 	}
 	bRunning = OrderRuns(bRun);
 	if (Heading.IsSet()) AI.FaceDirectHeading(Heading.GetValue());
-	DirectSteer = Navigator ? Navigator->VillageSteering(*this, Direction, DeltaTime) : FVector2D(Direction.X, Direction.Y);
+	DirectSteer = AEIPlayerController::VillageSteering(*this, Direction, DeltaTime);
 	return bStarting;
 }
 
@@ -3661,20 +3657,23 @@ void AEIUnit::ForgetClipForCheck()
 	UpdateStanding(0.0f);
 }
 
-bool AEIUnit::AbortCast()
+void AEIUnit::InterruptForMove(bool bDrawingShot)
 {
-	if (!bCastClip || ActionLeft <= 0.0f || bDead) return false;
-	if (UEISpellSubsystem* Casts = UEISpellSubsystem::Get(this)) Casts->DropPending(this);
+	if (!InAction() || bDead || (!bCastClip && !(bDrawingShot && bDirectCombatAction))) return;
+	if (bCastClip)
+	{
+		if (UEISpellSubsystem* Casts = UEISpellSubsystem::Get(this)) Casts->DropPending(this);
+		++CastsAborted;
+	}
 	StartActionLock(0.0f);
 	ActionSeen = 0.0f;
+	bDirectCombatAction = false;
 	bCastClip = false;
 	CastHoldAt = -1.0f;
 	CastPreLeft = -1.0f;
 	if (Figure) Figure->SetRate(1.0f);
 	bStandSnap = true;
 	StandWhileFrozen();
-	++CastsAborted;
-	return true;
 }
 
 void AEIUnit::StandWhileFrozen()

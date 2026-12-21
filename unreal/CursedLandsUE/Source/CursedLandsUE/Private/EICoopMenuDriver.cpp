@@ -136,7 +136,7 @@ void Step(FCoopMenuDriverState& D, const FString& Line, const FString& Result)
 	Row->SetStringField(TEXT("result"), Result);
 	Row->SetNumberField(TEXT("at"), FPlatformTime::Seconds());
 	D.Steps.Add(MakeShared<FJsonValueObject>(Row));
-	UE_LOG(LogTemp, Display, TEXT("EICoopMenuDriver: %s -> %s"), *Line, *Result);
+	UE_LOG(LogTemp, Display, TEXT("EICoopMenuDriver: %s -> %s"), Line.StartsWith(TEXT("type ")) ? TEXT("type") : *Line, *Result);
 }
 void Write(FCoopMenuDriverState& D)
 {
@@ -190,10 +190,11 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 	if (RunCompanionCommand(D, Instance, World, Mode, PC, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
 	if (RunFoeStageCommand(D, Instance, World, Mode, PC, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
 	if (RunLmpWriteCommand(D, Fe, Mode, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
+	if (RunBridgeCommand(D, Instance, Mode, PC, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
 	if (RunChestCommand(D, Instance, Mode, PC, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
 	if (RunScienceCommand(D, Instance, Mode, PC, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
 	if (RunPadPageCommand(D, Instance, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
-	if (RunPadTargetCommand(D, Instance, PC, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
+	if (RunPadTargetCommand(D, Instance, Cmd, Rest, Result)) {Step(D, Line, Result);return;}
 	if (Cmd == TEXT("selectparty"))
 	{
 		auto* Field = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
@@ -246,7 +247,7 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 		else if (Cmd == TEXT("dragreport"))
 		{
 			FVector2D A, B;
-			const bool bFrame = Host ? Host->SelectionBox(A, B) : PC->HUDSelectionBox(A, B);
+			const bool bFrame = CastChecked<AEICampaignViewController>(Local)->SelectionBox(A, B);
 			D.Report->SetBoolField(Rest + TEXT("_frame"), bFrame);
 			if (bFrame)
 			{
@@ -313,12 +314,12 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
         else
         {
             auto Row=MakeShared<FJsonObject>();PC->HUDFields(*Row);
-            FVector2D A,B;Row->SetBoolField(TEXT("frame"),PC->HUDSelectionBox(A,B));
+            FVector2D A,B;Row->SetBoolField(TEXT("frame"),PC->SelectionBox(A,B));
             Row->SetNumberField(TEXT("selected"),PC->HUDSelection().selected().size());
-            Row->SetBoolField(TEXT("blocked"), PC->HUDClicksBlocked());
-            Row->SetNumberField(TEXT("under_cursor"), double(PC->HUDUnderCursor()));
+            Row->SetBoolField(TEXT("blocked"), PC->FieldViewBlocked(false));
+            Row->SetNumberField(TEXT("under_cursor"), double(PC->FieldPointerUnit()));
             FVector Ground;
-            Row->SetBoolField(TEXT("on_ground"), PC->HUDGround(Ground));
+            Row->SetBoolField(TEXT("on_ground"), PC->FieldPointerGround(Ground));
             const auto Living = PC->GuestOwnUnits();
             Row->SetNumberField(TEXT("first_living"), Living.IsEmpty() ? 0. : double(Living[0]));
             Row->SetBoolField(TEXT("own_selected"),std::find(PC->HUDSelection().selected().begin(),PC->HUDSelection().selected().end(),uint64(PC->GuestOwnEntity()))!=PC->HUDSelection().selected().end());
@@ -334,6 +335,14 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 	if (Cmd == TEXT("keydown") || Cmd == TEXT("keyup"))
 	{
 		SlateKeyEvent(FKey(*Rest), Cmd == TEXT("keydown"));
+		Step(D, Line, Result);
+		return;
+	}
+	if (Cmd == TEXT("camerarebind"))
+	{
+		auto* Local = Instance->GetFirstLocalPlayerController(World);
+		if (auto* Seat = Cast<AEICampaignViewController>(Local)) Seat->ApplyKeyBindings();
+		else Result = TEXT("field controller unavailable");
 		Step(D, Line, Result);
 		return;
 	}
@@ -364,10 +373,9 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 	{
 		// "viewreport TAG" (CL-554): this seat's view now: its camera's yaw, its direct view and whether its world is paused.
 		auto* Local = Instance->GetFirstLocalPlayerController(World);
-		const auto* Host = Cast<AEIPlayerController>(Local);
-		const auto* Guest = Cast<AEICoopPlayerController>(Local);
+		const auto* Field = Cast<AEICampaignViewController>(Local);
 		D.Report->SetNumberField(Rest + TEXT("_yaw"), Local && Local->PlayerCameraManager ? Local->PlayerCameraManager->GetCameraRotation().Yaw : -999.0);
-		D.Report->SetNumberField(Rest + TEXT("_view"), Host ? Host->DirectViewMode() : Guest ? Guest->GuestDirectMode() : -1);
+		D.Report->SetNumberField(Rest + TEXT("_view"), Field ? Field->DirectViewMode() : -1);
 		if (Local) RecordProjection(*Local, *D.Report, Rest);
 		D.Report->SetBoolField(Rest + TEXT("_paused"), World && World->IsPaused());
 		Step(D, Line, Result);
@@ -377,13 +385,11 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 	{
 		// "aimreport TAG" (CL-555): this seat's aimed-strike wheel now, its selection and what its opening asks.
 		auto* Field = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
-		const auto* Host = Cast<AEIPlayerController>(Field);
-		const auto* Guest = Cast<AEICoopPlayerController>(Field);
 		D.Report->SetBoolField(Rest + TEXT("_wheel"), Field && Field->FieldAimWheelUp());
 		D.Report->SetNumberField(Rest + TEXT("_opens"), Field ? Field->AimWheelOpens : -1);
 		D.Report->SetBoolField(Rest + TEXT("_centred"), Field && Field->FieldAimWheelUp() && Field->bAimWheelDirect);
 		D.Report->SetNumberField(Rest + TEXT("_aim"), Field ? Field->FieldHeldAim() : -1);
-		D.Report->SetNumberField(Rest + TEXT("_selected"), Host ? Host->Selection().Num() : Guest ? int32(Guest->HUDSelection().selected().size()) : -1);
+		D.Report->SetNumberField(Rest + TEXT("_selected"), Field ? Field->FieldSelectionCount() : -1);
 		D.Report->SetBoolField(Rest + TEXT("_leader"), Field && Field->FieldDirectLeader() != 0);
 		D.Report->SetBoolField(Rest + TEXT("_may_open"), Field && Field->FieldAimWheelMayOpen());
 		Step(D, Line, Result);
@@ -450,9 +456,8 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 				auto* LocalPC = SampleWorld ? Game->GetFirstLocalPlayerController(SampleWorld) : nullptr;
 				const auto* Camera = LocalPC ? Cast<AEICameraPawn>(LocalPC->GetViewTarget()) : nullptr;
 				if (!Camera) return;
-				const auto* HostMode = PlayMode(SampleWorld);
-				const auto* Guest = Cast<AEICoopSessionPlayerController>(LocalPC);
-				const auto ObjectivesScreen = HostMode ? HostMode->Objectives : Guest ? Guest->GuestObjectives() : nullptr;
+				const auto* QuestSeat = Cast<AEICampaignViewController>(LocalPC);
+				const auto ObjectivesScreen = QuestSeat ? QuestSeat->FieldObjectives() : nullptr;
 				FVector Eye;
 				FRotator Rotation;
 				LocalPC->GetPlayerViewPoint(Eye, Rotation);
@@ -482,6 +487,8 @@ void Do(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line)
 		if (!Camera) Result = TEXT("tactical camera unavailable");
 		else
 		{
+			D.Report->SetNumberField(Rest + TEXT("_look_x"), Camera->GetActorLocation().X / 100.);
+			D.Report->SetNumberField(Rest + TEXT("_look_y"), -Camera->GetActorLocation().Y / 100.);
 			D.Report->SetNumberField(Rest + TEXT("_yaw"), Camera->ViewYaw());
 			D.Report->SetNumberField(Rest + TEXT("_distance"), Camera->GetCameraDistance());
 			FVector Eye;
@@ -915,6 +922,7 @@ void Tick(UEICoopFrontend* Fe, float DeltaSeconds)
 	}
 	FCoopMenuDriverState& D = *GDriver;
 	if (D.bFinished || D.Next >= D.Lines.Num()) return;
+	D.BridgeWalk.Observe();
 	if (const auto* AI = D.AimTraceAI.Get())
 	{
 		const FVector Direction = AI->DirectAimDirection();
@@ -974,13 +982,10 @@ void Tick(UEICoopFrontend* Fe, float DeltaSeconds)
 	if (D.HostClickPending > 0 && --D.HostClickPending == 0)
 	{
 		UGameInstance* Instance = Fe->GetGameInstance();
-		const APlayerController* HostPC = Instance->GetFirstLocalPlayerController(Instance->GetWorld());
+		const auto* HostPC = Cast<AEIPlayerController>(Instance->GetFirstLocalPlayerController(Instance->GetWorld()));
 		FVector2D Pixel;
-		// A body: where its lying figure is drawn and the pointer takes it (BodyPixel), else its actor's point.
-		const bool bBody = D.HostTarget.IsValid() && !D.HostTarget->IsAlive();
-		if (bBody && BodyPixel(HostPC, D.HostTarget.Get(), Pixel)) SlateClick(Instance, Pixel);
-		else if (bBody && HostPC->ProjectWorldLocationToScreen(D.HostTarget->GetActorLocation(), Pixel)) SlateClick(Instance, Pixel);
-		else if (D.HostTarget.IsValid() && UnitPixel(HostPC, D.HostTarget.Get(), Pixel)) SlateClick(Instance, Pixel);
+		const AEIUnit* Target = D.HostTarget.Get();
+		if (ClickUnitPixel(HostPC, Target, AEIPlayerController::KeyOf(Target), Pixel)) SlateClick(Instance, Pixel);
 		else D.Report->SetBoolField(TEXT("host_click_offscreen"), true);
 	}
 	if (D.Hud.bActive)

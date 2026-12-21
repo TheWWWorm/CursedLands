@@ -58,6 +58,8 @@ public:
 	bool LmpFog() const { return bLmpFog; }
 	bool FoggedFor(const class AEIUnit* U, int64 Player) const;
 	static bool FoggedForPlayer(const class AEIUnit* U, int64 Player);
+	// A target shown to this player, accounting for script and shot visibility as well as fog.
+	static bool VisibleToPlayer(const class AEIUnit* U, int64 Player);
 	void SightCirclesFor(int64 Player, TArray<FVector>& Out) const;
 	virtual TStatId GetStatId() const override { RETURN_QUICK_DECLARE_CYCLE_STAT(UEIUnitFogSubsystem, STATGROUP_Tickables); }
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override

@@ -82,6 +82,7 @@ enum class Order : uint8_t {
     InspectPanel, // Entity or zero to stop, A epoch, B baseline, independent Sequence
     Lever,        // "use_lever": Entity the lever's NID, Flag run (double click)
     Steal,        // "steal": Entity the victim, Flag run
+    Travel,       // Entity the open route offer, Number its option index (-1 stays)
     Count
 };
 // The camp's orders that act for its chosen character (FEICoopGuestOrder::Character: one of the player's own
@@ -298,6 +299,7 @@ inline controls::Command orderCommand(Order o) {
 // dead, which leaves conversations already running to be closed and nothing else.
 inline bool orderAllowed(Order o, bool village, bool mapOpen, bool unitDead, bool shopKnown, int gait = 2) {
     if (o >= Order::Count || o == Order::InspectPanel) return false;  // handled as an independent read request
+    if (o == Order::Travel) return mapOpen;
     if (o == Order::Gait && (gait < 0 || gait > 3)) return false;
     // A pending LMP exit confirmation can arrive after the hero falls. Its
     // owner, exit number and current open state are checked in the world.
@@ -313,6 +315,15 @@ inline bool orderAllowed(Order o, bool village, bool mapOpen, bool unitDead, boo
     if (needsCamp(o) && !campAvailable(village, mapOpen)) return false;
     if (needsShop(o) && !(village && shopKnown)) return false;
     return true;
+}
+
+// The authority owns all destination, entrance, time and island-return data.
+// Even if the same map opens again, a reply to the old offer has expired.
+constexpr bool leadsCampaign(int64_t owner, int64_t leader) {
+    return owner > 0 && owner == leader;
+}
+inline bool canPickRoute(int64_t owner, int64_t leader, int64_t sent, int64_t current, int index, int count) {
+    return leadsCampaign(owner, leader) && sent > 0 && sent == current && index >= -1 && index < count;
 }
 
 // Game.pending_target's belt modes (3 and 4) and Session "use" with a target.
@@ -413,18 +424,21 @@ inline bool roleFindsGoToHost(bool sharedGuest, bool leavingToNormal) { return s
 inline bool mayPickTravel(int player, bool hostPresent) { return player == 0 || !hostPresent; }
 inline bool mayLeaveZone(int player) { return player == 0; }
 
-// Session._alone_exit_check for one guest: exits[i] is the exit each of its
-// living heroes stands in (-1 none). Returns the exit to mention ("string
-// no_way"), -1 for nothing; `told` remembers the exit it was told about.
-inline int aloneExit(const std::vector<int>& exits, bool exitOpen, int leaderExit, int& told) {
-    int n = -1;
-    bool any = false;
-    for (int e : exits) {
-        if (e < 0 || (any && e != n)) { n = -1; any = false; break; }
-        n = e;
-        any = true;
+// Session._party_exit and LmpTravel._party_exit. Include one result per living hero.
+// An empty party, anyone outside and any disagreement all mean no common exit.
+struct PartyExits {
+    int index = -1;
+    bool same = true;
+    void include(int n) {
+        same = same && n >= 0 && (index < 0 || n == index);
+        index = n;
     }
-    if (n >= 0 && !exitOpen) n = -1;
+    int shared() const { return same ? index : -1; }
+};
+
+// Session._alone_exit_check consumes the same open party exit as the leave check.
+// Only the notice and its once-per-stay memory belong here.
+inline int aloneExit(int n, int leaderExit, int& told) {
     if (n < 0 || n == leaderExit) { told = -1; return -1; }
     if (told == n) return -1;
     told = n;

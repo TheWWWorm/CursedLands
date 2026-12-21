@@ -3,6 +3,7 @@
 // monster scaling and the player names (game/net_status.gd, game/mob_scaling.gd,
 // game/coop_permissions.gd, ui/players_panel.gd, ui/player_names.gd).
 #include "EICoopFrontend.h"
+#include "EIServer.h"
 #include "EILmp.h"
 #include "EICoopSessionGameplayState.h"
 #include "EICoopSessionIdentity.h"
@@ -10,6 +11,7 @@
 #include "EICoopSessionState.h"
 #include "EICoopSessionSubsystem.h"
 #include "EICoopBroadcast.h"
+#include "EIGameData.h"
 #include "EIOptions.h"
 #include "EIPlayGameMode.h"
 #include "EIFormats_coop_v4.h"
@@ -43,16 +45,11 @@ FEICoopSessionAuthority::FPeer* RulesPeer(FEICoopSessionAuthority& State, int64 
 		if (Peer->Admitted && Peer->Owner.value == Owner) return Peer.Get();
 	return nullptr;
 }
-FString OwnerLabel(const FEICoopSessionAuthority& State, int64 Owner)
-{
-	const auto It = State.KnownLabels.find(Owner);
-	return It == State.KnownLabels.end() ? FString() : FString(UTF8_TO_TCHAR(It->second.c_str()));
-}
 }
 
 int64 UEICoopSessionSubsystem::HeroOwner(const AEIUnit* Hero) const
 {
-	if (!Authority || !Authority->Gameplay) return -1;
+	if (!Hero || !Authority || !Authority->Gameplay) return -1;
 	for (const auto& Pair : Authority->Gameplay->OwnerEntity)
 		if (Authority->Gameplay->Entities.FindRef(Pair.Value).Get() == Hero) return Pair.Key;
 	return -1;
@@ -171,12 +168,35 @@ void UEICoopSessionSubsystem::AnnouncePlayer(const FString& Name, ei::netmenu::P
 }
 void UEICoopSessionSubsystem::NoticeAll(const FString& Line, int64 Traveller)
 {
-	if (auto* Frontend = GetGameInstance()->GetSubsystem<UEICoopFrontend>()) Frontend->Notice(Line);
+	NoticePlayers(Line, INDEX_NONE, Traveller);
+}
+void UEICoopSessionSubsystem::NoticeBlockedExit(int64 Recipient)
+{
+	// Session.message -> GameHUD.log_msg for both a blocked host departure and a guest at a party exit.
+	auto* Data = UEIGameDataSubsystem::Get(this);
+	if (!Data || !Data->IsOpen()) return;
+	const FString Line = Data->TextLine(TEXT("string no_way")).TrimStartAndEnd();
+	if (Line.IsEmpty()) return;
+	NoticePlayers(Line, Recipient);
+	if (Recipient > 0 && Authority) ++Authority->NoWayLines;
+}
+void UEICoopSessionSubsystem::NoticePlayers(const FString& Line, int64 Recipient, int64 Traveller)
+{
+	const auto Addressed = [Recipient](int64 Owner) { return Recipient == INDEX_NONE || Recipient == Owner; };
+	if (Addressed(0))
+		if (auto* Frontend = GetGameInstance()->GetSubsystem<UEICoopFrontend>()) Frontend->Notice(Line);
 	if (!Authority) return;
-	if (Traveller > 0) Authority->Guests.FindOrAdd(Traveller).AfterBaseline.Add(Line);
+	if (Traveller > 0 && Addressed(Traveller)) Authority->Guests.FindOrAdd(Traveller).AfterBaseline.Add(Line);
 	for (const auto& Peer : Authority->Peers)
-		if (Peer->Admitted && !Peer->Closing && (Traveller <= 0 || Peer->Owner.value != Traveller))
-			if (auto* PC = Peer->Controller.Get()) PC->ClientSessionChat(-1, FString(), Line);
+		if (Peer->Admitted && !Peer->Closing && Addressed(Peer->Owner.value) && (Traveller <= 0 || Peer->Owner.value != Traveller))
+			if (auto* PC = Peer->Controller.Get()) DeliverNotice(*PC, Line);
+}
+void UEICoopSessionSubsystem::DeliverNotice(AEICoopSessionPlayerController& Peer, const FString& Line) const
+{
+	// A chat RPC can overtake the queued field history, which replaces the log on arrival.
+	// Keep every gameplay notice in that same ordered stream. Only the lobby has no field.
+	if (Authority && Authority->Gameplay) Peer.ClientGuestEvent(EICoopGuest::FieldLine(Line));
+	else Peer.ClientSessionChat(-1, FString(), Line);
 }
 void UEICoopSessionSubsystem::SmileAll(UWorld* World, const AEIUnit* Unit, int64 Player)
 {
@@ -204,7 +224,7 @@ void UEICoopSessionSubsystem::KickPlayer(int64 Owner, bool bBan)
 	auto* Connection = Peer->Transport.Get();
 	if (bBan)
 	{
-		Authority->BannedNames.Add(NameKey(OwnerLabel(*Authority, Owner)));
+		Authority->BannedNames.Add(NameKey(Authority->KnownLabel(Owner)));
 		if (Connection) Authority->BannedAddresses.Add(Connection->LowLevelGetRemoteAddress(false));
 	}
 	if (auto* PC = Peer->Controller.Get()) PC->ClientSessionKicked(bBan);
@@ -224,7 +244,7 @@ FEIQuickFacts UEICoopSessionSubsystem::QuickFacts(const UObject* Context, int64 
 {
 	const auto* Session = Get(Context);
 	FEIQuickFacts Facts;
-	Facts.Permissions = Session && Owner > 0 ? Session->PermissionMask(Owner) : int32(ei::netmenu::PermAll);
+	Facts.Permissions = Session && (Owner > 0 || Session->Authority) ? Session->PermissionMask(Owner) : int32(ei::netmenu::PermAll);
 	Facts.bLmp = EILmp::Active(Context);
 	Facts.bSplit = Session && !Session->AwayAtBase().IsEmpty();
 	return Facts;
@@ -232,12 +252,26 @@ FEIQuickFacts UEICoopSessionSubsystem::QuickFacts(const UObject* Context, int64 
 int32 UEICoopSessionSubsystem::PermissionMask(int64 Owner) const
 {
 	if (!Authority) return 0;
-	return Authority->Permissions.mask(Owner, TCHAR_TO_UTF8(*NameKey(OwnerLabel(*Authority, Owner))));
+	const auto* Mode = Authority->Gameplay ? Authority->Gameplay->Mode.Get() : nullptr;
+	return Authority->Permissions.mask(Owner, TCHAR_TO_UTF8(*NameKey(Authority->KnownLabel(Owner))), Mode && Mode->IsGameOver());
+}
+
+bool UEICoopSessionSubsystem::RetryServerCampaign(AEIPlayGameMode& Mode, FEISaveReply* Reply)
+{
+	if (!Authority || !Authority->Permissions.dedicated ||
+		AEICampaignViewController::FieldQuickRefusal(false, QuickFacts(&Mode, 0))) return false;
+	// StartSlot is the operator's starting point until the first successful
+	// server save. Never search the machine's personal quick and auto slots.
+	const FString Slot = Authority->StartSlot;
+	const bool bStarted = Slot.IsEmpty() ? Mode.OpenCampaignLevel(TEXT("EIDifficulty=0")) : Mode.LoadSlot(Slot, Reply);
+	if (bStarted) EIServer::Log(Slot.IsEmpty() ? TEXT("restarting campaign") : TEXT("restoring checkpoint"));
+	else EIServer::Log(TEXT("could not restore campaign"));
+	return bStarted;
 }
 void UEICoopSessionSubsystem::TogglePermission(int64 Owner, int32 Permission)
 {
 	if (!Authority || Owner <= 0) return;
-	const std::string Key = TCHAR_TO_UTF8(*NameKey(OwnerLabel(*Authority, Owner)));
+	const std::string Key = TCHAR_TO_UTF8(*NameKey(Authority->KnownLabel(Owner)));
 	const int32 Current = Authority->Permissions.mask(Owner, Key);
 	Authority->Permissions.set(Key, Current, Permission, (Current & Permission) == 0);
 }
@@ -328,6 +362,12 @@ TArray<int64> UEICoopSessionSubsystem::ConnectedGuestOwners() const
         if (Peer && Peer->Admitted && !Peer->Closing && Peer->Owner.value > 0) Out.AddUnique(Peer->Owner.value);
     return Out;
 }
+int32 UEICoopSessionSubsystem::PlayingCount() const
+{
+    // A connection still in its hello or already closing is no player
+    // (AUD-811b882). Nor is a dedicated server's empty authority seat.
+    return Authority ? ConnectedGuestOwners().Num() + (Authority->Permissions.dedicated ? 0 : 1) : 0;
+}
 void UEICoopSessionSubsystem::AwardNetworkExperience(const AEIPlayGameMode& Mode, float Amount, bool bSharedReward, int64 Recipient, const char* Source)
 {
 	const UWorld* World = Mode.GetWorld();
@@ -356,7 +396,8 @@ void UEICoopSessionSubsystem::AwardNetworkExperience(const AEIPlayGameMode& Mode
 		if (AEIUnit* Hero = GuestHero(Peer->Owner.value)) Guests.Add(Peer->Owner.value, Hero);
 	}
 
-	const int32 Option = EILmp::Active(&Mode) ? 0 : EIOptions::Get("coop_full_xp");
+	const int32 Option = EIServer::Requested() ? int32(EIServer::Settings().bFullXP)
+		: EILmp::Active(&Mode) ? 0 : EIOptions::Get("coop_full_xp");
 	if (Option == 1)
 	{
 		// XpRules._full: connected protagonists count even while dead.
@@ -433,11 +474,8 @@ void UEICoopSessionSubsystem::ApplyMobScaling(AEIPlayGameMode& Mode)
 	const double Now = Mode.GetWorld()->GetRealTimeSeconds();
 	if (Now < Authority->NextScaling) return;
 	Authority->NextScaling = Now + 1;
-	// session.players: the host and every admitted guest; a connection still in its hello or already closing is no
-	// player (Port audit AUD-811b882).
-	int32 Players = 1;
-	for (const auto& Peer : Authority->Peers)
-		Players += Peer && Peer->Admitted && !Peer->Closing ? 1 : 0;
+	const int32 Players = PlayingCount();
+	if (!Players) return;
 	const ei::netmenu::Scale Factors = ei::netmenu::mobScale(EIOptions::Get("coop_scale"), Players);
 	for (AEIUnit* Unit : Mode.Units)
 	{
@@ -508,22 +546,42 @@ TArray<FEICoopHeroTag> UEICoopSessionSubsystem::HeroTags(APlayerController* Loca
 }
 bool UEICoopSessionSubsystem::RunGuestCommand(AEICoopSessionPlayerController* Controller, uint8 Command)
 {
-	// CoopPermissions: F5 / F8, each asked of the host. The pause is the shared clock's (GuestClock, CL-390).
-	int64 Owner = -1;
-	if (!Authority || !Authority->Gameplay || !ReadOwner(Controller, Owner) || Owner <= 0) return false;
-	auto* Mode = Authority->Gameplay->Mode.Get();
-	const bool bAllowed = Mode && !AEICampaignViewController::FieldQuickRefusal(
-		ei::netmenu::commandPermission(Command) == ei::netmenu::PermSave, QuickFacts(Mode, Owner));
-	UE_LOG(LogTemp, Display, TEXT("Session guest command %u: %s"), unsigned(Command), bAllowed ? TEXT("allowed") : TEXT("refused"));
-	if (!bAllowed) return false;
-	switch (Command)
-	{
-	case ei::netmenu::PermSave: return Mode->QuickSave();
-	case ei::netmenu::PermLoad: return Mode->QuickLoad();
-	case ei::netmenu::GuestLoadLatest: return Mode->LoadLatest();
-	default: return false;
-	}
+	AEIPlayGameMode* Mode = Authority && Authority->Gameplay ? Authority->Gameplay->Mode.Get() : nullptr;
+	return Mode && IsValid(Controller) && Controller->GetWorld() == Mode->GetWorld() && IssueQuick(*Mode, Command, Controller);
 }
+
+bool UEICoopSessionSubsystem::IssueQuick(AEIPlayGameMode& Mode, uint8 Command, AEICoopSessionPlayerController* Sender)
+{
+	const int32 Permission = ei::netmenu::commandPermission(Command);
+	if (!Permission) return false;
+	UEICoopSessionSubsystem* Session = Get(&Mode);
+	int64 Owner = 0;
+	if (Sender && (!Session || !Session->ReadOwner(Sender, Owner) || Owner <= 0)) return false;
+
+	const bool bSave = Permission == ei::netmenu::PermSave;
+	const TCHAR* Refusal = AEICampaignViewController::FieldQuickRefusal(bSave, QuickFacts(&Mode, Owner));
+	if (Sender) UE_LOG(LogTemp, Display, TEXT("Session guest command %u: %s"), unsigned(Command), Refusal ? TEXT("refused") : TEXT("allowed"));
+	FEISaveReply Reply;
+	bool bDone = false;
+	if (Refusal) Reply.Line = EIText::Keyed(Refusal);
+	else if (bSave) bDone = Mode.QuickSave(&Reply);
+	else if (Session && Session->Authority && Session->Authority->Permissions.dedicated)
+		bDone = Session->RetryServerCampaign(Mode, &Reply);
+	else if (Command == ei::netmenu::GuestLoadLatest) bDone = Mode.LoadLatest(&Reply);
+	else bDone = Mode.QuickLoad(&Reply);
+
+	// Session._guest_quick. Preserve a specific error (including a missing quick slot) and
+	// a successful save's metadata warning. A movie will report its queued save when it writes.
+	if (!bDone && !Reply.bDeferred && Reply.Line.IsEmpty())
+		Reply.Line = EIText::Keyed(bSave ? TEXT("Could not save the game.") : TEXT("Could not load the game."));
+	if (!Reply.Line.IsEmpty())
+	{
+		if (Sender) Session->DeliverNotice(*Sender, Reply.Line);
+		else UEICoopFrontend::FieldNotice(Mode.GetWorld(), Reply.Line);
+	}
+	return bDone;
+}
+
 void AEICoopSessionPlayerController::ServerSessionChat_Implementation(const FString& Text)
 {
 	if (Text.Len() > ei::netmenu::ChatMax * 2) return;
@@ -535,35 +593,6 @@ void AEICoopSessionPlayerController::ClientSessionChat_Implementation(int32 Seat
 	if (!Frontend) return;
 	if (Seat == -1) Frontend->Notice(Text);  // a keyed line is shown in this seat's language (Notice: EIText::Shown)
 	else Frontend->ChatReceived(Seat, Name, Text);
-}
-void AEICoopSessionPlayerController::SetupInputComponent()
-{
-	Super::SetupInputComponent();
-	if (!InputComponent || !EICoopSessionIdentity::MenuSession()) return;
-	const auto OnKeys = [this](const TArray<FKey>& Keys, TFunction<void()> Do)
-	{
-		for (const FKey& Key : Keys)
-		{
-			FInputKeyBinding Binding(FInputChord(Key), IE_Pressed);
-			Binding.KeyDelegate.GetDelegateForManualSet().BindLambda(Do);
-			InputComponent->KeyBindings.Add(MoveTemp(Binding));
-		}
-	};
-	// Game._key_action on a guest: every field key runs the seats' shared FieldKeyAction (EIFieldSeat.cpp) with the
-	// chosen layout's keys, as the host's bindings do. Keys keyboard.ini leaves fixed keep the host's keys.
-	for (const FString& Name : FieldKeyNames())
-	{
-		TArray<FKey> Keys = AEIPlayerController::OptionKeysNow(Name);
-		if (Keys.IsEmpty()) Keys = FieldFixedKeys(Name);
-		OnKeys(Keys, [this, Name] {FieldKeyAction(Name);});
-	}
-	// CL-390: the Pause key is the field's "pause" key, the host's own pause key's FieldKeyAction (SeatClock(0) -> the
-	// host's GuestClock: clockPermitted, ClockAllowed, ApplyClockSector), never a pause toggle of its own.
-	if (!AEIPlayerController::OptionKeysNow(TEXT("pause")).Contains(EKeys::Pause))
-		OnKeys(TArray<FKey>{EKeys::Pause}, [this] {FieldKeyAction(TEXT("pause"));});
-	// Game._unhandled_input: "during the active pause every key works and orders are given".
-	// The host's pause reaches this world too, and only such bindings fire through it.
-	for (FInputKeyBinding& Binding : InputComponent->KeyBindings) Binding.bExecuteWhenPaused = true;
 }
 void AEICoopSessionPlayerController::ServerSessionCommand_Implementation(uint8 Command)
 {

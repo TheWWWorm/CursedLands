@@ -11,6 +11,38 @@ namespace {
 bool approxEq(float a, float b, float eps = 1e-4f) { return std::fabs(a - b) <= eps; }
 }
 
+EI_TEST_CASE(testFootContact, "GH-346 each moving foot plants once across clip and direction changes") {
+	CHECK(!marks::walkingStep(0, true));   // idle with a marker
+	CHECK(!marks::walkingStep(2, true));   // shake
+	CHECK(!marks::walkingStep(4, false));  // turning in place
+	CHECK(!marks::walkingStep(5, false));
+	CHECK(marks::walkingStep(4, true) && marks::walkingStep(5, true));
+
+	marks::Sole foot{true, 10.0f, 20.0f, 0.08f, 0.15f};
+	const Vec2 left{foot.x, foot.y};
+	CHECK(!marks::newFootContact(&left, foot));
+	foot.angle += 1.6f;
+	foot.x += 0.05f;
+	CHECK(!marks::newFootContact(&left, foot));  // same paw, restarted near its old centre
+	CHECK(marks::newFootContact(nullptr, foot));  // another paw is independent
+	foot.x += 0.05f;
+	CHECK(marks::newFootContact(&left, foot));  // short moves accumulate
+	foot.x = left.x - 0.6f;
+	CHECK(marks::newFootContact(&left, foot));  // reverse
+}
+
+EI_TEST_CASE(testPrintFacing, "A reversed hind foot leaves a print facing the walker") {
+	const marks::Sole foot = marks::sole({{1.f, 2.f, 0.f}, {1.3f, 2.4f, 0.f}}, -1.f, 0.f);
+	CHECK(foot.valid && std::sin(foot.angle) < -0.99f);
+	for (const Vec2 dir : {Vec2{1, 0}, Vec2{0, -1}, Vec2{-1, 0}, Vec2{0, 1}, Vec2{0.6f, -0.8f}}) {
+		marks::Sole mark = foot;
+		marks::facePrint(mark, dir.x, dir.y);
+		CHECK(approxEq(std::sin(mark.angle), dir.x));
+		CHECK(approxEq(-std::cos(mark.angle), dir.y));
+		CHECK(mark.x == foot.x && mark.y == foot.y && mark.w == foot.w && mark.h == foot.h);
+	}
+}
+
 EI_TEST_CASE(testSelectionTriangle, "select_type 1's green triangle") {
 	// Facing +y: the apex (0, -5) x s along the backward axis is ahead of the unit.
 	const std::vector<Vec3> t = marks::selectionTriangle({10.0f, 20.0f}, {0.0f, 2.0f}, 5.0f);

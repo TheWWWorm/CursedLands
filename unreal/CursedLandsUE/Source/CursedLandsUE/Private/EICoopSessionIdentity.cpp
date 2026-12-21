@@ -1,4 +1,5 @@
 #include "EICoopSessionIdentity.h"
+#include "EIFormats_coop_views.h"
 #include "EILmp.h"
 #include "EICoopInternal.h"
 #include "Misc/CommandLine.h"
@@ -24,7 +25,11 @@ bool Manifest(const UObject* Context,FEICoopManifest& Out,FString& Error)
     // PAR-fc398c1: the joiner's "The host runs" line follows this (session.gd sends lobby_mode to each peer).
     const auto* Lmp=UEILmpSubsystem::Get(Context);
     Out.Lobby=Lmp && Lmp->Active()?TEXT("lmp:")+Lmp->BaseChoice:TEXT("coop");
-    if(GameplayRequested())Out.Rules+=TEXT(";entities-delta1;fair-delivery1;latest-state1;visual-chunks1;scenery-chunks1;durable-chunks2;bulk-lane1;field-selection1;pad-walk1;direct-look1;formation-follow1;direct-gait1;group-move1");
+    if (GameplayRequested())
+    {
+        Out.Rules += TEXT(";entities-delta1;fair-delivery1;latest-state1;visual-chunks1;scenery-chunks1;durable-chunks2;bulk-lane1;field-selection1;pad-walk1");
+        Out.Rules += UTF8_TO_TCHAR(ei::coopview::MotionRules);
+    }
     return !Out.Campaign.IsEmpty() && !Out.Content.IsEmpty();
 }
 bool SameEdition(const FEICoopManifest& A,const FEICoopManifest& B)

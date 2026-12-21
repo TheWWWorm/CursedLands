@@ -70,7 +70,7 @@ public:
 	void PresentSelection(const TSet<const AActor*>& Selected, bool bDirect, const AActor* Hovered = nullptr, class AEILever* HoveredLever = nullptr);
 	int32 WhiteUnits = 0, OutlinedUnits = 0;
 	// The usable object under the local view's pointer outside a village: the seat's own lever pick
-	// (SeatPointerLever, the one the Use cursor and the click ask), the same call on every seat.
+	// (FieldPointerLever, the one the Use cursor and the click ask), the same call on every seat.
 	static class AEILever* ViewerHoverLever(UWorld& World);
 	// The body under the local view's pointer, the other seat-specific part: the host's unit pick (UnitUnderCursor,
 	// the leader skipped in mouse look), a guest's HUD pick matched to its replica by entity. Null for none.

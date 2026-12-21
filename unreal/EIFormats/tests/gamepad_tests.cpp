@@ -218,6 +218,27 @@ EI_TEST_CASE(testPadTriggerOwnership, "gamepad real press ownership resting trig
     CHECK(Events.size() == 2 && Events[0].route == Route::Field && Events[1].token == 42);
     CHECK(!S.axis(8, 4, std::numeric_limits<double>::quiet_NaN(), 0, Route::Field));
 }
+EI_TEST_CASE(testPadDeviceActivation, "a held trigger and a neutral stick do not renew pad ownership")
+{
+    using namespace ei::pad;
+    State S;
+    CHECK(S.axis(1, 0, .9, 0, Route::Field).activated);
+    S.mouse(24, 18, .1);
+    const auto neutral = S.axis(1, 0, 0, .11, Route::Field);
+    CHECK(neutral.accepted && !neutral.activated && S.mouseRun == 30);
+    CHECK(S.axis(1, 5, .8, .2, Route::Field).activated && S.mouseRun == 0);
+    S.mouse(30, 0, .3);
+    const auto held = S.axis(1, 5, .9, .4, Route::Field);
+    CHECK(held.accepted && !held.activated && S.mouseRun == 30);
+    CHECK(!S.axis(1, 5, 0, .5, Route::Field).activated);
+    S.mouse(10, 0, .6);
+    CHECK(!S.driving);
+    CHECK(S.button(1, "A", true, .7, Route::Field).activated);
+    const auto release = S.button(1, "A", false, .8, Route::Field);
+    CHECK(release.accepted && !release.activated);
+    const auto noise = S.axis(2, 4, -.95, .9, Route::Field);
+    CHECK(!noise.accepted && !noise.activated && S.device == 1);
+}
 EI_TEST_CASE(testPadRoutingCancellation,
              "gamepad menu press cannot leak field tap after cancel focus or unplug")
 {

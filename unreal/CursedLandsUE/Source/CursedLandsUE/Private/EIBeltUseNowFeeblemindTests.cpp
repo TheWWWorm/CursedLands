@@ -9,6 +9,7 @@
 #include "EIGameData.h"
 #include "EIPlayGameMode.h"
 #include "EIUnit.h"
+#include "EIUnitAI.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -63,6 +64,9 @@ bool FEIBeltUseNowFeeblemindTest::RunTest(const FString& Parameters)
 	Holder->Stats.MaxHP = 100.0f;
 	Holder->HP = 50.0f;
 	Holder->QuickItems = {Wand, Wand};
+	auto* AI = World->SpawnActor<AEIUnitAI>();
+	if (!TestNotNull(TEXT("holder's controller"), AI)) return false;
+	AI->Possess(Holder);
 
 	ei::spells::Buff Feeble;
 	Feeble.ticks = 100;
@@ -74,9 +78,12 @@ bool FEIBeltUseNowFeeblemindTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("both wands stay on the belt"), Holder->QuickItems.Num(), 2);
 	TestTrue(TEXT("unspent"), Holder->QuickItems[0] == Wand && Holder->QuickItems[1] == Wand);
 
+	TestEqual(TEXT("no cast order while feebleminded"), AI->CastOrders, 0);
 	Holder->Buffs.erase("feeblemind");
 	if (!TestFalse(TEXT("the feeblemind ended"), Holder->CannotCast())) return false;
 	TestTrue(TEXT("without it the use now casts"), EIBeltCast::UseNow(*Holder, Wand));
+	TestEqual(TEXT("a cast order after recovery"), AI->CastOrders, 1);
+	TestTrue(TEXT("still unspent before release"), Holder->QuickUses == 0 && Holder->QuickItems[0] == Wand);
 	return !HasAnyErrors();
 }
 #endif

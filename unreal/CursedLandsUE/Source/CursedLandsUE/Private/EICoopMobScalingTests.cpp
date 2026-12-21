@@ -89,7 +89,8 @@ bool FEICoopMobScalingTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("a connection not yet admitted does not scale the monsters"), Monster->CoopHealthMul, 1.0f);
     TestEqual(TEXT("nor their damage"), Monster->CoopDamageMul, 1.0f);
 
-    // Admitted: two players.
+    // Admitted: two players. Admission binds the roster owner with the same step.
+    Joining->Owner = ei::cooprost::Owner{1};
     Joining->Admitted = true;
     Scale();
     TestEqual(TEXT("an admitted guest doubles a monster's health (Strong)"), Monster->CoopHealthMul, 2.0f);

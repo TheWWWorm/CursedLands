@@ -2,6 +2,7 @@
 #include "EIRulesProfiles.h"
 #include "EIRenderLighting.h"
 #include "EIGraphicsSettings.h"
+#include "EIVideoMemory.h"
 #include "EIGfxDetect.h"
 #include "EIShaderWarmup.h"
 #include "EIDlss.h"
@@ -39,7 +40,9 @@ struct FStore
 {
 	bool bLoaded = false;
 	ei::options::Values Values;
+	ei::options::Values SavedValues;  // Last successful profile, before live edits and launch overrides.
 	std::set<std::string> Written;  // the names in the player's file
+	uint64 KeyRevision = 1;
 	ei::options::KeyMap Keys;       // the key actions changed from the defaults
 	int32 DisplayApplied = 0;
 	FString LastCommitError;
@@ -63,7 +66,8 @@ FStore& Store()
 			const std::string Utf8 = TCHAR_TO_UTF8(*Text);
 			S.Values = ei::options::parse(Utf8, EIOptions::Defaults());
 			S.Keys = ei::options::parseKeys(Utf8);
-			for (const auto& [Name, Value] : ei::options::parse(Utf8, {}))
+			S.SavedValues = ei::options::parse(Utf8, {});
+			for (const auto& [Name, Value] : S.SavedValues)
 			{
 				S.Written.insert(Name);
 			}
@@ -393,6 +397,24 @@ const ei::options::KeyMap& Keys()
 	return Store().Keys;
 }
 
+uint64 KeyRevision()
+{
+	return Store().KeyRevision;
+}
+
+// Publish the saved snapshot only after the write succeeds. A quick preference
+// must preserve the last accepted profile while Options previews a different one.
+static bool WritePreferences(FStore& S, ei::options::Values Rows)
+{
+#if WITH_DEV_AUTOMATION_TESTS
+	if (GWriteFailsForTest) return false;
+#endif
+	const std::string Text = ei::options::serialize(Rows) + ei::options::serializeKeys(S.Keys);
+	if (!FFileHelper::SaveStringToFile(FString(UTF8_TO_TCHAR(Text.c_str())), *Path(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM)) return false;
+	S.SavedValues = MoveTemp(Rows);
+	return true;
+}
+
 bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys, bool bDisplayModePicked, bool ExplicitPreset, bool ExplicitLegacyLighting = false)
 {
 	FStore& S = Store();
@@ -446,7 +468,6 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
 	}
  ei::options::Values ToPersist=ei::options::persisted(S.Values,S.Written);
  if(ReplaceOffPreset)ToPersist.erase("pt_mode");
-	const std::string Text = ei::options::serialize(ToPersist) + ei::options::serializeKeys(S.Keys);
 #if WITH_DEV_AUTOMATION_TESTS
     if(GCommitFailsForTest){S.Values=Old;S.Keys=OldKeys;S.Written=OldWritten;if(PathChanged)PathChange.Rollback();if(ChangeLighting)EIRenderLighting::ApplyPlayerMode(PreviousLighting);return false;}
 #endif
@@ -507,11 +528,7 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
             return false;
         }
     }
-    bool Saved=true;
-#if WITH_DEV_AUTOMATION_TESTS
-    if(GWriteFailsForTest)Saved=false;
-#endif
-    Saved=Saved && FFileHelper::SaveStringToFile(FString(UTF8_TO_TCHAR(Text.c_str())), *Path(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+    const bool Saved = WritePreferences(S, MoveTemp(ToPersist));
     if(Saved){if(PathChanged)PathChange.Keep();}
     else if(PathChanged){
      if(!PathChange.Rollback())S.LastCommitError=TEXT("Renderer settings changed elsewhere. Close options and try again.");
@@ -527,6 +544,8 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
         RestoreUpscaler();
         return false;
     }
+    // Publish new bindings only once both the settings and their saved copy have succeeded.
+    if (OldKeys != S.Keys) ++S.KeyRevision;
     const bool DlssChanged = S.Values["rtx_upscaling"] != Old.at("rtx_upscaling")
         || S.Values["pt_ray_reconstruction"] != Old.at("pt_ray_reconstruction");
     const bool FsrChanged = S.Values["fsr_upscaling"] != Old.at("fsr_upscaling")
@@ -552,7 +571,11 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
 		else if (S.Values["render_scale"] != Old.at("render_scale")) ApplyRenderScale();
 	}
     if(Saved&&RunDraft)EIRulesProfiles::ApplyRun(*RunDraft,World);
-    if(Saved)EIGraphicsSettings::ApplySaved(GEngine && GEngine->GameViewport?GEngine->GameViewport->GetWorld():nullptr);
+    // GH-345. Only a successful change to the affected rows or the safeguard releases the caps.
+    // Saving e.g. a volume slider must not keep restarting the step-down.
+    if (S.Values["auto_vram"] != Old.at("auto_vram") || S.Values["q_shadows"] != Old.at("q_shadows")
+        || S.Values["gfx_hd_textures"] != Old.at("gfx_hd_textures")) EIVideoMemory::ResetCaps();
+    EIGraphicsSettings::ApplySaved(GEngine && GEngine->GameViewport?GEngine->GameViewport->GetWorld():nullptr);
     return Saved;
 }
 
@@ -578,11 +601,13 @@ bool Keep(const char* Name, int32 Value)
 	FStore& S = Store();
 	const ei::options::Option* O = ei::options::find(Name);
 	if (!O) return false;
-	S.Values[Name] = ei::options::clampValue(*O, Value);
+	const int32 Pick = ei::options::clampValue(*O, Value);
+	ei::options::Values Rows = S.SavedValues;
+	Rows[Name] = Pick;
+	if (!WritePreferences(S, MoveTemp(Rows))) return false;
+	S.Values[Name] = Pick;
 	S.Written.insert(Name);
-	const ei::options::Values ToPersist = ei::options::persisted(S.Values, S.Written);
-	const std::string Text = ei::options::serialize(ToPersist) + ei::options::serializeKeys(S.Keys);
-	return FFileHelper::SaveStringToFile(FString(UTF8_TO_TCHAR(Text.c_str())), *Path(), FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+	return true;
 }
 
 bool Commit(const ei::options::Values& InValues, const ei::options::KeyMap* ChangedKeys, bool bDisplayModePicked)

@@ -35,7 +35,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "EIOptionsScreen.h"
-#include "EIEscSeat.h"
+#include "EISeatScreens.h"
 #include "EIRenderLighting.h"
 #include "EIGraphicsSettings.h"
 #include "Camera/CameraActor.h"
@@ -46,6 +46,7 @@
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
 #include "InputMappingContext.h"
+#include "InputAction.h"
 #include "Framework/Application/SlateApplication.h"
 #include "GameFramework/PlayerController.h"
 #include "Misc/App.h"
@@ -66,12 +67,14 @@ FString ViewSlotsPath()
 }
 }  // namespace
 
-void AEIPlayerController::ViewSlot(int32 Slot, bool bStore)
+bool AEICampaignViewController::FieldViewSlot(int32 Slot, bool bStore)
 {
-	if (ViewSlotOn(CameraPawn(), Slot, bStore)) ++(bStore ? ViewStores : ViewRecalls);
+	if (!ViewSlotOn(SeatCamera(), Slot, bStore)) return false;
+	++(bStore ? ViewStores : ViewRecalls);
+	return true;
 }
 
-bool AEIPlayerController::ViewSlotOn(AEICameraPawn* Cam, int32 Slot, bool bStore)
+bool AEICampaignViewController::ViewSlotOn(AEICameraPawn* Cam, int32 Slot, bool bStore)
 {
 	// A co-op guest's camera takes the same slots (its keys and the pad's camera page).
 	if (!Cam)
@@ -102,8 +105,7 @@ bool AEIPlayerController::ViewSlotOn(AEICameraPawn* Cam, int32 Slot, bool bStore
 		{
 			Out += P.Key + TEXT("=") + P.Value + TEXT("\n");
 		}
-		FFileHelper::SaveStringToFile(Out, *ViewSlotsPath());
-		return true;
+		return FFileHelper::SaveStringToFile(Out, *ViewSlotsPath());
 	}
 	// A slot never stored: the original style's shortcut defaults; a modern one leaves the view (CL-167).
 	ei::viewslots::View View;
@@ -122,30 +124,6 @@ bool AEIPlayerController::ViewSlotOn(AEICameraPawn* Cam, int32 Slot, bool bStore
 void AEIPlayerController::SelectAll()
 {
 	SelectAllKey();  // the seats' shared select_all (EIFieldSeat.cpp)
-}
-
-bool AEIPlayerController::SeatSelectAll(uint64& First, AActor*& FirstBody)
-{
-	bool bFirst = true;
-	First = 0;
-	FirstBody = nullptr;
-	TArray<uint64> Mine;  // Game.my_units: SeatOwnLivingUnits, the script-hidden left out (PAR-53f3a69)
-	SeatOwnLivingUnits(Mine);
-	for (const uint64 Id : Mine)
-	{
-		AEIUnit* U = PartyUnitById(Id);
-		if (!U) continue;
-		if (bFirst)
-		{
-			SelectOnly(U);
-			First = Id;
-			FirstBody = U;
-			bFirst = false;
-		}
-		else AddToSelection(U);
-	}
-	++SelectAlls;
-	return !bFirst;
 }
 
 bool AEIHUD::KeySelectWeapon(int32 Cell)
@@ -395,11 +373,6 @@ FString AEIPlayerController::OptionKeys(const FString& Action)
 	return Out;
 }
 
-bool AEIPlayerController::PolledOptionKey(const FString& Action)
-{
-	return Action==TEXT("wiki_context") || Action.StartsWith(TEXT("cs_")) || Action.StartsWith(TEXT("camera_zoom_")) || Action.StartsWith(TEXT("direct_"));
-}
-
 TArray<FKey> AEIPlayerController::DirectBinding(const FString& Action)
 {
     TArray<FKey> Bound = OptionKeysNow(Action);
@@ -413,11 +386,23 @@ TArray<FKey> AEIPlayerController::DirectBinding(const FString& Action)
     return Bound;
 }
 
-TArray<FKey> AEICampaignViewController::FieldAimPartKeys(int32 Part)
+const TArray<FKey>& AEICampaignViewController::FieldAimPartKeys(int32 Part) const
 {
-	// Game.held_aim's AIM_ORDER. The host caches these at ApplyKeyBindings. A guest reads them live.
+	// Game.held_aim follows the live mapping. Seats that did not open the options screen also see the remap.
 	static const TCHAR* const AimNames[] = {TEXT("cs_head"), TEXT("cs_body"), TEXT("cs_lhand"), TEXT("cs_rhand"), TEXT("cs_lleg"), TEXT("cs_rleg")};
-	return Part >= 0 && Part < int32(UE_ARRAY_COUNT(AimNames)) ? AEIPlayerController::OptionKeysNow(AimNames[Part]) : TArray<FKey>();
+	static_assert(UE_ARRAY_COUNT(AimKeys) == UE_ARRAY_COUNT(AimNames));
+	static const TArray<FKey> None;
+	if (Part < 0 || Part >= int32(UE_ARRAY_COUNT(AimNames))) return None;
+	const uint64 Revision = EIOptions::KeyRevision();
+	const bool bClassic = AEIPlayerController::ClassicKeyLayout();
+	if (AimKeyRevision != Revision || bAimClassic != bClassic)
+	{
+		for (int32 I = 0; I < int32(UE_ARRAY_COUNT(AimNames)); ++I)
+			AimKeys[I] = AEIPlayerController::OptionKeysNow(AimNames[I]);
+		AimKeyRevision = Revision;
+		bAimClassic = bClassic;
+	}
+	return AimKeys[Part];
 }
 
 void AEICampaignViewController::FieldBuildDirectBindings(TMap<FString, TArray<FKey>>& Keys)
@@ -431,71 +416,22 @@ void AEICampaignViewController::FieldBuildDirectBindings(TMap<FString, TArray<FK
 	}
 }
 
-void AEIPlayerController::ApplyKeyBindings()
+// EIKeymap.set_bindings updates the layout in place. Rebuild the same two mapping contexts
+// for every campaign controller without binding any additional input delegates.
+void AEICampaignViewController::ApplyKeyBindings()
 {
-	for (int32 I = 0; I < int32(UE_ARRAY_COUNT(AimKeys)); ++I) AimKeys[I] = FieldAimPartKeys(I);
-	ZoomInKeys = OptionKeysNow(TEXT("camera_zoom_in"));
-	ZoomOutKeys = OptionKeysNow(TEXT("camera_zoom_out"));
-	if (!Context)
-	{
-		return;
-	}
-	// Start from the defaults; each changed action takes its default keys'
-	// mapping (input action and modifiers: the pan's swizzle and negate) for its keys.
-	Context->UnmapAll();
-	TSet<FKey> Dropped;
-	TArray<TPair<FKey, const FEnhancedActionKeyMapping*>> Added;
-	for (const ei::options::Action& A : ei::options::actions())
-	{
-		const FString Name = UTF8_TO_TCHAR(A.name);
-		// The mappings are built with the WASD layout; the classic one and the
-		// player's changes take each action's mapping for their own keys.
-		// The context's own mappings are the compiled WASD keys; the installation's and the player's are changes.
-		const TArray<FKey> Defaults = CompiledOptionKeysIn(Name, false);
-		const TArray<FKey> Now = OptionKeysNow(Name);
-		if (Defaults.IsEmpty() || Now == Defaults || PolledOptionKey(Name))
-		{
-			continue;  // unchanged, or read as held keys (PgUp also turns the journal's pages)
-		}
-		const FEnhancedActionKeyMapping* Template = DefaultMappings.FindByPredicate([&Defaults](const FEnhancedActionKeyMapping& M) { return M.Key == Defaults[0]; });
-		Dropped.Append(Defaults);
-		for (const FKey& K : Now)
-		{
-			if (Template)
-			{
-				Added.Add({K, Template});
-			}
-		}
-	}
-	// The fixed shortcuts by the seats' one rule (FieldFixedKeys): a key a remapped action took is not theirs.
-	const auto FixedName = [this](const UInputAction* Action) -> const TCHAR*
-	{
-		return Action == JournalAction ? TEXT("journal") : Action == InventoryAction ? TEXT("inventory")
-			: Action == SideQuestsAction ? TEXT("side_quests") : nullptr;
-	};
-	for (const FEnhancedActionKeyMapping& M : DefaultMappings)
-	{
-		const TCHAR* Fixed = FixedName(M.Action);
-		if (Fixed && !FieldFixedKeys(Fixed).Contains(M.Key)) continue;
-		if (!Dropped.Contains(M.Key))
-		{
-			Context->MapKey(M.Action, M.Key).Modifiers = M.Modifiers;
-		}
-	}
-	for (const TPair<FKey, const FEnhancedActionKeyMapping*>& P : Added)
-	{
-		Context->MapKey(P.Value->Action, P.Key).Modifiers = P.Value->Modifiers;
-	}
-	++KeyBindingsApplied;
+	CameraKeys.Reset();
 	FieldBuildDirectBindings(DirectKeys);
-	if (DirectContext) DirectContext->UnmapAll();
-	if (DirectContext && DirectBlockAction)
-	{
-		for (const auto& Binding : DirectKeys)
-			for (const FKey& K : Binding.Value) DirectContext->MapKey(DirectBlockAction, K);
-	}
+	FieldApplyMouse();
+	++KeyBindingsApplied;
+	if (!CampaignKeys) return;
+	CampaignKeys->UnmapAll();
+	for (const auto& Entry : FieldActions)
+		for (const FKey& Key : FieldKeysFor(Entry.Key)) CampaignKeys->MapKey(Entry.Value, Key);
+	DirectContext->UnmapAll();
+	for (const auto& Binding : DirectKeys)
+		for (const FKey& Key : Binding.Value) DirectContext->MapKey(DirectBlockAction, Key);
 	ApplyControlMode();
-	FieldApplyMouse();  // GameData.apply_mouse_mode, as a guest's ApplyGuestKeyBindings (CL-386)
 	if (const ULocalPlayer* LP = GetLocalPlayer())
 	{
 		if (UEnhancedInputLocalPlayerSubsystem* Sub = LP->GetSubsystem<UEnhancedInputLocalPlayerSubsystem>())
@@ -509,11 +445,12 @@ void AEICampaignViewController::FieldOpenOptions()
 {
 	// GameHUD._on_esc_board "options" on every seat (CL-427; the host's OpenOptions and a guest's SeatOpenOptions
 	// drifted): the signpost hidden and the Options screen opened over the menu's frame (game_hud.gd:1186-1188), built
-	// once on the seat's own slots with the menu's saveload box; closing it closes the menu (game_hud.gd:191). The port's
-	// direct entries (-EIPlayEsc=options, the smokes) open the menu first where it is not up.
-	FEIEscSeatSlots S;
-	if (!SeatEscSlots(S) || !S.Valid()) return;
-	if (!S.Menu->IsValid() || !(*S.Menu)->IsUp()) FieldOpenEscMenu();
+	// once on the seat's own slots with the menu's saveload box. GH-348: Cancel returns to the signpost when it
+	// opened the panel. Direct entries (-EIPlayEsc=options, the smokes) have no parent to return to.
+	FEISeatScreens S;
+	if (!SeatScreens(S) || !S.Valid()) return;
+	const bool bFromMenu = S.Menu->IsValid() && (*S.Menu)->IsUp();
+	if (!bFromMenu) FieldOpenEscMenu();
 	if (!S.Menu->IsValid()) return;
 	if (!S.Options->IsValid())
 	{
@@ -524,12 +461,15 @@ void AEICampaignViewController::FieldOpenOptions()
 			Viewport->AddViewportWidgetContent(S.Options->ToSharedRef(), 42);
 		}
 		(*S.Options)->Setup(GetWorld(), S.Saveload->Get(), S.Scrollbar->Get(), *S.Box);
-		TWeakObjectPtr<AEICampaignViewController> Self(this);
-		(*S.Options)->OnClosed = [Self]
-		{
-			if (AEICampaignViewController* Seat = Self.Get()) Seat->FieldCloseEscMenu();
-		};
 	}
+	(*S.Options)->OnClosed = [Self = TWeakObjectPtr<AEICampaignViewController>(this), bFromMenu](bool bDiscarded)
+	{
+		if (AEICampaignViewController* Seat = Self.Get())
+		{
+			if (bFromMenu && bDiscarded) Seat->FieldCoverEsc(false);
+			else Seat->FieldCloseEscMenu();
+		}
+	};
 	(*S.Menu)->SetCovered(true);
 	(*S.Options)->Open(*S.Frame, true);
 }
@@ -582,10 +522,10 @@ void AEIPlayGameMode::OptionsSmoke()
 			Cam->GetPose(At, Yaw, D0, Tilt);
 			Cam->Zoom(3.0f);
 			Cam->GetPose(At, Yaw, D1, Tilt);
-			PC->ViewSlot(1, true);
-			PC->ViewSlot(2, false);
+			PC->FieldViewSlot(1, true);
+			PC->FieldViewSlot(2, false);
 			Cam->GetPose(At, Yaw, D2, Tilt);
-			PC->ViewSlot(1, false);
+			PC->FieldViewSlot(1, false);
 			Cam->GetPose(At, Yaw, D3, Tilt);
 			OptionsLog += FString::Printf(TEXT(" view start %.0f zoomed %.0f stored; slot2 %.0f slot1 %.0f (stores %d recalls %d)"), D0, D1, D2, D3, PC->ViewStores, PC->ViewRecalls);
 			if (AEIHUD* Hud = Cast<AEIHUD>(PC->GetHUD()))
@@ -1151,7 +1091,7 @@ void AEIPlayGameMode::OptionsSmoke()
 	}
 	if (OptionsPanel.IsValid() && OptionsPanel->IsUp() && FParse::Param(FCommandLine::Get(), TEXT("EIPlayOptionsPages")))
 	{
-		static const int32 Pages[] = {0, ei::options::ScreenGroup, ei::options::WorldGroup, ei::options::TerrainGroup, ei::options::LightingGroup, ei::options::PathGroup, ei::options::WaterGroup, ei::options::EffectsGroup};
+		static const int32 Pages[] = {0, ei::options::ScreenGroup, ei::options::WorldGroup, ei::options::TerrainGroup, ei::options::LightingGroup, ei::options::PathGroup, ei::options::WaterGroup, ei::options::EffectsGroup, ei::options::AdvancedGroup};
 		PageClock += FApp::GetDeltaTime();
 		if (PageStep < int32(UE_ARRAY_COUNT(Pages)) * 2 && PageClock >= 0.6f)
 		{
@@ -1484,7 +1424,7 @@ bool EIOpenOwnOptions(UObject* Owner, TSharedPtr<SEIOptions>& Screen, TSharedPtr
 		Screen = SNew(SEIOptions);
 		Viewport->AddViewportWidgetContent(Screen.ToSharedRef(), 1005);
 		Screen->Setup(World, Saveload, Scrollbar, Box);
-		Screen->OnClosed = MoveTemp(OnClosed);
+		Screen->OnClosed = [Closed = MoveTemp(OnClosed)](bool) { if (Closed) Closed(); };
 	}
 	// The view's frame, frozen and greyed behind the screen.
 	TSharedPtr<FEIFrozenFrame> Frame = MakeShared<FEIFrozenFrame>();

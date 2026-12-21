@@ -5,6 +5,7 @@ class AEILever;
 class UWorld;
 class AActor;
 class APlayerController;
+class AEICampaignViewController;
 namespace EIUnitView {struct Presentation;}
 namespace EIDirectAim {
 struct CameraView
@@ -20,7 +21,7 @@ struct SpellTarget
 SpellTarget PickSpellTarget(AActor& Caster, const FVector& Eye, const FVector& Direction);
 FVector Muzzle(const AEIUnit* Unit);
 FVector Muzzle(const EIUnitView::Presentation& View);
-AEILever* NearbyLever(const APlayerController& PC, const EIUnitView::Presentation& Source, float Heading);
+AEILever* NearbyLever(const AEICampaignViewController& PC, const EIUnitView::Presentation& Source, float Heading);
 bool NearbyExit(const UObject* Context, const FVector& Feet, int32& Index, FVector& Centre);
 bool NearerLoot(const EIUnitView::Presentation& Source, const FVector& Feet, double& BestDistanceSquared);
 // The interact key's target in direct control, for the host and every guest seat (CL-36): the crosshair unit, the
@@ -35,7 +36,7 @@ struct Interaction
     int32 Exit = -1;
     FVector ExitAt = FVector::ZeroVector;
 };
-Interaction InteractionTarget(const APlayerController& PC, const EIUnitView::Presentation& Source, float Heading,
+Interaction InteractionTarget(const AEICampaignViewController& PC, const EIUnitView::Presentation& Source, float Heading,
     bool bVillage, bool bNearby, const FVector* CrosshairFeet, bool bUsable, TFunctionRef<void(TArray<FVector>&)> GatherLoot);
 float SceneFraction(UWorld* World, AActor* Source, const FVector& Start, const FVector& End);
 AActor* ShownBody(UWorld* World,AActor* Source,const FVector& Start,const FVector& End,float& Fraction);

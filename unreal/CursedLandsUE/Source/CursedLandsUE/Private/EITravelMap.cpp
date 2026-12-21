@@ -1,5 +1,7 @@
 // The global travel map (ui/travel_map.gd TravelMap) and its screen.
 #include "EITravelMap.h"
+#include "EISeatScreens.h"
+#include "EIServerLaunch.h"
 #include "EIPlayerController.h"  // PAR-9f7fc04: the field key bindings
 #include "EITravelClouds.h"
 #include "EIPadPanel.h"
@@ -735,6 +737,75 @@ const AEITravelMap::FOption* AEITravelMap::Offer(const FString& Zone) const
 	return Best;
 }
 
+// Both seats resolve a pressed piece or button to an offered route. Only
+// the authority applies that row, including its revisit and return rules.
+AEITravelMap* AEICampaignViewController::FieldTravelMap() const
+{
+	const auto S = FieldScreens();
+	return S.Map ? S.Map->Get() : nullptr;
+}
+
+bool FEISeatScreens::MapVisible() const
+{
+	const auto* Screen = Map ? Map->Get() : nullptr;
+	return Screen && Screen->IsOpen();
+}
+
+bool AEICampaignViewController::SeatMapUp() const
+{
+	return FieldScreens().MapVisible();
+}
+
+bool AEITravelMap::OpenForSeat(APlayerController& Player, TObjectPtr<AEITravelMap>& Slot, const FString& Edge,
+	const TArray<FOption>& Routes, const TArray<FString>& Starts, bool bLeader, FChoice Respond, int64 Offer)
+{
+	if (!Slot)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		Slot = Player.GetWorld()->SpawnActor<AEITravelMap>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
+		if (!Slot) return false;
+		const TWeakObjectPtr<AEICampaignViewController> Seat(Cast<AEICampaignViewController>(&Player));
+		Slot->BindSeat([Seat](const FString& Zone)
+		{
+			if (auto* PC = Seat.Get()) PC->FieldTravelObjectives(Zone);
+		}, [Seat]
+		{
+			if (auto* PC = Seat.Get()) PC->FieldOpenEscMenu();
+		});
+	}
+	// The same offer can arrive with a new leader. Keep its page and update who may confirm.
+	const bool bSame = Slot->IsOpen() && Offer && Offer == Slot->OpenOffer;
+	if (Slot->IsOpen() && !bSame) Slot->Close();
+	Slot->BindChoices(bLeader, MoveTemp(Respond));
+	if (!bSame)
+	{
+		Slot->OpenOffer = Offer;
+		Slot->Open(Edge, Routes, Starts);
+	}
+	if (!Slot->IsOpen()) return false;
+	Player.SetShowMouseCursor(true);
+	return true;
+}
+
+void AEITravelMap::BindChoices(bool bLeader, FChoice Respond)
+{
+	bReadOnly = !bLeader;
+	if (const auto Page = CoverPage.Pin(); Page && Page->Mode == SEIZoneObjectives::EMode::Travel)
+		Page->bMayConfirm = bLeader;
+	OnPicked = [this, Respond](const FOption& Selected)
+	{
+		if (!bOpen || bReadOnly) return;
+		const int32 Index = Options.IndexOfByPredicate([&](const FOption& O)
+		{
+			return O.Zone == Selected.Zone && O.Entrance == Selected.Entrance && O.Hours == Selected.Hours
+				&& O.ReturnAllod == Selected.ReturnAllod && O.bRevisit == Selected.bRevisit && O.bCross == Selected.bCross;
+		});
+		if (Index != INDEX_NONE) Respond.ExecuteIfBound(Index);
+	};
+	OnStay = [this, Respond] { if (bOpen && !bReadOnly) Respond.ExecuteIfBound(INDEX_NONE); };
+}
+
 void AEITravelMap::Open(const FString& Edge, const TArray<FOption>& InOptions, const TArray<FString>& InStartZones)
 {
 	UEIGameDataSubsystem* Data = TravelData(this);
@@ -747,6 +818,9 @@ void AEITravelMap::Open(const FString& Edge, const TArray<FOption>& InOptions, c
 	Options = InOptions;
 	StartZones = InStartZones;
 	Here = Edge.ToLower();
+	// A headless game needs only the choices and callbacks. The clients
+	// build the interactive projection from these same options.
+	if (EIServer::Requested()) {bOpen = true; return;}
 	const ei::GameData& Game = Data->Game();
 	const ei::daylight::Campaign C = ei::daylight::parseCampaign(ei::text::toUtf8(Game.texts->read("map.txt"), Game.codePage));
 	auto Var = [Script](const FString& Key) { return Script ? Script->Var(TCHAR_TO_UTF8(*Key)) : 0.0f; };
@@ -943,12 +1017,14 @@ void AEITravelMap::Open(const FString& Edge, const TArray<FOption>& InOptions, c
 void AEITravelMap::Close()
 {
 	bOpen = false;
+	bCovered = false;
+	OpenOffer = 0;
 	// CL-510: game_hud.gd _close_travel frees the map and its children, the objectives page (travel_map.gd
 	// open_objectives adds it to the map) among them, on every seat; the camp (_inventory) is not the map's and stays.
-	if (const TSharedPtr<SEIZoneObjectives> Page = CoverPage.Pin(); Page && Page->IsUp() && Page->Mode == SEIZoneObjectives::EMode::Travel)
+	if (const auto Page = CoverPage.Pin(); Page && Page->Mode == SEIZoneObjectives::EMode::Travel)
 	{
-		Page->Close();
-		++PagesClosedWithMap;
+		if (Page->IsUp()) ++PagesClosedWithMap;
+		Page->Close(true);
 	}
 	CoverPage.Reset();
 	if (View.IsValid())
@@ -1384,7 +1460,7 @@ void AEITravelMap::Aim()
 void AEITravelMap::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (!bOpen)
+	if (!bOpen || EIServer::Requested())
 	{
 		return;
 	}

@@ -2,6 +2,7 @@
 // sp_death_notice; ui/game_over_notice.gd, GameHUD.show_death_notice,
 // Session.hero_died) on AEIPlayGameMode and its Slate panel.
 #include "EIDeathNotice.h"
+#include "EICampaignViewController.h"
 #include "EICoopFrontend.h"
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionSubsystem.h"
@@ -438,9 +439,10 @@ void AEIPlayGameMode::ShowCoopGameOver(const FString& TitleKey, const FString& T
 	UE_LOG(LogTemp, Display, TEXT("Death notice raised in %s"), *CurrentZone);
 }
 
-bool AEIPlayGameMode::DeathNoticeUp() const
+bool AEICampaignViewController::SeatNoticeUp() const
 {
-	return DeathNotice.IsValid() && DeathNotice->IsUp();
+	const auto Notice = FieldDeathNotice();
+	return Notice && Notice->IsUp();
 }
 
 void AEIPlayGameMode::ShowDeathNotice(AEIUnit* Fallen)

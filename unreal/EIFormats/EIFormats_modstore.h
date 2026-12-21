@@ -78,6 +78,8 @@ struct Package {
 	// Declared override files that are not in the folder: those overrides are skipped and the rest of the mod
 	// still loads (CL-208). Attachments and script modules stay required.
 	std::vector<std::string> missing;
+	// Already read for the package digest. Travels with a staging folder on install.
+	std::map<std::string, std::string> assetHashes;
 	std::string title() const;
 };
 using Catalog = std::map<std::string, Package>;
@@ -190,6 +192,7 @@ struct Mounted {
 	std::vector<std::string> order;
 	std::map<std::string, std::map<std::string, std::string>> overrides;  // archive -> lower-case entry -> file
 	std::map<std::string, std::set<std::string>> flipped;  // archive -> lower-case entries drawn upside down (CL-205)
+	std::map<std::string, std::string> artHashes;  // mounted texture path -> content fingerprint
 	std::vector<std::string> skipped;  // "<mod title>: <file>" for each override left out because its file is missing (CL-208)
 	std::vector<Patch> patches;
 	std::map<std::string, double> capabilities;
@@ -264,16 +267,18 @@ const CatalogEntry* findCatalogEntry(const std::vector<CatalogEntry>& entries, c
 // content, offered by the catalog (that id and version), or nowhere; and the host's values of their options.
 struct JoinPlan {
 	Msg error;  // an unreadable setup
+	bool hostShares = true;
 	std::vector<std::string> keys, installed, differ, catalog, missing;
 	std::map<std::string, std::string> digests;  // each key's content digest on the host
 	std::map<std::string, double> values;
 	// What is missing here is all offered by the catalog: the guest can download it, then take the setup.
 	bool downloadable() const { return !error && !catalog.empty() && differ.empty() && missing.empty(); }
 	// What is missing here can all be had: from the catalog where it offers that version, the rest from the host.
-	bool obtainable() const { return !error && differ.empty() && (!catalog.empty() || !missing.empty()); }
+	bool obtainable() const { return !error && differ.empty() && (missing.empty() ? !catalog.empty() : hostShares); }
 	// Every one of the host's gameplay packages is here as the host has it: the guest can take the setup now.
 	bool ready() const { return !error && !keys.empty() && installed.size() == keys.size(); }
 };
+std::string joinOffer(const std::string& host, bool share);
 JoinPlan planJoin(const std::string& host, const Catalog& installed, const std::vector<CatalogEntry>& entries);
 // GH-307: a package (id@version) a joining seat must have of this setup (`config`, a snapshot): a gameplay package or
 // one a gameplay package needs. The host sends only these.

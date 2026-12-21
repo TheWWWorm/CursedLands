@@ -1,5 +1,6 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICameraPawn.h"
+#include "EICoopTestSeat.h"
 #include "EICoopSessionPlayerController.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
@@ -88,13 +89,13 @@ bool FEICoopOneDirectStrikeTest::RunTest(const FString& Parameters)
     // Each seat in its first-person view: the host's leader driven, the guest's hero entity driven.
     Host->Selected.Reset();Host->Selected.Add(Leader);
     Host->DirectMode = 3;Host->DirectUnit = Leader;
-    Guest->GuestDirect.Mode = 3;Guest->GuestDirect.Entity = 41;
+    Guest->DirectMode = 3;Guest->GuestDirect.Entity = 41;
     // A fresh frame: no repeat pending, the stick at neutral, nothing picked, no pointer, no wheel, the clock running.
     const auto Fresh = [&]
     {
         Host->DirectRepeat.cancel();Guest->DirectRepeat.cancel();
-        Host->bDirectWaitNeutral = false;Guest->GuestDirect.WaitNeutral = false;
-        Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
+        Host->bDirectWaitNeutral = false;Guest->bDirectWaitNeutral = false;
+        Host->bDirectPointer = false;Guest->bDirectPointer = false;
         Host->bAimWheelOpen = false;Guest->bAimWheelOpen = false;
         Host->PendingSpell.Reset();Host->PendingBelt.Reset();Guest->GuestBelt.Reset();
         Leader->bScriptBlocked = false;
@@ -122,7 +123,7 @@ bool FEICoopOneDirectStrikeTest::RunTest(const FString& Parameters)
     // attack(): no strike before the stick came back to neutral; waiting for it drops no buffered strike (_process
     // cancels only when control goes).
     Fresh();
-    Host->bDirectWaitNeutral = true;Guest->GuestDirect.WaitNeutral = true;
+    Host->bDirectWaitNeutral = true;Guest->bDirectWaitNeutral = true;
     HostCancels = Host->FieldDirectCancels;GuestCancels = Guest->FieldDirectCancels;
     TestTrue(TEXT("guest: its seat waits for neutral"), Guest->SeatDirectWaitNeutral());
     TestFalse(TEXT("guest: no strike before neutral"), Guest->FieldDirectStrikeDue(*Leader, true, true));
@@ -134,12 +135,14 @@ bool FEICoopOneDirectStrikeTest::RunTest(const FString& Parameters)
     // arm_targeting: a picked spell or belt item takes a fresh press; holding casts nothing. The wait drops the
     // buffered strike on both seats.
     Fresh();
-    Host->PendingSpell = TEXT("fireball");Guest->GuestBelt = TEXT("potion");
+    Host->PendingSpell = TEXT("fireball");
+    if (!EICoopTestSeat::PickGuestPotion(*this, *Guest, *Leader)) return false;
     TestTrue(TEXT("both seats hold a picked choice"), Host->SeatChoiceArmed() && Guest->SeatChoiceArmed());
     HostCancels = Host->FieldDirectCancels;GuestCancels = Guest->FieldDirectCancels;
     TestFalse(TEXT("guest: a held button casts nothing while a choice waits (before: the guest's hold cast it)"), Guest->FieldDirectStrikeDue(*Leader, true, false));
     TestEqual(TEXT("guest: a fresh press casts where its field takes input"), Guest->FieldDirectStrikeDue(*Leader, false, true), bGuestReady);
     TestEqual(TEXT("guest: the waiting choice drops the buffered strike each frame"), Guest->FieldDirectCancels, GuestCancels + 2);
+    EICoopTestSeat::Set(Guest->GetWorld(), NM_Standalone);
     TestFalse(TEXT("host: a held key casts nothing while a choice waits (before: the host's key hold cast it)"), Host->FieldDirectStrikeDue(*Leader, true, false));
     TestEqual(TEXT("host: a fresh press casts as the guest's does"), Host->FieldDirectStrikeDue(*Leader, false, true), bHostReady);
     TestEqual(TEXT("host: the waiting choice drops the buffered strike each frame"), Host->FieldDirectCancels, HostCancels + 2);
@@ -147,7 +150,7 @@ bool FEICoopOneDirectStrikeTest::RunTest(const FString& Parameters)
     // usable() and attack()'s pointer: the pointer and the aimed-strike wheel refuse the strike and drop the buffered
     // one on both seats.
     const FEIDirectRefusal Refusals[] = {
-        {TEXT("the pointer shown"), [&] {Host->bDirectPointer = true;Guest->GuestDirect.Pointer = true;}},
+        {TEXT("the pointer shown"), [&] {Host->bDirectPointer = true;Guest->bDirectPointer = true;}},
         {TEXT("the aimed-strike wheel up"), [&] {Host->bAimWheelOpen = true;Guest->bAimWheelOpen = true;}},
     };
     for (const auto& Refusal : Refusals)
@@ -167,14 +170,13 @@ bool FEICoopOneDirectStrikeTest::RunTest(const FString& Parameters)
     GuestCancels = Guest->FieldDirectCancels;
     TestFalse(TEXT("paused: no guest strike"), Guest->FieldDirectStrikeDue(*Leader, true, true));
     TestEqual(TEXT("paused: the guest drops its buffered strike"), Guest->FieldDirectCancels, GuestCancels + 1);
-    // A script holding the leader: the host's own check refuses and drops the strike; a guest's order meets the
-    // authority's Obeys instead (its seat answers no block).
+    // A script hold cancels the strike. A seat without a published body cannot yet see that hold.
     Fresh();
     Leader->bScriptBlocked = true;
     HostCancels = Host->FieldDirectCancels;
     TestFalse(TEXT("script block: no host strike"), Host->FieldDirectStrikeDue(*Leader, true, true));
     TestEqual(TEXT("script block: the host drops its buffered strike"), Host->FieldDirectCancels, HostCancels + 1);
-    TestFalse(TEXT("script block: the guest seat leaves it to the authority"), Guest->SeatDirectLeaderBlocked());
+    TestFalse(TEXT("no guest row yet: no locally known hold"), Guest->SeatDirectLeaderBlocked());
     Fresh();
     return !HasAnyErrors();
 }
@@ -200,11 +202,11 @@ bool FEICoopOneDirectInteractTest::RunTest(const FString& Parameters)
     Guest->HUDCamera = S.GuestCam;
     Host->Selected.Reset();Host->Selected.Add(Leader);
     Host->DirectMode = 3;Host->DirectUnit = Leader;
-    Guest->GuestDirect.Mode = 3;Guest->GuestDirect.Entity = 41;
+    Guest->DirectMode = 3;Guest->GuestDirect.Entity = 41;
     const auto Fresh = [&]
     {
-        Host->bDirectWaitNeutral = false;Guest->GuestDirect.WaitNeutral = false;
-        Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
+        Host->bDirectWaitNeutral = false;Guest->bDirectWaitNeutral = false;
+        Host->bDirectPointer = false;Guest->bDirectPointer = false;
         Host->bAimWheelOpen = false;Guest->bAimWheelOpen = false;
         Leader->bScriptBlocked = false;
         Guest->GuestState.Clock = 1;
@@ -231,14 +233,14 @@ bool FEICoopOneDirectInteractTest::RunTest(const FString& Parameters)
 
     // Its gate is attack()'s with the stick at neutral: while waiting for neutral nothing happens on either seat.
     Fresh();
-    Host->bDirectWaitNeutral = true;Guest->GuestDirect.WaitNeutral = true;
+    Host->bDirectWaitNeutral = true;Guest->bDirectWaitNeutral = true;
     Guest->FieldDirectInteract();
     Host->FieldDirectInteract();
     TestEqual(TEXT("guest: waiting for neutral keeps the pick"), Guest->GuestBelt, FString(TEXT("potion")));
     TestEqual(TEXT("host: waiting for neutral keeps the pick (before: the host interacted)"), Host->PendingSpell, FString(TEXT("fireball")));
     // The pointer, the wheel and the paused clock refuse it on both seats; a script holding the host's leader too.
     const FEIDirectRefusal Refusals[] = {
-        {TEXT("the pointer shown"), [&] {Host->bDirectPointer = true;Guest->GuestDirect.Pointer = true;}},
+        {TEXT("the pointer shown"), [&] {Host->bDirectPointer = true;Guest->bDirectPointer = true;}},
         {TEXT("the aimed-strike wheel up"), [&] {Host->bAimWheelOpen = true;Guest->bAimWheelOpen = true;}},
         {TEXT("the guest's clock paused, the host's leader script-blocked"), [&] {Guest->GuestState.Clock = 0;Leader->bScriptBlocked = true;}},
     };

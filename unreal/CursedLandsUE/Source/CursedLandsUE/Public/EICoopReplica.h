@@ -24,6 +24,11 @@ class CURSEDLANDSUE_API AEICoopReplica : public AActor
     ei::coopview::Decision ApplyViewMotion(int64 Epoch, int64 Serial, const FEICoopMotion& Motion);
     ei::coopview::Decision ApplyViewMetadata(int64 Epoch, const FEICoopViewMetadata& Metadata);
     const ei::unitview::Record* ReadView() const { return View.read(); }
+    // A replacement row must still belong to the requested entity in this baseline.
+    const ei::unitview::Record* ReadView(int64 Key, int64 Epoch) const
+    {
+        return View.read(uint64(Epoch), uint64(Key));
+    }
     uint64 MetadataVersion() const { return View.metadataVersion(); }
     uint64 MotionSerial() const { return View.motionSerial(); }
     int32 PendingViewMotions() const { return int32(View.pending()); }

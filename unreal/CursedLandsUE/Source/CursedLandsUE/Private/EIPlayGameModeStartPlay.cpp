@@ -1,5 +1,7 @@
 // AEIPlayGameMode::StartPlay: the zone's world, party and saved state at its start.
 #include "EIPlayGameMode.h"
+#include "EIUnitView.h"
+#include "EIServerLaunch.h"
 #include "EIConsoleSubsystem.h"
 #include "EIPlayGameModeInternal.h"
 #include "EIFormats_savedlayout.h"
@@ -43,6 +45,18 @@ void AEIPlayGameMode::StartPlay()
 		Clock.Departed = 0.0;
 	}
 	EIGameplayCheck::BeforeStartPlay();
+	// No menu exists on a headless server. A refused save must terminate
+	// that start, leaving the checkpoint untouched for recovery.
+	const auto Recover = [this](const TCHAR* Options)
+	{
+		if (EIServer::Requested())
+		{
+			bStartupRejected = true;
+			OnCampaignStartupRejected(TEXT("incompatible or unreadable campaign save"));
+			return;
+		}
+		UGameplayStatics::OpenLevel(this, FName(*GetWorld()->GetOutermost()->GetName()), true, Options);
+	};
 	// CL-171: nothing outside the party is listed until the fog's first pass over the placed party.
 	if (UEIUnitFogSubsystem* Fog = UEIUnitFogSubsystem::Get(this)) Fog->AwaitFirstPass();
 	const TCHAR* Cmd = FCommandLine::Get();
@@ -171,19 +185,19 @@ void AEIPlayGameMode::StartPlay()
 			UE_LOG(LogEIPlay, Warning, TEXT("EI save campaign mismatch: %s != %s"), *LoadedSave->CampaignId, *ProfileData->CampaignId());
 			LoadedSave = nullptr;
 			Super::StartPlay();
-			UGameplayStatics::OpenLevel(this, FName(*GetWorld()->GetOutermost()->GetName()), true, TEXT("game=menu?EISaveCampaignMismatch=1"));
+			Recover(TEXT("game=menu?EISaveCampaignMismatch=1"));
 			return;
 		}
 		if (LoadedSave && UEISaveGame::Readable(LoadedSave->Version) && !LoadedSave->Map.IsEmpty())
 		{
             if(!EIScriptIdentity::ValidateArchive(*LoadedSave)) {
                 LoadedSave=nullptr;Super::StartPlay();
-                UGameplayStatics::OpenLevel(this,FName(*GetWorld()->GetOutermost()->GetName()),true,TEXT("game=menu?EIScriptIdentityMismatch=1"));return;
+                Recover(TEXT("game=menu?EIScriptIdentityMismatch=1"));return;
             }
             // A discarded/unsupported native archive must never replace active rules.
             if(GetWorld()->GetNetMode()==NM_Standalone && !EIRulesProfiles::RestoreReadableSave(*LoadedSave,ProfileError)) {
                 LoadedSave=nullptr;Super::StartPlay();
-                UGameplayStatics::OpenLevel(this,FName(*GetWorld()->GetOutermost()->GetName()),true,TEXT("game=menu?EIRulesProfileMismatch=1"));return;
+                Recover(TEXT("game=menu?EIRulesProfileMismatch=1"));return;
             }
 			// A co-op export can open on a zone the host already left. Compose
 			// its credited scene before map, added MOB and script restoration.
@@ -193,7 +207,7 @@ void AEIPlayGameMode::StartPlay()
 				LoadedSave = nullptr;
 				if (auto* Cover = UEILoadingScreen::Get(this)) Cover->AbortForRecovery(GetWorld());
 				Super::StartPlay();
-				UGameplayStatics::OpenLevel(this, FName(*GetWorld()->GetOutermost()->GetName()), true, TEXT("game=menu?EISaveUnreadable=1"));
+				Recover(TEXT("game=menu?EISaveUnreadable=1"));
 				return;
 			}
 			MapName = LoadedSave->Map;
@@ -205,14 +219,14 @@ void AEIPlayGameMode::StartPlay()
 			UE_LOG(LogEIPlay, Warning, TEXT("EI save %s could not be read"), *LoadSlot);
 			LoadedSave = nullptr;
 			Super::StartPlay();
-			UGameplayStatics::OpenLevel(this, FName(*GetWorld()->GetOutermost()->GetName()), true, TEXT("game=menu?EISaveUnreadable=1"));
+			Recover(TEXT("game=menu?EISaveUnreadable=1"));
 			return;
 		}
 	}
     if(GetWorld()->GetNetMode()==NM_Standalone && !EIRulesProfiles::Running()) {
         auto Draft=EIRulesProfiles::PreferenceRules();
         const FString Chosen=UGameplayStatics::ParseOption(OptionsString,TEXT("EIDifficulty"));if(!Chosen.IsEmpty())Draft["difficulty"]=FCString::Atoi(*Chosen);
-        if(!EIRulesProfiles::BeginRun(Draft,ProfileError)){Super::StartPlay();UGameplayStatics::OpenLevel(this,FName(*GetWorld()->GetOutermost()->GetName()),true,TEXT("game=menu?EIRulesProfileMismatch=1"));return;}
+        if(!EIRulesProfiles::BeginRun(Draft,ProfileError)){Super::StartPlay();Recover(TEXT("game=menu?EIRulesProfileMismatch=1"));return;}
     }
 	if (UEICampaignSubsystem* State = UEICampaignSubsystem::Get(this); State && ProfileData && ProfileData->IsOpen())
 		State->SelectCampaign(ProfileData->CampaignId());
@@ -298,6 +312,7 @@ void AEIPlayGameMode::StartPlay()
 		// its old ones back.
 		Arrive->LogLines.Reset();
 		Arrive->LogColors.Reset();
+		Arrive->LogSources.Reset();
 		Arrive->TrophyIds.Reset();
 		Arrive->TrophyCounts.Reset();
 		Arrive->Shops = Trip->Shops;
@@ -367,7 +382,7 @@ void AEIPlayGameMode::StartPlay()
 			[&Game](const std::string& Name) { return !Game.readFile("maps/" + Name + ".mob").empty(); }).c_str());
 	}
     if(LoadedSave&&!EIScriptIdentity::ValidateArchive(*LoadedSave,bArrival)) {
-        Super::StartPlay();UGameplayStatics::OpenLevel(this,FName(*GetWorld()->GetOutermost()->GetName()),true,TEXT("game=menu?EIScriptIdentityMismatch=1"));return;
+        Super::StartPlay();Recover(TEXT("game=menu?EIScriptIdentityMismatch=1"));return;
     }
 	CurrentMap = MapName;
 	CurrentMob = MobName;
@@ -380,8 +395,7 @@ void AEIPlayGameMode::StartPlay()
 			FString OpenError;
 			Data->EnsureOpen(Root, OpenError);
 		}
-		const ei::daylight::Zone LoadZone = TravelZoneRecord(this, CurrentZone);
-		Loading->Begin(CurrentZone, LoadZone.found ? FString(UTF8_TO_TCHAR(LoadZone.allod.c_str())) : FString(),
+		Loading->BeginZone(CurrentZone,
 			(LoadedSave && !bArrival) || bRevisit ? ei::loading::Kind::SavedZone : ei::loading::Kind::NewZone);
 	}
 	RenderMode = EIWorldPresentation::SpawnCampaignEnvironment(*GetWorld());
@@ -408,6 +422,7 @@ void AEIPlayGameMode::StartPlay()
 		Map = nullptr;
 		OnCampaignStartupRejected(Error);
 		Super::StartPlay();
+		if (EIServer::Requested()) return;
 		if (!PlayLog.IsEmpty())
 		{
 			FPlatformMisc::RequestExitWithStatus(false, 3);
@@ -447,7 +462,7 @@ void AEIPlayGameMode::StartPlay()
 				RestoredAddedMobs, LoadedSave->AddedMobs.Num());
 			if (Loading) Loading->AbortForRecovery(GetWorld());
 			Super::StartPlay();
-			UGameplayStatics::OpenLevel(this, FName(*GetWorld()->GetOutermost()->GetName()), true, TEXT("game=menu?EISaveUnreadable=1"));
+			Recover(TEXT("game=menu?EISaveUnreadable=1"));
 			return;
 		}
 	}
@@ -581,6 +596,9 @@ void AEIPlayGameMode::StartPlay()
 	// A party of records alone (Zak in disguise, the polymorphed Zak) has no Zak.
 	const bool bRecordsOnly = bDeployRecords && TripHeroes == 0 && SavedParty.ContainsByPredicate([](const FEISavedUnit& P) { return P.bRoster; });
 	PartySize = FMath::Clamp(bDeployRecords ? TripHeroes : PartySize, bRecordsOnly ? 0 : 1, 3);
+	// A server has no local multiplayer file. Every participant arrives from
+	// the network like a party entering a held LMP world.
+	if (EIServer::Requested() && EILmp::Active(this)) PartySize = 0;
 	if (LoadedSave && !bDeployRecords)
 	{
 		std::vector<ei::scriptidentity::PartyRow> Rows;
@@ -686,18 +704,7 @@ void AEIPlayGameMode::StartPlay()
 			continue;
 		}
 		FEIUnitSpawn M;
-		M.Template = P.LookTemplate;
-		M.Texture = P.LookTexture;
-		M.Prototype = P.Prototype;
-		M.Name = P.MobName;
-		M.Parts = P.LookParts;
-		M.Complexion = P.LookComplexion;
-		// Zak's roster records keep the authored face through training, as RedeployParty does (CL-50).
-		M.bUsePrototypeFace = P.Merc < 0 && !P.bPetRecord && !EILmp::Active(this);
-		M.bHasArmors = !P.bPending || P.bGear;
-		M.Armors = P.Armors;
-		M.bHasWeapons = !P.bPending || P.bGear;
-		M.Weapons = P.Weapons;
+		EIUnitView::RestorePartyLook(P, M, EILmp::Active(this));
 		if (P.bPending && (!P.bPresent || M.Template.IsEmpty()))
 		{
 			// A new AddUnitToParty record has no saved look. An imported parked
@@ -766,7 +773,7 @@ void AEIPlayGameMode::StartPlay()
             TArray<AEIUnit*> Retiring;
             if(bArrival&&LoadedSave)Retiring=EIRetiringOnArrival(Npcs,*LoadedSave,CurrentZone);
             if(!Script->Start(Map, Npcs, Members, Retiring)) {
-                Super::StartPlay();UGameplayStatics::OpenLevel(this,FName(*GetWorld()->GetOutermost()->GetName()),true,TEXT("game=menu?EIScriptIdentityMismatch=1"));return;
+                Super::StartPlay();Recover(TEXT("game=menu?EIScriptIdentityMismatch=1"));return;
             }
 			if (LoadedSave)
 			{
@@ -847,7 +854,7 @@ void AEIPlayGameMode::StartPlay()
 		RestoreSnapshot(*LoadedSave, DeployedPets);
 		BuildUnbuiltSurvivors();
         if(bScriptIdentityRestoreFailed) {
-            Super::StartPlay();UGameplayStatics::OpenLevel(this,FName(*GetWorld()->GetOutermost()->GetName()),true,TEXT("game=menu?EIScriptIdentityMismatch=1"));return;
+            Super::StartPlay();Recover(TEXT("game=menu?EIScriptIdentityMismatch=1"));return;
         }
 		if (!FParse::Param(Cmd, TEXT("EINoScripts")) && !FParse::Param(Cmd, TEXT("EINoScriptRestore")))
 		{

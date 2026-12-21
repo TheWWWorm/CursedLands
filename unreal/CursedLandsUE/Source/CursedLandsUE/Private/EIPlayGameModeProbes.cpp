@@ -206,7 +206,7 @@ void AEIPlayGameMode::DialSmokeTick()
 		else
 		{
 			float MX = -1.0f, MY = -1.0f;
-			PC->CursorPosition(MX, MY);
+			PC->FieldPointerAt(MX, MY);
 			DialSmokeTip = FString::Printf(TEXT("%s @%.0f,%.0f"), *Hud->DialTip.Replace(TEXT("\n"), TEXT(" | ")), MX, MY);
 			RequestPlaySmokeScreenshot(FPaths::GetBaseFilename(PlayLog, false) + TEXT("-dials.png"), true, false);
 		}

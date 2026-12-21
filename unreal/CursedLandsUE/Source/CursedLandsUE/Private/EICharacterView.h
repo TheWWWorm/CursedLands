@@ -33,6 +33,7 @@ TArray<FString> WornWeaponCells() const;
 TArray<FString> WornArmors() const;
     bool StartingTraining(const UObject* Context,ei::play::Training& Out) const;
     bool SameCharacter(const FEICharacterView& Other) const;
+    bool MatchesField(const ei::unitview::Record* Field) const;
 };
 namespace EICharacterView
 {

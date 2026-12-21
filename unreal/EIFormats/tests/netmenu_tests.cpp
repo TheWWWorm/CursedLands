@@ -140,6 +140,9 @@ EI_TEST_CASE(netmenuDirectory, "netmenu directory URL and records as InternetDir
     r.protocol = Protocol;
     auto g = directoryGame(r);
     CHECK(g && g->max == 99 && canJoin(*g));
+    r.protocol = 1045;  // No cast stage in its packed motion row.
+    g = directoryGame(r);
+    CHECK(g && !canJoin(*g));
     r.protocol = 23;  // Godot's: listed but refused with "another protocol".
     g = directoryGame(r);
     CHECK(g && !canJoin(*g));
@@ -174,6 +177,16 @@ EI_TEST_CASE(netmenuScaling, "netmenu monster scaling as MobScaling.factors") {
     CHECK(mobScale(3, 1).health == 1.f);
     CHECK(mobScale(99, 0).health == 1.f);
 }
+EI_TEST_CASE(netmenuQuick, "quick commands choose a slot independently of the requesting seat") {
+    CHECK(quickCommand(true, false) == PermSave);
+    CHECK(quickCommand(true, true) == PermSave);
+    CHECK(quickCommand(false, false) == PermLoad);
+    CHECK(quickCommand(false, true) == GuestLoadLatest);
+    for (int wire = 0; wire <= 255; ++wire) {
+        const int expected = wire == PermSave ? PermSave : (wire == PermLoad || wire == GuestLoadLatest) ? PermLoad : 0;
+        CHECK(commandPermission(wire) == expected);
+    }
+}
 EI_TEST_CASE(netmenuPermissions, "netmenu guest permissions by name key") {
     auto p = Permissions::defaults(1, 2);  // Pause only, Load only.
     CHECK(p.defaultMask == (PermPause | PermLoad));
@@ -185,6 +198,19 @@ EI_TEST_CASE(netmenuPermissions, "netmenu guest permissions by name key") {
     p.set("guest", p.mask(3, "guest"), PermPause, false);
     CHECK(!p.allows(3, "guest", PermPause));
     CHECK(p.allows(4, "other", PermPause));
+}
+EI_TEST_CASE(netmenuServerPermissions, "server checkpoint is writable during play and only restorable after defeat") {
+    const auto active = Permissions::server(true, true);
+    const auto transient = Permissions::server(false, false);
+    for (const int player : {0, 3}) {
+        CHECK(active.mask(player, "seat") == (PermPause | PermSave));
+        CHECK(active.mask(player, "seat", true) == (PermPause | PermLoad));
+        CHECK(transient.mask(player, "seat") == 0);
+        CHECK(transient.mask(player, "seat", true) == PermLoad);
+    }
+    CHECK(active.mask(3, "", true) == 0);
+    CHECK(Permissions::defaults(1, 1).mask(0, "", true) == PermAll);
+    CHECK(Permissions::defaults(1, 1).mask(3, "seat", true) == (PermPause | PermSave));
 }
 EI_TEST_CASE(netmenuChat, "netmenu chat keeps twelve lines for twenty seconds") {
     ChatLog log;

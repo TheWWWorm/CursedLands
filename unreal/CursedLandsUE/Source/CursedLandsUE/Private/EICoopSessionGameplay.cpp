@@ -6,6 +6,7 @@
 #include "EICoopGuest.h"
 #include "EICoopCrowdProbe.h"
 #include "EILmp.h"
+#include "EIServerLaunch.h"
 #include "EICoopSessionState.h"
 #include "EICoopSessionGameplayState.h"
 #include "EICoopSessionGameplayWire.h"
@@ -15,6 +16,7 @@
 #include "EICoopCommandFacade.h"
 #include "EICoopInternal.h"
 #include "EIPlayGameMode.h"
+#include "EIPlayGameState.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
 #include "EIUnitFog.h"
@@ -221,7 +223,7 @@ bool UEICoopSessionSubsystem::InitializeGameplay(AEIPlayGameMode* Mode,FString& 
         const int64 Entity=Game->NextEntity++;Game->Entities.Add(Entity,Unit);Game->EntityForUnit.Add(Unit,Entity);Game->EntityIds.Add(uint64(Entity));
         if(Unit==Hero){Game->Host=Entity;Game->OwnerEntity.Add(0,Entity);Game->Core->grant(uint64(Entity),0);}
     }
-    if(!Game->Host){Error=TEXT("session gameplay lost its actual primary hero");return false;}
+    if(!Game->Host && !(EIServer::Requested() && EILmp::Active(Mode))){Error=TEXT("session gameplay lost its actual primary hero");return false;}
     for(const auto& Pair:Game->Entities)if(auto Unit=Pair.Value.Get())RefreshGameplayMetadata(*Game,Pair.Key,*Unit);
     Game->Core->allow_world_commands();Game->Ready=true;Authority->Gameplay=Game;
     // GridNav draws positions in TickObjects, after ordinary actor ticks. Publish
@@ -358,7 +360,15 @@ bool UEICoopSessionSubsystem::DepartIndependent(AEIPlayGameMode& Mode,int64 Owne
 			Game.Peers.Remove(Handle);
 			Game.PendingReceipts.Remove(Handle);
 			Game.CoreAdmitted.Remove(Handle);
-			Game.Core->disconnect(Handle);
+			// The same controller keeps its outbound counter in the next zone. Retire this
+			// world's outstanding commands while preserving their places in the stream.
+			Game.Core->disconnect(Handle, &Peer->TravelInput);
+			Game.Pending.RemoveAll([&](const FEICoopSessionGameplayState::FInput& Input)
+			{
+				if (Input.Connection != Handle) return false;
+				Peer->TravelInput.retire(Input.Envelope.sequence);
+				return true;
+			});
 		}
 	const int64 Entity = Game.OwnerEntity.FindRef(Owner);
 	Game.OwnerEntity.Remove(Owner);
@@ -481,7 +491,7 @@ bool UEICoopSessionSubsystem::PrepareGameplayPeer(AEICoopSessionPlayerController
         {Error = TEXT("session character deployment unavailable");return false;}
     }
     const bool bAlreadyAdmitted = Game.Core->currentPeer(Handle, Owner);
-    if (!bAlreadyAdmitted && !Game.Core->admit(Handle, Owner, EICoopBridge::Portable(A.Manifest)))
+    if (!bAlreadyAdmitted && !Game.Core->admit(Handle, Owner, EICoopBridge::Portable(A.Manifest), &Peer->TravelInput))
     {Error = TEXT("session gameplay admission failed");return false;}
     if (bReclaim)
     {
@@ -506,7 +516,7 @@ bool UEICoopSessionSubsystem::PrepareGameplayPeer(AEICoopSessionPlayerController
     // A held LMP zone has no host hero: the party stands at the entrance it came by (AUD-039769e).
     FVector Entrance;
     // A party that came back into the session's world by an exit stands at its entrance too.
-    const bool bMoved = !Game.HeldZone.IsEmpty() || (A.LmpOwners.has(Owner) && A.LmpOwners.generationOf(Owner) > 1);
+    const bool bMoved = (bLmp && EIServer::Requested()) || !Game.HeldZone.IsEmpty() || (A.LmpOwners.has(Owner) && A.LmpOwners.generationOf(Owner) > 1);
     const bool bAtEntrance = bMoved && EILmpWorlds::DeploySpot(*Mode, A.LmpOwners.entranceOf(Owner), Entrance);
     // CL-556: a hero coming back from the host's save of this zone stands where the save had it (before: beside the
     // host's hero after every load). A travel record, an LMP world or an entrance keeps its own place.
@@ -533,7 +543,7 @@ bool UEICoopSessionSubsystem::PrepareGameplayPeer(AEICoopSessionPlayerController
     }
     if (!Unit)
     {
-        if (!bAlreadyAdmitted) Game.Core->disconnect(Handle);
+        if (!bAlreadyAdmitted) Game.Core->disconnect(Handle, &Peer->TravelInput);
         if (Error.IsEmpty()) Error = TEXT("session character deployment failed");
         return false;
     }
@@ -657,7 +667,7 @@ void UEICoopSessionSubsystem::QueueGameplay(AEICoopSessionPlayerController* Cont
     if (Game.Pending.Num() >= 256) ApplyQueuedGameplay(Game.Mode.Get());
     if (Game.Pending.Num() >= 256 || Peer->Closing) return;
     if(!Game.CoreAdmitted.Contains(Peer->Handle.value)) {
-        if(!Game.Core->admit(Peer->Handle.value,Owner,EICoopBridge::Portable(Authority->Manifest)))return;
+        if(!Game.Core->admit(Peer->Handle.value, Owner, EICoopBridge::Portable(Authority->Manifest), &Peer->TravelInput))return;
         Game.CoreAdmitted.Add(Peer->Handle.value);
     }
     // Queue even stale/not-yet-ready input through the same ordered core;
@@ -705,9 +715,12 @@ bool UEICoopSessionSubsystem::SyncGameplayEntities(AEIPlayGameMode& InMode) {
     auto* HostPC=Cast<AEIPlayerController>(Authority->Host.Get());
     if(!HostPC)HostPC=Cast<AEIPlayerController>(InMode.GetWorld()->GetFirstPlayerController());
     for(const auto& Pair:Game.Entities)if(auto Unit=Pair.Value.Get()) {
-        const int64 Owner=FollowerOwnerOf(Unit);if(Owner<=0)continue;
-        const bool Present=OwnerPresent(Owner);ei::coop::Player Current=-1;Game.Core->owner(uint64(Pair.Key),Current);
-        if(Present && Current!=Owner){Game.Core->grant(uint64(Pair.Key),Owner);++Authority->FollowerGrants;}
+        const int64 Commander=FollowerCommanderOf(Unit);
+        const bool Story=EIServer::Requested() && EIServer::Settings().bCampaign && Mode->Party.Contains(Unit);
+        if(Commander<=0 && !Story && FollowerOwnerOf(Unit)<=0)continue;
+        const bool Present=Commander>0;ei::coop::Player Current=-1;Game.Core->owner(uint64(Pair.Key),Current);
+        if(Present && Current!=Commander){Game.Core->grant(uint64(Pair.Key),Commander);++Authority->FollowerGrants;}
+        if(Story && !Present && Current>0)Game.Core->grant(uint64(Pair.Key),0);
         if(!HostPC)continue;
         const bool Has=HostPC->PartyUnits().ContainsByPredicate([Unit](const TWeakObjectPtr<AEIUnit>& P){return P.Get()==Unit;});
         if(Present && Has)HostPC->RemoveMember(Unit);
@@ -792,6 +805,32 @@ void UEICoopSessionSubsystem::ApplyQueuedGameplay(AEIPlayGameMode* Mode) {
         }
     }
 }
+FEICoopSessionBaseline FEICoopSessionGameplayState::BaselineFor(const FEICoopSessionAuthority& Session,
+    int64 Owner, int64 Baseline) const
+{
+    FEICoopSessionBaseline H;
+    H.Epoch = int64(Session.Epoch);
+    H.Baseline = Baseline;
+    H.Roster = int64(Session.Revision);
+    H.Serial = Serial;
+    H.LocalOwner = Owner;
+    H.Owned = OwnerEntity.FindRef(Owner);
+    H.Host = EIServer::Requested() ? 0 : Host;
+    H.Count = EntityIds.Num();
+    H.Zone = Mode->CurrentZone;
+    H.Map = Mode->LoadedMapName();
+    H.Mob = Mode->LoadedMobName();
+    // LmpTravel._perform deploys each travelling party at its own exit. A held world may
+    // never have travelled, or the host may have taken a different entrance to this zone.
+    const auto& Owners = Session.LmpOwners;
+    const bool OwnArrival = Owners.generationOf(Owner) > 1 && Owners.loading(Owner) &&
+        Owners.zoneOf(Owner) == std::string(TCHAR_TO_UTF8(*H.Zone.ToLower()));
+    H.Entrance = OwnArrival ? Owners.entranceOf(Owner) :
+        (Mode->ArrivedByTravel() ? Mode->ArrivalEntranceNumber() : 0);
+    if (const auto* Script = UEIScriptSubsystem::Get(Mode.Get())) H.WorldHour=EICoopShownHour(Script->WorldHour);  // CL-160
+    return H;
+}
+
 void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeconds) {
     if(!GameplayReady() || Authority->Gameplay->Mode.Get()!=Mode)return;
     auto& Game=*Authority->Gameplay;const double Now=Mode->GetWorld()->GetRealTimeSeconds();
@@ -803,6 +842,7 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
     if(Game.HeldZone.IsEmpty()) {
         ApplyMobScaling(*Mode);
         TickGuests(*Mode);
+        if(!GameplayReady())return; // A guest's exit can have retired this world.
     }
     for(const auto& Peer:Authority->Peers)if(Peer->Admitted && !Peer->Closing && IsRosterAcknowledged(Peer->Controller.Get())) {
         FString Error;if(!PrepareGameplayPeer(Peer->Controller.Get(),Error) && !Error.IsEmpty()) {
@@ -861,7 +901,23 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
         // The baseline start clears the guest's field log; the notices of its own trip follow it (NoticeAll).
         const auto Begin=[&](const FEICoopSessionBaseline& H) {
             PC->ClientSessionGameplayBegin(Authority->Manifest,H);
-            if(auto* G=Authority->Guests.Find(Owner)) {for(const FString& Line:G->AfterBaseline)PC->ClientSessionChat(-1,FString(),Line);G->AfterBaseline.Reset();}
+            // GH-363. Queue history in the same reliable stream as subsequent pickups. A roster refresh
+            // in this world keeps its live log and any personal lines, as it keeps the guest's HUD.
+            if(Delivery->FieldLogEpoch!=H.Epoch && EICoopSessionIdentity::MenuSession() && !EILmp::Active(Mode) && PurseKey(Owner)<0) {
+                Delivery->FieldLogEpoch=H.Epoch;
+                if(const auto* GS=Mode->GetWorld()->GetGameState<AEIPlayGameState>()) {
+                    FEICoopGuestEvent Log;
+                    Log.Kind=EEICoopGuestEvent::FieldLog;Log.Entity=H.Epoch;Log.A=H.Zone;
+                    for(const auto& Line:GS->Messages)if(Line.Source.IsShared())Log.FieldLines.Add(Line);
+                    Log.Names=GS->TrophyIds;Log.Numbers=GS->TrophyCounts;
+                    if(!Log.FieldLines.IsEmpty() || !Log.Names.IsEmpty())PC->ClientGuestEvent(Log);
+                }
+            }
+            if (auto* G = Authority->Guests.Find(Owner))
+            {
+                for (const FString& Line : G->AfterBaseline) DeliverNotice(*PC, Line);
+                G->AfterBaseline.Reset();
+            }
         };
         auto Connection=PC->GetNetConnection();if(!Connection || !Connection->IsNetReady())continue;
         if(Delivery->Header.Roster!=int64(Authority->Revision) && Delivery->Stage!=0) {
@@ -869,10 +925,11 @@ void UEICoopSessionSubsystem::PumpGameplay(AEIPlayGameMode* Mode,float DeltaSeco
         }
         if(Delivery->Stage==0) {
             if(!IsRosterAcknowledged(PC))continue;
-            if(Game.NextBaseline>=MAX_int64){FailGameplay(TEXT("session baseline generation exhausted"));return;}
-            Delivery->Header={};auto& H=Delivery->Header;H.Epoch=int64(Authority->Epoch);H.Baseline=FMath::Max(Game.NextBaseline,Authority->NextBaseline);Game.NextBaseline=Authority->NextBaseline=H.Baseline+1;H.Roster=int64(Authority->Revision);H.Serial=Game.Serial;
-            H.LocalOwner=Owner;H.Owned=Game.OwnerEntity.FindRef(Owner);H.Host=Game.Host;H.Count=Game.EntityIds.Num();H.Zone=Mode->CurrentZone;H.Entrance=Mode->ArrivedByTravel()?Mode->ArrivalEntranceNumber():0;H.Map=Mode->LoadedMapName();H.Mob=Mode->LoadedMobName();
-            if(const auto* Script=UEIScriptSubsystem::Get(Mode))H.WorldHour=EICoopShownHour(Script->WorldHour);  // CL-160
+            const int64 Baseline = FMath::Max(Game.NextBaseline, Authority->NextBaseline);
+            if (Baseline >= MAX_int64) {FailGameplay(TEXT("session baseline generation exhausted")); return;}
+            auto& H = Delivery->Header;
+            H = Game.BaselineFor(*Authority, Owner, Baseline);
+            Game.NextBaseline = Authority->NextBaseline = Baseline + 1;
             Delivery->Rows.Reset(H.Count);Delivery->SentMetadata.Reset();
             Delivery->LastMotion.Reset();Delivery->SnapshotBytes.reset();Delivery->Motion.reset();
             for(auto& Stream:Delivery->VisualStreams)Stream.reset();

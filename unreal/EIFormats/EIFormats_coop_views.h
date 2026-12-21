@@ -5,6 +5,8 @@
 namespace ei::coopview {
 constexpr uint32_t Protocol=3;
 constexpr const char* Rules="native-coop-views-v3-hud-scale1-ground2-target1-body1-level1-sight1-feedback1-exit1;move-stop-attack-cast;campaign-coop;authoritative;zone1;max2";
+// Both the original co-op mode and the campaign session carry the same packed motion row.
+constexpr const char* MotionRules=";direct-look1;formation-follow1;direct-gait1;group-move1;cast-stage1";
 struct Metadata {
     uint64_t entity=0,epoch=0,version=0;
     unitview::HumanOwner owner=-1;
@@ -31,6 +33,7 @@ struct Motion {
     std::array<double,3> feet{};
     float yaw=0,health=0,stamina=0;
     uint8_t stance=0;
+    unitview::CastStage castStage=unitview::CastStage::Idle;
     bool alive=false,visible=false,hasBody=false;
     bool run=false,aggressive=true;
     bool attackReady=false;
@@ -41,7 +44,7 @@ struct Motion {
 inline bool valid(const Motion& motion) {
     if(!motion.entity || !motion.epoch || !motion.serial || !motion.metadata ||
        !std::isfinite(motion.yaw) || !std::isfinite(motion.health) || !std::isfinite(motion.stamina) ||
-       motion.stance>2 || motion.health<0 || motion.stamina<0)return false;
+       motion.stance>2 || !unitview::valid(motion.castStage) || motion.health<0 || motion.stamina<0)return false;
     for(double coordinate:motion.feet)if(!std::isfinite(coordinate))return false;
     if(motion.hasBody)for(size_t i=0;i<motion.bodyHealth.size();++i)
         if(!std::isfinite(motion.bodyHealth[i]) || motion.bodyState[i]<0 || motion.bodyState[i]>3)return false;
@@ -97,6 +100,7 @@ class Stream {
     }
     void dynamicFields(const Motion& value) {
         value_.feet=value.feet;value_.yaw=value.yaw;value_.health=value.health;value_.stamina=value.stamina;
+        value_.castStage=value.castStage;
         value_.stance=value.stance;value_.combat.ready=value.attackReady;value_.combat.contacts=value.directContacts;
         value_.alive=value.alive;value_.visible=value.visible;value_.run=value.run;value_.aggressive=value.aggressive;
         if(value.hasBody)for(size_t i=0;i<value_.body.size();++i){value_.body[i].current=value.bodyHealth[i];value_.body[i].state=value.bodyState[i];}
@@ -137,6 +141,10 @@ public:
         dynamicFields(value);if(future_ && future_->serial<=motion_)future_.reset();publish();return Decision::Accepted;
     }
     const unitview::Record* read()const{return ready_?&value_:nullptr;}
+    // Reading by a roster key requires the same world and actor as the motion stream.
+    const unitview::Record* read(uint64_t epoch,uint64_t entity)const{
+        return epoch==epoch_ && entity==entity_ ? read() : nullptr;
+    }
     uint64_t metadataVersion()const{return metadata_;}
     uint64_t motionSerial()const{return motion_;}
     size_t pending()const{return future_?1:0;}

@@ -460,7 +460,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		{
 			if (bRosterOnly && List == &S.Controlled) continue;
 			for (const auto& Entry : *List)
-				if (auto* U = Entry.Get(); U && EICoopCommand::Commander(U) == Owner)
+				if (auto* U = Entry.Get(); EICoopCommand::Commands(Owner, U))
 					Records.AddUnique(U);
 		}
 		return Records;
@@ -548,7 +548,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 	}
 	// The caller selects the purse. Both mission languages use the same bag,
 	// counters, and pickup presentation, including co-op loot copying.
-	void ChangeInventory(const std::string& Name, const Value& What, bool bPrivateQuest = false)
+	void ChangeInventory(const std::string& Name, const Value& What)
 	{
 		auto* GS = Purse();
 		if (!GS) return;
@@ -570,7 +570,7 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 		}
 		else
 		{
-			S.ItemsGiven += GS->Receive({UTF8_TO_TCHAR(VM::text(What).c_str())}, nullptr, bPrivateQuest);
+			S.ItemsGiven += GS->Receive({UTF8_TO_TCHAR(VM::text(What).c_str())});
 		}
 	}
 
@@ -634,11 +634,11 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 			// In CreateItemNamed only materials accept a quantity in brackets.
 			if (Kind != "material" && Stack.count != 1)
 			{
-				ChangeInventory(Name, Value::string(Stack.id), bLmp);
+				ChangeInventory(Name, Value::string(Stack.id));
 				return {};
 			}
 		}
-		ChangeInventory(Name, What, bLmp);
+		ChangeInventory(Name, What);
 		return {};
 	}
 	// _remove_carried_quest: the first match leaves each of the unit's views.
@@ -2626,7 +2626,7 @@ Value UEIScriptSubsystem::CallLuaWorld(const std::string& Name, const std::vecto
 			if (AEIPlayerController* PC = Cast<AEIPlayerController>(World->GetFirstPlayerController()))
 			{
 				// Request a state through the existing dial without changing speed.
-				if (PC->IsPaused() != (Args[0].num == 0.f) && PC->ClockAllowed(0))
+				if (PC->IsPaused() != (Args[0].num == 0.f) && PC->SeatClockAllowed(0))
 					PC->ApplyClockSector(0);
 			}
 		}

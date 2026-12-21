@@ -150,6 +150,17 @@ bool FEITacticalVillageExitTest::RunTest(const FString& Parameters)
 	bReady &= TestTrue(TEXT("fixture gamepad accepts field commands"), Pad->Field());
 	bReady &= TestFalse(TEXT("fixture gamepad is in stick mode"), PC->GamepadPointer());
 	if (!bReady) return false;
+	// Without a viewport point to sample, UpdateGameCursor would choose the
+	// system arrow. The field still owns cursor visibility before the next tick.
+	PC->bShowMouseCursor = true;
+	PC->CurrentMouseCursor = EMouseCursor::Default;
+	TestTrue(TEXT("tactical stick mode hides the viewport cursor immediately"), PC->GetMouseCursor() == EMouseCursor::None);
+	PC->bGamepadPointer = true;
+	TestTrue(TEXT("pad pointer mode immediately restores the viewport cursor"), PC->GetMouseCursor() == EMouseCursor::Default);
+	PC->bGamepadPointer = false;
+	Pad->State.driving = false;
+	TestTrue(TEXT("switching to the mouse also restores it"), PC->GetMouseCursor() == EMouseCursor::Default);
+	Pad->State.driving = true;
 	TArray<FString> Labels, Commands;
 	TArray<int32> Indices;
 	TArray<AEIPlayerController::FPadEntryInfo> Entries;
@@ -298,6 +309,71 @@ bool FEITacticalVillageExitTest::RunTest(const FString& Parameters)
     Pad->PadTargetDue = TNumericLimits<double>::Max();
 
 	Reset();
+	// A HideObject between the last stick sample and its release must not strand a walk.
+	// Exercise the guest's ownership and gameplay gates before executing the real grid order.
+	{
+		const ei::coop::Manifest Manifest{4, "campaign", "pad-release", "pad-release"};
+		ei::coop::Authority Core(Manifest);
+		if (!TestTrue(TEXT("the guest is admitted to this village"),
+			Core.begin_world(1, "bz1g", {0, 0, 80, 80}) && Core.admit(5, 1, Manifest) && Core.baseline_ready(5, 1))) return false;
+		Core.allow_world_commands();
+		Core.grant(2, 1);
+		uint64 Sequence = 0;
+		const auto Submit = [&](ei::coop::Command Request)
+		{
+			const bool Previous = EICoopSessionIdentity::MenuSession();
+			EICoopSessionIdentity::SetMenuSession(true);
+			ON_SCOPE_EXIT { EICoopSessionIdentity::SetMenuSession(Previous); };
+			Request.actor = 2;
+			return Core.receive(5, {++Sequence, 1, "bz1g", Request},
+				[&](ei::coop::Player, const ei::coop::Command& Command)
+				{
+					return EICoopCommand::CanExecute(*Mode, Hero, nullptr, Command);
+				},
+				[&](ei::coop::Player Owner, const ei::coop::Command& Command)
+				{
+					EICoopCommand::Execute(*Mode, *Hero, nullptr, Command, true, nullptr, Owner);
+				});
+		};
+		for (const int32 Case : {0, 1, 2, 3})
+			for (const bool bReplace : {false, true})
+			{
+				const bool bGuest = (Case & 1) != 0, bEnding = Case >= 2;
+				Reset();
+				const FString Seat = FString(bGuest ? TEXT("guest ") : TEXT("host ")) + (bEnding ? TEXT("ending: ") : TEXT("hidden: "));
+				if (bGuest) TestTrue(Seat + TEXT("an owned stick request is accepted"), Submit(Walk).applied == 1);
+				else Steer(-90);
+				if (!TestTrue(Seat + TEXT("the stick is walking"), AI->StickWalking() && AI->OrdinaryMoveRequest().IsValid())) return false;
+				if (bReplace) AI->OrderMove(LocalGoal + FVector(0, 75, 0), false);
+				const uint32 Before = AI->MoveOrderSerial();
+				TGuardValue<bool> End(Mode->bEnding, bEnding);
+				Hero->SetScriptHidden(!bEnding);
+				if (bGuest)
+				{
+					TestTrue(Seat + TEXT("the hold still blocks a new walk"), Submit(Walk).applied == 0);
+					Core.grant(2, 0);
+					const auto Foreign = Submit(Release);
+					TestTrue(Seat + TEXT("another owner's release is refused"),
+						Foreign.rejected.size() == 1 && Foreign.rejected.front() == ei::coop::Reject::Ownership
+						&& AI->MoveOrderSerial() == Before && AI->OnPlainMove());
+					Core.grant(2, 1);
+					TestTrue(Seat + TEXT("release is admitted for the owner"), Submit(Release).applied == 1);
+				}
+				else
+				{
+					Pad->State.axes[0] = {};
+					PC->GamepadStep(*Pad, 0.02f);
+				}
+				Hero->SetScriptHidden(false);
+				if (bReplace)
+					TestTrue(Seat + TEXT("the later ground order survives release"), AI->OnPlainMove()
+						&& AI->MoveOrderSerial() == Before && AI->OrdinaryMoveRequest().IsValid());
+				else
+					TestTrue(Seat + TEXT("release under a hold ends the walk"), !AI->StickWalking()
+						&& !AI->OnPlainMove() && !AI->OrdinaryMoveRequest().IsValid());
+			}
+	}
+	Reset();
 	Steer(-90);
 	TestTrue(TEXT("interior stick still submits a normal route to its requested goal"),
 		AI->OrdinaryMoveRequest().IsValid() && FVector::Dist2D(AI->ScriptMoveGoal(), FVector(5925, -4980, 90)) < 1.0);
@@ -319,6 +395,22 @@ bool FEITacticalVillageExitTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("ordinary route can complete between periodic exit checks"), AI->IsIdle());
 	Check();
 	CheckTravel(TEXT("tactical corridor arrival"));
+
+	// The AI can renew a route before the next stick repeat. The original held gesture
+	// still owns that order after it finishes between periodic exit checks.
+	Reset();
+	Steer(90);
+	const uint32 FirstWalk = AI->MoveOrderSerial();
+	Place(AI->PadWalkGoal - AI->PadWalkDirection * 140.0);
+	if (!TestTrue(TEXT("the walk is near its first goal and still outside"), PC->ExitAtPoint(Hero->GetActorLocation()) < 0
+		&& AI->StickWalking())) return false;
+	AI->PadWalkTick(Hero);
+	if (!TestTrue(TEXT("the held stick re-aims into the open exit"), AI->MoveOrderSerial() != FirstWalk
+		&& AI->StickWalking() && PC->OpenExitAt(AI->ScriptMoveGoal()) == 0)) return false;
+	Place(AI->ScriptMoveGoal());
+	Path->FinishGridMove(true);
+	Check();
+	CheckTravel(TEXT("re-aimed tactical corridor arrival"));
 
 	Reset();
 	Steer(90);
@@ -410,6 +502,42 @@ bool FEITacticalVillageExitTest::RunTest(const FString& Parameters)
             TestTrue(Case + TEXT(" guest route ends at the host destination"), FVector::Dist2D(AI->ScriptMoveGoal(), Local) < 1);
         }
     };
+
+	// An exit at the actor's feet must arm without discarding its current route. Exercise the same
+	// contact as an ordinary pointer order, an E/A interaction and a delivered guest order.
+	for (const int32 Case : {0, 1, 2})
+	{
+		Reset();
+		Place(Inside);
+		AI->OrderMove(Approach, false);
+		const FString Label = Case == 0 ? TEXT("pointer: ") : Case == 1 ? TEXT("interact: ") : TEXT("guest: ");
+		const uint32 Existing = AI->MoveOrderSerial();
+		const auto Request = AI->OrdinaryMoveRequest();
+		if (!TestTrue(Label + TEXT("a route is active while inside"), Request.IsValid() && PC->OpenExitAt(Hero->FeetLocation()) == 0)) return false;
+		if (Case == 0)
+			TestTrue(Label + TEXT("the tagged click is accepted"), PC->OrderMove(Inside, false, true));
+		else if (Case == 1)
+		{
+			PC->DirectUnit = Hero;
+			TestFalse(Label + TEXT("a different exit cannot use this point"), PC->SeatInteractExit(1, Inside));
+			TestTrue(Label + TEXT("the actual exit is accepted"), PC->SeatInteractExit(0, Inside));
+			PC->DirectUnit.Reset();
+		}
+		else
+		{
+			ei::coop::Command Move;
+			Move.action = ei::coop::Action::Move;
+			Move.x = Inside.X / 100.;
+			Move.y = -Inside.Y / 100.;
+			Move.aim = 0;
+			TestTrue(Label + TEXT("authority accepts contact"), EICoopCommand::CanExecute(*Mode, Hero, nullptr, Move));
+			EICoopCommand::Execute(*Mode, *Hero, nullptr, Move, false);
+		}
+		TestTrue(Label + TEXT("arming the exit preserves the running route"),
+			AI->MoveOrderSerial() == Existing && AI->OrdinaryMoveRequest() == Request);
+		if (Case != 2) TestEqual(Label + TEXT("contact arms the exit"), PC->ExitState.armed, 0);
+	}
+	Reset();
     CompareMove(TEXT("Open exit"), Inside, false, 0);
     Script->SetVar(Gate, 1.f);
     CompareMove(TEXT("Closed exit"), Inside, true);

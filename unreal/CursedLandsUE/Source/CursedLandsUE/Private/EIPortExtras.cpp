@@ -53,9 +53,8 @@ ei::daylight::Zone PortZoneRecord(const UObject* Context, const FString& Id)
 
 void AEIPlayGameMode::VillageStartView()
 {
-	const auto* PC = GetWorld()->GetFirstPlayerController();
-	auto* Cam = PC ? Cast<AEICameraPawn>(PC->GetPawn()) : nullptr;
-	if (Cam && Cam->ApplyZoneStartView(CurrentZone, Party.IsEmpty() ? nullptr : Party[0].Get())) ++StartViewsApplied;
+	auto* PC = Cast<AEICampaignViewController>(GetWorld()->GetFirstPlayerController());
+	if (PC && PC->FieldVillageStartView(CurrentZone)) ++StartViewsApplied;
 }
 
 void AEICameraPawn::RestoreSavedPose(const FVector& At, float InYaw, float InDistance, float InTilt)

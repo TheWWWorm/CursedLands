@@ -45,7 +45,6 @@
 #include "EIFormats_music.h"
 #include "EIFormats_shops.h"
 #include "EIMissile.h"
-#include "EICoopCommandFacade.h"
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "EIUnit.h"
@@ -315,7 +314,20 @@ void AEIUnitAI::OrderMove(const FVector& Goal, bool bRun, TSharedPtr<const FEIGr
 	State = EState::Ordered;
 	Glances.Reset();
 	Target.Reset();
-	DetachBlow();
+	// GH-353. RunTick ends a wind-up on a move. For a bow the blow's actual
+	// contact tick launches the projectile and clears the pending timer.
+	// A restored shot or one waiting behind a different order is detached.
+	const bool bDrawingShot = !bRestoringMove && ((bBlowCommitted && ImpactIn >= 0.0f && BlowDamage.bShotFlies)
+		|| (DetachedBlowIn >= 0.0f && DetachedBlowDamage.bShotFlies));
+	if (bDrawingShot)
+	{
+		DropPendingBlow();
+		ClearUICombat();
+	}
+	else
+	{
+		DetachBlow();
+	}
 	bSwarm = false;
 	bSwarmChecked = bSwarmWaiting = false;
 	bFollowMove = false;
@@ -340,7 +352,7 @@ void AEIUnitAI::OrderMove(const FVector& Goal, bool bRun, TSharedPtr<const FEIGr
 	ProgressStalled = 0.0f;
 	// CL-652, game.exe RunTick 0x552300: a move order cuts a running cast (EndOrder(1)), even while stunned; no
 	// spell and no payment. An attack or another cast waits behind it (the queued order).
-	if (U && !bMoveKeepsCast) U->AbortCast();
+	if (U && !bRestoringMove) U->InterruptForMove(bDrawingShot);
 	DeferredMove = U && U->InAction() ? EDeferredMove::Start : EDeferredMove::None;
 	if (DeferredMove == EDeferredMove::Start)
 	{
@@ -490,8 +502,7 @@ void AEIUnitAI::FailNoPath(const FVector& Goal)
 bool AEIUnitAI::FollowsOwnPartyLeader(const AEIUnit* Leader) const
 {
 	if (!Leader || PartyLeader.Get() != Leader) return false;
-	const int64 Commander = EICoopCommand::Commander(Leader);
-	return Commander >= 0 && EICoopCommand::Commander(Unit()) == Commander;
+	return EICoopCommand::Commands(EICoopCommand::Commander(Leader), Unit());
 }
 
 void AEIUnitAI::OrderFollow(AEIUnit* Leader, const ei::controls::Circle& VillageCircle)
@@ -559,10 +570,8 @@ void AEIUnitAI::PadWalkTick(AEIUnit* U)
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (PadWalkAimedAt >= 0.0 && Now - PadWalkAimedAt < ei::play::LogicTick) return;
 	PadWalkAimedAt = Now;
-	auto* Host = Cast<AEIPlayerController>(GetWorld()->GetFirstPlayerController());
 	FVector Goal;
-	uint32 Serial = 0;
-	if (Host) Host->IssuePadWalk(U, PadWalkDirection, Goal, Serial);
+	AEIPlayerController::IssuePadWalk(U, PadWalkDirection, Goal);
 }
 
 void AEIUnitAI::OrderCircleTick(AEIUnit* U)
@@ -790,9 +799,9 @@ bool AEIUnitAI::FollowersFar(float K) const
 
 bool AEIUnitAI::PartyInDanger(const AEIUnit* Member)
 {
-	if (!Member || !Member->bPlayerUnit) return false;
 	const int64 Owner = EICoopCommand::Commander(Member);
-	return InDangerAmong(Member->GetWorld(), [Owner](const AEIUnit* P) { return P->bPlayerUnit && EICoopCommand::Commander(P) == Owner; });
+	if (Owner < 0) return false;
+	return InDangerAmong(Member->GetWorld(), [Owner](const AEIUnit* P) { return EICoopCommand::Commands(Owner, P); });
 }
 
 bool AEIUnitAI::InDangerAmong(UWorld* World, TFunctionRef<bool(const AEIUnit*)> InParty)
@@ -1001,7 +1010,7 @@ void AEIUnitAI::StopPartyOnEngage(const AEIUnit* Engaged)
 	for (TActorIterator<AEIUnitAI> It(GetWorld()); It; ++It)
 	{
 		const AEIUnit* M = It->Unit();
-		if (*It != this && M && M->IsAlive() && M->bPlayerUnit && EICoopCommand::Commander(M) == Seat) Party.Add(*It);
+		if (*It != this && M && M->IsAlive() && EICoopCommand::Commands(Seat, M)) Party.Add(*It);
 	}
 	// 0x5d4600: the engaging unit's follow group, its leaders up the chain, then (repeated until nothing joins)
 	// every unit of the owner whose leader is in the group. A unit walking on an order of its own has no leader.
@@ -1280,6 +1289,13 @@ void AEIUnitAI::OrderCast(const FString& Spell, AEIUnit* CastOn, const FVector& 
 	CastPhase = 0;
 	// GameUnit.command: "can't cast" when the stamina is short (said once), else the cast acknowledgement.
 	bCastNotified = Item.IsEmpty() && U->Mana < ei::spells::castCost(P.mana, U->Stats.Intel, U->bPlayerUnit);
+	if (bCastNotified && bInPlace && CastOn == U && U->bPlayerUnit)
+	{
+		// Game.direct_cast releases a held walk for a self-cast waiting on stamina.
+		U->StopDirectSteering();
+		U->GetCharacterMovement()->StopMovementImmediately();
+		EICoopCommand::HoldSelfCast(*U);
+	}
 	UEIAudioSubsystem::Ack(U, bCastNotified ? ei::acks::CANT_CAST : ei::acks::CAST);
 }
 
@@ -1370,52 +1386,45 @@ void AEIUnitAI::CastTick(float DeltaSeconds)
     }
 	if (CastPhase == 0)
 	{
-		if (FVector::Dist2D(EILogicAt(U), At) > CastRange)
+		// Check a traced NPC spell's sight once in range (GH-303). Both approaches use
+		// the same path and gait, including a change of gait while the path is active.
+		const bool bOutOfRange = FVector::Dist2D(EILogicAt(U), At) > CastRange;
+		const bool bBlocked = !bOutOfRange && !U->bPlayerUnit && !CastSightClear(CastSpell, T, At);
+		if (bOutOfRange || bBlocked)
 		{
-			// A party unit walks to the cast at its gait: along the whole path to
-			// the target (unit.gd _path_to) until it is in range here. A path
-			// following acceptance of the range would brake to a stop short of
-			// a goal its 3D reach test never meets (a target up a slope).
-			if (GetMoveStatus() == EPathFollowingStatus::Idle)
+			if (bBlocked) ++SightBlockedCasts;
+			const bool bStartPath = GetMoveStatus() == EPathFollowingStatus::Idle;
+			if (!U->bPlayerUnit)
 			{
-				const float Accept = CastWalkAccept;
-				// unit.gd _do_cast: outside the party a cast's walk into range runs.
-				if (!U->bPlayerUnit)
+				// GH-368. Walk to a friend chosen in calm_tick until an enemy is noticed.
+				// Diplomacy can make different sides friendly. Keep the party's chosen gait.
+				const bool bWalk = bAiCast && AiCastFrom == EAiFrom::Calm && T && U->RelationToSide(T->Side) == 0
+					&& !IsAlert() && !HasNoticedHostile();
+				const bool bRun = !bWalk;
+				if (bStartPath || U->bRunning != bRun)
 				{
-					U->bRunning = true;
+					U->bRunning = bRun;
 					U->UpdateLocomotionSpeed(false);
 				}
+			}
+			if (bStartPath)
+			{
+				// Follow the whole path and check range above. A 3D acceptance
+				// radius equal to the spell range can brake short on a slope.
+				const float Accept = CastWalkAccept;
 				const EPathFollowingRequestResult::Type R = T ? MoveToActor(T, Accept, false, true, true, nullptr, true)
 					: MoveToLocation(At, Accept, false, true, true, true, nullptr, true);
-				if (R == EPathFollowingRequestResult::Failed)
+				if (bBlocked && R != EPathFollowingRequestResult::RequestSuccessful)
+				{
+					CastFoundNoWay();
+				}
+				else if (R == EPathFollowingRequestResult::Failed)
 				{
 					++CastNoPath;
 					bOrderFailed = true;
 					UEIAudioSubsystem::Ack(U, ei::acks::NO_PATH);
 					State = EState::Idle;
-					if (bAiCast)
-					{
-						AiCastDone(true);
-					}
-				}
-			}
-			return;
-		}
-		// GH-303 (CanActFrom): outside the party a traced spell is not cast through a wall or a closed gate. In
-		// range without the line of sight, the caster walks at the target until it sees it; with no way there the
-		// order fails and the AI replans, as a refused attack does.
-		if (!U->bPlayerUnit && !CastSightClear(CastSpell, T, At))
-		{
-			++SightBlockedCasts;
-			if (GetMoveStatus() == EPathFollowingStatus::Idle)
-			{
-				U->bRunning = true;
-				U->UpdateLocomotionSpeed(false);
-				const EPathFollowingRequestResult::Type R = T ? MoveToActor(T, CastWalkAccept, false, true, true, nullptr, true)
-					: MoveToLocation(At, CastWalkAccept, false, true, true, true, nullptr, true);
-				if (R != EPathFollowingRequestResult::RequestSuccessful)
-				{
-					CastFoundNoWay();
+					if (bAiCast) AiCastDone(true);
 				}
 			}
 			return;
@@ -2297,8 +2306,8 @@ bool AEIUnitAI::PartyKnows(const AEIUnit* Other, TFunctionRef<int64(const AEIUni
 	if (!U || !U->bPlayerUnit || !Other || EIArenaHooks::IsArena(U) || Other->Side == U->Side) return true;
 	const int64 Issuer = CommanderOf(U);
 	if (Other->bPlayerUnit && CommanderOf(Other) == Issuer) return true;
-	// The remake additionally permits targets currently shown to the player.
-	if (!Other->bFogged && !Other->bScriptHidden && !Other->IsHidden()) return true;
+	// unit.gd party_knows also accepts a target shown to the issuer.
+	if (UEIUnitFogSubsystem::VisibleToPlayer(Other, Issuer)) return true;
 	// unit.gd party_knows: the noticed list, which outlasts a look away, and not only what the unit senses this instant.
 	if (HasNoticed(Other) || Sees(Other)) return true;
 	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
@@ -2442,8 +2451,8 @@ void AEIUnitAI::LeverTick(float DeltaSeconds)
 	if (LootPhase == 2 && (ImpactIn -= DeltaSeconds) < 0.0f)
 	{
 		ImpactIn = -1.0f;
-		// The key: the unit's Use value and each quest item's script id in the campaign's bag (CL-393).
-		const auto ScriptIds = EICampaignLeverQuestIds(this);
+		// Recheck at contact in case the operator lost or received a key on the way.
+		const auto ScriptIds = EICampaignLeverQuestIds(this, EICoopCommand::Commander(U));
 		if (ei::play::leverScienceOk(Lever->Rules.science, U->ScienceValue(), ScriptIds))
 		{
 			Lever->SetState(-1);
@@ -2955,6 +2964,9 @@ void AEIUnitAI::Fight(AEIUnit* NewTarget)
 	if (State != EState::Fighting || Target.Get() != NewTarget)
 	{
 		ChaseGoal.Reset();
+		// GH-349. WillWalk can run between the order and Approach's first tick. Only
+		// the previous opponent was coming to us, so let this fight decide anew.
+		bWaitingForTarget = false;
 		FightIssuedTick = LogicTick();
 	}
 	Target = NewTarget;
@@ -3799,7 +3811,7 @@ void AEIUnitAI::FightTick(float DeltaSeconds)
 	if (Cooldown <= 0.0f && ImpactIn < 0.0f && U->StandingCrossDue(U->GetVelocity().Size2D()))
 	{
 		// _update_pose(true, true): the strike is queried in the combat stance, and a unit relaxed
-		// so far crosses first. It stands for that, whether or not its target is in reach yet.
+		// so far crosses first, once the strike can be planned from here.
 		bWaitingForTarget = true;
 		return;
 	}
@@ -4775,7 +4787,7 @@ void AEIUnitAI::ResumeSavedAction(const FEISavedUnit& In, AEIUnit* AttackTarget,
 			// ACC-2457ef6: a walk saved with a follow leader was ordered in danger, which kept the leader; the load
 			// restored that leader with the F orders first, and the walk keeps it whatever the danger is now.
 			const TWeakObjectPtr<AEIUnit> Kept = PartyLeader;
-			TGuardValue<bool> KeepCast(bMoveKeepsCast, true);  // the restored walk waits behind the restored clip
+			TGuardValue<bool> RestoreMove(bRestoringMove, true);  // the restored walk waits behind the restored clip
 			OrderMove(In.PhaseMoveGoal, In.bPhaseMoveRun);
 			PartyLeader = Kept;
 		}

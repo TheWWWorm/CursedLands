@@ -1,5 +1,6 @@
 #include "EIPlayGameMode.h"
 #include "EILmp.h"
+#include "EILmpHits.h"
 #include "EIMods.h"
 #include "EIPlayGameModeInternal.h"
 
@@ -467,7 +468,8 @@ bool AEIPlayGameMode::DismissMerc(int32 N, bool bLeaveNpc)
 	KeepDismissedMerc(U, N);
 	// session.gd merc_changed: the NPC stays in its home zone, or as a detached
 	// NPC where a script removed it; otherwise the unit leaves the world.
-	const bool bHome = MercHomeHere(N);
+	const int32 HomeIndex = MercHomeIndex(N);
+	const bool bHome = HomeIndex != INDEX_NONE;
 	const bool bStays = bLeaveNpc && (bHome || bScriptMercRemoval);
 	U->bDetachedNpc = bStays && !bHome;
     // Keep the actual mercenary role before LeaveAsHero clears it; a later
@@ -477,7 +479,15 @@ bool AEIPlayGameMode::DismissMerc(int32 N, bool bLeaveNpc)
 	U->LeaveAsHero();
 	U->SetSide(U->VillageSide);
 	U->MercNumber = -1;
-	const FEIUnitSpawn& S = U->SpawnRecord;
+	// A returning party member replaced the village actor on arrival. Its
+	// deployment record has no village AI. Reclaim the vacant map slot for
+	// saves and restore the local behaviour without replacing the worn gear.
+	if (bStays && bHome && U->SpawnIndex == INDEX_NONE &&
+		!Units.ContainsByPredicate([HomeIndex](const AEIUnit* Other) { return Other && Other->SpawnIndex == HomeIndex; }))
+	{
+		U->SpawnIndex = HomeIndex;
+	}
+	const FEIUnitSpawn& S = bHome && U->SpawnIndex == HomeIndex ? Map->UnitSpawns[HomeIndex] : U->SpawnRecord;
 	if (AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController()))
 	{
 		EIStopUnlessScripted(this, U, AI);
@@ -507,10 +517,12 @@ bool AEIPlayGameMode::DismissMerc(int32 N, bool bLeaveNpc)
 	return true;
 }
 
-bool AEIPlayGameMode::MercHomeHere(int32 N) const
+int32 AEIPlayGameMode::MercHomeIndex(int32 N) const
 {
 	const FString Name = UTF8_TO_TCHAR(ei::training::mercName(N).c_str());
-	return Map && Map->UnitSpawns.ContainsByPredicate([&Name](const FEIUnitSpawn& S) { return S.Name.Equals(Name, ESearchCase::IgnoreCase); });
+	return Map ? Map->UnitSpawns.IndexOfByPredicate([&Name](const FEIUnitSpawn& S) {
+		return S.Name.Equals(Name, ESearchCase::IgnoreCase);
+	}) : INDEX_NONE;
 }
 
 bool AEIPlayGameMode::TakeUnderControl(AEIUnit* U, int64 ByPlayer)
@@ -522,7 +534,7 @@ bool AEIPlayGameMode::TakeUnderControl(AEIUnit* U, int64 ByPlayer)
 	{
 		// Transfer an existing escort without reconfiguring its AI or
 		// touching its orders, side or membership in the script group.
-		if (ByPlayer < 0 || !Session || FMath::Max<int64>(0, Session->FollowerOwnerOf(U)) == ByPlayer) return false;
+		if (ByPlayer < 0 || !Session || EILmp::HumanPlayerOf(*U) == ByPlayer) return false;
 		Session->ReleaseScriptControl(*U);
 	}
 	else
@@ -624,8 +636,7 @@ uint8 AEIPlayGameMode::GodModeLevelFor(const AEIUnit& Unit)
 	if (!Unit.bPlayerUnit) return 0;
 	if (const auto* Session = UEICoopSessionSubsystem::Get(&Unit))
 	{
-		const int64 Guest = Session->GuestOwnerOf(&Unit);
-		const int64 Player = Guest > 0 ? Guest : Session->FollowerOwnerOf(&Unit);
+		const int64 Player = Session->PartyOwnerOf(&Unit);
 		if (Player > 0) return Session->GuestGodMode(Player);
 	}
 	const auto* Mode = Unit.GetWorld() ? Unit.GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
@@ -834,11 +845,12 @@ void AEIPlayGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	if (bStartupRejected) return;
-	// GitHub #311: a story NPC whose character a player plays wears the plain face (twice a second, LMP only).
-	if (PlainFacesLeft -= DeltaSeconds; PlainFacesLeft <= 0.0f && EILmp::Active(this))
+	// GH-311, GH-364: the authority resolves player/story lookalikes for both kinds of multiplayer.
+	if (PlainFacesLeft -= DeltaSeconds; PlainFacesLeft <= 0.0f)
 	{
 		PlainFacesLeft = 0.5f;
-		PlainFacesChanged += EILmp::PlainStoryFaces(GetWorld());
+		if (EILmp::Active(this) || EICoopSessionIdentity::MenuSession())
+			PlainFacesChanged += EILmp::PlainStoryFaces(GetWorld());
 	}
 	EIBaseVillageStory::Tick(*this, DeltaSeconds);  // opt-in observer; normal gameplay keeps ticking
 	EICampaignDriver::Tick(*this, DeltaSeconds);  // opt-in campaign route

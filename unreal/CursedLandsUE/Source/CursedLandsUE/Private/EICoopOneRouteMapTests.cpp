@@ -2,6 +2,7 @@
 #include "EIGameData.h"
 #include "EIBriefings.h"
 #include "EICamp.h"
+#include "EISeatScreens.h"
 #include "EICoopGuest.h"
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionPlayerController.h"
@@ -186,6 +187,26 @@ bool FEICoopOneTravelObjectivesTest::RunTest(const FString& Parameters)
         S.Map->bOpen = true;
         S.bPending = false;
         TestFalse(*Say(TEXT("nothing pending: no page")), SEIZoneObjectives::TravelPageWanted(Pick, S.Backdrop, S.bPending, S.Map));
+        // The game can change the leader or close the map before the captured frame comes back.
+        S.Map->BindChoices(true, AEITravelMap::FChoice());
+        Open();
+        const auto OldOffer = S.Backdrop;
+        TestTrue(*Say(TEXT("a real pick has a frame")), OldOffer.IsValid());
+        S.Map->OpenOffer = 71;
+        TObjectPtr<AEITravelMap> Slot = S.Map;
+        TestTrue(*Say(TEXT("a new leader on the same offer keeps this map")),
+            AEITravelMap::OpenForSeat(*S.PC, Slot, TEXT("edge"), {}, {}, false, AEITravelMap::FChoice(), 71));
+        TestTrue(*Say(TEXT("the page belongs to that same offer")), S.Backdrop == OldOffer && Slot == S.Map);
+        TestFalse(*Say(TEXT("a pending page follows the loss of leadership")), S.Screen->bMayConfirm);
+        S.Map->BindChoices(true, AEITravelMap::FChoice());
+        TestTrue(*Say(TEXT("leadership can be regained on this offer")), S.Screen->bMayConfirm);
+        S.Map->Close();
+        TestFalse(*Say(TEXT("closing cancels a page still waiting for its frame")), S.bPending || S.Screen->IsUp());
+        TestFalse(*Say(TEXT("closing releases the seat's captured frame")), S.Backdrop.IsValid());
+        TestFalse(*Say(TEXT("the next map starts without a cover")), S.Map->IsCovered());
+        S.Map->bOpen = true;
+        TestFalse(*Say(TEXT("the next offer cannot reopen the old page")),
+            SEIZoneObjectives::TravelPageWanted(OldOffer.Get(), S.Backdrop, S.bPending, S.Map));
     }
     // The host's own check is the shared rule.
     Mode->TravelMap->bOpen = true;
@@ -320,10 +341,22 @@ bool FEIWorldMapCampTest::RunTest(const FString& Parameters)
     Mode->TravelMap = Map;
     Map->bOpen = false;
     TestFalse(TEXT("the map is bound but shut: no camp"), Camp->CampAvailable());
+    // A route offer can arrive before the general world update. Camp opens with the offer.
+    auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
+    FEISeatScreens Screens;
+    if (!TestTrue(TEXT("guest map storage"), Guest && Guest->SeatScreens(Screens) && Screens.Map)) return false;
+    *Screens.Map = Map;
+    if (!TestFalse(TEXT("guest has no map snapshot yet"), Guest->GuestRecord().bMapOpen)) return false;
+    TestFalse(TEXT("guest: a closed map in the field gives no camp"), Guest->FieldCampAvailable());
     Map->bOpen = true;
     TestTrue(TEXT("the route map open: the camp is available in the field (before: a village only)"), Camp->CampAvailable());
+    TestTrue(TEXT("guest: the map event has opened its screen"), Guest->SeatMapUp());
+    TestTrue(TEXT("guest: the open map offers camp before a snapshot"), Guest->FieldCampAvailable());
+    TestTrue(TEXT("guest: the same open map enables Inventory before a bag row"), Guest->FieldInventoryReady());
     Map->bOpen = false;
     TestFalse(TEXT("shut again: the camp is gone"), Camp->CampAvailable());
+    TestFalse(TEXT("guest: the closed map also removes the camp"), Guest->FieldCampAvailable());
+    TestFalse(TEXT("guest: the field inventory waits for its bag"), Guest->FieldInventoryReady());
     return !HasAnyErrors();
 }
 

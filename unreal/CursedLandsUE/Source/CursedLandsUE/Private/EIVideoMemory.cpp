@@ -3,7 +3,6 @@
 #include "Engine/GameInstance.h"
 #include "EIFormats_graphics_options.h"
 #include "EIGraphicsSettings.h"
-#include "EIHUD.h"
 #include "EIOptions.h"
 #include "EIText.h"
 #include "Engine/World.h"
@@ -23,6 +22,7 @@ TOptional<FReading> GTestReading;
 ei::graphics_options::VramCap GCap;
 double GLastStep = -1.0e9;
 int32 GSteps = 0;
+int32 GNotices = 0;
 
 // The translated line with its two %d: the use, then the budget (every translation keeps that order).
 FString InUseOf(const TCHAR* English, const FReading& R)
@@ -63,10 +63,21 @@ int32 Steps()
 	return GSteps;
 }
 
+int32 Notices()
+{
+	return GNotices;
+}
+
+void StartSession()
+{
+	ResetCaps();
+	GSteps = GNotices = 0;
+}
+
 int32 Check(UWorld* World, double Now)
 {
 	FReading R;
-	if (!World || Now - GLastStep < StepSeconds || !Read(R)) return 0;
+	if (!World || !EIOptions::Get("auto_vram") || Now - GLastStep < StepSeconds || !Read(R)) return 0;
 	const ei::graphics_options::VramStep Step = ei::graphics_options::vramStep(GCap, EIOptions::Get("q_shadows"),
 		ei::graphics_options::effectiveOn(EIOptions::Values(), "gfx_hd_textures"), R.UsageMb, R.BudgetMb);
 	if (Step == ei::graphics_options::VramStep::None) return 0;
@@ -76,20 +87,48 @@ int32 Check(UWorld* World, double Now)
 	if (bShadows) EIGraphicsSettings::ApplyRenderer(World);
 	UE_LOG(LogTemp, Display, TEXT("EIVideoMemory: %d of %d MB in use, %s"), R.UsageMb, R.BudgetMb,
 		bShadows ? *FString::Printf(TEXT("shadow quality capped at %d"), GCap.shadows) : TEXT("HD textures off from the next zone"));
-	AEIHUD::NotifyLine(World->GetFirstPlayerController(), TEXT(""), bShadows
-		? TEXT("Video memory is nearly full: shadow quality lowered.")
-		: TEXT("Video memory is nearly full: HD textures are off from the next area."));
+	if (GNotices == 0)
+	{
+		if (auto* Player = Cast<AEICampaignViewController>(World->GetFirstPlayerController()))
+		{
+			Player->FieldSeatMessage(bShadows
+				? EIText::T(TEXT("Low video memory. Shadows reduced. See Graphics > Advanced."))
+				: EIText::T(TEXT("Low video memory. HD textures off from the next area. See Graphics > Advanced.")));
+			++GNotices;
+		}
+	}
 	return bShadows ? 1 : 2;
+}
+
+FString LimitLabel(const FString& Row)
+{
+	if (Row == TEXT("q_shadows")) return EIText::T(TEXT("Shadow limit"));
+	if (Row == TEXT("gfx_hd_textures")) return EIText::T(TEXT("HD textures next area"));
+	return {};
+}
+
+FString LimitValue(const FString& Row)
+{
+	if (Row == TEXT("q_shadows") && GCap.shadows < ei::graphics_options::shadowQuality(EIOptions::Get("q_shadows")))
+	{
+		const auto Levels = ei::options::choices("q_shadows");
+		return EIText::T(UTF8_TO_TCHAR(Levels[GCap.shadows].c_str()));
+	}
+	if (Row == TEXT("gfx_hd_textures") && !GCap.hdTextures && EIOptions::Get("gfx_hd_textures") > 0)
+		return EIText::T(TEXT("Off"));
+	return {};
 }
 
 FString HelpLine(const FString& Row)
 {
 	FReading R;
-	if (!Read(R)) return FString();
-	FString Line = InUseOf(TEXT("Video memory in use: %d of %d MB."), R);
-	const bool bLowered = (Row == TEXT("q_shadows") && GCap.shadows < ei::graphics_options::shadowQuality(EIOptions::Get("q_shadows")))
-		|| (Row == TEXT("gfx_hd_textures") && !GCap.hdTextures && EIOptions::Get("gfx_hd_textures") > 0);
-	if (bLowered) Line += TEXT("\n") + EIText::T(TEXT("Lowered to fit the video memory for this session."));
+	FString Line;
+	if (Read(R)) Line = InUseOf(TEXT("Video memory in use: %d of %d MB."), R);
+	if (const FString Value = LimitValue(Row); !Value.IsEmpty())
+	{
+		if (!Line.IsEmpty()) Line += TEXT("\n");
+		Line += LimitLabel(Row) + TEXT(" — ") + Value;
+	}
 	return Line;
 }
 
@@ -157,7 +196,7 @@ bool Read(FReading& Out)
 void UEIVideoMemoryWatch::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
-	EIVideoMemory::ResetCaps();
+	EIVideoMemory::StartSession();
 	Tick = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateWeakLambda(this, [this](float)
 	{
 		UWorld* World = GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr;

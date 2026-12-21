@@ -779,11 +779,8 @@ void AEIGroundMarks::DeformFeet(const EIUnitView::Presentation& Unit, FStep& S)
 		ClearDeformContacts(Unit.Actor, S);
 		return;
 	}
-	if (S.FootTemplate != Unit.Figure->Template() || S.FootParts.IsEmpty())
+	if (S.FootParts.IsEmpty())
 	{
-		ClearDeformContacts(Unit.Actor, S);
-		S.FootTemplate = Unit.Figure->Template();
-		S.FootParts.Reset();
 		// Terminal hind feet, front paws (shorter chains on quadrupeds), and each of a spider's legs.
 		TArray<FString> Prefixes = {TEXT("ll"), TEXT("rl"), TEXT("lh"), TEXT("rh")};
 		for (int32 Pair = 1; Pair < 9; ++Pair)
@@ -856,6 +853,20 @@ bool AEIGroundMarks::PlantStep(const EIUnitView::Presentation& Unit, const FStri
 			Sole = ei::marks::print(Sole, Posed, Rest, float(Scale.X), float(Scale.Y));
 		}
 	}
+	// The mesh fixes the footprint's position and size. Its local axis can point backwards
+	// (ToadTutor's rear feet). Like the original step, turn the print along the walker.
+	const FVector F = Unit.Actor->GetActorForwardVector().GetSafeNormal2D();
+	ei::marks::facePrint(Sole, float(F.X), float(-F.Y));
+	// A repeated marker on the same planted foot neither paints a second layer nor dries it again.
+	const ei::Vec2* Last = S.LastPlant.Find(Part);
+	if (!ei::marks::newFootContact(Last, Sole))
+	{
+		if (FParse::Param(FCommandLine::Get(), TEXT("EICoopVisualTrace")))
+			UE_LOG(LogTemp, Display, TEXT("Ground contact held %s/%s at %.3f,%.3f after %.3f,%.3f (half extents %.3f,%.3f)"),
+				*Unit.Prototype(), *Part, Sole.x, Sole.y, Last->x, Last->y, Sole.w, Sole.h);
+		return true;
+	}
+	S.LastPlant.Add(Part, ei::Vec2{Sole.x, Sole.y});
 	// Option footprints (GroundMarks.prepare_footprints): off, no prints; the feet still dry.
 	const int32 PrintsBefore = Footprints;
 	const int32 Found = EIOptions::Get("footprints") != 0 ? AddFootprint(Sole, (int32(bLeft) << 16) | Type, S.Feet.bloody, bPlantHidden, PlantScale) : -1;
@@ -865,7 +876,6 @@ bool AEIGroundMarks::PlantStep(const EIUnitView::Presentation& Unit, const FStri
 		FootLengthMax = FMath::Max(FootLengthMax, Sole.h);
 		FootLog.FindOrAdd(Unit.Prototype() + FString::Printf(TEXT("#%u/"), Unit.Actor->GetUniqueID()) + Part).Add(FMath::RoundToInt(Sole.h * 1000.0f));
 		// Where the print's toe (its cell's top, ground_marks.gd) points against where the unit faces, in EI.
-		const FVector F = Unit.Actor->GetActorForwardVector();
 		const float TopDot = FMath::Sin(Sole.angle) * float(F.X) - FMath::Cos(Sole.angle) * float(-F.Y);
 		FootTopDot += TopDot;
 		FVector2f& ByWalker = FootTopByWalker.FindOrAdd(Unit.Prototype() + FString::Printf(TEXT("#%u/"), Unit.Actor->GetUniqueID()) + Part);
@@ -1137,7 +1147,15 @@ void AEIGroundMarks::ScanSteps()
 			ClearDeformContacts(U.Actor, S);
 			return;
 		}
-		if (Rec->action() == 4 || Rec->action() == 5)
+		if (S.FootTemplate != U.Figure->Template())
+		{
+			ClearDeformContacts(U.Actor, S);
+			S.FootTemplate = U.Figure->Template();
+			S.FootParts.Reset();
+			S.LastPlant.Reset();
+		}
+		const bool bWalking = ei::marks::walkingStep(Rec->action(), U.Moving);
+		if (bWalking)
 		{
 			// An unseen walker's snow keeps no trace in sight (CL-660: a fog-hidden body is now scanned).
 			if (bPlantHidden) ClearDeformContacts(U.Actor, S);
@@ -1156,7 +1174,7 @@ void AEIGroundMarks::ScanSteps()
 			SwitchSteps += bAfterSwitch ? 1 : 0;
 			UnplayedSteps += bAfterSwitch && Cur >= Start && StepFrame < Start ? 1 : 0;
 			StepShake(U);
-			Step(U, Index, S);
+			if (bWalking) Step(U, Index, S);
 		}
 	};
 	if (EIArenaHooks::IsArena(this))

@@ -631,6 +631,11 @@ EI_TEST_CASE(testHudMessageNoticeOnlyWithoutLog, "GitHub #286: a message line st
     CHECK(ei::hud::messageNoticeToo(false, true, 0));
     CHECK(ei::hud::messageNoticeToo(true, false, 0));
     CHECK(ei::hud::messageNoticeToo(true, false, 1));
+    for (int tab : {0, 1}) {
+        CHECK(!ei::hud::messageNoticeToo(true, true, tab, true));
+        CHECK(!ei::hud::messageNoticeToo(true, false, tab, true));
+        CHECK(!ei::hud::messageNoticeToo(false, false, tab, true));
+    }
 }
 
 EI_TEST_CASE(testBeltQuestItems, "belt top row: the own hero's newest four quest items") {

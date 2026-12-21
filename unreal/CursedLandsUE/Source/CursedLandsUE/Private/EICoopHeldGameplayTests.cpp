@@ -22,6 +22,8 @@
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
+bool EICheckHeldArrivalViews(FAutomationTestBase& Test, const TArray<FEICoopSessionBaseline>& Headers);
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopHeldGameplayTest, "CursedLands.Coop.Lmp.HeldGameplayContext",
 	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
@@ -58,6 +60,28 @@ bool FEICoopHeldGameplayTest::RunTest(const FString& Parameters)
 	EICoopSessionIdentity::SetMenuSession(true);
 	auto State = MakeShared<FEICoopSessionAuthority>();
 	Session->Authority = State;
+
+	// Display names on a held trip and permissions must agree across controller replacement.
+	{
+		const FString HostName = Session->OwnerLabelOf(0);
+		State->KnownLabels[0] = "saved host";
+		TestEqual(TEXT("the live host keeps the frontend label"), Session->OwnerLabelOf(0), HostName);
+		TestEqual(TEXT("the roster keeps the stored host"), State->KnownLabel(0), FString(TEXT("saved host")));
+		State->KnownLabels.erase(0);
+		TestFalse(TEXT("a missing name cannot replace an identity"), State->FindLabel(2).IsSet());
+		TestTrue(TEXT("an unknown player has no display label"), Session->OwnerLabelOf(2).IsEmpty());
+		TestEqual(TEXT("an unknown player has no save permission"), Session->PermissionMask(2), 0);
+		const FString GuestName = TEXT("M\u00fcller");
+		State->KnownLabels[2] = TCHAR_TO_UTF8(*GuestName);
+		TestEqual(TEXT("the guest's name survives the roster encoding"), Session->OwnerLabelOf(2), GuestName);
+		Session->TogglePermission(2, ei::netmenu::PermSave);
+		State->KnownLabels[3] = State->KnownLabels[2];
+		TestTrue(TEXT("the same returning name retains permission"), (Session->PermissionMask(3) & ei::netmenu::PermSave) != 0);
+		State->KnownLabels[3] = "Other";
+		TestEqual(TEXT("a different name receives no grant"), Session->PermissionMask(3), 0);
+		State->KnownLabels.erase(3);
+		State->Permissions = {};
+	}
 	State->World = World;
 	State->Started = true;
 	const uint64 WorldId = EICoopWorldKey(World);
@@ -98,6 +122,30 @@ bool FEICoopHeldGameplayTest::RunTest(const FString& Parameters)
 	State->LmpOwners.adopt("bz1mpg", 1, {0, 2});
 	State->LmpOwners.loaded(2, "bz1mpg", 1);
 	TestTrue(TEXT("the guest's party goes to the held quest"), State->LmpOwners.perform(2, "gz1g", 1, 1) == 2);
+	// Two parties can reach the same held zone by different entrances. Its mode
+	// never travelled and cannot supply either player's arrival view.
+	{
+		TGuardValue<ei::lmp::Owners> SavedOwners(State->LmpOwners, ei::lmp::Owners(State->LmpOwners));
+		TGuardValue<TMap<int64, int64>> SavedEntities(Context->OwnerEntity, {});
+		auto& Owners = State->LmpOwners;
+		Owners.join(1, "bz1mpg", 1);
+		Owners.loaded(1, "bz1mpg", 1);
+		if (!TestTrue(TEXT("the other guest arrives from the village"), Owners.perform(1, "gz1g", 2, 1) == 2 &&
+			Context->EntityIds.Num() >= 2)) return false;
+		TArray<FEICoopSessionBaseline> Headers;
+		for (int64 Owner : {1, 2})
+		{
+			const int64 Hero = int64(Context->EntityIds[int32(Owner - 1)]);
+			Context->OwnerEntity.Add(Owner, Hero);
+			const auto& H = Headers.Add_GetRef(Context->BaselineFor(*State, Owner, Owner));
+			TestTrue(TEXT("each player receives its own actor in the hostless zone"),
+				H.Zone == Context->HeldZone && H.Host == 0 && H.LocalOwner == Owner && H.Owned == Hero);
+			TestEqual(TEXT("the baseline names the entrance this party used"), H.Entrance, Owners.entranceOf(Owner));
+			Owners.loaded(Owner, "gz1g", Owners.generationOf(Owner));
+			TestEqual(TEXT("a later refresh is not a second arrival"), Context->BaselineFor(*State, Owner, Owner + 2).Entrance, 0);
+		}
+		if (!EICheckHeldArrivalViews(*this, Headers)) return false;
+	}
 	TestFalse(TEXT("a quest taken while a party is in the held one keeps it"), Session->LmpQuestTaken(TEXT("z3q3")));
 	TestTrue(TEXT("still held"), State->HeldGameplay.Contains(TEXT("gz1g")));
 	TestEqual(TEXT("the taken quest is the next destination"), FString(UTF8_TO_TCHAR(State->LmpOwners.quest.c_str())), FString(TEXT("z3q3")));
@@ -189,6 +237,59 @@ bool FEICoopHeldGameplayTest::RunTest(const FString& Parameters)
 	}
 	TGuardValue<ei::daylight::Zone> HeldExits(HeldDay->Zone, ToBase);
 	const int32 TakenBefore = State->LmpExitsTaken;
+	// In LMP the confirmation survives a death, but the party's living members must still be in the exit.
+	// An off-site hire must not spend its fallen hero's toll or leave a body behind.
+	{
+		FEICoopGameplayScope Scope(*State, Again);
+		constexpr uint64 Handle = 78;
+		auto Peer = MakeUnique<FEICoopSessionAuthority::FPeer>();
+		Peer->Handle = ei::cooprost::Connection{Handle};
+		Peer->Owner = ei::cooprost::Owner{2};
+		Peer->Admitted = true;
+		State->Peers.Add(MoveTemp(Peer));
+		Again->Peers.FindOrAdd(Handle).Ready = true;
+		FActorSpawnParameters HireSpawn;
+		HireSpawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		auto* Hire = Sub->SpawnActor<AEIUnit>(Fallen->GetActorLocation() + FVector(1500, 0, 0), FRotator::ZeroRotator, HireSpawn);
+		if (!TestNotNull(TEXT("the guest's hire in the quest"), Hire)) return false;
+		Hire->HP = Hire->Stats.MaxHP = 50;
+		Hire->bPlayerUnit = true;
+		Hire->MercNumber = 7;
+		Held->Party.Add(Hire);
+		State->MercOwners.Add(7, 2);
+		const int64 HireId = Again->NextEntity++;
+		Again->Entities.Add(HireId, Hire);
+		Again->EntityForUnit.Add(Hire, HireId);
+		ON_SCOPE_EXIT
+		{
+			Again->Peers.Remove(Handle);
+			State->Peers.RemoveAll([](const TUniquePtr<FEICoopSessionAuthority::FPeer>& P) { return P && P->Handle.value == Handle; });
+			Again->Entities.Remove(HireId);
+			Again->EntityForUnit.Remove(Hire);
+			State->MercOwners.Remove(7);
+			Held->Party.Remove(Hire);
+			if (IsValid(Hire)) Hire->Destroy();
+		};
+		if (!TestEqual(TEXT("a living hire under the guest's command"), Session->FollowerCommanderOf(Hire), int64(2))) return false;
+		const FVector Inside = Fallen->GetActorLocation() + FVector(150, 0, 0);
+		const FVector Outside = Inside + FVector(1500, 0, 0);
+		auto& Exit = State->Guests.FindChecked(2).LmpExit;
+		Exit = ei::lmp::PlayerExit();
+		Exit.armed = 0;
+		Hire->SetActorLocation(Outside);
+		Session->CheckLmpExits(*Held);
+		TestEqual(TEXT("no living member in the exit, no box"), Exit.pending, -1);
+		Hire->SetActorLocation(Inside);
+		Session->CheckLmpExits(*Held);
+		TestEqual(TEXT("the last living member entered the armed exit"), Exit.pending, 0);
+		Hire->SetActorLocation(Outside);
+		// Recheck the authority's confirmation separately from the opening of the box.
+		Exit = ei::lmp::PlayerExit();
+		Session->GuestLeaveExit(*Held, 2, *Fallen, 0);
+		if (!TestTrue(TEXT("the hire left the exit before confirmation, so the party stays without a toll"),
+			State->LmpExitsTaken == TakenBefore && Again->OwnerEntity.Contains(2) &&
+			Lmp->Tolls == TollsBefore && Lmp->BodiesLeft == BodiesBefore && !Fallen->IsAlive())) return false;
+	}
 	if (auto* Record = State->Guests.Find(2)) Record->AfterBaseline.Reset();
 	{
 		FEICoopGameplayScope Scope(*State, Again);

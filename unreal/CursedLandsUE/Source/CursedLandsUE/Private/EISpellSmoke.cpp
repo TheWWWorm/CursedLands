@@ -550,11 +550,11 @@ void AEIPlayGameMode::SpellSmokeTick()
 			SpellSmokeLog.Emplace(TEXT("belt_spell"), Spell);
 			if (FParse::Param(FCommandLine::Get(), TEXT("EIPlayBeltNow")))
 			{
-				PC->UseBelt(0, true);
+				PC->FieldBeltUse(0, true);
 			}
 			else
 			{
-				PC->UseBelt(0, false);
+				PC->FieldBeltUse(0, false);
 				SpellSmokeLog.Emplace(TEXT("belt_picked"), PC->PendingBelt);
 				PC->CastOn(Target, nullptr);
 			}

@@ -76,7 +76,7 @@ bool DirectGateSeats(FAutomationTestBase& Test, FEIDirectGateSeats& S)
     (S).Guest->HUDCamera = (S).GuestCam; \
     (S).Host->Selected.Reset();(S).Host->Selected.Add((S).Leader); \
     (S).Host->DirectMode = 3;(S).Host->DirectUnit = (S).Leader; \
-    (S).Guest->GuestDirect.Mode = 3;(S).Guest->GuestDirect.Entity = 41; \
+    (S).Guest->DirectMode = 3;(S).Guest->GuestDirect.Entity = 41; \
     (S).Guest->GuestState.Clock = 1
 
 // CL-435: direct_control.gd usable()'s field (the session's world, hud.blocks_camera, the window's and a text field's
@@ -96,8 +96,8 @@ bool FEICoopOneDirectFieldGateTest::RunTest(const FString& Parameters)
     AEICoopSessionPlayerController* Guest = S.Guest;
     AEIUnit* Leader = S.Leader;
     // The view driven, the stick at neutral, nothing picked, no pointer, no wheel, the clock running.
-    Host->bDirectWaitNeutral = false;Guest->GuestDirect.WaitNeutral = false;
-    Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
+    Host->bDirectWaitNeutral = false;Guest->bDirectWaitNeutral = false;
+    Host->bDirectPointer = false;Guest->bDirectPointer = false;
     Host->bAimWheelOpen = false;Guest->bAimWheelOpen = false;
     Host->PendingSpell.Reset();Host->PendingBelt.Reset();Guest->GuestBelt.Reset();
     Leader->bScriptBlocked = false;
@@ -156,7 +156,7 @@ bool FEICoopOneAimWheelUpTest::RunTest(const FString& Parameters)
     AEICoopSessionPlayerController* Guest = S.Guest;
     // The tactical view on both seats: the right and middle presses turn the camera.
     Host->DirectMode = 1;Host->DirectUnit.Reset();
-    Guest->GuestDirect.Mode = 1;Guest->GuestDirect.Entity = 0;
+    Guest->DirectMode = 1;Guest->GuestDirect.Entity = 0;
     const auto Wheel = [&](bool bOpen, bool bClickHeld)
     {
         for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host), static_cast<AEICampaignViewController*>(Guest)})
@@ -165,7 +165,6 @@ bool FEICoopOneAimWheelUpTest::RunTest(const FString& Parameters)
             Seat->bAimWheelClickHeld = bClickHeld;
             Seat->FieldPressFrame = 0;
         }
-        Guest->CoopHUD->Rotating = false;
     };
     ON_SCOPE_EXIT {Wheel(false, false);};
 
@@ -175,12 +174,8 @@ bool FEICoopOneAimWheelUpTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("guest: the wheel shut by a held click is not up (before: HUDAimWheelUp counted the click)"), Guest->FieldAimWheelUp());
     TestFalse(TEXT("host: the field keys are not the wheel's"), Host->FieldInputBlocked());
     TestFalse(TEXT("guest: a press is not the wheel's (before: it was)"), Guest->HUDAimWheelTookPress());
-    Guest->HUDMiddleDown();
-    TestTrue(TEXT("guest: the middle press turns the camera (before: the held click refused it)"), Guest->CoopHUD->Rotating);
-    Guest->HUDRightUp();
-    Guest->HUDRightDown();
-    TestTrue(TEXT("guest: the right press turns the camera (before: the held click refused it)"), Guest->CoopHUD->Rotating);
-    Guest->HUDRightUp();
+    TestTrue(TEXT("host: the mouse can turn the camera after closing the wheel"), Host->FieldTacticalInput(*S.HostCam));
+    TestTrue(TEXT("guest: the mouse can turn the camera after closing the wheel"), Guest->FieldTacticalInput(*S.GuestCam));
 
     // The wheel up: it takes them on every seat.
     Wheel(true, false);
@@ -188,10 +183,12 @@ bool FEICoopOneAimWheelUpTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("guest: the wheel is up"), Guest->FieldAimWheelUp());
     TestTrue(TEXT("host: the wheel takes the field keys"), Host->FieldInputBlocked());
     TestTrue(TEXT("guest: the wheel takes a press"), Guest->HUDAimWheelTookPress());
-    Guest->HUDMiddleDown();
-    TestFalse(TEXT("guest: the wheel takes the middle press"), Guest->CoopHUD->Rotating);
-    Guest->HUDRightDown();
-    TestFalse(TEXT("guest: the wheel takes the right press"), Guest->CoopHUD->Rotating);
+    S.HostCam->SetTurnInput(1.f);
+    S.GuestCam->SetTurnInput(1.f);
+    TestFalse(TEXT("host: the wheel takes mouse input"), Host->FieldTacticalInput(*S.HostCam));
+    TestFalse(TEXT("guest: the wheel takes mouse input"), Guest->FieldTacticalInput(*S.GuestCam));
+    TestEqual(TEXT("host: the old turn is released"), S.HostCam->TurnInputNow(), 0.f);
+    TestEqual(TEXT("guest: the old turn is released"), S.GuestCam->TurnInputNow(), 0.f);
 
     // A press the wheel spent this frame (a right press or Esc that closed it) does nothing else on the guest's seat.
     Wheel(false, false);
@@ -246,7 +243,7 @@ bool FEICoopOneDirectHoldTest::RunTest(const FString& Parameters)
     TestNull(TEXT("host without a leader: no body"), Host->FieldDirectBody());
     Host->TickDirectView(0.0f);
     TestFalse(TEXT("host without a leader: the view lets go"), Host->DirectUnit.IsValid());
-    Guest->TickGuestDirect(0.0f);
+    Guest->TickDirectView(0.0f);
     TestEqual(TEXT("guest without a leader: the view lets go"), Guest->GuestDirect.Entity, int64(0));
     return !HasAnyErrors();
 }

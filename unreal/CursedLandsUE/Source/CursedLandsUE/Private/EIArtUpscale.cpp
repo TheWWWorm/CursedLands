@@ -1,7 +1,9 @@
 #include "EIArtUpscale.h"
 #include "EIAtomicFile.h"
+#include "EINativePath.h"
 
 #include "EIFormats_surface.h"
+#include "EIMods.h"
 #include "EIOptions.h"
 #include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
@@ -15,7 +17,6 @@
 #include "Misc/Guid.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
-#include "Misc/ScopeLock.h"
 #include "Misc/SecureHash.h"
 #include "RHIGlobals.h"
 
@@ -26,7 +27,8 @@ namespace EIArtUpscale::Detail
 {
 constexpr int32 MaxSourceSide = 4096;
 constexpr int64 MaxSourcePixels = 4 * 1024 * 1024;
-// Bump when the model, padding, compositing, or cache format changes.
+// The cache holds predictions. Reconstructing them with the source at load time also
+// improves already prepared art without asking the player to rerun inference.
 constexpr int32 CacheVersion = 1;
 constexpr int32 TileSide = 128;
 constexpr int32 Halo = 34; // One pixel of receptive field per convolution.
@@ -323,12 +325,35 @@ public:
 };
 
 using FOverrides = std::shared_ptr<const std::map<std::string, std::string>>;
+using FFlips = std::shared_ptr<const std::set<std::string>>;
+
+FString Digest(const FString& Value)
+{
+	const FTCHARToUTF8 Bytes(*Value);
+	FSHAHash Result;
+	FSHA1::HashBuffer(Bytes.Get(), Bytes.Length(), Result.Hash);
+	return Result.ToString();
+}
+
+FString FileStamp(const FString& Path)
+{
+	const FFileStatData Stat = IFileManager::Get().GetStatData(*Path);
+	return FString::Printf(TEXT("%lld:%lld"), Stat.FileSize, Stat.ModificationTime.GetTicks());
+}
 
 struct FArchiveInput
 {
-	FString Path;
+	FString Path, Stat, Stamp;
 	FOverrides Overrides;
+	FFlips Flipped;
 	bool bRedress = false;
+	TMap<FString, FString> Replacements;
+
+	FString Id(const std::string& Name) const
+	{
+		const FString Entry = UTF8_TO_TCHAR(Name.c_str());
+		return Digest(Stamp + Entry + Replacements.FindRef(Entry));
+	}
 };
 
 void AddArchives(TArray<FArchiveInput>& Inputs, const ei::GameData& Locator, const ei::GameData* Mounted)
@@ -337,9 +362,25 @@ void AddArchives(TArray<FArchiveInput>& Inputs, const ei::GameData& Locator, con
 	{
 		const std::string File = Locator.findFile(Name);
 		const FString Path = UTF8_TO_TCHAR(File.c_str());
-		if (IFileManager::Get().FileExists(*Path))
+		if (!IFileManager::Get().FileExists(*Path)) return;
+		FArchiveInput& Input = Inputs.AddDefaulted_GetRef();
+		Input.Path = Path;
+		Input.Stat = FileStamp(Path);
+		Input.Stamp = Digest(Path + TEXT("|") + Input.Stat);
+		Input.bRedress = bRedress;
+		if (!Archive || !Archive->overrides) return;
+		Input.Overrides = Archive->overrides;
+		Input.Flipped = Archive->flipped;
+		for (const auto& [Entry, Override] : *Input.Overrides)
 		{
-			Inputs.Add({Path, Archive ? Archive->overrides : FOverrides(), bRedress});
+			// Use the mod store's installed content identity even when a package preserved the
+			// previous file's size and timestamp. Include the mount's image orientation (CL-205).
+			const auto& Hashes = EIMods::Current().artHashes;
+			const auto Hash = Hashes.find(Override);
+			const FString Replacement = UTF8_TO_TCHAR(Override.c_str());
+			const bool bFlip = Input.Flipped && Input.Flipped->count(Entry);
+			const FString Id = Hash == Hashes.end() ? Digest(Replacement + TEXT("|") + FileStamp(Replacement)) : UTF8_TO_TCHAR(Hash->second.c_str());
+			Input.Replacements.Add(UTF8_TO_TCHAR(Entry.c_str()), Id + (bFlip ? TEXT("F") : TEXT("N")));
 		}
 	};
 	Add("res/textures.res", Mounted ? Mounted->textures.get() : nullptr, false);
@@ -347,7 +388,10 @@ void AddArchives(TArray<FArchiveInput>& Inputs, const ei::GameData& Locator, con
 	Add("res/menus.res", Mounted ? Mounted->menus.get() : nullptr, false);
 }
 
-FString ManifestPath(const TArray<FArchiveInput>& Inputs, const TArray<FString>& InterfaceArt, int32 Limit)
+// Match the previous collection-2 receipt for stock installs, so those players can
+// upgrade without decoding even the originals. Old mod receipts omitted flip_vertical.
+FString CollectionId(const TArray<FArchiveInput>& Inputs, const TArray<FString>& InterfaceArt, int32 Limit,
+	TArray<FString>* PictureIds = nullptr)
 {
 	FSHA1 Hash;
 	const auto Add = [&Hash](const FString& Value)
@@ -355,124 +399,264 @@ FString ManifestPath(const TArray<FArchiveInput>& Inputs, const TArray<FString>&
 		const FTCHARToUTF8 Text(*Value);
 		Hash.Update(reinterpret_cast<const uint8*>(Text.Get()), Text.Length() + 1);
 	};
-	const auto File = [&Add](const FString& Path)
-	{
-		IFileManager& Files = IFileManager::Get();
-		Add(Path);
-		Add(FString::Printf(TEXT("%lld:%lld"), Files.FileSize(*Path), Files.GetTimeStamp(*Path).GetTicks()));
-	};
-	// The inventory uses its own version. The pixel cache format is unchanged.
 	Add(FString::Printf(TEXT("collection-2:%d"), Limit));
 	for (const FArchiveInput& Input : Inputs)
 	{
-		File(Input.Path);
-		if (Input.Overrides)
+		Add(Input.Path);
+		Add(Input.Stat);
+		for (const auto& Entry : Input.Replacements)
 		{
-			for (const auto& [Name, Override] : *Input.Overrides)
-			{
-				Add(UTF8_TO_TCHAR(Name.c_str()));
-				File(UTF8_TO_TCHAR(Override.c_str()));
-			}
+			Add(Entry.Key);
+			Add(Entry.Value);
 		}
 		Add(FString());
 	}
-	// CL-544: the game's own interface art (items, portraits) by its folder, name and pixels. Each launcher update
-	// installs the game in a new folder under game/ while Saved (and this cache) stays, so its path and write time
-	// changed every version and the whole collection was checked again behind "Preparing sharper artwork".
 	for (const FString& Path : InterfaceArt)
 	{
-		Add(FPaths::GetCleanFilename(FPaths::GetPath(Path)) / FPaths::GetCleanFilename(Path));
+		// CL-544. Each release has its own folder. Use the picture's relative name and content.
 		TArray<uint8> Bytes;
-		FSHAHash Content;
+		FSHAHash Content{};
 		if (FFileHelper::LoadFileToArray(Bytes, *Path, FILEREAD_Silent)) FSHA1::HashBuffer(Bytes.GetData(), Bytes.Num(), Content.Hash);
+		const FString Name = FPaths::GetCleanFilename(FPaths::GetPath(Path)) / FPaths::GetCleanFilename(Path);
+		Add(Name);
 		Add(Content.ToString());
+		if (PictureIds) PictureIds->Add(Digest(Name + Content.ToString()));
 	}
 	Hash.Final();
-	FSHAHash Digest;
-	Hash.GetHash(Digest.Hash);
-	return CacheDirectory() / (TEXT("prepared-") + Digest.ToString() + TEXT(".txt"));
+	FSHAHash Result;
+	Hash.GetHash(Result.Hash);
+	return Result.ToString();
 }
 
-bool CollectionReady(const FString& Manifest)
+// Keep the index below the output directory so saving it cannot change the directory's
+// timestamp. Give different sets of installed campaigns and test fixtures their own index.
+FString IndexPath(const TArray<FArchiveInput>& Inputs, int32 Limit)
 {
-	const FString Directory = CacheDirectory();
-	IFileManager& Files = IFileManager::Get();
-	// Load audit LDP: each menu open checked one file size per cached picture (thousands). A receipt found complete
-	// stays complete while it and the cache folder keep their write times: adding or deleting a cached file
-	// changes the folder's.
-	static FCriticalSection ReadyLock;
-	static FString ReadySeen;
-	const FString Seen = FString::Printf(TEXT("%s|%lld|%lld"), *Manifest, Files.GetTimeStamp(*Manifest).GetTicks(),
-		Files.GetTimeStamp(*Directory).GetTicks());
-	{
-		FScopeLock Lock(&ReadyLock);
-		if (ReadySeen == Seen) return true;
-	}
-	TArray<FString> Keys;
-	if (!FFileHelper::LoadFileToStringArray(Keys, *Manifest) || Keys.IsEmpty()) return false;
-	for (const FString& Key : Keys)
-	{
-		if (Key.Len() != 40) return false;
-		for (TCHAR C : Key) if (!FChar::IsHexDigit(C)) return false;
-		if (Files.FileSize(*(Directory / (Key + TEXT(".z")))) <= 0) return false;
-	}
-	FScopeLock Lock(&ReadyLock);
-	ReadySeen = Seen;
+	FString Roots = FString::FromInt(Limit);
+	for (const FArchiveInput& Input : Inputs) Roots += Digest(Input.Path);
+	return CacheDirectory() / TEXT("index") / (TEXT("prepared-") + Digest(Roots) + TEXT(".txt"));
+}
+
+FString RepairPath(const FString& Key)
+{
+	return CacheDirectory() / TEXT("index/repair") / (Key + TEXT(".pending"));
+}
+
+TSet<FString> PendingRepairs()
+{
+	TArray<FString> Names;
+	IFileManager::Get().FindFiles(Names, *(CacheDirectory() / TEXT("index/repair/*.pending")), true, false);
+	TSet<FString> Keys;
+	for (const FString& Name : Names) Keys.Add(FPaths::GetBaseFilename(Name));
+	return Keys;
+}
+
+bool ReadIndex(const FString& Path, FString& Body)
+{
+	const int64 Size = IFileManager::Get().FileSize(*Path);
+	FString Text;
+	if (Size <= 41 || Size > 32 * 1024 * 1024 || !FFileHelper::LoadFileToString(Text, *Path)
+		|| Text.Len() <= 41 || Text[40] != '\n') return false;
+	Body = Text.Mid(41);
+	return Digest(Body) == Text.Left(40);
+}
+
+int64 OutputStamp()
+{
+	// Unreal truncates Windows timestamps to seconds. A deletion immediately after
+	// saving the index must still invalidate it, even in the same second.
+	const FString Native = EINativePath(CacheDirectory());
+	std::error_code Error;
+	const auto Time = std::filesystem::last_write_time(ei::archives::fromUtf8(TCHAR_TO_UTF8(*Native)), Error);
+	return Error ? 0 : int64(Time.time_since_epoch().count());
+}
+
+bool CollectionReady(const FString& Path, const FString& Id)
+{
+	FString Body;
+	const int64 Stamp = OutputStamp();
+	if (!Stamp || !ReadIndex(Path, Body) || !Body.StartsWith(Id + FString::Printf(TEXT("|%lld\n"), Stamp))) return false;
+	// A reader can discover damage even between a worker's last lookup and its commit.
+	for (const FString& Key : PendingRepairs()) if (Body.Contains(Key, ESearchCase::CaseSensitive)) return false;
 	return true;
 }
 
-bool SaveCollection(const FString& Manifest, const TSet<FString>& Keys)
+struct FArtIndex
 {
-	TArray<FString> Sorted = Keys.Array();
-	Sorted.Sort();
-	const FString Expected = FString::Join(Sorted, TEXT("\n"));
-	if (EIAtomicFile::WriteString(Manifest, Expected)) return true;
-	// Another launch may already be reading the winning receipt. Only accept
-	// the exact set of variants that this worker successfully prepared.
-	FString Existing;
-	if (FFileHelper::LoadFileToString(Existing, *Manifest) && Existing.Equals(Expected, ESearchCase::CaseSensitive)) return true;
-	UE_LOG(LogTemp, Warning, TEXT("EIArtUpscale: could not save collection %s"), *Manifest);
-	return false;
-}
+	// An archive entry or interface picture maps to one or two cache keys. An HD or
+	// ineligible entry has no keys. The cache paths never come from the file.
+	TMap<FString, FString> Previous, Sources;
+	TSet<FString> Ready, Existing, Repairs;
+	bool bFilesUnchanged = false;
+	int64 StartStamp = 0;
+
+	static TSet<FString> Outputs()
+	{
+		TSet<FString> Keys;
+		IFileManager::Get().IterateDirectoryStat(*CacheDirectory(), [&Keys](const TCHAR* Name, const FFileStatData& Stat)
+		{
+			if (!Stat.bIsDirectory && Stat.FileSize > 0 && FPaths::GetExtension(Name) == TEXT("z"))
+				Keys.Add(FPaths::GetBaseFilename(Name));
+			return true;
+		});
+		return Keys;
+	}
+
+	void Load(const FString& Path)
+	{
+		StartStamp = OutputStamp();
+		Repairs = PendingRepairs();
+		for (const FString& File : {Path, Path + TEXT(".partial")})
+		{
+			FString Body;
+			if (!ReadIndex(File, Body)) continue;
+			TArray<FString> Lines;
+			Body.ParseIntoArrayLines(Lines);
+			if (Lines.IsEmpty()) continue;
+			bFilesUnchanged = StartStamp && File == Path && Lines[0].EndsWith(FString::Printf(TEXT("|%lld"), StartStamp));
+			for (int32 I = 1; I < Lines.Num(); ++I)
+			{
+				const FString& Line = Lines[I];
+				if (Line.Len() != 40 && Line.Len() != 80 && Line.Len() != 120) continue;
+				bool bValid = true;
+				for (TCHAR C : Line) bValid &= FChar::IsHexDigit(C);
+				if (bValid) Previous.Add(Line.Left(40), Line.Mid(40));
+			}
+		}
+		// One directory walk on migration, resume or external edits. No inflating predictions.
+		if (!bFilesUnchanged) Existing = Outputs();
+	}
+
+	bool AdoptLegacy(const FString& Id)
+	{
+		if (bFilesUnchanged || !Previous.IsEmpty()) return false;
+		const FString File = CacheDirectory() / (TEXT("prepared-") + Id + TEXT(".txt"));
+		const int64 Size = IFileManager::Get().FileSize(*File);
+		TArray<FString> Keys;
+		if (Size <= 0 || Size > 32 * 1024 * 1024 || !FFileHelper::LoadFileToStringArray(Keys, *File) || Keys.IsEmpty()) return false;
+		for (const FString& Key : Keys) if (Key.Len() != 40 || Repairs.Contains(Key) || !Existing.Contains(Key)) return false;
+		for (const FString& Key : Keys) Ready.Add(Key);
+		return true;
+	}
+
+	bool Save(const FString& Path, const FString& Id, bool bComplete = true)
+	{
+		IFileManager& Files = IFileManager::Get();
+		Files.MakeDirectory(*FPaths::GetPath(Path), true);
+		int64 Stamp = OutputStamp();
+		if (bComplete && StartStamp != Stamp)
+		{
+			// A successful write moves the folder clock. Don't sign off on a file removed concurrently.
+			const TSet<FString> Present = Outputs();
+			for (const FString& Key : Ready) if (!Present.Contains(Key)) { Stamp = 0; break; }
+		}
+		const FString Partial = Path + TEXT(".partial");
+		const FString& Destination = bComplete ? Path : Partial;
+		if (!bComplete)
+		{
+			// A cancellation or a failed read must never replace a complete index or
+			// forget the unvisited tail. Recheck availability on the next pass.
+			for (const auto& Entry : Previous) if (!Sources.Contains(Entry.Key)) Sources.Add(Entry.Key, Entry.Value);
+		}
+		FString Body = (bComplete ? Id : FString(TEXT("partial"))) + FString::Printf(TEXT("|%lld\n"), Stamp);
+		TArray<FString> Names;
+		Body.Reserve(Body.Len() + Sources.Num() * 121);
+		Sources.GenerateKeyArray(Names);
+		Names.Sort();
+		for (const FString& Name : Names) Body += Name + Sources.FindChecked(Name) + TEXT("\n");
+		// An old receipt has output keys only. Keep them for repair detection until the first input change.
+		if (Sources.IsEmpty())
+		{
+			Names = Ready.Array();
+			Names.Sort();
+			for (const FString& Key : Names) Body += TEXT("+") + Key + TEXT("\n");
+		}
+		const FString Text = Digest(Body) + TEXT("\n") + Body;
+		if (EIAtomicFile::WriteString(Destination, Text))
+		{
+			if (bComplete) Files.Delete(*Partial, false, false, true);
+			return true;
+		}
+		// Another process may be holding the same completed receipt open.
+		FString ExistingText;
+		return FFileHelper::LoadFileToString(ExistingText, *Destination) && ExistingText.Equals(Text, ESearchCase::CaseSensitive);
+	}
+
+	bool Available(const FString& Directory, const FString& Key)
+	{
+		if (Ready.Contains(Key)) return true;
+		IFileManager& Files = IFileManager::Get();
+		if (Repairs.Contains(Key) && Files.FileExists(*RepairPath(Key))) return false;
+		// Another launch can finish a variant after the directory walk.
+		if (!Existing.Contains(Key) && Files.FileSize(*(Directory / (Key + TEXT(".z")))) <= 0) return false;
+		Ready.Add(Key);
+		return true;
+	}
+
+	bool Reuse(const FString& Directory, const FString& Id)
+	{
+		const FString* Keys = Previous.Find(Id);
+		if (!Keys) return false;
+		for (int32 I = 0; I < Keys->Len(); I += 40)
+		{
+			const FString Key = Keys->Mid(I, 40);
+			if (bFilesUnchanged && !Repairs.Contains(Key)) Ready.Add(Key);
+			else if (!Available(Directory, Key)) return false;
+		}
+		Sources.Add(Id, *Keys);
+		return true;
+	}
+};
 
 class FPreparation final : public FRunnable
 {
 	const TArray<FArchiveInput> Inputs;
 	const TArray<FString> InterfaceArt;
-	const FString Manifest;
+	const TArray<FString> PictureIds;
+	const FString Collection;
 	const int32 Limit;
 	const FString Directory = CacheDirectory();
 	FRunnableThread* Thread = nullptr;
-	std::atomic<int32> Processed{0}, Total{0}, Failed{0}, SkippedHD{0};
-	std::atomic<bool> Running{true};
-	std::atomic<bool> Stopping{false};
+	std::atomic<int32> Processed{0}, Total{0}, Failed{0}, Generated{0}, Decoded{0};
+	std::atomic<bool> Running{true}, Stopping{false};
+	std::atomic<double> ShowProgressAt{TNumericLimits<double>::Max()};
 
-	bool Prepare(const ei::Image& Source, bool bWrap, TSet<FString>& Ready, TUniquePtr<FNeuralBackend>& Backend)
+	bool Prepare(const ei::Image& Source, bool bWrap, FArtIndex& Index, FString& Keys, TUniquePtr<FNeuralBackend>& Backend)
 	{
 		const FString Key = CacheKey(Source, bWrap);
-		if (Ready.Contains(Key)) return true;
-		const FString Path = Directory / (Key + TEXT(".z"));
-		if (!ReadCache(Path, Source.width * 2, Source.height * 2).valid())
+		Keys += Key;
+		if (Index.Available(Directory, Key)) return true;
+		if (!Backend)
 		{
-			if (!Backend) Backend = MakeUnique<FNeuralBackend>();
-			ei::Image Prepared = Backend->Upscale(Source, bWrap, Stopping);
-			if (Stopping.load()) return false;
-			if (!Prepared.valid())
-			{
-				Prepared = ei::surface::upscale2x(Source, bWrap);
-				UE_LOG(LogTemp, Verbose, TEXT("EIArtUpscale: Lanczos CPU %dx%d"), Source.width, Source.height);
-			}
-			if (!Prepared.valid() || Stopping.load()) return false;
-			PreserveAlpha(Source, Prepared);
-			if (!WriteCache(Path, Prepared)) return false;
+			// Don't take focus for a quick repair or one new picture in a release.
+			// A cold build shows Cancel immediately. Longer updates offer it after 3 s of real work.
+			const bool bCold = Index.Existing.IsEmpty() && Index.Previous.IsEmpty();
+			ShowProgressAt.store(FPlatformTime::Seconds() + (bCold ? 0.0 : 3.0));
+			Backend = MakeUnique<FNeuralBackend>();
 		}
-		Ready.Add(Key);
+		ei::Image Prepared = Backend->Upscale(Source, bWrap, Stopping);
+		if (Stopping.load()) return false;
+		if (!Prepared.valid())
+		{
+			Prepared = ei::surface::upscale2x(Source, bWrap);
+			UE_LOG(LogTemp, Verbose, TEXT("EIArtUpscale: Lanczos CPU %dx%d"), Source.width, Source.height);
+		}
+		if (!Prepared.valid() || Stopping.load()) return false;
+		if (Index.Available(Directory, Key)) return true;
+		PreserveAlpha(Source, Prepared);
+		if (!WriteCache(Directory / (Key + TEXT(".z")), Prepared)) return false;
+		if (Index.Repairs.Contains(Key)) IFileManager::Get().Delete(*RepairPath(Key), false, false, true);
+		++Generated;
+		Index.Ready.Add(Key);
 		return true;
 	}
 
 public:
-	FPreparation(TArray<FArchiveInput> InInputs, TArray<FString> InInterfaceArt, FString InManifest, int32 InLimit)
-		: Inputs(MoveTemp(InInputs)), InterfaceArt(MoveTemp(InInterfaceArt)), Manifest(MoveTemp(InManifest)), Limit(InLimit) {}
+	FPreparation(TArray<FArchiveInput> InInputs, TArray<FString> InInterfaceArt, TArray<FString> InPictureIds,
+		FString InCollection, int32 InLimit)
+		: Inputs(MoveTemp(InInputs)), InterfaceArt(MoveTemp(InInterfaceArt)), PictureIds(MoveTemp(InPictureIds)),
+		  Collection(MoveTemp(InCollection)), Limit(InLimit)
+	{}
 
 	~FPreparation()
 	{
@@ -493,7 +677,8 @@ public:
 	FProgress Progress() const
 	{
 		const bool bRunning = Running.load();
-		return {Processed.load(), Total.load(), Failed.load(), bRunning, Stopping.load()};
+		const bool bShow = FPlatformTime::Seconds() >= ShowProgressAt.load();
+		return {Processed.load(), Total.load(), Failed.load(), bRunning, Stopping.load(), bShow, Decoded.load(), Generated.load()};
 	}
 
 	uint32 Run() override
@@ -502,10 +687,23 @@ public:
 		{
 			std::unique_ptr<ei::ResArchive> Handle;
 			std::vector<std::string> Names;
-			bool bRedress = false;
+			const FArchiveInput* Input;
 		};
 		try
 		{
+			const double StartTime = FPlatformTime::Seconds();
+			FArtIndex Index;
+			const FString Manifest = IndexPath(Inputs, Limit);
+			Index.Load(Manifest);
+			if (Index.AdoptLegacy(Collection))
+			{
+				if (!Index.Save(Manifest, Collection)) ++Failed;
+				UE_LOG(LogTemp, Display, TEXT("EIArtUpscale: adopted %d cached variants, %d errors, 0 decoded, 0 generated in %.3f s"),
+					Index.Ready.Num(), Failed.load(), FPlatformTime::Seconds() - StartTime);
+				Running.store(false);
+				return 0;
+			}
+			int32 SkippedHD = 0;
 			TArray<FArchive> Archives;
 			Total = InterfaceArt.Num();
 			for (const FArchiveInput& Input : Inputs)
@@ -518,53 +716,86 @@ public:
 					continue;
 				}
 				Archive->overrides = Input.Overrides;
+				Archive->flipped = Input.Flipped;
 				auto Names = Archive->namesWithSuffix(".mmp");
 				Total += int32(Names.size());
-				Archives.Add({MoveTemp(Archive), MoveTemp(Names), Input.bRedress});
+				Archives.Add({MoveTemp(Archive), MoveTemp(Names), &Input});
 			}
 			TUniquePtr<FNeuralBackend> Backend;
-			TSet<FString> Ready;
 			for (const FArchive& Archive : Archives)
 			{
 				for (const std::string& Name : Archive.Names)
 				{
 					if (Stopping.load()) break;
-					const ei::Image Source = ei::mmp::decode(Archive.Handle->read(Name));
+					const FString Id = Archive.Input->Id(Name);
+					if (Index.Reuse(Directory, Id))
+					{
+						++Processed;
+						continue;
+					}
+					const auto Bytes = Archive.Handle->read(Name);
+					if (Bytes.empty())
+					{
+						// An I/O failure is not an intentional HD skip. Keep the member retryable.
+						UE_LOG(LogTemp, Warning, TEXT("EIArtUpscale: could not read %s"), UTF8_TO_TCHAR(Name.c_str()));
+						++Failed;
+						++Processed;
+						continue;
+					}
+					++Decoded;
+					const ei::Image Source = ei::mmp::decode(Bytes);
 					// CL-200: a pack's larger replacement (HD land atlases) is used as it is; preparing it was wasted.
 					const bool bReplaced = Archive.Handle->overrides && Archive.Handle->overrides->count(Name) != 0;
 					const bool bAuthoredHD = bReplaced && Source.valid()
 						&& !ei::surface::upscaleReplacement(Source.width, ei::mmp::decode(Archive.Handle->readOriginal(Name)).width);
 					if (bAuthoredHD) ++SkippedHD;
+					FString Keys;
+					bool bOk = true;
 					if (!bAuthoredHD && Eligible(Source, Limit))
 					{
-						const bool bWrapped = Prepare(Source, true, Ready, Backend);
-						const bool bClamped = Archive.bRedress || Prepare(Source, false, Ready, Backend);
-						if ((!bWrapped || !bClamped) && !Stopping.load())
-						{
-							UE_LOG(LogTemp, Warning, TEXT("EIArtUpscale: could not prepare %s"), UTF8_TO_TCHAR(Name.c_str()));
-							++Failed;
-						}
+						bOk = Prepare(Source, true, Index, Keys, Backend)
+							&& (Archive.Input->bRedress || Prepare(Source, false, Index, Keys, Backend));
+					}
+					if (bOk) Index.Sources.Add(Id, MoveTemp(Keys));
+					else if (!Stopping.load())
+					{
+						UE_LOG(LogTemp, Warning, TEXT("EIArtUpscale: could not prepare %s"), UTF8_TO_TCHAR(Name.c_str()));
+						++Failed;
 					}
 					++Processed;
 				}
 			}
-			for (const FString& Path : InterfaceArt)
+			for (int32 I = 0; I < InterfaceArt.Num() && !Stopping.load(); ++I)
 			{
-				if (Stopping.load()) break;
-				FImage Loaded;
-				const bool bLoaded = FImageUtils::LoadImage(*Path, Loaded);
-				const ei::Image Source = bLoaded ? EIArtUpscale::InterfaceImage(Loaded) : ei::Image();
-				if ((!bLoaded || (Eligible(Source, Limit) && !Prepare(Source, false, Ready, Backend)))
-					&& !Stopping.load())
+				const FString& Id = PictureIds[I];
+				if (!Index.Reuse(Directory, Id))
 				{
-					UE_LOG(LogTemp, Warning, TEXT("EIArtUpscale: could not prepare interface art %s"), *Path);
-					++Failed;
+					++Decoded;
+					const FString& Path = InterfaceArt[I];
+					FImage Loaded;
+					const bool bLoaded = FImageUtils::LoadImage(*Path, Loaded);
+					const ei::Image Source = bLoaded ? EIArtUpscale::InterfaceImage(Loaded) : ei::Image();
+					FString Keys;
+					if (bLoaded && (!Eligible(Source, Limit) || Prepare(Source, false, Index, Keys, Backend)))
+						Index.Sources.Add(Id, MoveTemp(Keys));
+					else if (!Stopping.load())
+					{
+						UE_LOG(LogTemp, Warning, TEXT("EIArtUpscale: could not prepare interface art %s"), *Path);
+						++Failed;
+					}
 				}
 				++Processed;
 			}
-			if (!Stopping.load() && Failed.load() == 0 && (Ready.IsEmpty() || !SaveCollection(Manifest, Ready))) ++Failed;
-			UE_LOG(LogTemp, Display, TEXT("EIArtUpscale: processed %d of %d artworks, %d cached variants, %d authored HD kept, %d errors"),
-				Processed.load(), Total.load(), Ready.Num(), SkippedHD.load(), Failed.load());
+			const bool bComplete = !Stopping.load() && !Failed.load();
+			// Checkpoint even a cancelled pass. Only a complete one can skip the worker next time.
+			if ((bComplete || !Index.Sources.IsEmpty()) && !Index.Save(Manifest, Collection, bComplete))
+			{
+				UE_LOG(LogTemp, Warning, TEXT("EIArtUpscale: could not save %s"), *Manifest);
+				++Failed;
+			}
+			UE_LOG(LogTemp, Display, TEXT("EIArtUpscale: processed %d of %d artworks, %d cached variants, %d authored HD kept, %d errors, %d decoded, %d generated in %.3f s"),
+				Processed.load(), Total.load(), Index.Ready.Num(), SkippedHD, Failed.load(), Decoded.load(), Generated.load(),
+				FPlatformTime::Seconds() - StartTime);
 		}
 		catch (const std::exception& Error)
 		{
@@ -608,8 +839,17 @@ ei::Image EIArtUpscale::Resolve(const ei::Image& Source, bool bWrap, int32 MaxTe
 {
 	using namespace Detail;
 	if (!Eligible(Source, MaxTextureSide)) return {};
-	const FString Path = CacheDirectory() / (CacheKey(Source, bWrap) + TEXT(".z"));
+	const FString Key = CacheKey(Source, bWrap);
+	const FString Path = CacheDirectory() / (Key + TEXT(".z"));
 	ei::Image Ready = ReadCache(Path, Source.width * 2, Source.height * 2);
+	if (Ready.valid()) ei::surface::reconstruct2x(Source, Ready, bWrap);
+	else if (IFileManager::Get().FileExists(*Path))
+	{
+		// Inflation happens only when drawing. A damaged entry falls back immediately.
+		// A separate marker survives other launches saving their own completed index.
+		const FString Marker = RepairPath(Key);
+		if (!IFileManager::Get().FileExists(*Marker)) EIAtomicFile::WriteString(Marker, TEXT("repair"));
+	}
 	Ready.name = Source.name;
 	return Ready;
 }
@@ -636,9 +876,10 @@ bool EIArtUpscale::Start(const ei::GameData& ActiveGame, const TArray<FString>& 
 	TArray<FString> SortedArt = InterfaceArt;
 	SortedArt.Sort();
 	const int32 Limit = TextureLimit();
-	FString Manifest = ManifestPath(Inputs, SortedArt, Limit);
-	if (CollectionReady(Manifest)) return false;
-	Preparation = MakeUnique<FPreparation>(MoveTemp(Inputs), MoveTemp(SortedArt), MoveTemp(Manifest), Limit);
+	TArray<FString> PictureIds;
+	FString Collection = CollectionId(Inputs, SortedArt, Limit, &PictureIds);
+	if (CollectionReady(IndexPath(Inputs, Limit), Collection)) return false;
+	Preparation = MakeUnique<FPreparation>(MoveTemp(Inputs), MoveTemp(SortedArt), MoveTemp(PictureIds), MoveTemp(Collection), Limit);
 	if (Preparation->Launch()) return true;
 	Preparation.Reset();
 	return false;
@@ -660,7 +901,6 @@ void EIArtUpscale::Shutdown()
 }
 
 #if WITH_DEV_AUTOMATION_TESTS
-#include "EINativePath.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/AutomationTest.h"
 
@@ -742,7 +982,8 @@ bool FEIArtUpscaleTest::RunTest(const FString&)
 	ei::GameData OtherLocator;
 	OtherLocator.root = TCHAR_TO_UTF8(*Expansion);
 	AddArchives(Inputs, OtherLocator, nullptr);
-	const FString Manifest = ManifestPath(Inputs, {}, EIArtUpscale::TextureLimit());
+	const FString Manifest = IndexPath(Inputs, EIArtUpscale::TextureLimit());
+	const FString Collection = CollectionId(Inputs, {}, EIArtUpscale::TextureLimit());
 	{
 		// CL-544: the same interface art from another version's install folder, written at another time, is the
 		// same collection; changed pixels are not.
@@ -752,16 +993,16 @@ bool FEIArtUpscaleTest::RunTest(const FString&)
 		TestTrue(TEXT("two installs' art is written"), FFileHelper::SaveArrayToFile(Png, *Old) && FFileHelper::SaveArrayToFile(Png, *New));
 		IFileManager::Get().SetTimeStamp(*Old, FDateTime(2026, 12, 1));
 		const int32 Limit = EIArtUpscale::TextureLimit();
-		TestEqual(TEXT("a new version's unchanged art keeps the completed collection"), ManifestPath(Inputs, {New}, Limit), ManifestPath(Inputs, {Old}, Limit));
-		TestNotEqual(TEXT("art in another folder is another picture"), ManifestPath(Inputs, {Fixture / TEXT("game/2.1.1/ArenaUI/portraits/aegis.png")}, Limit), ManifestPath(Inputs, {Old}, Limit));
+		TestEqual(TEXT("a new version's unchanged art keeps the completed collection"), CollectionId(Inputs, {New}, Limit), CollectionId(Inputs, {Old}, Limit));
+		TestNotEqual(TEXT("art in another folder is another picture"), CollectionId(Inputs, {Fixture / TEXT("game/2.1.1/ArenaUI/portraits/aegis.png")}, Limit), CollectionId(Inputs, {Old}, Limit));
 		const TArray<uint8> Changed = {0x89, 'P', 'N', 'G', 1, 2, 4};
 		FFileHelper::SaveArrayToFile(Changed, *New);
-		TestNotEqual(TEXT("changed art is prepared again"), ManifestPath(Inputs, {New}, Limit), ManifestPath(Inputs, {Old}, Limit));
+		TestNotEqual(TEXT("changed art is prepared again"), CollectionId(Inputs, {New}, Limit), CollectionId(Inputs, {Old}, Limit));
 	}
 	if (!TestTrue(TEXT("Preparation starts with the installed roots"), EIArtUpscale::Start(Locator, {Expansion}))) return false;
 
 	const double Deadline = FPlatformTime::Seconds() + 30;
-	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Source = MoveTemp(Source), Other = MoveTemp(Other), Path, Fixture, Base, Expansion, Manifest, Deadline]()
+	ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Source = MoveTemp(Source), Other = MoveTemp(Other), Path, Fixture, Base, Expansion, Manifest, Collection, Deadline]()
 	{
 		const auto P = EIArtUpscale::Progress();
 		if (P.bRunning)
@@ -773,11 +1014,16 @@ bool FEIArtUpscaleTest::RunTest(const FString&)
 		}
 		TestEqual(TEXT("Both archive members were processed"), P.Processed, 2);
 		TestEqual(TEXT("Every cache entry was written"), P.Failed, 0);
+		TestEqual(TEXT("Two originals were decoded"), P.Decoded, 2);
+		TestEqual(TEXT("Both sampler variants were generated for both originals"), P.Generated, 4);
 		const ei::Image Ready = ReadCache(Path, Source.width * 2, Source.height * 2);
 		if (!TestTrue(TEXT("The preparation worker wrote a valid cache entry"), Ready.valid())) return true;
 		const ei::Image Reloaded = EIArtUpscale::Resolve(Source, false, 16);
-		TestTrue(TEXT("The next request reads identical cached pixels"),
-			Reloaded.valid() && Reloaded.rgba() == Ready.rgba());
+		ei::Image ExpectedArt = Ready;
+		ei::surface::reconstruct2x(Source, ExpectedArt, false);
+		TestTrue(TEXT("The next request restores detail from the source without changing the saved prediction"),
+			Reloaded.valid() && Reloaded.rgba() == ExpectedArt.rgba() && Reloaded.rgba() != Ready.rgba()
+			&& ReadCache(Path, Ready.width, Ready.height).mips == Ready.mips);
 		TestTrue(TEXT("Art from an unvisited installed campaign is already cached"), EIArtUpscale::Resolve(Other, true, 16).valid());
 		bool bAlphaMatches = true, bRgbChanged = false;
 		for (int32 Y = 0; Y < Ready.height; ++Y)
@@ -792,34 +1038,94 @@ bool FEIArtUpscaleTest::RunTest(const FString&)
 		}
 		TestTrue(TEXT("Alpha coverage matches the authored pixels"), bAlphaMatches);
 		TestTrue(TEXT("RGB contains newly resolved detail"), bRgbChanged);
-		TestTrue(TEXT("The completed collection has a durable receipt"), CollectionReady(Manifest));
+		TestTrue(TEXT("The completed collection has a durable receipt"), CollectionReady(Manifest, Collection));
 		// Another launch can reach the menu and read its receipt while this worker finishes.
-		TSet<FString> Expected;
-		for (const ei::Image* Input : {&Source, &Other})
-			for (bool bWrap : {false, true}) Expected.Add(CacheKey(*Input, bWrap));
+		FArtIndex Index;
+		Index.Load(Manifest);
+		Index.Sources = Index.Previous;
+		TestEqual(TEXT("Each archive member has a durable record"), Index.Sources.Num(), 2);
 		{
 			IPlatformFile& Platform = FPlatformFileManager::Get().GetPlatformFile();
 			TUniquePtr<IFileHandle> ArtReader(Platform.OpenRead(*Path));
 			TUniquePtr<IFileHandle> ReceiptReader(Platform.OpenRead(*Manifest));
 			TestTrue(TEXT("The first launch is reading the artwork and receipt"), ArtReader.IsValid() && ReceiptReader.IsValid());
-			TestTrue(TEXT("The second launch can use the first launch's completed artwork"), WriteCache(Path, Ready));
-			TestTrue(TEXT("The second launch accepts the same completed collection"), SaveCollection(Manifest, Expected));
+			TestTrue(TEXT("The second launch accepts the same completed collection"), Index.Save(Manifest, Collection));
 			if (PLATFORM_WINDOWS)
 			{
-				Expected.Remove(CacheKey(Source, false));
-				TestFalse(TEXT("A locked receipt for different artwork cannot satisfy the second launch"), SaveCollection(Manifest, Expected));
+				Index.Sources.Reset();
+				TestFalse(TEXT("A locked receipt for different artwork cannot satisfy the second launch"), Index.Save(Manifest, Collection));
 			}
 		}
 		ei::GameData Warm;
 		Warm.root = TCHAR_TO_UTF8(*Base);
 		TestFalse(TEXT("The same inputs do not start a second preparation"), EIArtUpscale::Start(Warm, {Expansion}));
 		EIArtUpscale::Shutdown();
-		IFileManager& Files = IFileManager::Get();
-		for (const ei::Image* Input : {&Source, &Other})
-			for (bool bWrap : {false, true})
-				Files.Delete(*(CacheDirectory() / (CacheKey(*Input, bWrap) + TEXT(".z"))));
-		Files.Delete(*Manifest);
-		Files.DeleteDirectory(*Fixture, false, true);
+		{
+			// A repair is requested while another process has the complete receipt in memory.
+			FArtIndex Concurrent;
+			Concurrent.Load(Manifest);
+			Concurrent.Sources = Concurrent.Previous;
+			TArray<uint8> Damaged;
+			Damaged.SetNumZeroed(32);
+			TestTrue(TEXT("Damage one prepared variant"), FFileHelper::SaveArrayToFile(Damaged, *Path));
+			AddExpectedErrorPlain(TEXT("appUncompressMemoryZLIB failed"), EAutomationExpectedErrorFlags::Contains, 0);
+			AddExpectedErrorPlain(TEXT("FCompression::UncompressMemory - Failed to uncompress memory (32/560)"), EAutomationExpectedErrorFlags::Contains, 1);
+			TestFalse(TEXT("Drawing uses the original when a prediction is damaged"), EIArtUpscale::Resolve(Source, false, 16).valid());
+			TestTrue(TEXT("The concurrent writer completes"), Concurrent.Save(Manifest, Collection));
+			TestFalse(TEXT("An outstanding repair survives a newly saved directory stamp"), CollectionReady(Manifest, Collection));
+			FArtIndex Partial;
+			Partial.Load(Manifest);
+			TestTrue(TEXT("Resume must work even when only a checkpoint survives"), IFileManager::Get().Delete(*Manifest));
+			TestTrue(TEXT("Cancel before processing the second campaign"), Partial.Save(Manifest, Collection, false));
+			FArtIndex Resume;
+			Resume.Load(Manifest);
+			TestEqual(TEXT("Cancel kept both unvisited source records"), Resume.Previous.Num(), 2);
+		}
+		if (!TestTrue(TEXT("The next menu schedules repair"), EIArtUpscale::Start(Warm, {Expansion}))) return true;
+		ADD_LATENT_AUTOMATION_COMMAND(FFunctionLatentCommand([this, Source, Other, Path, Fixture, Manifest, Collection, Deadline]()
+		{
+			const auto Repair = EIArtUpscale::Progress();
+			if (Repair.bRunning && FPlatformTime::Seconds() < Deadline) return false;
+			EIArtUpscale::Shutdown();
+			TestFalse(TEXT("Repair finished in time"), Repair.bRunning);
+			TestEqual(TEXT("Only the damaged image was decoded"), Repair.Decoded, 1);
+			TestEqual(TEXT("Only the damaged sampler variant was regenerated"), Repair.Generated, 1);
+			TestEqual(TEXT("Repair succeeded"), Repair.Failed, 0);
+			TestTrue(TEXT("Repair cleared the pending marker and checkpoint"), CollectionReady(Manifest, Collection)
+				&& !IFileManager::Get().FileExists(*(Manifest + TEXT(".partial"))));
+			const ei::Image Restored = ReadCache(Path, Source.width * 2, Source.height * 2);
+			if (!TestTrue(TEXT("The restored file decodes"), Restored.valid())) return true;
+			{
+				TUniquePtr<IFileHandle> ArtReader(FPlatformFileManager::Get().GetPlatformFile().OpenRead(*Path));
+				TestTrue(TEXT("The second launch can use the first launch's completed artwork"), WriteCache(Path, Restored));
+			}
+			IFileManager& Files = IFileManager::Get();
+			// A matching collection-2 receipt from a stock release can be adopted
+			// without opening the archives, looking up each file or running inference.
+			Files.Delete(*Manifest);
+			const FString Legacy = CacheDirectory() / (TEXT("prepared-") + Collection + TEXT(".txt"));
+			TArray<FString> LegacyKeys;
+			for (const ei::Image* Input : {&Source, &Other})
+				for (bool bWrap : {false, true}) LegacyKeys.Add(CacheKey(*Input, bWrap));
+			TestTrue(TEXT("Write a previous release's key list"), EIAtomicFile::WriteString(Legacy, FString::Join(LegacyKeys, TEXT("\n"))));
+			FArtIndex Adopt;
+			Adopt.Load(Manifest);
+			TestTrue(TEXT("Adopt all four cached variants"), Adopt.AdoptLegacy(Collection) && Adopt.Ready.Num() == 4);
+			TestTrue(TEXT("An adopted collection survives restart"), Adopt.Save(Manifest, Collection) && CollectionReady(Manifest, Collection));
+			Files.Delete(*Path);
+			if (PLATFORM_WINDOWS) TestFalse(TEXT("Immediate deletion invalidates the directory stamp"), CollectionReady(Manifest, Collection));
+			Files.Delete(*Legacy);
+			FArtIndex Race;
+			Race.Load(Manifest);
+			TestTrue(TEXT("A concurrent launch finishes after the directory walk"), WriteCache(Path, Restored));
+			TestTrue(TEXT("Skip inference for the concurrent write"), Race.Available(CacheDirectory(), CacheKey(Source, false)));
+			for (const ei::Image* Input : {&Source, &Other})
+				for (bool bWrap : {false, true})
+					Files.Delete(*(CacheDirectory() / (CacheKey(*Input, bWrap) + TEXT(".z"))));
+			Files.Delete(*Manifest);
+			Files.DeleteDirectory(*Fixture, false, true);
+			return true;
+		}));
 		return true;
 	}));
 	return true;

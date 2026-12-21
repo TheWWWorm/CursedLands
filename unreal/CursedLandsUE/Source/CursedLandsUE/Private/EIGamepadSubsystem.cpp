@@ -84,7 +84,7 @@ class FObserver : public IInputProcessor
         {
             if (E.GetKey().IsGamepadKey())
                 return E.IsRepeat() || P->Key(E.GetKey(), true, E.GetInputDeviceId().GetId());
-            if (!Bridging)
+            if (ei::pad::keyboardTakesOver(true, E.IsRepeat(), Bridging))
                 P->Keyboard();
         }
         return false;
@@ -112,17 +112,31 @@ class FObserver : public IInputProcessor
         }
         return false;
     }
+    // Slate processes this observer first, including pointer events consumed by menus. Send each real
+    // motion to the local field once. Outside a campaign the pad still yields to the mouse.
+    void Pointer(const FPointerEvent& E)
+    {
+        auto* P = Owner.Get();
+        if (!P || Bridging || !P->OwnsViewportInput()) return;
+        if (auto* Seat = Cast<AEICampaignViewController>(P->GetWorld()->GetFirstPlayerController()))
+            Seat->RecordInputDeviceMouse(E.GetCursorDelta(), E.IsTouchEvent());
+        else if (!E.IsTouchEvent()) P->Mouse(E.GetCursorDelta());
+    }
     bool HandleMouseMoveEvent(FSlateApplication &, const FPointerEvent &E) override
     {
-        if (auto *P = Owner.Get(); P && P->OwnsViewportInput() && !Bridging && !E.IsTouchEvent())
-            P->Mouse(E.GetCursorDelta());
+        Pointer(E);
         return false;
     }
-    bool HandleMouseButtonDownEvent(FSlateApplication &, const FPointerEvent &) override
+    bool HandleMouseButtonUpEvent(FSlateApplication &, const FPointerEvent &E) override
     {
-        EITip::NotePress();  // TipLayer._input: a mouse press hides the tip
-        if (auto *P = Owner.Get(); P && P->OwnsViewportInput() && !Bridging)
-            P->Keyboard();
+        if (E.IsTouchEvent()) Pointer(E);
+        return false;
+    }
+    bool HandleMouseButtonDownEvent(FSlateApplication &, const FPointerEvent &E) override
+    {
+        EITip::NotePress();
+        if (E.IsTouchEvent()) Pointer(E);
+        else if (auto *P = Owner.Get(); P && P->OwnsViewportInput() && !Bridging) P->Keyboard();
         return false;
     }
 };
@@ -150,12 +164,8 @@ namespace EIGamepadRing
 {
 TSharedPtr<SEIEscMenu> SeatEscMenu(UWorld *World)
 {
-    if (!World)
-        return nullptr;
-    if (const auto *Play = World->GetAuthGameMode<AEIPlayGameMode>())
-        return Play->EscMenu;
-    const auto *Guest = Cast<AEICoopSessionPlayerController>(World->GetFirstPlayerController());
-    return Guest ? Guest->GuestEscMenu() : nullptr;
+    auto* Seat = World ? Cast<AEICampaignViewController>(World->GetFirstPlayerController()) : nullptr;
+    return Seat ? Seat->FieldEscMenu() : nullptr;
 }
 }
 namespace
@@ -222,7 +232,7 @@ void UEIGamepadSubsystem::OnConnection(EInputDeviceConnectionState NewState, FPl
     if (bWheelPaused && PC->IsPaused())
         bWheelPaused = false;  // AUD-28a3b7b: the wheel's pause becomes the game's; the clock's pause is a toggle
     else
-        PC->SetClockSector(0);  // Game.set_speed(0)
+        PC->FieldClock(0);  // Game.set_speed(0)
 }
 void UEIGamepadSubsystem::Deinitialize()
 {
@@ -329,19 +339,8 @@ bool UEIGamepadSubsystem::Key(FKey K, bool Down, int32 Device, bool Simulated)
         return true;
     }
     const int32 BeforeDevice = State.device;
-    const bool Accepted =
-        State.button(Device, TCHAR_TO_UTF8(*B), Down, FPlatformTime::Seconds(), R, RouteToken);
-    if (Accepted)
-    {
-        if (BeforeDevice != State.device)
-            StopFeedback();
-        bSimulated = Simulated;
-    }
-    if (Driving())
-        if (auto *PC = Cast<AEIPlayerController>(GetWorld()->GetFirstPlayerController()))
-            PC->RecordInputDeviceKey(K, Down ? IE_Pressed : IE_Released, Down ? 1 : 0);
-    for (const auto &E : State.take())
-        Dispatch(E);
+    const auto Result = State.button(Device, TCHAR_TO_UTF8(*B), Down, FPlatformTime::Seconds(), R, RouteToken);
+    FinishPadInput(BeforeDevice, Result, Simulated);
     return true;
 }
 bool UEIGamepadSubsystem::Axis(FKey K, float Value, int32 Device, bool Simulated)
@@ -360,9 +359,7 @@ bool UEIGamepadSubsystem::Axis(FKey K, float Value, int32 Device, bool Simulated
     if (Index < 0)
         return true;
     State.config = EIGamepadRuntime::Config();
-    const bool Meaningful =
-        FMath::Abs(Value) >= FMath::Max(ei::pad::deadzone(State.config.movementDeadzone), .3) &&
-        (Index < 4 || Value >= ei::pad::TriggerOn);
+    const bool Meaningful = ei::pad::significantAxis(Index, Value, State.config);
     if (Device != State.device && Meaningful && State.config.enabled)
     {
         CloseWheel(false);
@@ -381,21 +378,23 @@ bool UEIGamepadSubsystem::Axis(FKey K, float Value, int32 Device, bool Simulated
     // Unreal Y is up; the Godot portable core uses screen-down Y.
     ++AnalogEvents;
     const int32 BeforeDevice = State.device;
-    const bool Accepted = State.axis(Device, Index, (Index == 1 || Index == 3) ? -Value : Value,
+    const auto Result = State.axis(Device, Index, (Index == 1 || Index == 3) ? -Value : Value,
                                      FPlatformTime::Seconds(), R, RouteToken);
-    if (Accepted)
-    {
-        if (BeforeDevice != State.device)
-            StopFeedback();
-        bSimulated = Simulated;
-    }
-    if (Driving())
-        if (auto *PC = Cast<AEIPlayerController>(GetWorld()->GetFirstPlayerController()))
-            PC->RecordInputDeviceKey(K, IE_Axis, Value);
-    for (const auto &E : State.take())
-        Dispatch(E);
+    FinishPadInput(BeforeDevice, Result, Simulated);
     return true;
 }
+void UEIGamepadSubsystem::FinishPadInput(int32 BeforeDevice, ei::pad::InputResult Result, bool Simulated)
+{
+    if (Result.activated)
+    {
+        if (BeforeDevice != State.device) StopFeedback();
+        bSimulated = Simulated;
+        if (auto* Seat = Cast<AEICampaignViewController>(GetWorld()->GetFirstPlayerController()))
+            Seat->RecordInputDevicePad();
+    }
+    for (const auto& E : State.take()) Dispatch(E);
+}
+
 bool UEIGamepadSubsystem::HardwareAttached() const
 {
     return FSlateApplication::IsInitialized() &&
@@ -563,9 +562,8 @@ void UEIGamepadSubsystem::Dispatch(const ei::pad::Event &E)
         {
             CloseWheel(false);
             // The field's Menu (hud.toggle_menu), on the seat the field's own Act reaches.
-            APlayerController* Seat = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr;
-            if (auto* Host = Cast<AEIPlayerController>(Seat)) Host->GamepadAction(TEXT("menu"));
-            else if (auto* Peer = Cast<AEICoopSessionPlayerController>(Seat)) Peer->GuestPadAction(TEXT("menu"), INDEX_NONE, false);
+            if (auto* Seat = GetWorld() ? Cast<AEICampaignViewController>(GetWorld()->GetFirstPlayerController()) : nullptr)
+                Seat->GamepadAction(TEXT("menu"));
             return;
         }
         case WheelButton::Ignore:
@@ -653,31 +651,20 @@ void UEIGamepadSubsystem::Dispatch(const ei::pad::Event &E)
     }
     if (!Field())
         return;
-    auto* Owner = GetWorld()->GetFirstPlayerController();
-    auto* PC = Cast<AEIPlayerController>(Owner);
-    auto* Guest = Cast<AEICoopSessionPlayerController>(Owner);
-    if (!PC && !Guest) return;
+    auto* Owner = Cast<AEICampaignViewController>(GetWorld()->GetFirstPlayerController());
+    if (!Owner) return;
     if (PanelDispatch(E))  // a notice over the field (the death notice) takes the pad first
         return;
     ++FieldEvents;
     const bool Mod = State.down("mod") && E.action != "mod";
     // direct_control.gd active() on either seat (CL-361): the chosen view, a usable leader or not.
-    const bool Direct = CastChecked<AEICampaignViewController>(Owner)->FieldDirectView();
+    const bool Direct = Owner->FieldDirectView();
     const bool ShowPointer = FieldPointer(Owner);
     const bool Tactical = !Direct && !ShowPointer;
     auto* Hud = Cast<AEIHUD>(Owner->GetHUD());
-    const auto Act = [&](const TCHAR* Name) {
-        if (PC) PC->GamepadAction(Name);
-        else Guest->GuestPadAction(Name, INDEX_NONE, Mod);
-    };
-    const auto Force = [&](bool Alt) {
-        const auto Stick = State.movement();
-        if (PC) PC->PadForced(Alt, PC->PadStickGround(Stick));
-        else Guest->GuestPadForced(Alt, Guest->GuestPadStickGround(Stick.x, Stick.y));
-    };
-    const auto CycleParty = [&](int32 Step) {
-        if (auto* Seat = Cast<AEICampaignViewController>(Owner)) Seat->FieldCycleParty(Step);  // ONE-cycle
-    };
+    const auto Act = [&](const TCHAR* Name) { Owner->GamepadAction(Name); };
+    const auto Force = [&](bool Alt) { Owner->FieldPadForced(Alt, Owner->PadStickGround(State.movement())); };
+    const auto CycleParty = [&](int32 Step) { Owner->FieldCycleParty(Step); };
     const FString Action = UTF8_TO_TCHAR(E.action.c_str());
     if (Down)
         SwitchChords.Remove(Action);
@@ -694,7 +681,7 @@ void UEIGamepadSubsystem::Dispatch(const ei::pad::Event &E)
     // RT is direct attack; its ordinary field role remains the game wheel.
     if (Down && E.action == "system" && Direct && !ShowPointer && !Mod)
     {
-        auto* Seat = CastChecked<AEICampaignViewController>(Owner);
+        auto* Seat = Owner;
         DirectTriggerSubject = Seat->DirectViewSubject();
         // direct_control.gd handle_pad's "down" sets _fire and calls attack(), which a pause or the stick's hold
         // refuses there and then. The press kept here until it was read struck once the clock ran again.
@@ -706,7 +693,7 @@ void UEIGamepadSubsystem::Dispatch(const ei::pad::Event &E)
     if (Down && E.action == "context" && !Direct)
     {
         // One rule on every seat (FieldPadContextChoice, CL-354).
-        auto* Field = CastChecked<AEICampaignViewController>(Owner);
+        auto* Field = Owner;
         switch (Field->FieldPadContextChoice(State.down("mod")))
         {
         case EIPadContext::CastSelf: Field->FieldPadCastSelf(); break;
@@ -771,25 +758,23 @@ void UEIGamepadSubsystem::Dispatch(const ei::pad::Event &E)
         if (Mod)
             Act(TEXT("aggression"));
         else
-            CastChecked<AEICampaignViewController>(Owner)->FieldClock(0);  // game.set_speed(0) on either seat (CL-355)
+            Owner->FieldClock(0);  // game.set_speed(0) on either seat (CL-355)
     }
     if (E.phase == Phase::Hold && E.action == "pause" && !Mod)
-        CastChecked<AEICampaignViewController>(Owner)->FieldPadSpeedHold();
+        Owner->FieldPadSpeedHold();
     // pad_field.gd:650-669: the D-pad keeps its field actions in every view (PAR-ccccfe5: before, only the tactical one);
     // direct_control.gd pad_action and _cursor_action take no D-pad press. The forced orders above stay tactical.
     if (Down && (E.action == "left" || E.action == "right"))
     {
         const int32 Step = E.action == "right" ? 1 : -1;
         if (Mod) { if (Hud) Hud->CyclePadPanelView(Step); }
-        else if (PC) PC->CyclePadTarget(Step);
-        else Guest->CycleGuestPadTarget(Step);
+        else Owner->FieldCyclePadTarget(Step);
     }
     if (Tap && E.action == "up")
         CycleParty(Mod ? -1 : 1);
     if (E.phase == Phase::Hold && E.action == "up" && !Mod)
     {
-        if (PC) PC->SelectAll();
-        else Guest->SelectAllKey();
+        Owner->SelectAllKey();
     }
     if (Tap && E.action == "down")
     {
@@ -962,17 +947,10 @@ void UEIGamepadSubsystem::Tick(float)
     // PadField._process's tactical frame, one function for either seat (CL-381): the soft target's refresh and the
     // right stick's turn and zoom, a living leader or not.
     if (auto* Seat = Cast<AEICampaignViewController>(Owner))
-        Seat->FieldPadTacticalStep(*this, bSteer, float(Dt));
-    // PadField on a guest: the movement stick walks and steers its own units (the host's GamepadStep's roles).
-    if (auto *Guest = Cast<AEICoopSessionPlayerController>(Owner))
     {
-        if (bSteer || Guest->PadWalk.actor() || Guest->bGuestPadSteering)
-        {
-            Guest->GamepadFieldStep(*this, bSteer, float(Dt));
-        }
+        Seat->FieldPadTacticalStep(*this, bSteer, float(Dt));
+        Seat->GamepadStep(*this, float(Dt));
     }
-    if (auto *PC = Cast<AEIPlayerController>(Owner))
-        PC->GamepadStep(*this, float(Dt));
     if (const auto *Seat = Cast<AEICampaignViewController>(Owner))
     {
         // PadField._rumble_poll / _light_poll on either seat (ONE-d4aec7c): an own unit falling, the leader's damage
@@ -1103,6 +1081,9 @@ bool UEIGamepadSubsystem::ApplyFeedback(IInputInterface *Output, int32 DefaultCo
 {
     // Merge through the PC's normal force-feedback update, so its following
     // zero/default update cannot immediately cancel a one-shot motor request.
+#if WITH_DEV_AUTOMATION_TESTS
+    if (bSimulated) ++SimulatedFeedbackUpdatesForTest;
+#endif
     if (bSimulated || !HardwareAttached() || State.device < 0)
         return false;
     if (!Driving() || RumbleUntil <= FPlatformTime::Seconds() || !Output)
@@ -1113,12 +1094,19 @@ bool UEIGamepadSubsystem::ApplyFeedback(IInputInterface *Output, int32 DefaultCo
     if (Mapper.GetInputDeviceConnectionState(Device) != EInputDeviceConnectionState::Connected ||
         !Mapper.RemapUserAndDeviceToControllerId(Mapper.GetUserForInputDevice(Device), Controller, Device))
         return false;
-    FForceFeedbackValues V;
-    V.LeftLarge = V.RightLarge = float(LastRumble.strong);
-    V.LeftSmall = V.RightSmall = float(LastRumble.weak);
-    Output->SetForceFeedbackChannelValues(Controller, V);
     FeedbackController = Controller;
     ++MotorCalls;
+    return WriteFeedback(*Output, Controller, DefaultController, LastRumble);
+}
+
+bool UEIGamepadSubsystem::WriteFeedback(IInputInterface& Output, int32 Controller, int32 DefaultController,
+                                       const ei::pad::Rumble& Pulse)
+{
+    FForceFeedbackValues V;
+    V.LeftLarge = V.RightLarge = float(Pulse.strong);
+    V.LeftSmall = V.RightSmall = float(Pulse.weak);
+    Output.SetForceFeedbackChannelValues(Controller, V);
+    // Let Unreal update its own device too when the player chose a different pad.
     return Controller == DefaultController;
 }
 
@@ -1178,12 +1166,8 @@ void UEIGamepadSubsystem::OpenWheel(const std::string &Action)
 {
     if (!Wheel.IsValid() || (!Wheel->bOpen && !Field()))
         return;
-    auto *PC = Cast<AEIPlayerController>(GetWorld()->GetFirstPlayerController());
-    // A co-op guest's wheel: its own pages and ring (EICoopGuestPadWheel.cpp).
-    auto *Guest = PC ? nullptr : Cast<AEICoopSessionPlayerController>(GetWorld()->GetFirstPlayerController());
-    if (!PC && !Guest)
-        return;
-    APlayerController *Owner = PC ? static_cast<APlayerController *>(PC) : Guest;
+    auto* Owner = Cast<AEICampaignViewController>(GetWorld()->GetFirstPlayerController());
+    if (!Owner) return;
     const bool WasOpen = Wheel->bOpen;
     if (WasOpen)
     {
@@ -1219,29 +1203,24 @@ void UEIGamepadSubsystem::OpenWheel(const std::string &Action)
     if (!WasOpen && Action == "context")
     {
         // open_ring: the soft target and the ground ahead
-        if (PC) PC->PadOpenRing(PC->PadStickGround(State.movement()));
-        else Guest->GuestPadOpenRing(Guest->GuestPadStickGround(State.movement().x, State.movement().y));
+        Owner->FieldPadOpenRing(Owner->PadStickGround(State.movement()));
     }
     const FString Kind = UTF8_TO_TCHAR(Wheel->Opener.c_str());
     TArray<FString> Labels, Commands;
     TArray<int32> Indices;
     TArray<AEIPlayerController::FPadEntryInfo> Info;
-    if (PC) PC->GamepadEntries(UTF8_TO_TCHAR(Wheel->Opener.c_str()), Wheel->Page, Labels, Commands, Indices, &Info);
-    else Guest->GuestPadEntries(UTF8_TO_TCHAR(Wheel->Opener.c_str()), Wheel->Page, Labels, Commands, Indices, &Info);
+    Owner->GamepadEntries(Kind, Wheel->Page, Labels, Commands, Indices, &Info);
     Wheel->Items.Reset();
     Wheel->Selected = -1;
     for (int32 I = 0; I < Labels.Num(); ++I)
     {
-        TWeakObjectPtr<AEIPlayerController> HostOwner = PC;
-        TWeakObjectPtr<AEICoopSessionPlayerController> GuestOwner = Guest;
+        TWeakObjectPtr<AEICampaignViewController> WheelOwner = Owner;
         const FString Command = Commands[I];
         const int32 Index = Indices[I];
         const auto Equipment = Info.IsValidIndex(I) ? Info[I].Equipment : nullptr;
-        Wheel->Items.Add({Labels[I], [HostOwner, GuestOwner, Command, Index, Equipment]
+        Wheel->Items.Add({Labels[I], [WheelOwner, Command, Index, Equipment]
                           {
-                              auto* Host = HostOwner.Get();
-                              auto* Guest = GuestOwner.Get();
-                              APlayerController* Controller = Host ? static_cast<APlayerController*>(Host) : Guest;
+                              auto* Controller = WheelOwner.Get();
                               if (!Controller) return;
                               int32 Cell = Index;
                               if (Command == TEXT("weapon") && Equipment)
@@ -1254,12 +1233,7 @@ void UEIGamepadSubsystem::OpenWheel(const std::string &Action)
                                   Cell = EIEquipmentView::ResolveQuick(*Equipment, EIEquipmentView::Read(Controller), Index);
                                   if (Cell == INDEX_NONE) return;
                               }
-                              if (Guest)
-                              {
-                                  const auto* Pad = UEIGamepadSubsystem::Get(Guest);
-                                  Guest->GuestPadAction(Command, Cell, Pad && Pad->ActionModifier());
-                              }
-                              else Host->GamepadAction(Command, Cell);
+                              Controller->GamepadAction(Command, Cell);
                           }});
         if (Info.IsValidIndex(I))
         {
@@ -1299,12 +1273,12 @@ void UEIGamepadSubsystem::OpenWheel(const std::string &Action)
     }
     const int32 PageAt = (Wheel->Opener == "items" ? 2 : 0) + Wheel->Page % 2;
     // The ring's and the gait's preselection (_ring_entries, _gait_entries).
-    const int32 Preselect = PC ? PC->PadWheelPreselect : Guest->GuestPadPreselect;
+    const int32 Preselect = Owner->PadWheelPreselect;
     if (Wheel->Opener == "context" || Wheel->Opener == "gait")
         Wheel->Selected = Wheel->Items.IsValidIndex(Preselect) ? Preselect : -1;
     if (!WasOpen)
         Wheel->OpenedAt = FPlatformTime::Seconds();
-    Wheel->Title = Wheel->Opener == "context" ? (PC ? PC->PadRingTitle : Guest->GuestPadRingTitle)
+    Wheel->Title = Wheel->Opener == "context" ? Owner->PadRingTitle
                    : Wheel->Pages.IsValidIndex(PageAt) && Wheel->Opener != "system" ? Wheel->Pages[PageAt]
                    : Wheel->Opener == "system" ? Wheel->Pages[Wheel->Page % 2]
                    : EIText::T(Wheel->Opener == "gait" ? TEXT("Movement mode") : TEXT("Target ring"));

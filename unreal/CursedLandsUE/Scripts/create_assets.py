@@ -689,6 +689,69 @@ return s.g;
 """
 
 
+# World props share the unused Surface sampler of a non-layered figure. Detail is
+# (strength, authored map, width, height). Zero leaves the entire unit response intact.
+FIGURE_RELIEF_HLSL = """
+Rough = R;
+Metal = M;
+LightingNormal = Base;
+[branch] if (Detail.x <= 0.0) return N;
+bool painted = Detail.y > 0.5;
+float distanceM = length(P - Eye) * 0.01;
+float fade = 1.0 - (painted ? smoothstep(24.0, 60.0, distanceM) : smoothstep(14.0, 40.0, distanceM));
+#if PIXELSHADER
+float2 coords = UV * Detail.zw;
+float footprint = max(length(ddx(coords)), length(ddy(coords)));
+fade *= 1.0 - (painted ? smoothstep(2.0, 8.0, footprint) : smoothstep(1.2, 4.0, footprint));
+#endif
+float4 data = Texture2DSample(Surface, SurfaceSampler, UV);
+if (painted) {
+	Rough = lerp(max(data.b, 0.65), data.b, fade);
+	Metal = data.a;
+}
+if (fade <= 0.0) return N;
+// Packed linear XY for the authored atlas, or the bounded slope of the original
+// colour texture at 1/1024 precision. Both are in mesh UV order (V=0 at row 0).
+float2 xy = (painted ? data.rg * 2.0 - 1.0 : (data.rg * 255.0 - 128.0) / 1024.0) * (Detail.x * fade);
+float3 n = normalize(N);
+float3 t = AlongU - n * dot(n, AlongU);
+float length2 = dot(t, t);
+if (length2 < 1.e-10) return N;
+t *= rsqrt(length2);
+float3 b = cross(n, t);
+b *= dot(b, AlongV) < 0.0 ? -1.0 : 1.0;
+float3 delta = xy.x * t + xy.y * b + (sqrt(saturate(1.0 - dot(xy,xy))) - 1.0) * n;
+// Preserve the chosen side at grazing angles. The tracer applies the winding
+// sign to its reconstructed normal after evaluating this graph.
+float facing = dot(n, V);
+float change = dot(delta, V) * (facing < 0.0 ? -1.0 : 1.0);
+if (change < 0.0) delta *= min(1.0, 0.8 * abs(facing) / -change);
+LightingNormal = normalize(Base + delta);
+return normalize(n + delta);
+"""
+
+
+def figure_relief(m, surface_tex, response, normal, surface_normal):
+    def axis(value, y):
+        c = MEL.create_material_expression(m, unreal.MaterialExpressionConstant3Vector, -1600, y)
+        c.set_editor_property("constant", unreal.LinearColor(*value, 0.0))
+        world = MEL.create_material_expression(m, unreal.MaterialExpressionTransform, -1400, y)
+        world.set_editor_property("transform_source_type", unreal.MaterialVectorCoordTransformSource.TRANSFORMSOURCE_TANGENT)
+        world.set_editor_property("transform_type", unreal.MaterialVectorCoordTransform.TRANSFORM_WORLD)
+        MEL.connect_material_expressions(c, "", world, "")
+        return (world, "")
+
+    return custom_node(m, FIGURE_RELIEF_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
+        "N": surface_normal, "Base": normal, "R": (response, ""), "M": (response, "Metal"),
+        "Surface": (surface_tex, ""), "Detail": (vector_param(m, "ObjectDetail", -1100, 2800), "RGBA"),
+        "UV": (MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1100, 2900), ""),
+        "AlongU": axis((1, 0, 0), 3000), "AlongV": axis((0, 1, 0), 3100),
+        "P": (MEL.create_material_expression(m, unreal.MaterialExpressionWorldPosition, -1100, 3200), ""),
+        "Eye": (MEL.create_material_expression(m, unreal.MaterialExpressionCameraPositionWS, -1100, 3300), ""),
+        "V": (MEL.create_material_expression(m, unreal.MaterialExpressionCameraVectorWS, -1100, 3400), "")},
+        0, 2800, "EI figure surface detail", ("Rough", "Metal", ("LightingNormal", unreal.CustomMaterialOutputType.CMOT_FLOAT3)))
+
+
 # Wound marks (unit_wounds.gd, unit_model.gd WOUND_FETCH ei_unit_wound): the
 # figure's composed ARGB4444 wound layer (linear UNORM, its own mips) over the
 # skin, source-over in encoded colour with the same UVs; the alpha is the
@@ -812,6 +875,19 @@ def figure_wisp(name="M_EIFigureWisp"):
     return m
 
 
+def figure_wounds(m, fetch):
+    # GH-352. Both the field and the HUD sample the unit's wound layer before tint and masking.
+    wound_tex = MEL.create_material_expression(m, unreal.MaterialExpressionTextureObjectParameter, -1000, -300)
+    wound_tex.set_editor_property("parameter_name", "Wound")
+    wound_tex.set_editor_property("texture", unreal.load_asset("/Engine/EngineResources/Black"))
+    wound_on = MEL.create_material_expression(m, unreal.MaterialExpressionScalarParameter, -1000, -200)
+    wound_on.set_editor_property("parameter_name", "WoundOn")
+    wound_on.set_editor_property("default_value", 0.0)
+    return custom_node(m, FIGURE_WOUND_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, {
+        "Base": (fetch, ""), "Wound": (wound_tex, ""), "On": (wound_on, ""),
+        "UV": (MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1000, -100), "")}, -700, -150, "EI unit wounds")
+
+
 def figure_unlit(name="M_EIFigureUnlit", one_sided=False):
     # The HUD's figures (party faces, weapon bar, belt; EIPortraits): the
     # figure texture unshaded, as the original's interface draws them. Unlit,
@@ -835,6 +911,7 @@ def figure_unlit(name="M_EIFigureUnlit", one_sided=False):
     fetch = custom_node(m, FIGURE_FETCH_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, {
         "Tex": (tex_object, ""), "Sharp": (sharp, ""),
         "UV": (MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1000, 250), "")}, -800, 0, "EI figure fetch")
+    fetch = figure_wounds(m, fetch)
     rgb_mask = MEL.create_material_expression(m, unreal.MaterialExpressionComponentMask, -650, 0)
     for channel, on in (("r", True), ("g", True), ("b", True), ("a", False)):
         rgb_mask.set_editor_property(channel, on)
@@ -1060,15 +1137,7 @@ def figure(name, masked, collection=None, stealth=False, fade=False, still=False
     fetch = custom_node(m, FIGURE_FETCH_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, {
         "Tex": (tex_object, ""), "Sharp": (sharp, ""),
         "UV": (MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1000, 250), "")}, -800, 0, "EI figure fetch")
-    wound_tex = MEL.create_material_expression(m, unreal.MaterialExpressionTextureObjectParameter, -1000, -300)
-    wound_tex.set_editor_property("parameter_name", "Wound")
-    wound_tex.set_editor_property("texture", unreal.load_asset("/Engine/EngineResources/Black"))
-    wound_on = MEL.create_material_expression(m, unreal.MaterialExpressionScalarParameter, -1000, -200)
-    wound_on.set_editor_property("parameter_name", "WoundOn")
-    wound_on.set_editor_property("default_value", 0.0)
-    fetch = custom_node(m, FIGURE_WOUND_HLSL, unreal.CustomMaterialOutputType.CMOT_FLOAT4, {
-        "Base": (fetch, ""), "Wound": (wound_tex, ""), "On": (wound_on, ""),
-        "UV": (MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1000, -100), "")}, -700, -150, "EI unit wounds")
+    fetch = figure_wounds(m, fetch)
     rgb_mask = MEL.create_material_expression(m, unreal.MaterialExpressionComponentMask, -650, 0)
     for channel, on in (("r", True), ("g", True), ("b", True), ("a", False)):
         rgb_mask.set_editor_property(channel, on)
@@ -1185,6 +1254,13 @@ def figure(name, masked, collection=None, stealth=False, fade=False, still=False
         "UV": (MEL.create_material_expression(m, unreal.MaterialExpressionTextureCoordinate, -1000, 800), "")},
         -150, 300, "EI unit surface response",
         (("Spec", unreal.CustomMaterialOutputType.CMOT_FLOAT1), ("Metal", unreal.CustomMaterialOutputType.CMOT_FLOAT1)))
+    lighting_normal = normal
+    rough, metal = (response, ""), (response, "Metal")
+    if not collection and not stealth:
+        detail = figure_relief(m, surface_tex, response, normal, surface_normal)
+        surface_normal = (detail, "")
+        lighting_normal = (mobile_pick(m, detail, "LightingNormal", normal[0], normal[1], 120, 3100), "")
+        rough, metal = (detail, "Rough"), (detail, "Metal")
     # OrderMarks._lighten (quest light carriers): white on the emissive, the
     # albedo added to the lighting while Lit is 1.
     lit = MEL.create_material_expression(m, unreal.MaterialExpressionScalarParameter, -300, -350)
@@ -1200,7 +1276,7 @@ def figure(name, masked, collection=None, stealth=False, fade=False, still=False
         "Col": (mul, ""), "On": (arena_snow, ""), "N": normal}, -150, 1100, "EI arena snow caps")
     arena_set = arena_collection()
     arena_lit = custom_node(m, ARENA_FIGURE_RESPONSE_HLSL.replace("EI_OBJECTS_COEFF", "Coeff"), unreal.CustomMaterialOutputType.CMOT_FLOAT3, {
-        "Col": (snow_color, ""), "N": normal, "Fill": (collection_param(m, arena_set, "Fill", -300, 1300), ""),
+        "Col": (snow_color, ""), "N": lighting_normal, "Fill": (collection_param(m, arena_set, "Fill", -300, 1300), ""),
         "ToSun": (collection_param(m, arena_set, "ToSun", -300, 1400), ""), "SunC": (collection_param(m, arena_set, "SunLight", -300, 1500), ""),
         "Amb": (collection_param(m, arena_set, "AmbientLight", -300, 1600), ""),
         "Coeff": (collection_param(m, arena_set, "ObjectsLightingCoeff", -300, 1700), "")}, 0, 1200, "EI arena figure light",
@@ -1221,7 +1297,7 @@ def figure(name, masked, collection=None, stealth=False, fade=False, still=False
     lifted = MEL.create_material_expression(m, unreal.MaterialExpressionMultiply, 150, 1250)
     MEL.connect_material_expressions(arena_lit, "", lifted, "A")
     MEL.connect_material_expressions(traced_light, "", lifted, "B")
-    outputs = [(lifted, ""), surface_normal, (response, ""), (response, "Spec")]
+    outputs = [(lifted, ""), surface_normal, rough, (response, "Spec")]
     if GROUND_RVT:
         outputs = ground_contact(m, *outputs)
     # Phones (records/android-rp5-2026-11-08.md): texture x tint, matte and without specular (Godot's units have none),
@@ -1233,7 +1309,7 @@ def figure(name, masked, collection=None, stealth=False, fade=False, still=False
     for (node, pin), prop in zip(outputs, (unreal.MaterialProperty.MP_BASE_COLOR, unreal.MaterialProperty.MP_NORMAL,
                                            unreal.MaterialProperty.MP_ROUGHNESS, unreal.MaterialProperty.MP_SPECULAR)):
         MEL.connect_material_property(node, pin, prop)
-    MEL.connect_material_property(mobile_constant(m, response, "Metal", 0.0, 300, 300), "", unreal.MaterialProperty.MP_METALLIC)
+    MEL.connect_material_property(mobile_constant(m, metal[0], metal[1], 0.0, 300, 300), "", unreal.MaterialProperty.MP_METALLIC)
     if collection:
         # gfx_foliage_light (gfx.gd light()): sunlight through the leaves as the
         # engine's two-sided foliage transmission, albedo x the leaf mask (R) x
@@ -1422,31 +1498,31 @@ struct EITr {
 	float dominance(float4 w) {
 		return 1.0 - smoothstep(0.82, 1.0, max(max(w.x, w.y), max(w.z, w.w)));
 	}
-	// A texture pack can paint only the original visible area. Mirror edge
-	// blend taps back inside it, and reflect their gradients along the same axes.
-	float2 mirrorAtlasEdge(inout float2 p) {
-		if (!expandedAtlas) return float2(1.0, 1.0);
-		float2 direction = float2(p.x < 0.0 || p.x > 1.0 ? -1.0 : 1.0,
-			p.y < 0.0 || p.y > 1.0 ? -1.0 : 1.0);
-		p = abs(p) - 2.0 * max(p - 1.0, 0.0);
-		return direction;
+	// GH-344. A neighbouring cell contributes only to a pixel that straddles its edge.
+	// A fixed 12% apron reflected visible details several texels into the adjacent tile.
+	float2 edgeWeight(float2 p, float2 dx, float2 dy) {
+		float2 span = clamp(0.5 * (abs(dx) + abs(dy)), 1e-5, 0.12);
+		return 0.5 * (1.0 - smoothstep(0.0, span, min(p, 1.0 - p)));
+	}
+	// Colour and relief use the same rotated 48/64 square, including on HD atlases.
+	// extendTileEdges supplies the filter footprint outside it. Never reflect a second
+	// copy of the painting, or reach an unrelated cell through a coarse mip.
+	float2 tileUv(int t, int r, float2 p, float2 dx, float2 dy, out float2 gx, out float2 gy) {
+		const float border = 0.125, interior = 0.75;
+		float2 local = border + (0.5 + turn(saturate(p) - 0.5, r)) * interior;
+		float2 origin = float2(t % 8, 7 - t / 8);
+		gx = turn(dx, r) * interior / 8.0; gy = turn(dy, r) * interior / 8.0;
+		float shrink = min(1.0, (border / 8.0) / max(max(length(gx), length(gy)), 1e-8));
+		gx *= shrink; gy *= shrink;
+		return (origin + float2(local.x, 1.0 - local.y)) / 8.0;
 	}
 	// ground_surface_shader.gd tile_sample on the packed atlas: (code >> 6) &
 	// 255 is its row of AtlasCount; 8 x 8 tiles of 64 px with 8 px borders.
 	float4 tile(Texture2D A, SamplerState S, float count, float packed, float2 p, float2 dx, float2 dy) {
 		int code = int(packed + 0.5);
 		int t = code & 63; int r = (code >> 14) & 3; float atlas = float((code >> 6) & 255);
-		const float border = 0.125, interior = 0.75;
-		float2 direction = mirrorAtlasEdge(p);
-		float2 local = border + (0.5 + turn(p - 0.5, r)) * interior;
-		local = clamp(float2(local.x, 1.0 - local.y), 0.0, 1.0);
-		float2 origin = float2(t % 8, 7 - t / 8);
-		float2 uv = (origin + local) / 8.0;
-		float2 gx = turn(dx * direction, r) * interior / 8.0, gy = turn(dy * direction, r) * interior / 8.0;
-		float2 margin = min(local, 1.0 - local) / 8.0;
-		float safe = max(min(border / 8.0, min(margin.x, margin.y)), 0.5 / 512.0);
-		float shrink = min(1.0, safe / max(max(length(gx), length(gy)), 1e-8));
-		gx *= shrink; gy *= shrink;
+		float2 gx, gy;
+		float2 uv = tileUv(t, r, p, dx, dy, gx, gy);
 		float4 texel = A.SampleGrad(S, float2(uv.x, (min(atlas, count - 1.0) + uv.y) / count),
 			float2(gx.x, -gx.y / count), float2(gy.x, -gy.y / count));
 		// Opaque alpha marks tiles whose authored material is unknown.
@@ -1460,27 +1536,17 @@ struct EITr {
 	float4 relief(Texture2D R, SamplerState RS, float count, float packed, float2 p, float2 dx, float2 dy) {
 		int code = int(packed + 0.5);
 		int t = code & 63; int r = (code >> 14) & 3; float atlas = float((code >> 6) & 255);
-		const float border = 0.125, interior = 0.75;
-		float2 direction = mirrorAtlasEdge(p);
-		float2 local = border + (0.5 + turn(p - 0.5, r)) * interior;
-		local = clamp(float2(local.x, 1.0 - local.y), 0.0, 1.0);
-		float2 origin = float2(t % 8, 7 - t / 8);
-		float2 uv = (origin + local) / 8.0;
-		float2 gx = turn(dx * direction, r) * interior / 8.0, gy = turn(dy * direction, r) * interior / 8.0;
-		float2 margin = min(local, 1.0 - local) / 8.0;
-		float safe = max(min(border / 8.0, min(margin.x, margin.y)), 0.5 / 512.0);
-		float shrink = min(1.0, safe / max(max(length(gx), length(gy)), 1e-8));
-		gx *= shrink; gy *= shrink;
+		float2 gx, gy;
+		float2 uv = tileUv(t, r, p, dx, dy, gx, gy);
 		float4 s = R.SampleGrad(RS, float2(uv.x, (min(atlas, count - 1.0) + uv.y) / count), float2(gx.x, -gx.y / count), float2(gy.x, -gy.y / count));
 		float2 slope = (s.rg * 2.0 - 1.0) * 0.6;  // SLOPE_RANGE
-		return float4(turn(float2(slope.x, -slope.y), (4 - r) % 4) * direction, s.b, s.a);
+		return float4(turn(float2(slope.x, -slope.y), (4 - r) % 4), s.b, s.a);
 	}
 	// ground_surface: the same tile ownership and edge blending as original().
 	float4 surface(Texture2D R, SamplerState RS, Texture2D In, int2 cell, float2 p, float2 dx, float2 dy) {
 		int2 shift = int2(floor(p)); cell += shift; p -= float2(shift);
 		float4 s = relief(R, RS, layers, info(In, cell).r, p, dx, dy);
-		float2 edge = min(p, 1.0 - p);
-		float2 w = 0.5 * (1.0 - smoothstep(0.0, 0.12, edge));
+		float2 w = edgeWeight(p, dx, dy);
 		int2 st = int2(p.x < 0.5 ? -1 : 1, p.y < 0.5 ? -1 : 1);
 		if (w.x > 0.0) s = lerp(s, relief(R, RS, layers, info(In, cell + int2(st.x, 0)).r, p - float2(st.x, 0.0), dx, dy), w.x);
 		if (w.y > 0.0) {
@@ -1504,7 +1570,7 @@ struct EITr {
 		float2 dir = float2(phase.x < 0.5 ? 1.0 : -1.0, phase.y < 0.5 ? 1.0 : -1.0);
 		return tile(A, S, count, slot - 1.0, p, dx * dir, dy * dir);
 	}
-	int W, H; bool junctions, materialHeights, expandedAtlas; float layers;
+	int W, H; bool junctions, materialHeights; float layers;
 	float upFull, upNone;  // the steep treatment's up: full at or below upFull, none from upNone (cos 45 / 30, or 55 / 40)
 	// ground_surface_shader.gd tile_traits: stone, soft ground, grass, ice.
 	float4 traitsOf(float type) {
@@ -1517,15 +1583,13 @@ struct EITr {
 	float4 jrowAt(Texture2D Tl, int2 c) {
 		return (!junctions || any(c < 0) || c.x >= W || c.y >= H) ? float4(0, 0, 0, 0) : Tl.Load(int3(c.x, c.y + H, 0));
 	}
-	// ground_sample (blend_edges): the authored tile, blended with its
-	// neighbours within 0.12 of each edge; the traits follow.
+	// ground_sample (blend_edges): the authored tile, with subpixel edge coverage.
 	float4 original(Texture2D A, SamplerState S, Texture2D In, int2 cell, float2 p, float2 dx, float2 dy, out float4 traits) {
 		int2 shift = int2(floor(p)); cell += shift; p -= float2(shift);
 		float4 inf = info(In, cell);
 		float4 c = tile(A, S, layers, inf.r, p, dx, dy);
 		traits = traitsOf(inf.g);
-		float2 edge = min(p, 1.0 - p);
-		float2 w = 0.5 * (1.0 - smoothstep(0.0, 0.12, edge));
+		float2 w = edgeWeight(p, dx, dy);
 		int2 st = int2(p.x < 0.5 ? -1 : 1, p.y < 0.5 ? -1 : 1);
 		if (w.x > 0.0) {
 			inf = info(In, cell + int2(st.x, 0));
@@ -1858,7 +1922,6 @@ T.W = int(Size.x); T.H = int(Size.y); T.junctions = fmod(Size.z, 2.0) > 0.5; T.l
 T.materialHeights = Size.w > 0.5;
 // CL-8: the steep treatment from 30 degrees, full at 45 (SteepFill 2); -EISteepMeanLook from 40, full at 55.
 T.upFull = SteepFill > 1.5 ? 0.70710678 : 0.57357644; T.upNone = SteepFill > 1.5 ? 0.8660254 : 0.76604444;
-T.expandedAtlas = ExpandedAtlas > 0.5;
 // The tile (UV1 = its x, y; terrain.gd UV2.y: re-meshed wall vertices may
 // leave their tile) and the tile-local point from the mesh UV and the code.
 int2 cell = int2(TileId + 0.5);
@@ -1894,8 +1957,7 @@ if (CliffOn > 0.5) {
 }
 return Col;
 #endif
-// Original terrain uses the authored tile interior. Enhanced sampling blends
-// neighboring gutters and sharpens the blend, visibly marking some HD joins.
+// Original terrain and the raw probe use the same tile geometry without the enhanced surface.
 if (TerrainDetail < 0.5 || (Debug > 0.5 && Debug < 1.5)) {
 	Traits = T.traitsOf(tileInfo.g);
 	return T.tile(Atlas, AtlasSampler, AtlasCount, float(code), p, dx, dy).rgb;
@@ -2417,7 +2479,6 @@ def terrain(weather):
         "Tiles": (texture_object("TransitionTiles", 2200), ""), "Info": (texture_object("TerrainTiles", 2400), ""),
         "Size": (tsize, "RGBA"), "Debug": (scalar("TransitionDebug", 0.0, 2500), ""), "N": (normal_ws, ""),
         "TerrainDetail": (scalar("TerrainDetail", 1.0, 2530), ""),
-        "ExpandedAtlas": (scalar("ExpandedAtlas", 0.0, 2570), ""),
         "CliffTiles": (texture_object("CliffTiles", 3000), ""), "CliffFlat": (texture_object("CliffFlatness", 3100), ""),
         "CliffBlends": (texture_object("CliffBlends", 3200), ""), "CliffOn": (scalar("CliffOn", 0.0, 3300), ""),
         "SteepMeans": (texture_object("SteepMeans", 3350), ""), "SteepFill": (scalar("SteepFill", 0.0, 3380), ""),

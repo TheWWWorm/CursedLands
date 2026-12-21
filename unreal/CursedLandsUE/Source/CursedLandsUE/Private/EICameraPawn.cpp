@@ -189,13 +189,13 @@ void AEICameraPawn::TickOriginal(float Dt)
 	const DistanceLimits& Limits = distanceLimits(LookLimit.r > 0.0f);
 	if (!OrigPanV.IsNearlyZero())
 	{
-		Followed = nullptr;  // a pan velocity ends following
+		FollowTarget.Reset();  // a pan velocity ends following
 		const FRotator YawRot(0.0f, Yaw, 0.0f);
 		const FVector Forward = YawRot.RotateVector(FVector::ForwardVector), Right = YawRot.RotateVector(FVector::RightVector);
 		const float F = panFactor(DistM, Limits) * Dt * 100.0f;
 		At += Right * OrigPanV.X * F - Forward * OrigPanV.Y * F;
 	}
-	else if (Followed)
+	else if (AActor* Followed = FollowTarget.Get())
 	{
 		// _track_step: the look-at point closes 0.2 of the way a frame.
 		const FVector T = Followed->GetActorLocation();
@@ -228,6 +228,7 @@ void AEICameraPawn::TickOriginal(float Dt)
 	// A jump (Focus, a restored pose) starts on its height.
 	// PAR-b6e8306, 0x40fb30: the followed unit's ground position, as the free camera's terrain height and the modern
 	// camera's Ref below; an AEIUnit's actor location is its capsule centre, 0.9 m higher.
+	const AActor* Followed = FollowTarget.Get();
 	const float HeightGoal = Followed ? float(Followed->GetActorLocation().Z - Followed->GetSimpleCollisionHalfHeight()) : Ground(At.X, At.Y);
 	At.Z = bFocusHeightSet ? FocusHeight + (HeightGoal - FocusHeight) * (1.0f - FMath::Pow(0.9f, Ticks)) : HeightGoal;
 	FocusHeight = At.Z;
@@ -307,8 +308,7 @@ static bool PointerInsideWindow(const APlayerController& PC)
 	return Window->GetRectInScreen().ContainsPoint(FVector2f(Cursor));
 }
 
-void AEICameraPawn::ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis, float TurnAxis,
-        const TArray<FKey>& ZoomInKeys, const TArray<FKey>& ZoomOutKeys, bool bSelecting,
+void AEICameraPawn::ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis, float TurnAxis, float ZoomAxis, bool bSelecting,
         FVector2D& LastMouse, bool& bHaveLastMouse)
 {
 	float MX = 0, MY = 0;
@@ -325,8 +325,7 @@ void AEICameraPawn::ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis,
 		FEIOriginalCameraInput In;
 		In.Keys = FVector2D(PanAxis.X, -PanAxis.Y);
 		In.bModifier = bModifier;
-		for (const FKey& K : ZoomInKeys) In.Zoom -= PC.IsInputKeyDown(K) ? 1.0f : 0.0f;
-		for (const FKey& K : ZoomOutKeys) In.Zoom += PC.IsInputKeyDown(K) ? 1.0f : 0.0f;
+		In.Zoom = -ZoomAxis;
 		const AEIHUD* ZoomHud = Cast<AEIHUD>(PC.GetHUD());
 		if (ZoomHud && ZoomHud->IsJournalOpen()) In.Zoom = 0.0f;
 		In.bDragging = PC.IsInputKeyDown(EKeys::RightMouseButton);
@@ -375,9 +374,6 @@ void AEICameraPawn::ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis,
 	SetPanInput(Pan);
 	// camera_zoom_in / _out held (CameraRig's zoom keys, PgUp / PgDn), on real
 	// time; not while the journal turns its pages with them.
-	float ZoomAxis = 0.0f;
-	ZoomAxis += ZoomInKeys.ContainsByPredicate([&PC](const FKey& K) { return PC.IsInputKeyDown(K); }) ? 1.0f : 0.0f;
-	ZoomAxis -= ZoomOutKeys.ContainsByPredicate([&PC](const FKey& K) { return PC.IsInputKeyDown(K); }) ? 1.0f : 0.0f;
 	const AEIHUD* ZoomHud = Cast<AEIHUD>(PC.GetHUD());
 	if (ZoomAxis != 0.0f && !(ZoomHud && ZoomHud->IsJournalOpen()))
 	{
@@ -416,7 +412,7 @@ void AEICameraPawn::SetPanInput(const FVector2D& Axis)
 	PanInput = Axis.GetClampedToMaxSize(1.0f);
 	if (!PanInput.IsNearlyZero())
 	{
-		Followed = nullptr;  // any manual pan detaches
+		FollowTarget.Reset();  // any manual pan detaches
 		bCentring = false;
 	}
 }
@@ -426,12 +422,12 @@ void AEICameraPawn::Follow(AActor* Target)
 	bCentring = false;
 	if (Target && ModernStyle() && EIOptions::Get("cam_follow") != 1)
 	{
-		Followed = nullptr;
+		FollowTarget.Reset();
 		bCentring = true;
 		CentreGoal = Target->GetActorLocation();
 		return;
 	}
-	Followed = Target;
+	FollowTarget = Target;
 }
 
 void AEICameraPawn::ZoomHeld(float Held, float Seconds)
@@ -442,7 +438,7 @@ void AEICameraPawn::ZoomHeld(float Held, float Seconds)
 
 void AEICameraPawn::PanBy(const FVector& Delta)
 {
-	Followed = nullptr;
+	FollowTarget.Reset();
 	bCentring = false;
 	PanVelocity = FVector2D::ZeroVector;
 	const FVector At = GetActorLocation();
@@ -490,7 +486,7 @@ void AEICameraPawn::TouchGesture(const APlayerController* PC, const FVector2D (&
 		Out = Origin + Dir * T;
 		return true;
 	};
-	Followed = nullptr;  // the touch takes the view
+	FollowTarget.Reset();  // the touch takes the view
 	bCentring = false;
 	PanVelocity = FVector2D::ZeroVector;
 	TurnVelocity = 0.0f;
@@ -556,37 +552,20 @@ void AEICameraPawn::Focus(const FVector& At)
 	bGroundRefSet = false;
 }
 
-void AEICameraPawn::SetDirectTarget(AEIUnit* Unit, int32 Mode, float Heading, float Pitch)
-{
-	if (DirectTarget.Get() != Unit || DirectMode != Mode)
-	{
-		DirectEyeOffset.Reset();
-		ShoulderFraction = 1.0f;
-	}
-	DirectTarget = Unit;
-	DirectActor.Reset();
-	DirectFigure.Reset();
-	DirectMode = Mode;
-	DirectYaw = Heading;
-	DirectPitch = Pitch;
-}
-
 const AActor* AEICameraPawn::DirectSubject() const
 {
 	if (!HasDirectSubject()) return nullptr;
-	return DirectTarget.IsValid() ? static_cast<const AActor*>(DirectTarget.Get()) : DirectActor.Get();
+	return DirectActor.Get();
 }
 
-void AEICameraPawn::SetDirectActor(AActor* Actor, UEIFigureComponent* Figure, int32 Mode, float Heading, float Pitch)
+void AEICameraPawn::SetDirectActor(AActor* Actor, int32 Mode, float Heading, float Pitch)
 {
 	if (DirectActor.Get() != Actor || DirectMode != Mode)
 	{
 		DirectEyeOffset.Reset();
 		ShoulderFraction = 1.0f;
 	}
-	DirectTarget.Reset();
 	DirectActor = Actor;
-	DirectFigure = Actor ? Figure : nullptr;
 	DirectMode = Mode;
 	DirectYaw = Heading;
 	DirectPitch = Pitch;
@@ -609,7 +588,7 @@ void AEICameraPawn::CalcCamera(float DeltaTime, FMinimalViewInfo& View)
 			return;
 		}
 	}
-	AActor* Subject = DirectTarget.IsValid() ? static_cast<AActor*>(DirectTarget.Get()) : DirectActor.Get();
+	AActor* Subject = DirectActor.Get();
 	EIUnitView::Presentation Unit;
 	if (DirectMode < 2 || !EIUnitView::ReadPresentation(Subject, Unit))
 	{
@@ -742,11 +721,12 @@ void AEICameraPawn::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	// A co-op guest's figures move in their own ticks; without this order the view
 	// read some frames' positions before the move and others after (CL-18).
-	if (TicksAfter.Get() != Followed.Get())
+	AActor* Followed = FollowTarget.Get();
+	if (TicksAfter.Get() != Followed)
 	{
 		if (AActor* Old = TicksAfter.Get()) RemoveTickPrerequisiteActor(Old);
 		if (Followed) AddTickPrerequisiteActor(Followed);
-		TicksAfter = Followed.Get();
+		TicksAfter = Followed;
 	}
 	// _process_modern: real time, the same speed paused or accelerated.
 	DeltaSeconds = ei::controls::cameraStep(float(FApp::GetDeltaTime()));

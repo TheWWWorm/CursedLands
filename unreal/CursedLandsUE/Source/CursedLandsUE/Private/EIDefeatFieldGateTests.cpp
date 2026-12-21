@@ -4,7 +4,7 @@
 // defeat leaves the field free (GameOverBlocksField: its notice is no modal box) and a scripted one stays set until a
 // load; the guest seat's gate has no defeat check at all. The gate now closes on GameOverBlocksField(), as the rest of
 // the field does: single player still closes it.
-#include "EIControlGuide.h"
+#include "EICameraPawn.h"
 #include "EICoopSessionIdentity.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
@@ -47,7 +47,7 @@ bool FEIDefeatFieldGateTest::RunTest(const FString& Parameters)
 	FActorSpawnParameters Spawn;
 	Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	AEIPlayerController* PC = World->SpawnActor<AEIPlayerController>(Spawn);
-	APawn* Eye = World->SpawnActor<APawn>(Spawn);
+	APawn* Eye = World->SpawnActor<AEICameraPawn>(Spawn);
 	if (!TestTrue(TEXT("a seat and its camera"), PC && Eye)) return false;
 	PC->Possess(Eye);
 	if (!PC->PlayerCameraManager) PC->SpawnPlayerCameraManager();
@@ -55,16 +55,16 @@ bool FEIDefeatFieldGateTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("the seat looks through its camera"), PC->GetPawn() == Eye && PC->GetViewTarget() == Eye)) return false;
 
 	EICoopSessionIdentity::SetMenuSession(true);
-	if (!TestTrue(TEXT("co-op: the field is open before the defeat"), EIControlGuide::CampaignFieldOpen(*PC))) return false;
+	if (!TestTrue(TEXT("co-op: the field is open before the defeat"), PC->SeatFieldOpen())) return false;
 	Mode->GameOver(TEXT("game_over"), TEXT("game_over_msg"), true);  // scripted: kept until a load
 	TestTrue(TEXT("co-op: a defeat"), Mode->IsGameOver());
 	TestFalse(TEXT("co-op: the notice leaves the field free"), Mode->GameOverBlocksField());
 	// Before: false, so F6 and the aim wheel stayed dead until a load.
-	TestTrue(TEXT("co-op: F6's field gate stays open through the defeat"), EIControlGuide::CampaignFieldOpen(*PC));
+	TestTrue(TEXT("co-op: F6's field gate stays open through the defeat"), PC->SeatFieldOpen());
 
 	EICoopSessionIdentity::SetMenuSession(false);
 	TestTrue(TEXT("single player: the game-over box closes the field"), Mode->GameOverBlocksField());
-	TestFalse(TEXT("single player: and F6's field gate with it"), EIControlGuide::CampaignFieldOpen(*PC));
+	TestFalse(TEXT("single player: and F6's field gate with it"), PC->SeatFieldOpen());
 	return !HasAnyErrors();
 }
 #endif

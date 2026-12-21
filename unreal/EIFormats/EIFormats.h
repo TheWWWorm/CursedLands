@@ -2072,6 +2072,8 @@ bool leverLegacyEnabled(const Lever& l, bool enabled, bool recallSwitch);
 constexpr float UseApproachSlack = 3.0f;
 inline float useApproachSearch(float reach) { return reach + UseApproachSlack; }
 inline bool useApproachArrived(float dist, float reach, bool walkSucceeded) { return dist <= reach + (walkSucceeded ? UseApproachSlack : 0.2f); }
+// A matching quest key can operate a door even when a plain Use skill check is disabled.
+bool leverKeyFits(const std::vector<int32_t>& science, const std::vector<int>& questScriptIds);
 // science_ok: the keys [1, 0, round(use)] and [8, script id, round(use)] per
 // quest item; u = L0 & K0 opens when (u & 8 and K1 == L1) or (u & 7 and
 // (L2 == 0 or L2 <= K2)), signed (the remake's fix of the unsigned compare).
@@ -2240,7 +2242,7 @@ constexpr std::array<float, 3> SkinSurface{0.08f, 0.92f, 0.0f};
 Image composeSurface(const GameData& data, const std::string& mask, const std::vector<std::string>& layers,
 	const std::vector<std::array<float, 3>>& profiles);
 Image composeSurfaceImages(const std::vector<Image>& images, const std::vector<std::array<float, 3>>& profiles);
-Image composeImages(std::vector<Image> images);
+Image composeImages(std::vector<Image> images, bool mipmaps = true);
 }  // namespace gear
 
 // ------------------------------------------------------------ DAYLIGHT -----
@@ -2688,6 +2690,8 @@ struct Sole {
 	float height = 0;            // the lowest point
 };
 Sole sole(const std::vector<Vec3>& points, float forwardX, float forwardY);
+// The foot mesh determines the contact patch. A footprint takes the walker's facing in EI xy.
+void facePrint(Sole& s, float fx, float fy);
 // The print of a contact (GitHub #166): the original's CWorldClient::AddFootprint call (534b60) takes the foot
 // part's half-extents from its link header (part +0x1a8 across, +0x1ac along, set by SetFigureScale 517700), not
 // the pose. Here: the part's rest vertices' half-extents (x across, y along) x the figure's scale, clamped as a

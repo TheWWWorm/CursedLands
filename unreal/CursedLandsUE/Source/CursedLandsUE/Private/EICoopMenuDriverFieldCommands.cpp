@@ -12,6 +12,8 @@
 #include "EIFigureComponent.h"
 #include "EIUnitView.h"
 #include "EIControlGuide.h"
+#include "EIWiki.h"
+#include "EIFormats_cursor.h"
 #include "EICoopSessionPlayGameMode.h"
 
 namespace EICoopMenuDriver
@@ -67,24 +69,20 @@ bool RunPadPageCommand(FCoopMenuDriverState& D, UGameInstance* Instance, const F
 		Strings(TEXT("_labels"), Texts);
 		Strings(TEXT("_colours"), Colours);
 		Strings(TEXT("_cursors"), Cursors);
-		// The guest's records near its own hero, as the label rule receives them (name, visible, alive, party).
+		// Record the same nearby units the label rule sees on either seat. Network backlog
+		// and the authority's visibility circles below are separate transport diagnostics.
+		TArray<FEISeatLabelUnit> Units;
+		Field->FieldLabelUnits(Field->FieldDirectLeader(), Units);
+		const AActor* Leader = Field->FieldDirectBody();
+		TArray<FString> Near;
+		for (const FEISeatLabelUnit& U : Units)
+			if (U.bParty || (Leader && FVector::Dist2D(U.Feet, Leader->GetActorLocation()) < 3000.0))
+				Near.Add(FString::Printf(TEXT("%s owner %lld alive%d party%d talk%d at %.0f,%.0f"),
+					*U.Name, U.Owner, U.bAlive ? 1 : 0, U.bParty ? 1 : 0, U.bTalkable ? 1 : 0, U.Feet.X / 100, U.Feet.Y / 100));
+		Strings(TEXT("_near"), Near);
+		D.Report->SetNumberField(Tag + TEXT("_units"), Units.Num());
 		if (auto* Guest = Cast<AEICoopSessionPlayerController>(Field))
 		{
-			TArray<FString> Near;
-			const AActor* Mine = Guest->HUDSubject(OwnHeroEntity(Guest));
-			for (const int64 Id : Guest->HUDSubjects())
-				if (const auto* V = Guest->HUDView(Id); V && Mine
-					&& (FVector::Dist2D(FVector(V->feet[0], V->feet[1], V->feet[2]), Mine->GetActorLocation()) < 3000.0
-						|| EIUnitView::LocalizedName(*V, Guest).StartsWith(TEXT("Praying"))))
-				{
-					const AActor* Body = Guest->HUDSubject(Id);
-					const auto* Rep = Cast<AEICoopReplica>(Body);
-					Near.Add(FString::Printf(TEXT("%s v%d a%d p%d feet %.0f,%.0f body %.0f,%.0f id %lld meta %llu serial %llu"),
-						*EIUnitView::LocalizedName(*V, Guest), V->visible ? 1 : 0, V->alive ? 1 : 0, V->party ? 1 : 0,
-						V->feet[0] / 100, V->feet[1] / 100, Body ? Body->GetActorLocation().X / 100 : 0.0,
-						Body ? Body->GetActorLocation().Y / 100 : 0.0, Id, Rep ? Rep->MetadataVersion() : 0ull, Rep ? Rep->MotionSerial() : 0ull));
-				}
-			Strings(TEXT("_near"), Near);
 			// Rows the guest holds back (a newer metadata version than it has, View.pending) and the records it has.
 			int32 Pending = 0, Held = 0;
 			for (const int64 Id : Guest->HUDSubjects())
@@ -95,9 +93,6 @@ bool RunPadPageCommand(FCoopMenuDriverState& D, UGameInstance* Instance, const F
 		}
 		else if (auto* Mode = PlayMode(Instance->GetWorld()))
 		{
-			// The host's units near its hero with the fog facts a guest's record is made from (FoggedForPeers).
-			TArray<FString> Near;
-			const AEIUnit* Mine = AEIPlayGameMode::MainHero(Mode);
 			const auto* Fog = UEIUnitFogSubsystem::Get(Mode);
 			const auto* Session = UEICoopSessionSubsystem::Get(Mode);
 			const auto Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
@@ -113,15 +108,6 @@ bool RunPadPageCommand(FCoopMenuDriverState& D, UGameInstance* Instance, const F
 				if (!Guests.IsEmpty()) D.Report->SetStringField(Tag + TEXT("_guest_at"), FString::Printf(TEXT("%.0f,%.0f"),
 					Guests[0]->GetActorLocation().X / 100, Guests[0]->GetActorLocation().Y / 100));
 			}
-			for (const AEIUnit* U : Mode->Units)
-				if (U && Mine && FVector::Dist2D(U->GetActorLocation(), Mine->GetActorLocation()) < 3000.0)
-					Near.Add(FString::Printf(TEXT("%s fog%d talk%d unsettled%d hidden%d script%d peers%d"), *U->DisplayName,
-						U->bFogged ? 1 : 0, U->bTalkRevealed ? 1 : 0, Fog && Fog->Unsettled(U) ? 1 : 0, U->IsHidden() ? 1 : 0,
-						U->bScriptHidden ? 1 : 0, U->FoggedForPeers() ? 1 : 0) + FString::Printf(TEXT(" forguest%d at %.0f,%.0f id %lld"),
-						Fog && GuestPlayer > 0 && Fog->FoggedFor(U, GuestPlayer) ? 1 : 0, U->GetActorLocation().X / 100, U->GetActorLocation().Y / 100,
-						Session ? Session->EntityOf(U) : 0ll));
-			Strings(TEXT("_near"), Near);
-			D.Report->SetNumberField(Tag + TEXT("_units"), Mode->Units.Num());
 		}
 		return true;
 	}
@@ -152,7 +138,7 @@ bool RunPadPageCommand(FCoopMenuDriverState& D, UGameInstance* Instance, const F
 // target functions as the seat answers them: the soft-target candidates ahead of its leader (each unit's shown name, the
 // leader flagged), the marker, the context choice, the ring's click facts and title, the pointer pick's skipped unit, the
 // crosshair unit, the pad verb and the picked spell.
-bool RunPadTargetCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEICoopSessionPlayerController* PC, const FString& Cmd,
+bool RunPadTargetCommand(FCoopMenuDriverState& D, UGameInstance* Instance, const FString& Cmd,
 	const FString& Rest, FString& Result)
 {
 	if (Cmd != TEXT("padtarget") && Cmd != TEXT("padcycle") && Cmd != TEXT("padring") && Cmd != TEXT("padcast")
@@ -176,13 +162,9 @@ bool RunPadTargetCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEICo
 	}
 	if (Cmd == TEXT("padexamine"))
 	{
-		// The pad's examine (D-pad down) through the shared FieldPadExamine, then what the seat examines and the unit
-		// panel's page: the host's HUD examination, a guest's inspected unit.
+		// Ask the same seat that handled the press whether it is examining a unit.
 		Field->FieldPadExamine();
-		bool bExamined = false;
-		if (const auto* Guest = Cast<AEICoopPlayerController>(Field)) bExamined = Guest->HUDSelection().inspected() != 0;
-		else if (const AEIHUD* Hud = Cast<AEIHUD>(Field->GetHUD())) bExamined = Hud->ExaminedUnit() != nullptr;
-		D.Report->SetBoolField(TEXT("padexamine_") + Rest + TEXT("_examined"), bExamined);
+		D.Report->SetBoolField(TEXT("padexamine_") + Rest + TEXT("_examined"), Field->FieldExaminingUnit());
 		if (const AEIHUD* Hud = Cast<AEIHUD>(Field->GetHUD()))
 			D.Report->SetNumberField(TEXT("padexamine_") + Rest + TEXT("_view"), int32(Hud->UnitPanelState().view));
 		return true;
@@ -211,12 +193,7 @@ bool RunPadTargetCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEICo
 	}
 	const FString& Tag = Rest;
 	const uint64 Leader = Field->FieldDirectLeader();
-	const auto NameOf = [PC](uint64 Unit, const AActor* Body) -> FString
-	{
-		if (const auto* U = Cast<AEIUnit>(Body)) return U->DisplayName;
-		if (const auto* V = PC ? PC->HUDView(int64(Unit)) : nullptr) return EIUnitView::LocalizedName(*V, PC);
-		return Body ? Body->GetName() : FString();
-	};
+	D.Report->SetStringField(Tag + TEXT("_leader_name"), Field->FieldUnitName(Leader));
 	TArray<FEIPadCandidate> List;
 	FVector Ahead = FVector(1, 0, 0);
 	if (const AActor* Body = Field->FieldDirectBody()) Ahead = Body->GetActorForwardVector().GetSafeNormal2D();
@@ -227,7 +204,7 @@ bool RunPadTargetCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEICo
 	{
 		if (C.Lever.IsValid()) { Names.Add(MakeShared<FJsonValueString>(TEXT("lever"))); continue; }
 		bLeaderOffered |= C.Unit == Leader;
-		Names.Add(MakeShared<FJsonValueString>(NameOf(C.Unit, C.Body.Get()) + (C.Unit == Leader ? TEXT(" (leader)") : TEXT(""))));
+		Names.Add(MakeShared<FJsonValueString>(Field->FieldUnitName(C.Unit) + (C.Unit == Leader ? TEXT(" (leader)") : TEXT(""))));
 	}
 	D.Report->SetArrayField(Tag + TEXT("_candidates"), Names);
 	D.Report->SetBoolField(Tag + TEXT("_leader_offered"), bLeaderOffered);
@@ -263,7 +240,7 @@ bool RunPadTargetCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEICo
 	const uint64 Skip = Field->FieldPointerPickSkip();
 	D.Report->SetStringField(Tag + TEXT("_pick_skip"), Skip == 0 ? TEXT("none") : Skip == Leader ? TEXT("leader") : TEXT("other"));
 	FEISeatInteractUnit Cross;
-	D.Report->SetStringField(Tag + TEXT("_crosshair"), Field->FieldCrosshairUnit(Cross) ? NameOf(Cross.Unit, Cross.Body) : FString());
+	D.Report->SetStringField(Tag + TEXT("_crosshair"), Field->FieldCrosshairUnit(Cross) ? Field->FieldUnitName(Cross.Unit) : FString());
 	D.Report->SetStringField(Tag + TEXT("_verb"), Field->FieldPadVerb());
 	D.Report->SetBoolField(Tag + TEXT("_direct_view"), Field->FieldDirectView());
 	{
@@ -310,99 +287,9 @@ bool RunPadTargetCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEICo
 	return true;
 }
 
-// "sciencechoice TAG" / "sciencesteal" (CL-343, Q-94): the shared FieldScienceChoice on this seat for its own hero, the
-// partner's hero and the nearest living unit not of the players, each named by the seat's own id and body; and the
-// Use/Steal click on that unit through the shared FieldScienceOn. On the host, TAG_npc_state is its leader's AI state
-// and TAG_guest_state the guest hero's.
-bool RunScienceCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGameMode* Mode,
-	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result)
+bool PointingAtLever(AEICampaignViewController& Seat, const AEILever& Lever, float& X, float& Y)
 {
-	if (Cmd != TEXT("sciencechoice") && Cmd != TEXT("sciencesteal") && Cmd != TEXT("sciencenear")) return false;
-	UWorld* World = Instance->GetWorld();
-	auto* Field = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
-	struct FPick { uint64 Id = 0; AActor* Body = nullptr; };
-	FPick Own, Partner, Npc;
-	if (Mode)
-	{
-		const auto* Session = UEICoopSessionSubsystem::Get(World);
-		AEIUnit* Main = AEIPlayGameMode::MainHero(Mode);
-		const auto Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
-		AEIUnit* Near = nullptr;
-		for (AEIUnit* U : Mode->Units)
-			if (U && Main && U->IsAlive() && !U->bPlayerUnit && !U->bScriptHidden && (!Near || FVector::DistSquared(U->GetActorLocation(), Main->GetActorLocation())
-				< FVector::DistSquared(Near->GetActorLocation(), Main->GetActorLocation()))) Near = U;
-		const auto Pick = [Session](AEIUnit* U) { return FPick{U && Session ? uint64(Session->EntityOf(U)) : 0, U}; };
-		Own = Pick(Main);
-		Partner = Pick(Guests.IsEmpty() ? nullptr : Guests[0]);
-		Npc = Pick(Near);
-	}
-	else if (PC)
-	{
-		const int64 Mine = OwnHeroEntity(PC);
-		const AActor* MineBody = PC->HUDSubject(Mine);
-		Own = FPick{uint64(Mine), PC->HUDSubject(Mine)};
-		double Best = -1;
-		for (const int64 Id : PC->HUDSubjects())
-		{
-			const auto* V = PC->HUDView(Id);
-			AActor* Body = PC->HUDSubject(Id);
-			if (!V || !Body || Id == Mine) continue;
-			if (V->party && PC->HUDHero(Id) && V->identity.owner != PC->HUDContext().player) Partner = FPick{uint64(Id), Body};
-			const double Dist = MineBody ? FVector::DistSquared(Body->GetActorLocation(), MineBody->GetActorLocation()) : 0;
-			if (V->alive && !V->party && (Best < 0 || Dist < Best)) { Best = Dist; Npc = FPick{uint64(Id), Body}; }
-		}
-	}
-	if (Cmd == TEXT("sciencenear"))
-	{
-		// The host's fixture: both heroes stand a few metres from the nearest living unit, so it is in their sight
-		// (a unit out of sight is hidden, and neither the pointer nor the steal order takes it).
-		AEIUnit* Target = Cast<AEIUnit>(Npc.Body);
-		const auto* Map = AEIMapActor::Find(World);
-		if (!Mode || !Target || !Map) Result = TEXT("no living unit");
-		else
-		{
-			int32 Side = 0;
-			for (AEIUnit* Hero : {Cast<AEIUnit>(Own.Body), Cast<AEIUnit>(Partner.Body)})
-			{
-				if (!Hero) continue;
-				FVector Feet = Target->GetActorLocation() + FVector(Side++ ? -400.0 : 400.0, 0, 0);
-				Feet.Z = Map->HeightAtEI(Feet.X / 100, -Feet.Y / 100) * 100 + Hero->GetSimpleCollisionHalfHeight();
-				if (auto* AI = Cast<AEIUnitAI>(Hero->GetController())) AI->ScriptResetTarget();
-				Hero->SetActorLocationAndRotation(Feet, (Target->GetActorLocation() - Feet).GetSafeNormal2D().Rotation(),
-					false, nullptr, ETeleportType::TeleportPhysics);
-				Hero->SetLogicSpot(Hero->GetActorLocation());
-				Hero->NoteLogicDrawn(Hero->GetActorLocation());
-			}
-		}
-	}
-	else if (!Field) Result = TEXT("no field seat");
-	else if (Cmd == TEXT("sciencesteal"))
-	{
-		if (!Npc.Id) Result = TEXT("no living unit");
-		else Field->FieldScienceOn(Npc.Id, Npc.Body, false, nullptr, false);
-	}
-	else
-	{
-		const auto Choice = [Field](const FPick& P) { return P.Id ? int32(Field->FieldScienceChoice(P.Id, P.Body)) : -1; };
-		D.Report->SetNumberField(Rest + TEXT("_own"), Choice(Own));
-		D.Report->SetNumberField(Rest + TEXT("_partner"), Choice(Partner));
-		D.Report->SetNumberField(Rest + TEXT("_npc"), Choice(Npc));
-		if (Mode)
-		{
-			const AEIUnit* Main = AEIPlayGameMode::MainHero(Mode);
-			const auto* AI = Main ? Cast<AEIUnitAI>(Main->GetController()) : nullptr;
-			D.Report->SetStringField(Rest + TEXT("_npc_state"), AI ? AI->StateName() : FString());
-			D.Report->SetBoolField(Rest + TEXT("_village"), Main && UEIBriefingSubsystem::IsVillage(Main));
-			D.Report->SetBoolField(Rest + TEXT("_npc_hidden"), Npc.Body && Npc.Body->IsHidden());
-			D.Report->SetBoolField(Rest + TEXT("_obeys"), Main && AEIPlayerController::Obeys(Main, "steal"));
-			D.Report->SetStringField(Rest + TEXT("_npc_proto"), Npc.Body ? Cast<AEIUnit>(Npc.Body)->Prototype : FString());
-			D.Report->SetNumberField(Rest + TEXT("_npc_m"), Npc.Body && Main ? FVector::Dist2D(Npc.Body->GetActorLocation(), Main->GetActorLocation()) / 100.0 : -1.0);
-			// The guest's steal arrives as an order to its hero here, on the authority.
-			const auto* GuestAI = Partner.Body ? Cast<AEIUnitAI>(Cast<AEIUnit>(Partner.Body)->GetController()) : nullptr;
-			D.Report->SetStringField(Rest + TEXT("_guest_state"), GuestAI ? GuestAI->StateName() : FString());
-		}
-	}
-	return true;
+	return Seat.FieldPointerAt(X, Y) && EIPickLever(Seat, X, Y) == &Lever;
 }
 
 bool RunChestCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGameMode* Mode,
@@ -472,14 +359,20 @@ bool RunChestCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGa
 	else if (Cmd == TEXT("chest_report"))
 	{
 		const FString Prefix = TEXT("chest_") + Value + TEXT("_");
-		if (Host && Value == TEXT("group"))
+		if (auto* Seat = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World)))
 		{
 			float X = 0, Y = 0;
-			const bool Pointer = Host->CursorPosition(X, Y);
-			Record(D, Prefix + TEXT("selected"), Host->Selection().Num());
+			int32 W = 0, H = 0;
+			Seat->GetViewportSize(W, H);
+			const bool Picked = PointingAtLever(*Seat, *Chest, X, Y);
+			D.Report->SetBoolField(Prefix + TEXT("picked"), Picked);
+			D.Report->SetBoolField(Prefix + TEXT("use_cursor"), Picked && Seat->FieldCursorKind(X, Y, W, H) == ei::cursor::Use);
 			Record(D, Prefix + TEXT("mouse_x"), X);
 			Record(D, Prefix + TEXT("mouse_y"), Y);
-			D.Report->SetBoolField(Prefix + TEXT("picked"), Pointer && EIPickLever(*Host, X, Y) == Chest);
+		}
+		if (Host && Value == TEXT("group"))
+		{
+			Record(D, Prefix + TEXT("selected"), Host->Selection().Num());
 			Host->CursorFields(*D.Report);
 		}
 		Record(D, Prefix + TEXT("chest_x"), Chest->GetActorLocation().X);
@@ -531,14 +424,9 @@ bool RunChestCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGa
 		}
 		if (PC)
 		{
-			float X = 0, Y = 0;
-			const bool Pointer = PC->HUDPointer(X, Y);
 			Record(D, Prefix + TEXT("lever_orders"), PC->IssuedLeverOrders());
-			D.Report->SetBoolField(Prefix + TEXT("picked"), Pointer && EIPickLever(*PC, X, Y) == Chest);
-			D.Report->SetBoolField(Prefix + TEXT("blocked"), PC->HUDFieldBlocked());
-			Record(D, Prefix + TEXT("mouse_x"), X);
-			Record(D, Prefix + TEXT("mouse_y"), Y);
-			Record(D, Prefix + TEXT("under_cursor"), PC->HUDUnderCursor());
+			D.Report->SetBoolField(Prefix + TEXT("blocked"), PC->FieldViewBlocked());
+			Record(D, Prefix + TEXT("under_cursor"), PC->FieldPointerUnit());
 			const auto* Hud = Cast<AEIHUD>(PC->GetHUD());
 			D.Report->SetStringField(Prefix + TEXT("tip"), Hud ? FString::Join(Hud->HoverTipForDiagnostics(), TEXT("\n")) : FString());
 		}
@@ -548,23 +436,17 @@ bool RunChestCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGa
 		Host->CameraPawn()->Follow(nullptr);
 		Host->CameraPawn()->Focus(Chest->GetComponentsBoundingBox().GetCenter());
 	}
-	else if (Cmd == TEXT("chest_click") && !PC && Host)
+	else if (Cmd == TEXT("chest_click"))
 	{
-		// The host seat's own click on the chest under its cursor (CL-343, Q-94: the steal pick on both seats).
+		auto* Seat = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
 		float X = 0, Y = 0;
-		if (Host->CursorPosition(X, Y) && EIPickLever(*Host, X, Y) == Chest) SlateClick(Instance, FVector2D(X, Y));
+		if (Seat && PointingAtLever(*Seat, *Chest, X, Y)) SlateClick(Instance, FVector2D(X, Y));
 		else Result = TEXT("pointer is off the chest");
 	}
 	else if (!PC) Result = TEXT("guest controller missing");
 	// The chest's middle, not its origin: the origin is the mesh's lower edge, where the pick at the
 	// screen's centre flipped between frames as the eased camera settled.
-	else if (Cmd == TEXT("chest_look")) PC->GuestLookAt(Chest->GetComponentsBoundingBox().GetCenter());
-	else if (Cmd == TEXT("chest_click"))
-	{
-		float X = 0, Y = 0;
-		if (PC->HUDPointer(X, Y) && EIPickLever(*PC, X, Y) == Chest) SlateClick(Instance, FVector2D(X, Y));
-		else Result = TEXT("pointer is off the chest");
-	}
+	else if (Cmd == TEXT("chest_look")) PC->FieldLookAt(Chest->GetComponentsBoundingBox().GetCenter());
 	return true;
 }
 
@@ -709,7 +591,7 @@ bool RunTalkLitCommand(FCoopMenuDriverState& D, UWorld* World, AEIPlayGameMode* 
 	D.Report->SetStringField(TEXT("talk_topics"), FString::Join(Talkers, TEXT(",")));
 	Record(D, TEXT("talk_lit"), Names.Num());
 	D.Report->SetStringField(TEXT("talk_lit_names"), FString::Join(Names, TEXT(",")));
-	Record(D, TEXT("talk_village"), Mode ? (UEIBriefingSubsystem::IsVillage(Mode) ? 1 : 0) : (Guest && Guest->HUDVillage() ? 1 : 0));
+	Record(D, TEXT("talk_village"), Mode ? (UEIBriefingSubsystem::IsVillage(Mode) ? 1 : 0) : (Guest && Guest->SeatVillage() ? 1 : 0));
 	return true;
 }
 
@@ -719,7 +601,7 @@ bool RunVillageNameCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UEI
 	if (Cmd != TEXT("village_name_focus") && Cmd != TEXT("village_name_hover") && Cmd != TEXT("village_name_report")) return false;
 	auto* Host = Mode ? Cast<AEIPlayerController>(Instance->GetFirstLocalPlayerController(Mode->GetWorld())) : nullptr;
 	APlayerController* PC = Host ? static_cast<APlayerController*>(Host) : Guest;
-	if (!PC || !(Host ? UEIBriefingSubsystem::IsVillage(Mode) : Guest->HUDVillage()))
+	if (!PC || !(Host ? UEIBriefingSubsystem::IsVillage(Mode) : Guest->SeatVillage()))
 	{
 		Result = TEXT("outside the village");
 		return true;
@@ -731,7 +613,7 @@ bool RunVillageNameCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UEI
 		{
 			if (!Unit || Unit->ScriptId != FCString::Atoi64(*Rest) || !Unit->IsAlive() || Unit->bScriptHidden) continue;
 			D.HostTarget = Unit;
-			if (auto* Camera = Cast<AEICameraPawn>(Host->GetPawn())) {Camera->Follow(nullptr);Camera->Focus(Unit->GetActorLocation());}
+			Host->FieldLookAt(Unit->GetActorLocation());
 			auto* Data = UEIGameDataSubsystem::Get(Mode);
 			D.Report->SetStringField(TEXT("village_mob_name"), Unit->MobName);
 			D.Report->SetStringField(TEXT("village_expected"), Data ? Data->TextLine(TEXT("pers sergant")) : FString());
@@ -761,7 +643,7 @@ bool RunVillageNameCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UEI
 	{
 		const auto* Hud = Cast<AEIHUD>(PC->GetHUD());
 		D.Report->SetStringField(TEXT("village_name_") + Rest, Hud ? Hud->VillageNameShown : FString());
-		if (Guest) Record(D, TEXT("village_hovered_") + Rest, double(Guest->HUDUnderCursor()));
+		if (Guest) Record(D, TEXT("village_hovered_") + Rest, double(Guest->FieldPointerUnit()));
 		else D.Report->SetBoolField(TEXT("village_hovered_") + Rest, Host->HoveredUnit() == D.HostTarget.Get());
 	}
 	return true;
@@ -945,7 +827,11 @@ bool RunCampaignExitCommand(FCoopMenuDriverState& D, UWorld* World, AEIPlayGameM
 		D.Report->SetStringField(Prefix + TEXT("zone"), Day ? UTF8_TO_TCHAR(Day->Zone.id.c_str()) : FString());
 		D.Report->SetBoolField(Prefix + TEXT("terrain"), Map && Map->TerrainData() && Map->GetTerrainMaterial());
 		D.Report->SetBoolField(Prefix + TEXT("field"), Hud && Hud->FieldWidgetsVisible());
-		D.Report->SetBoolField(Prefix + TEXT("tactical_view"), Local && Cast<AEICameraPawn>(Local->GetViewTarget()));
+		const auto* Camera = Local ? Cast<AEICameraPawn>(Local->GetViewTarget()) : nullptr;
+		D.Report->SetBoolField(Prefix + TEXT("tactical_view"), Camera != nullptr);
+		if (Camera) D.Report->SetNumberField(Prefix + TEXT("arrival_views"), Camera->ArrivalViews);
+		if (const auto* Field = Cast<AEICampaignViewController>(Local))
+			D.Report->SetNumberField(Prefix + TEXT("world_attaches"), Field->WorldAttaches);
 		if (Local && Local->GetViewTarget())
 		{
 			FVector Eye;
@@ -1062,7 +948,11 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 				EINavQuery::FPath Path;
 				if (!EINavQuery::FindPath(AI, Host, Start, Start + Offset, {}, Path)
 					|| FVector::Dist2D(Start, Path.End) < 200) continue;
-				Controller->ApplyGroundSelection({Host}, Path.End, false, false, {}, 0);
+				// Send the solo walk through the same command builder as the guest's formation.
+				const uint32 Before = AI->MoveOrderSerial();
+				Controller->SelectOnly(Host);
+				Controller->SmokeOrderMove(Path.End);
+				if (AI->MoveOrderSerial() != Before + 1) Result = TEXT("host solo walk refused");
 				return true;
 			}
 			Result = TEXT("no walkable host control route");
@@ -1095,7 +985,7 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 	{
 		if (!Mode && PC)
 		{
-			Record(D, Rest + TEXT("_acks"), PC->GuestAcks);
+			Record(D, Rest + TEXT("_acks"), PC->GuestAcks());
 			return true;
 		}
 		auto* Session = Mode ? UEICoopSessionSubsystem::Get(Mode) : nullptr;
@@ -1449,7 +1339,7 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		if (!Fx) { Result = TEXT("missing order particles"); return true; }
 		Record(D, Rest + TEXT("_marks"), Fx->OrderMarks);
 		Record(D, Rest + TEXT("_paths"), PC->PresentedOrderPaths());
-		Record(D, Rest + TEXT("_follow_orders"), PC->GuestFollowOrders);
+		Record(D, Rest + TEXT("_follow_orders"), PC->FieldFollowOrders);
 		return true;
 	}
 	if (Cmd == TEXT("grouporder") && PC)
@@ -1462,10 +1352,12 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 			|| !PC->SelectHUD(Swarm ? Hero : Followers[0], true))
 		{ Result = TEXT("could not select the guest party"); return true; }
 		const float Distance = Rest == TEXT("far") ? 2000.f : (Swarm ? -600.f : 600.f);
-		PC->GuestRingGround = FVector(View->feet[0] + Distance, View->feet[1], View->feet[2]);
-		Record(D, Rest + TEXT("_x"), PC->GuestRingGround.X);
-		Record(D, Rest + TEXT("_y"), PC->GuestRingGround.Y);
+		PC->PadRingGround = FVector(View->feet[0] + Distance, View->feet[1], View->feet[2]);
+		Record(D, Rest + TEXT("_x"), PC->PadRingGround.X);
+		Record(D, Rest + TEXT("_y"), PC->PadRingGround.Y);
+		const auto Pointer = PC->PlacedCursor;
 		PC->RingPick(TEXT("ring"), Swarm ? EIGamepadRing::RingSwarmMove : EIGamepadRing::RingRun);
+		D.Report->SetBoolField(Rest + TEXT("_kept_pointer"), PC->PlacedCursor == Pointer);
 		return true;
 	}
 	if (Cmd == TEXT("hostgroupmove") && Mode)
@@ -1480,7 +1372,9 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		Host->SelectAllTouch();
 		D.Report->SetNumberField(Rest + TEXT("_selected"), Host->Selection().Num());
 		Host->FieldPadOpenRing(Hero->GetActorForwardVector().GetSafeNormal2D());
-		Host->RingPick(TEXT("ring"), EIGamepadRing::RingRun);
+		const auto Pointer = Host->PlacedCursor;
+		Host->RingPick(TEXT("ring"), Rest == TEXT("hostswarm") ? EIGamepadRing::RingSwarmMove : EIGamepadRing::RingRun);
+		D.Report->SetBoolField(Rest + TEXT("_kept_pointer"), Host->PlacedCursor == Pointer);
 		for (AEIUnit* Unit : {Hero, Merc})
 			if (const auto* AI = Cast<AEIUnitAI>(Unit->GetController()))
 			{
@@ -1544,7 +1438,7 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		{
 			FVector2D Pixel;
 			if (!PC->ProjectWorldLocationToScreen(Part.Value.TransformPosition(Part.Key.GetCenter()), Pixel)
-				|| !Id || PC->HUDUnitAt(Pixel.X, Pixel.Y, int64(PC->FieldPointerPickSkip())) != Id) continue;  // the cursor's (CL-459)
+				|| !Id || PC->FieldUnitAtScreen(Pixel, PC->FieldPointerPickSkip()) != uint64(Id)) continue;  // the cursor's (CL-459)
 			PC->SetMouseLocation(FMath::RoundToInt(Pixel.X), FMath::RoundToInt(Pixel.Y));
 			SlateMove(Instance, Pixel);
 			Record(D, TEXT("hoverpart_x"), Pixel.X);
@@ -1575,7 +1469,7 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 			Record(D, Rest + TEXT("_mouse_x"), X);
 			Record(D, Rest + TEXT("_mouse_y"), Y);
 			D.Report->SetStringField(Rest + TEXT("_prompt"), Hud->ReviveLabel);
-			Record(D, Rest + TEXT("_hover"), double(PC->HUDUnderCursor()));
+			Record(D, Rest + TEXT("_hover"), double(PC->FieldPointerUnit()));
 			Record(D, Rest + TEXT("_bars_max"), Hud->ReviveBarsMax);
 		}
 		return true;
@@ -1677,9 +1571,23 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		else if (Cmd == TEXT("mercreport"))
 		{
 			D.Report->SetNumberField(Rest + TEXT("_merc_hp"), Merc->HP);
-			if (const auto* AI = Cast<AEIUnitAI>(Merc->GetController())) Record(D, Rest + TEXT("_merc_moves"), AI->MoveOrderSerial());
+			if (const auto* AI = Cast<AEIUnitAI>(Merc->GetController()))
+			{
+				Record(D, Rest + TEXT("_merc_moves"), AI->MoveOrderSerial());
+				Record(D, Rest + TEXT("_merc_loots"), AI->LootsTaken);
+			}
 			D.Report->SetStringField(Rest + TEXT("_merc_name"), Merc->MobName);
-			if (auto* Session = UEICoopSessionSubsystem::Get(World)) D.Report->SetNumberField(Rest + TEXT("_merc_entity"), double(Session->EntityOf(Merc)));
+			// Match a hire to the label seen by the other player by roster ID, in any data language.
+			if (const AEIUnit* Hero = AEIPlayGameMode::MainHero(Mode))
+				D.Report->SetStringField(Rest + TEXT("_hero_name"), EIUnitView::LocalizedName(*Hero));
+			for (const AEIUnit* Hire : Mode->Party)
+				if (Hire && Hire->MercNumber >= 0)
+					D.Report->SetStringField(Rest + TEXT("_hire_") + FString::FromInt(Hire->MercNumber), EIUnitView::LocalizedName(*Hire));
+			if (auto* Session = UEICoopSessionSubsystem::Get(World))
+			{
+				D.Report->SetNumberField(Rest + TEXT("_merc_entity"), double(Session->EntityOf(Merc)));
+				D.Report->SetNumberField(Rest + TEXT("_merc_owner"), double(Session->MercOwner(Merc->MercNumber)));
+			}
 		}
 		return true;
 	}
@@ -1712,7 +1620,7 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		}
 		if (Rest == TEXT("select"))
 		{
-			PC->SetGuestDirectMode(1);
+			PC->SeatPadView(1);
 			D.Report->SetNumberField(TEXT("selected_merc_entity"), double(State.FollowerEntities[0]));
 			return true;
 		}
@@ -1721,12 +1629,12 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 			TArray<FString> Labels, Commands;
 			TArray<int32> Indices;
 			TArray<AEIPlayerController::FPadEntryInfo> Info;
-			PC->GuestPadEntries(TEXT("gait"), 0, Labels, Commands, Indices, &Info);
-			D.Report->SetNumberField(TEXT("merc_wheel_gait"), Indices.IsValidIndex(PC->GuestPadPreselect) ? Indices[PC->GuestPadPreselect] : -1);
+			PC->GamepadEntries(TEXT("gait"), 0, Labels, Commands, Indices, &Info);
+			D.Report->SetNumberField(TEXT("merc_wheel_gait"), Indices.IsValidIndex(PC->PadWheelPreselect) ? Indices[PC->PadWheelPreselect] : -1);
 			const auto* HeroView = PC->HUDView(PC->GuestOwnEntity());  // the hero's gait is its view's (CL-36)
 			D.Report->SetNumberField(TEXT("primary_gait"), HeroView ? ei::unitview::gait(*HeroView) : -1);
 			Labels.Reset(); Commands.Reset(); Indices.Reset(); Info.Reset();
-			PC->GuestPadEntries(TEXT("actions"), 1, Labels, Commands, Indices, &Info);
+			PC->GamepadEntries(TEXT("actions"), 1, Labels, Commands, Indices, &Info);
 			const int32 Science = Commands.IndexOfByKey(TEXT("science"));
 			D.Report->SetBoolField(TEXT("merc_wheel_science"), Info.IsValidIndex(Science) && Info[Science].bEnabled);
 			const auto Equipment = EIEquipmentView::Read(PC);
@@ -1734,8 +1642,8 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 			D.Report->SetNumberField(TEXT("selected_merc_entity"), double(State.FollowerEntities[0]));
 			const int32 Cell = Equipment.Weapons.Num() - 1;
 			D.Report->SetNumberField(TEXT("merc_chosen_cell"), Cell);
-			PC->GuestPadAction(TEXT("weapon"), Cell, false);
-			PC->GuestPadAction(TEXT("belt"), 0, true);
+			PC->FieldPadAction(TEXT("weapon"), Cell, false);
+			PC->FieldPadAction(TEXT("belt"), 0, true);
 		}
 		return true;
 	}
@@ -1763,10 +1671,19 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		const auto* Host = Cast<AEIPlayerController>(Local);
 		if (!Local || (!Host && !PC)) { Result = TEXT("no field player"); return true; }
 		const auto* Hud = Cast<AEIHUD>(Local->GetHUD());
-		D.Report->SetNumberField(Rest + TEXT("_mode"), Host ? Host->DirectViewMode() : PC->GuestDirectMode());
-		D.Report->SetBoolField(Rest + TEXT("_pointer"), CastChecked<AEICampaignViewController>(Local)->GamepadPointer());
+		auto* Field = CastChecked<AEICampaignViewController>(Local);
+		D.Report->SetNumberField(Rest + TEXT("_mode"), Field->DirectViewMode());
+		D.Report->SetBoolField(Rest + TEXT("_pointer"), Field->GamepadPointer());
+		D.Report->SetBoolField(Rest + TEXT("_strike_allowed"), Field->FieldDirectStrikeAllowed());
+		const FEIControlGuideFrame& Guide = Field->FieldControlGuide();
+		D.Report->SetBoolField(Rest + TEXT("_reticle"), ei::controlguide::presentation(Guide.Context).reticle);
+		D.Report->SetBoolField(Rest + TEXT("_preview"), Guide.Ready || Guide.Recovering || !Guide.Status.IsEmpty()
+			|| Guide.Kind != ei::controlguide::Kind::Neutral);
 		D.Report->SetBoolField(Rest + TEXT("_cursor"), Local->bShowMouseCursor);
-		D.Report->SetBoolField(Rest + TEXT("_direct"), Host ? Host->DirectSelected() : PC->GuestPadDirect());
+		// Slate can paint a game cursor even with the platform pointer hidden.
+		D.Report->SetBoolField(Rest + TEXT("_viewport_cursor"), Local->GetMouseCursor() != EMouseCursor::None);
+		D.Report->SetBoolField(Rest + TEXT("_wiki"), EIWiki::Up(World));
+		D.Report->SetBoolField(Rest + TEXT("_direct"), Field->FieldDirectView());
 		auto* Pad = UEIGamepadSubsystem::Get(Local);
 		D.Report->SetBoolField(Rest + TEXT("_field"), Pad && Pad->Field());
 		FJsonObject Fields;
@@ -1774,10 +1691,10 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		if (Pad)
 		{
 			D.Report->SetArrayField(Rest + TEXT("_prompts"), Fields.GetArrayField(TEXT("pad_prompt_labels")));
-			D.Report->SetStringField(Rest + TEXT("_spell"), Host ? Host->PendingSpell : FString(UTF8_TO_TCHAR(PC->HUDSelection().pendingSpell().c_str())));
+			D.Report->SetStringField(Rest + TEXT("_spell"), Field->SeatArmedSpell());
 			const AEIUnit* Leader = Host ? Host->DirectLeader() : nullptr;
 			const auto* AI = Leader ? Cast<AEIUnitAI>(Leader->GetController()) : nullptr;
-			D.Report->SetNumberField(Rest + TEXT("_walks"), PC ? PC->GuestPadMoves : AI ? AI->MoveOrderSerial() : 0);
+			D.Report->SetNumberField(Rest + TEXT("_walks"), PC ? PC->FieldPadMoves() : AI ? AI->MoveOrderSerial() : 0);
 			D.Report->SetNumberField(Rest + TEXT("_strikes"), PC ? PC->GuestDirectSent[1] : AI ? AI->DirectAttackRequests : 0);
 			D.Report->SetNumberField(Rest + TEXT("_sample_time"), World->GetRealTimeSeconds());
 			if (PC)
@@ -1792,7 +1709,6 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 				// CL-35: how often the core ticker served the session while the host's world was paused.
 				if (const auto* Play = World->GetAuthGameMode<AEICoopSessionPlayGameMode>())
 					D.Report->SetNumberField(Rest + TEXT("_paused_service"), Play->PausedGameplayTicks());
-				D.Report->SetBoolField(Rest + TEXT("_strike_allowed"), Host->FieldDirectStrikeAllowed());
 				int32 GuestStrikes = 0, GuestSwings = 0;
 				for (const auto* Guest : Session->GuestHeroes())
 					if (const auto* GuestAI = Guest ? Cast<AEIUnitAI>(Guest->GetController()) : nullptr)
@@ -1827,7 +1743,7 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		auto* Leader = Host ? Host->DirectLeader() : nullptr;
 		auto* AI = Leader ? Cast<AEIUnitAI>(Leader->GetController()) : nullptr;
 		if (!Pad || (!PC && !AI)) { Result = TEXT("no tactical pad leader"); return true; }
-		auto Count = [&] { return PC ? int64(PC->GuestPadMoves) : int64(AI->MoveOrderSerial()); };
+		auto Count = [&] { return PC ? int64(PC->FieldPadMoves()) : int64(AI->MoveOrderSerial()); };
 		auto Sample = [&](const TCHAR* Stage, float X) {
 			Pad->Axis(EKeys::Gamepad_LeftX, X, 0, true);
 			Pad->Tick(0);
@@ -1840,9 +1756,13 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		Sample(TEXT("reverse"), -1);
 		Sample(TEXT("release"), 0);
 		Sample(TEXT("restart"), -1);
+		auto* Seat = CastChecked<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
+		D.Report->SetNumberField(TEXT("auto_stick"), Seat->FieldViewFor(0));
 		Pad->Keyboard();
 		D.Report->SetNumberField(TEXT("keyboard"), Count());
+		D.Report->SetNumberField(TEXT("auto_keyboard"), Seat->FieldViewFor(0));
 		Sample(TEXT("after_keyboard"), -1);
+		D.Report->SetNumberField(TEXT("auto_resumed"), Seat->FieldViewFor(0));
 		Pad->SuspendForLoading();
 		D.Report->SetNumberField(TEXT("suspended"), Count());
 		Sample(TEXT("after_loading"), -1);
@@ -1859,25 +1779,31 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		const bool bDown = Args[1] == TEXT("down");
 		const FKey Key(*Args[0]);
 		if (Args[0] == TEXT("LT")) Pad->Axis(EKeys::Gamepad_LeftTriggerAxis, bDown ? 1.f : 0.f, 0, true);
+		else if (Key == EKeys::Gamepad_RightTriggerAxis && Args[1] == TEXT("tap"))
+		{
+			// Two driver steps can span the 200 ms attack repeat. Deliver both edges before the next
+			// sample, through the same axis input as an intentional hold.
+			Pad->Axis(Key, 1.f, 0, true);
+			Pad->Axis(Key, 0.f, 0, true);
+		}
 		else if (Key.IsGamepadKey() && Key.IsAxis1D() && Args[1].IsNumeric()) Pad->Axis(Key, FCString::Atof(*Args[1]), 0, true);
 		else if (Key.IsGamepadKey() && (bDown || Args[1] == TEXT("up"))) Pad->Key(Key, bDown, 0, true);
 		else Result = TEXT("unknown gamepad key");
 		return true;
 	}
-	if (Cmd == TEXT("villagewheel") && PC && PC->HUDVillage())
+	if (Cmd == TEXT("villagewheel") && PC && PC->SeatVillage())
 	{
 		const int64 Villager = PickEntity(D, UEICoopFrontend::Get(World), Rest, PC);
 		auto* Pad = UEIGamepadSubsystem::Get(PC);
 		if (!Pad || !Villager || !PC->HUDSubject(Villager)) { Result = TEXT("missing village ring target"); return true; }
-		PC->GuestPadTarget = {};
-		PC->GuestPadTarget.Unit = Villager;
+		PC->PadTarget = PC->FieldPadUnit(Villager);
 		Pad->Key(EKeys::Gamepad_FaceButton_Left, true, 0, true);
 		D.Report->SetBoolField(TEXT("village_ring_open"), Pad->WheelOpen());
-		D.Report->SetNumberField(TEXT("village_ring_target"), double(PC->GuestRingTarget.Unit));
+		D.Report->SetNumberField(TEXT("village_ring_target"), double(PC->PadRingTarget.Unit));
 		TArray<FString> Labels, Commands;
 		TArray<int32> Indices;
 		TArray<AEIPlayerController::FPadEntryInfo> Info;
-		PC->GuestPadEntries(TEXT("context"), 0, Labels, Commands, Indices, &Info);
+		PC->GamepadEntries(TEXT("context"), 0, Labels, Commands, Indices, &Info);
 		TArray<TSharedPtr<FJsonValue>> Actions, Enabled;
 		for (int32 I = 0; I < Indices.Num(); ++I)
 		{
@@ -1886,7 +1812,7 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 		}
 		D.Report->SetArrayField(TEXT("village_ring_actions"), Actions);
 		D.Report->SetArrayField(TEXT("village_ring_enabled"), Enabled);
-		Record(D, TEXT("village_ring_preselect"), PC->GuestPadPreselect);
+		Record(D, TEXT("village_ring_preselect"), PC->PadWheelPreselect);
 		return true;
 	}
 	if (Cmd == TEXT("companionwheel") && PC)
@@ -1899,8 +1825,7 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 			for (const int64 Id : PC->HUDParty())
 				if (const auto* View = PC->HUDView(Id); View && View->party && View->identity.owner < 0)
 				{
-					PC->GuestPadTarget = {};
-					PC->GuestPadTarget.Unit = Id;
+					PC->PadTarget = PC->FieldPadUnit(Id);
 					break;
 				}
 		}
@@ -1919,13 +1844,10 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 	{
 		// CL-25: the guest's face strip as drawn ("facesreport NAME": entity, owner, own a face),
 		// and a real click on the first face of the host's companions ("clickcompanion").
-		std::vector<ei::coophud::Subject> Subjects;
-		int32 Order = 0;
-		for (const int64 Id : PC->HUDParty()) Subjects.push_back({PC->HUDView(Id), PC->HUDShownFace(Id), Order++});
 		const FVector2D Size = ViewportSize(Instance);
 		TArray<TSharedPtr<FJsonValue>> Rows;
 		bool bHit = false;
-		for (const auto& Face : ei::coophud::faces(std::move(Subjects), PC->HUDContext(), AEIHUD::CoopFaceRoom(float(Size.X), float(Size.Y))))
+		for (const auto& Face : AEIHUD::DrawnPartyFaces(*PC))
 		{
 			const auto* View = PC->HUDView(int64(Face.entity));
 			const int64 Owner = View ? int64(View->identity.owner) : -2;
@@ -1942,18 +1864,17 @@ bool RunCompanionCommand(FCoopMenuDriverState& D, UGameInstance* Instance, UWorl
 					Row->SetNumberField(TEXT("x"), At.X / 100.);
 					Row->SetNumberField(TEXT("y"), -At.Y / 100.);
 				}
-				TGuardValue TargetGuard(PC->GuestRingTarget, AEICoopSessionPlayerController::FGuestPadTarget{});
-				TGuardValue PreselectGuard(PC->GuestPadPreselect, PC->GuestPadPreselect);
-				TGuardValue TitleGuard(PC->GuestPadRingTitle, PC->GuestPadRingTitle);
-				PC->GuestRingTarget.Unit = Face.entity;
+				TGuardValue TargetGuard(PC->PadRingTarget, PC->FieldPadUnit(Face.entity));
+				TGuardValue PreselectGuard(PC->PadWheelPreselect, PC->PadWheelPreselect);
+				TGuardValue TitleGuard(PC->PadRingTitle, PC->PadRingTitle);
 				TArray<FString> Labels, Commands;
 				TArray<int32> Indices;
 				TArray<AEIPlayerController::FPadEntryInfo> Info;
-				PC->GuestPadEntries(TEXT("context"), 0, Labels, Commands, Indices, &Info);
+				PC->GamepadEntries(TEXT("context"), 0, Labels, Commands, Indices, &Info);
 				TArray<TSharedPtr<FJsonValue>> Actions;
 				for (int32 Action : Indices) Actions.Add(MakeShared<FJsonValueNumber>(Action));
 				Row->SetArrayField(TEXT("ring"), Actions);
-				Row->SetNumberField(TEXT("preselect"), PC->GuestPadPreselect);
+				Row->SetNumberField(TEXT("preselect"), PC->PadWheelPreselect);
 			}
 			Rows.Add(MakeShared<FJsonValueObject>(Row));
 			if (Cmd == TEXT("clickcompanion") && !bHit && Owner < 0 && Owner != -2)

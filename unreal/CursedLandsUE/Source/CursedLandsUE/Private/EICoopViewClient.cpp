@@ -8,8 +8,8 @@
 const ei::unitview::Record* AEICoopPlayerController::ReadView(int64 Entity) const
 {
     const auto& S=*CoopClient;if(!S.Baseline)return nullptr;
-    const auto Actor=Replicas.FindRef(Entity);const auto View=Actor?Actor->ReadView():nullptr;
-    return View && View->identity.epoch==uint64(S.Epoch)?View:nullptr;
+    const auto Actor = Replicas.FindRef(Entity);
+    return IsValid(Actor.Get()) ? Actor->ReadView(Entity, S.Epoch) : nullptr;
 }
 int32 AEICoopPlayerController::LocalPlayerSlot() const {const auto CommandOwner=CoopClient->LocalPlayer;return CommandOwner>=0 && CommandOwner<=5?int32(CommandOwner):-1;}
 int64 AEICoopPlayerController::LocalCommandOwner() const {return CoopClient->LocalPlayer;}

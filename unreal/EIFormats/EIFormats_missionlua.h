@@ -30,6 +30,9 @@ class EI_MISSION_API Runtime {
 	// Foreign effects share the cast VM, including any module locals rebuilt by replay.
 	bool ensureSpell(const std::string &code, const std::string &source);
 	bool spell(const std::string &operation, const std::vector<Value> &args);
+	// Only the named live cast is visible outside its interpreter. The engine routes
+	// After and Finish to its owner without sharing any mutable Lua environment.
+	bool exportsCast(int id, const std::string &name) const;
 	bool tick();
 	bool reset();
 	bool event(const std::string &name, const std::vector<Value> &args);

@@ -174,6 +174,13 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 			if (Camp->Screen.IsValid())
 			{
 				Record(D, Rest + TEXT("_figures"), Camp->Screen->Figures);
+				D.Report->SetStringField(Rest + TEXT("_red_items"), FString::Join(Camp->Screen->RedItems, TEXT(",")));
+				if (Camp->Screen->IsSkills())
+				{
+					const auto Deal = Camp->Screen->Deal();
+					Record(D, Rest + TEXT("_level_cost"), Deal.total);
+					D.Report->SetBoolField(Rest + TEXT("_level_ready"), Deal.can && Deal.cancel);
+				}
 				D.Report->SetStringField(Rest + TEXT("_shown_name"), Camp->Screen->HeroName);
 				D.Report->SetStringField(Rest + TEXT("_top0"), Camp->Screen->Top[0]);
 				Record(D, Rest + TEXT("_clicks"), Camp->Screen->Clicks);
@@ -186,6 +193,15 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 		auto* Session = UEICoopSessionSubsystem::Get(World);
 		const TArray<AEIUnit*> Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
 		HeroFields(D, Rest + TEXT("_"), Guests.IsEmpty() ? nullptr : Guests[0], nullptr);
+		const auto Position = [&](const TCHAR* Seat, const AEIUnit* Hero)
+		{
+			if (!Hero) return;
+			const FVector At = Hero->LogicLocation();
+			Record(D, Rest + Seat + TEXT("_x"), At.X);
+			Record(D, Rest + Seat + TEXT("_y"), At.Y);
+		};
+		Position(TEXT("_host"), AEIPlayGameMode::MainHero(Mode));
+		Position(TEXT("_guest"), Guests.IsEmpty() ? nullptr : Guests[0]);
 		D.Report->SetNumberField(Rest + TEXT("_world_seconds"), World->GetTimeSeconds());
 		if (const auto* Hearing = UEIHostilitySubsystem::Get(World))
 		{
@@ -203,20 +219,11 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 		{
 			D.Report->SetStringField(Rest + TEXT("_map_texture"), Hud->MapTexture);
 			Record(D, Rest + TEXT("_map_exits"), Hud->MapExits);
-			D.Report->SetBoolField(Rest + TEXT("_log_visible"), Hud->IsFieldLogShown());
-			D.Report->SetBoolField(Rest + TEXT("_log_open"), Hud->MessageLog().open);
-			Record(D, Rest + TEXT("_log_mode"), Hud->MessageLog().mode);
+			RecordFieldLog(D, Rest + TEXT("_"), *Hud);
 		}
 		// CL-217: the host's field log and the overlay's last notice line.
 		if (const auto* GS = World->GetGameState<AEIPlayGameState>())
 		{
-			TArray<FString> Messages;
-			for (const FEIMessage& Message : GS->Messages) Messages.Add(Message.Text);
-			D.Report->SetStringField(Rest + TEXT("_log_messages"), FString::Join(Messages, TEXT("\n")));
-			// CL-253: each line's colour (the quest notes' own on every seat).
-			TArray<FString> Colours;
-			for (const FEIMessage& Message : GS->Messages) Colours.Add(Message.Color.ToFColor(true).ToHex().Left(6));
-			D.Report->SetStringField(Rest + TEXT("_log_colors"), FString::Join(Colours, TEXT("\n")));
 			// CL-218: whether a body was taken at all, by either seat, and the host's purse.
 			Record(D, Rest + TEXT("_corpses_looted"), GS->CorpsesLooted);
 			Record(D, Rest + TEXT("_host_money"), GS->Money);
@@ -322,6 +329,9 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 			const FString Key = Name < 0 ? Text : Name == 0 ? Text.Mid(2) : Text.Left(Name);
 			return GS ? GS->Messages.FilterByPredicate([&](const FEIMessage& M) { return M.Text.Contains(Key); }).Num() : 0;
 		};
+		D.Report->SetNumberField(Tag + TEXT("_shared_lines"),
+			GS ? GS->Messages.FilterByPredicate([](const FEIMessage& M) { return M.Source.IsShared(); }).Num() : 0);
+		D.Report->SetBoolField(Tag + TEXT("_history_first"), GS && !GS->Messages.IsEmpty() && GS->Messages[0].Source.IsShared());
 		D.Report->SetNumberField(Tag + TEXT("_went_lines"), Lines(EIText::T(TEXT("%s goes back to the base."))));
 		D.Report->SetNumberField(Tag + TEXT("_back_lines"), Lines(EIText::T(TEXT("%s comes back to the party."))));
 		D.Report->SetNumberField(Tag + TEXT("_hold_lines"), Lines(EIText::T(TEXT("The party cannot leave while %s is at the base."))));
@@ -370,6 +380,84 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 		auto* Script = UEIScriptSubsystem::Get(World);
 		const auto* Day = UEIDaylightSubsystem::Get(World);
 		if (Script && Day) for (const ei::daylight::ZoneExit& E : Day->Zone.exits) if (E.to != "none") Script->SetVar("z." + E.to, 0.0f);
+	}
+	else if (Cmd == TEXT("stickexit"))
+	{
+		// Use the base's real removal trigger. Only the approach is staged. The guest sends
+		// a held left stick through the controller, navigation and per-player travel checks.
+		// With a base id, set up the same approach in the independently held campaign world.
+		const bool bPrivate = !Rest.IsEmpty();
+		auto* Session = UEICoopSessionSubsystem::Get(World);
+		if (bPrivate && Mode)
+		{
+			const auto* Lmp = UEILmpSubsystem::Get(World);
+			World = Lmp ? Lmp->HeldWorld(Rest.ToLower()) : nullptr;
+			Mode = EILmpWorlds::ModeOf(World);
+			if (!Mode) { Result = TEXT("no private base"); return true; }
+		}
+		const auto* Day = UEIDaylightSubsystem::Get(World);
+		if (!Day || Day->Zone.type != "brief" || Day->Zone.exits.empty() || (!bPrivate && EIOptions::Get("auto_exit") != 0))
+		{ Result = TEXT("expected a village with auto exit off"); return true; }
+		const auto& Exit = Day->Zone.exits.front();
+		const FVector Centre = Exit.hasRemove
+			? FVector((Exit.removeRect[0] + Exit.removeRect[2]) * 50., -(Exit.removeRect[1] + Exit.removeRect[3]) * 50., 0)
+			: FVector((Exit.x0 + Exit.x1) * 50., -(Exit.y0 + Exit.y1) * 50., 0);
+		const auto Trigger = [&](const FVector& At) { return ei::controls::exitAt(Day->Zone, float(At.X / 100.), float(-At.Y / 100.)); };
+		if (PC)
+		{
+			const int64 Id = OwnHeroEntity(PC);
+			const AActor* Own = PC->HUDSubject(Id);
+			auto* Cam = Cast<AEICameraPawn>(PC->GetViewTarget());
+			auto* Pad = UEIGamepadSubsystem::Get(World);
+			if (!Own || !Cam || !Pad || Trigger(Own->GetActorLocation()) >= 0 || !PC->SelectHUD(Id))
+			{ Result = TEXT("expected the guest hero outside the exit"); return true; }
+			if (bPrivate)
+			{
+				D.Report->SetBoolField(TEXT("stickexit_closed"), !PC->GuestRecord().OpenExits.Contains(0));
+				D.Report->SetBoolField(TEXT("stickexit_personal"), PC->GuestRecord().LeadExits.Contains(0));
+			}
+			const FVector Aim = (Centre - Own->GetActorLocation()).GetSafeNormal2D();
+			Cam->SetYaw(Aim.Rotation().Yaw);
+			Pad->Axis(EKeys::Gamepad_LeftY, 0.f, 0, true);
+			Pad->Tick(0);
+			const int32 Before = PC->FieldPadMoves();
+			Pad->Axis(EKeys::Gamepad_LeftY, 1.f, 0, true);
+			Pad->Tick(0);
+			D.Report->SetNumberField(TEXT("stickexit_requests"), PC->FieldPadMoves() - Before);
+			return true;
+		}
+		const auto Guests = Session ? Session->GuestHeroes(Rest) : TArray<AEIUnit*>();
+		AEIUnit* Hero = Guests.IsEmpty() ? nullptr : Guests[0];
+		auto* AI = Hero ? Cast<AEIUnitAI>(Hero->GetController()) : nullptr;
+		if (bPrivate)
+		{
+			if (auto* Script = UEIScriptSubsystem::Get(World)) Script->SetVar(EILmp::ExitVar(World, Exit.to), 1.f);
+			D.Report->SetBoolField(TEXT("stickexit_closed"), !EILmp::ExitOpen(World, Day->Zone, 0));
+		}
+		if (!Mode || !Mode->Map || !AI || (!bPrivate && !EILmp::ExitOpen(Mode, Day->Zone, 0)))
+		{ Result = TEXT("expected a guest and an available exit"); return true; }
+		AI->ScriptStop();
+		const auto Circle = ei::controls::villageCircle(Day->Zone);
+		const FVector2D Mid = Mode->Map->SizeEI() * 0.5;
+		const FVector Home = Circle.r > 0 ? FVector(Circle.x * 100., -Circle.y * 100., 0) : FVector(Mid.X * 100., -Mid.Y * 100., 0);
+		const FVector Inward = (Home - Centre).GetSafeNormal2D();
+		for (const float Angle : {0.f, 15.f, -15.f, 30.f, -30.f, 45.f, -45.f})
+		{
+			const FVector Back = Inward.RotateAngleAxis(Angle, FVector::UpVector);
+			double Edge = 0;
+			while (Edge < 4000 && Trigger(Centre + Back * Edge) == 0) Edge += 10;
+			FVector At = Centre + Back * (Edge + 120);
+			if (Trigger(At) >= 0 || Trigger(At - Back * 300) != 0) continue;
+			At.Z = Mode->Map->HeightAtEI(At.X / 100., -At.Y / 100.) * 100. + Hero->GetSimpleCollisionHalfHeight();
+			FVector Projected;
+			if (!EINavQuery::Project(World, Hero, At, 0.f, Projected, FVector(70, 70, 250), AI)) continue;
+			Hero->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
+			if (auto* Grid = UEIGridNav::Get(World)) Grid->SyncPlacedUnit(Hero);
+			if (!EINavQuery::LineClear(World, Hero, At, At - Back * 300, true, AI->GetDefaultNavigationFilterClass(), AI)) continue;
+			D.Report->SetStringField(TEXT("stickexit_gate"), UTF8_TO_TCHAR(Exit.to.c_str()));
+			return true;
+		}
+		Result = TEXT("no clear stick approach to the exit");
 	}
 	else if (Cmd == TEXT("placeguest") && Mode)
 	{
@@ -584,6 +672,7 @@ bool RunCampHostCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FSt
 		{
 			FEICoopGuestOrder Order;
 			Order.Kind = uint8(ei::coopguest::Order::Weapon);
+			Order.Character = D.HeldWeaponOrder->Character;
 			Order.A = D.CachedWeaponText;
 			D.Report->SetStringField(TEXT("legacy_order_request"), Order.A);
 			PC->SendGuestOrder(Order);

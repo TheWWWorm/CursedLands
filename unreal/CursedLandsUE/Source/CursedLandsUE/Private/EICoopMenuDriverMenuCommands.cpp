@@ -90,6 +90,66 @@ bool RunMenuInputCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FS
 		if (!Overlay.IsValid()) Result = TEXT("no overlay");
 		else {Overlay->OpenChat();Overlay->TypeText(Rest);Overlay->Submit();}
 	}
+	else if (Cmd == TEXT("shaman_stage") && Mode)
+	{
+		if (!StageSupportCast(D, *Mode)) Result = TEXT("shaman staging failed");
+	}
+	else if ((Cmd == TEXT("shaman_report") || Cmd == TEXT("shaman_alert")) && Mode)
+	{
+		auto* Unit = D.Shaman.Get();
+		auto* Ally = D.SupportAlly.Get();
+		auto* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr;
+		auto* Threat = AEIPlayGameMode::MainHero(Mode);
+		if (!AI || !Ally || !Threat) Result = TEXT("missing participant");
+		else if (Cmd == TEXT("shaman_alert"))
+		{
+			Mode->Map->SetRelation(Unit->Side, Threat->Side, 2);
+			AI->NoticeThreat(Threat);
+		}
+		else
+		{
+			Record(D, Rest + TEXT("_orders"), AI->AiCalmCasts - D.CalmBefore);
+			Record(D, Rest + TEXT("_started"), AI->CastsStarted - D.SpellsBefore);
+			Record(D, Rest + TEXT("_distance"), FVector::Dist2D(Unit->LogicLocation(), Ally->LogicLocation()));
+			Record(D, Rest + TEXT("_speed"), Unit->GetVelocity().Size2D());
+			Record(D, Rest + TEXT("_relation"), Unit->RelationToSide(Ally->Side));
+			D.Report->SetBoolField(Rest + TEXT("_distinct"), Unit->Side != Ally->Side);
+			D.Report->SetBoolField(Rest + TEXT("_enemy"), AI->HasNoticedHostile());
+			D.Report->SetBoolField(Rest + TEXT("_approach"), AI->CastPhaseNow() == 0 && AI->ActTarget() == Ally);
+			D.Report->SetBoolField(Rest + TEXT("_running"), Unit->bRunning);
+			D.Report->SetBoolField(Rest + TEXT("_strength"), Ally->Buffs.count("strength") != 0);
+			D.Report->SetStringField(Rest + TEXT("_clip"), Unit->Figure->CurrentClip());
+		}
+	}
+	else if (Cmd == TEXT("lethal_stage") && Mode)
+	{
+		if (!Overlay.IsValid() || !StageLethalParty(D, *Mode)) Result = TEXT("no combat group");
+		else
+		{
+			const auto& Ids = D.LethalIds;
+			Overlay->OpenChat();
+			Overlay->TypeText(FString::Printf(TEXT("combat group %lld %lld %lld"), Ids[0], Ids[1], Ids[2]));
+			Overlay->Submit();
+		}
+	}
+	else if (Cmd == TEXT("lethal_watch") && PC)
+	{
+		if (!ReadActorTrio(D.Chats, TEXT("Hostess: combat group "), D.LethalIds)) Result = TEXT("no combat ids");
+	}
+	else if (Cmd == TEXT("lethal_report"))
+	{
+		if (!RecordLethalParty(D, World, PC, Rest)) Result = TEXT("missing participant");
+	}
+	else if ((Cmd == TEXT("lethal_hit") || Cmd == TEXT("lethal_rise")) && Mode)
+	{
+		auto* Session = UEICoopSessionSubsystem::Get(World);
+		const int32 Which = Rest == TEXT("host") ? 0 : Rest == TEXT("guest") ? 1 : Rest == TEXT("orc") ? 2 : -1;
+		auto* Target = Session && D.LethalIds.IsValidIndex(Which)
+			? Cast<AEIUnit>(Session->GameplaySubject(D.LethalIds[Which])) : nullptr;
+		if (!Target) Result = TEXT("missing target");
+		else if (Cmd == TEXT("lethal_rise")) Target->Rise(Target->Stats.MaxHP);
+		else Target->TakeDamage(Target->Stats.MaxHP * 1.5f, FDamageEvent(), nullptr, nullptr);
+	}
 	else if (Cmd == TEXT("enemybarseed") && Mode)
 	{
 		auto* Local = Instance->GetFirstLocalPlayerController(World);
@@ -109,7 +169,7 @@ bool RunMenuInputCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FS
 	}
 	else if (Cmd == TEXT("enemybarwatch") && PC)
 	{
-		const bool bReady = ReadEnemyBarPairIds(D.Chats, D.EnemyBars.Ids);
+		const bool bReady = ReadActorTrio(D.Chats, TEXT("Hostess: bar actors "), D.EnemyBars.Ids);
 		D.Report->SetBoolField(TEXT("enemy_bar_fixture"), bReady && !World->GetAuthGameMode());
 		if (!bReady) Result = TEXT("enemy bar entity receipt unavailable");
 	}
@@ -147,7 +207,8 @@ bool RunMenuInputCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FS
 		{
 			auto Row = MakeShared<FJsonObject>();
 			Hud->EnemyBarFields(*Row);
-			Row->SetBoolField(TEXT("tactical"), PC ? PC->GuestDirectMode() <= 1 : HostPC && !HostPC->DirectSelected());
+			const auto* Field = Cast<AEICampaignViewController>(Local);
+			Row->SetBoolField(TEXT("tactical"), Field && !Field->FieldDirectView());
 			Row->SetNumberField(TEXT("drawn"), Hud->OverheadBarsDrawn);
 			if (HostPC && S.HostAI.IsValid() && S.EngagedEnemyAI.IsValid() && S.GuestHero.IsValid())
 			{
@@ -494,8 +555,8 @@ bool RunReportOrderCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 	{
 		const int64 Own = OwnHeroEntity(PC);
 		if (!Own || !PC->SelectHUD(Own)) Result = TEXT("projectile shooter unavailable");
-		else if (Rest == TEXT("aim")) PC->SetGuestDirectMode(3);
-		else if (Rest == TEXT("tactical")) PC->SetGuestDirectMode(1);
+		else if (Rest == TEXT("aim")) PC->SeatPadView(3);
+		else if (Rest == TEXT("tactical")) PC->SeatPadView(1);
         else if(Rest==TEXT("align") || Rest==TEXT("turnaway") || Rest==TEXT("checkaim") || Rest==TEXT("checkaway"))
         {
             EIUnitView::Presentation Target;
@@ -517,7 +578,7 @@ bool RunReportOrderCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
                     // used to hit despite its default -7 degree camera missing.
                     FRotator Wanted=(Target.Centre()-Eye).Rotation();
                     if (Rest == TEXT("turnaway")) Wanted.Yaw += 90.f;
-                    ei::direct::ControlInput In;In.mouseX=In.mouseY=1;In.mode=PC->GuestDirectMode();
+                    ei::direct::ControlInput In;In.mouseX=In.mouseY=1;In.mode=PC->DirectViewMode();
                     In.sensitivity=EIOptions::Get(In.mode==3?"direct_mouse_first":"direct_mouse_third");
                     In.invertX=EIOptions::Get("direct_invert_x")!=0;In.invertY=EIOptions::Get("direct_invert_y")!=0;
                     bool Neutral=false;const auto Gain=ei::direct::interpret(In,0,0,Neutral);
@@ -706,8 +767,13 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 			const bool bChanged = Unit->Stance != ei::play::StanceKneel && Unit->SetStance(ei::play::StanceKneel, false);
 			D.Report->SetBoolField(TEXT("panel_stance_changed"), bChanged);
 		}
-		else if (Rest == TEXT("wound"))
+		else if (Rest == TEXT("heal"))
 		{
+			Unit->Heal(Unit->Stats.MaxHP);
+		}
+		else if (Rest == TEXT("wound") || Rest == TEXT("arm"))
+		{
+			const bool bArm = Rest == TEXT("arm");
 			const float Before = Unit->LegFactor();
 			const float HP = Unit->HP;
 			if (!Unit->Body.empty)
@@ -715,7 +781,7 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 				for (int32 Index = 0; Index < int32(Unit->Body.parts.size()); ++Index)
 				{
 					const auto& Part = Unit->Body.parts[size_t(Index)];
-					if (Part.type != 3 || Part.state < 2 || Part.cur <= 0.0f) continue;
+					if (Part.type != (bArm ? 2 : 3) || Part.state < 2 || Part.cur <= 0.0f) continue;
 					const float Damage = Part.cur * .7f;
 					FEIHitDamageEvent Event;
 					Event.HitInfo.Item = Index;
@@ -724,7 +790,8 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 					break;
 				}
 			}
-			D.Report->SetBoolField(TEXT("panel_leg_wounded"), Unit->IsAlive() && Unit->LegFactor() < Before && Unit->HP < HP);
+			D.Report->SetBoolField(bArm ? TEXT("panel_arm_wounded") : TEXT("panel_leg_wounded"),
+				Unit->IsAlive() && (bArm || Unit->LegFactor() < Before) && Unit->HP < HP);
 		}
 		else if (Rest == TEXT("effect"))
 		{
@@ -809,7 +876,19 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 			};
 			auto Row = MakeShared<FJsonObject>();
 			auto* Session = UEICoopSessionSubsystem::Get(World);
-			const int64 Pick = PC ? Hud->CoopPanelSubjectForDiagnostics() : Session ? Session->EntityOf(Hud->ExaminedUnit()) : 0;
+			const int64 Pick = PC ? Hud->CoopPanelSubjectForDiagnostics() : Session ? Session->EntityOf(Hud->PanelUnitForDiagnostics()) : 0;
+			TArray<FString> Selected;
+			if (PC)
+			{
+				for (const auto Id : PC->HUDSelection().selected()) Selected.Add(LexToString(Id));
+			}
+			else if (const auto* Host = Cast<AEIPlayerController>(Local); Host && Session)
+			{
+				for (const auto& Unit : Host->Selection()) Selected.Add(LexToString(Session->EntityOf(Unit.Get())));
+			}
+			Row->SetArrayField(TEXT("selection"), StringRows(Selected));
+			if (const auto* Camera = Cast<AEICameraPawn>(Local->GetViewTarget()))
+				Row->SetStringField(TEXT("camera"), Camera->GetActorLocation().ToString());
 			Row->SetStringField(TEXT("expected"), LexToString(D.PanelTarget));
 			Row->SetStringField(TEXT("picked"), LexToString(Pick));
 			Row->SetStringField(TEXT("name"), Hud->PanelName);
@@ -844,9 +923,7 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 		if (Rest == TEXT("edge")) {EIOptions::Set("scroll_border", 3); At = FVector2D(Size.X - 2, Size.Y * .4);}
 		else if (Rest == TEXT("portrait"))
 		{
-			std::vector<ei::coophud::Subject> Subjects;
-			for (const int64 Id : PC->HUDParty()) Subjects.push_back({PC->HUDView(Id),PC->HUDShownFace(Id),int(Subjects.size())});
-			const auto Faces = ei::coophud::faces(MoveTemp(Subjects),PC->HUDContext(),AEIHUD::CoopFaceRoom(float(Size.X),float(Size.Y)));
+			const auto Faces = AEIHUD::DrawnPartyFaces(*PC);
 			if (Faces.empty()) {Result = TEXT("no portrait");}
 			else
 			{
@@ -861,7 +938,7 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 				At.X = Size.X * X;
 				SlateMove(Instance, At);
 				FVector Ground;
-				if (!PC->HUDUnderCursor() && PC->HUDGround(Ground)) break;
+				if (!PC->FieldPointerUnit() && PC->FieldPointerGround(Ground)) break;
 			}
 		}
 		if (Result == TEXT("ok"))
@@ -905,16 +982,33 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 		SlateKeyEvent(Key, true, Modifiers);
 		SlateKeyEvent(Key, false, Modifiers);
 	}
-	else if (Cmd == TEXT("spellclick") && PC)
+	else if (Cmd == TEXT("spellclick") || Cmd == TEXT("spellhover"))
 	{
-		const auto* Hud = Cast<AEIHUD>(PC->GetHUD());
+		auto* Seat = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
+		const auto* Hud = Seat ? Cast<AEIHUD>(Seat->GetHUD()) : nullptr;
 		const int32 Cell = FCString::Atoi(*Rest);
-		if (!Hud || !Hud->SpellCells.IsValidIndex(Cell)) Result = TEXT("spell cell unavailable");
+		if (!Hud) Result = TEXT("spell bar unavailable");
+		else if (Cmd == TEXT("spellhover") && Rest == TEXT("off"))
+		{
+			const auto At = Hud->HoverAnchorForDiagnostics();
+			D.Report->SetNumberField(TEXT("spell_tip_x"), At.X);
+			D.Report->SetNumberField(TEXT("spell_tip_y"), At.Y);
+			D.Report->SetNumberField(TEXT("spell_tip_lines"), Hud->HoverTipForDiagnostics().Num());
+			Seat->PlacedCursor.Reset();
+		}
+		else if (!Hud->SpellCells.IsValidIndex(Cell)) Result = TEXT("spell cell unavailable");
 		else
 		{
 			const FVector2D Size = ViewportSize(Instance);
 			const auto Rect = ei::hud::spellCell(Cell, Hud->SpellCells.Num(), float(Size.X), float(Size.Y));
-			SlateClick(Instance, FVector2D(Rect.x + Rect.w * 0.5f, Rect.y + Rect.h * 0.5f));
+			const FVector2D Point(Rect.x + Rect.w * 0.5f, Rect.y + Rect.h * 0.5f);
+			if (Cmd == TEXT("spellclick")) SlateClick(Instance, Point);
+			else
+			{
+				Seat->PlacedCursor = Point;
+				D.Report->SetNumberField(TEXT("spell_hover_x"), Point.X);
+				D.Report->SetNumberField(TEXT("spell_hover_y"), Point.Y);
+			}
 		}
 	}
 	else if (Cmd == TEXT("immediateraw") && PC)
@@ -929,6 +1023,7 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 			// Fixture-only request. Bypass the local no-target guard to exercise the host's guard.
 			FEICoopGuestOrder Order;
 			Order.Kind = uint8(ei::coopguest::Order::Belt);
+			Order.Character = PC->GuestOwnEntity();
 			Order.A = Hero->QuickItems[0];
 			PC->SendGuestOrder(Order);
 			D.ImmediateRawSequence = Order.Sequence;
@@ -944,9 +1039,15 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 		{
 			const auto* AI = CastChecked<AEIUnitAI>(Caster->GetController());
 			Record(D, Pre + TEXT("orders"), AI->CastOrders - D.ImmediateOrders);
+			D.Report->SetBoolField(Pre + TEXT("waiting"), AI->WaitingForCastStamina());
+			D.Report->SetBoolField(Pre + TEXT("steering"), Caster->IsDirectSteering());
 			D.Report->SetNumberField(Pre + TEXT("point_x"), AI->OrderedCastPoint().X);
 			D.Report->SetNumberField(Pre + TEXT("point_y"), AI->OrderedCastPoint().Y);
 			Record(D, Pre + TEXT("started"), AI->CastsStarted - D.ImmediateStarted);
+			D.Report->SetStringField(Pre + TEXT("cast_clip"), AI->CastsStarted > D.ImmediateStarted ? AI->LastCastClip : FString());
+			Record(D, Pre + TEXT("fire_tick"), AI->CastsStarted > D.ImmediateStarted ? AI->LastCastFire : 0);
+			D.Report->SetBoolField(Pre + TEXT("weak"), D.ImmediateTarget.IsValid() && D.ImmediateTarget->Buffs.count("weak") != 0);
+			D.Report->SetBoolField(Pre + TEXT("weak_decoy"), D.ImmediateDecoy.IsValid() && D.ImmediateDecoy->Buffs.count("weak") != 0);
 			Record(D, Pre + TEXT("quick"), Caster->QuickUses - D.ImmediateQuick);
 			Record(D, Pre + TEXT("mana_used"), D.ImmediateMana - Caster->Mana);
 			Record(D, Pre + TEXT("healed"), Caster->HP - D.ImmediateOwnHP);
@@ -973,7 +1074,7 @@ bool RunPanelSpellCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const F
 				const auto* Hero = PC->GuestRecord().bHero ? &PC->GuestRecord().Hero : nullptr;
 				D.Report->SetStringField(Pre + TEXT("belt_text"), !Hero || Hero->QuickItems.IsEmpty() ? FString() : Hero->QuickItems[0]);
 			}
-			D.Report->SetStringField(Pre + TEXT("pending"), UTF8_TO_TCHAR(PC->HUDSelection().pendingSpell().c_str()));
+			D.Report->SetStringField(Pre + TEXT("pending"), PC->SeatArmedSpell());
 			// CL-138: the heal the guest sees, carried on a replica (or found no carrier).
 			if (const UEISpellSubsystem* Spells = UEISpellSubsystem::Get(PC))
 			{

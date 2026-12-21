@@ -474,7 +474,7 @@ void AEIQuestLights::ScanTalk()
 	TMap<int64, TArray<TWeakObjectPtr<AEIUnit>>> Guests;
 	if (const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this))
 	{
-		for (const int64 Player : Session->PresentGuestOwners())
+		for (const int64 Player : Session->ConnectedGuestOwners())
 		{
 			const TArray<TWeakObjectPtr<AEIUnit>>* Prev = GuestTalkLit.Find(Player);
 			Guests.Add(Player, TalkWanted(Player, Prev ? *Prev : TArray<TWeakObjectPtr<AEIUnit>>()));

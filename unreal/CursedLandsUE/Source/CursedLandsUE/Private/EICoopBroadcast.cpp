@@ -17,7 +17,6 @@
 #include "EIBriefings.h"
 #include "EISaveGame.h"
 #include "EISpells.h"
-#include "EIGameData.h"
 #include "EIHUD.h"
 #include "EILoadingScreen.h"
 #include "EIMessageBox.h"
@@ -289,9 +288,8 @@ void ReadEvent(AEICoopSessionPlayerController& PC, const FEICoopGuestEvent& E)
 		// _show_end_of_game: the seats' one presenter (CL-372) with this guest's own menu and game-over notice; the
 		// world under it is the host's, so the guest freezes nothing.
 		++Counts().EndOfGames;
-		const TSharedPtr<SEIDeathNotice> Notice = PC.GuestDeathNotice();
 		TWeakObjectPtr<AEICoopSessionPlayerController> WeakPC(&PC);
-		EIDeathNotices::ShowEndOfGame(PC, GuestEndBox, PC.GuestMenuUp(), Notice.IsValid() && Notice->IsUp(), nullptr, [WeakPC]
+		EIDeathNotices::ShowEndOfGame(PC, GuestEndBox, PC.FieldEscMenuUp(), PC.SeatNoticeUp(), nullptr, [WeakPC]
 		{
 			// The guest's box slot outlives its world (the host's dies with its game mode): it goes with its answer.
 			UGameViewportClient* V = WeakPC.IsValid() && WeakPC->GetWorld() ? WeakPC->GetWorld()->GetGameViewport() : nullptr;
@@ -337,14 +335,7 @@ bool ClientLoadCover(const UObject& Context, const FString& Zone)
 	// builds anything of it, as the host's StartPlay raises its own before its zone is built.
 	auto* Loading = UEILoadingScreen::Get(&Context);
 	if (!Loading) return false;
-	FString Allod;
-	if (auto* Data = UEIGameDataSubsystem::Get(&Context); Data && Data->IsOpen() && Data->Game().texts)
-	{
-		const ei::GameData& Game = Data->Game();
-		const ei::daylight::Zone Z = ei::daylight::zoneById(ei::text::toUtf8(Game.texts->read("map.txt"), Game.codePage), TCHAR_TO_UTF8(*Zone));
-		if (Z.found) Allod = UTF8_TO_TCHAR(Z.allod.c_str());
-	}
-	Loading->Begin(Zone, Allod, ei::loading::Kind::Client);  // kept when the same picture is already up for this load
+	Loading->BeginZone(Zone, ei::loading::Kind::Client);
 	return true;
 }
 

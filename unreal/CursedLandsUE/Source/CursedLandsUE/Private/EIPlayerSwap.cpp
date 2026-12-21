@@ -461,17 +461,8 @@ void UEICoopSessionSubsystem::SwapCommand(int64 Owner, int32 Sub, int64 Arg, con
 		const FString Text = N.key == "lmp_trade_requested" ? EIPlayerSwap::LmpText(this, TEXT("lmp_trade_requested"), Who, TEXT("Player %s is offering you a swap"))
 			: N.key == "lmp_trade_canceled" ? EIPlayerSwap::LmpText(this, TEXT("lmp_trade_canceled"), Who, TEXT("Player %s refused to swap"))
 			: EIText::Keyed(TEXT("The swap was cancelled."));
-		if (N.to == 0)
-		{
-			if (auto* Fe = UEICoopFrontend::Get(this)) Fe->Notice(Text);  // Notice shows a keyed line (EIText::Shown)
-		}
-		else
-		{
-			FEICoopGuestEvent E;
-			E.Kind = EEICoopGuestEvent::Message;
-			E.A = Text;
-			BroadcastGuests(E, N.to);
-		}
+		// player_swap.gd emits the session message on either recipient's screen.
+		NoticePlayers(Text, N.to);
 	}
 	if (R.changed) PublishSwapChanges();
 }

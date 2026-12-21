@@ -11,20 +11,6 @@
 #include "Misc/App.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
-namespace {
-FEICoopLook CoopReadViewLook(const ei::unitview::Appearance& Source)
-{
-    FEICoopLook Out;Out.Prototype=UTF8_TO_TCHAR(Source.prototype.c_str());Out.Template=UTF8_TO_TCHAR(Source.model.c_str());Out.Texture=UTF8_TO_TCHAR(Source.texture.c_str());
-    Out.PortraitTemplate=UTF8_TO_TCHAR(Source.portraitModel.c_str());Out.PortraitTexture=UTF8_TO_TCHAR(Source.portraitTexture.c_str());
-    Out.Complexion=FVector(Source.complexion[0],Source.complexion[1],Source.complexion[2]);
-    Out.PortraitComplexion=FVector(Source.portraitComplexion[0],Source.portraitComplexion[1],Source.portraitComplexion[2]);
-    Out.OwnArmors=Source.ownArmors;Out.OwnWeapons=Source.ownWeapons;Out.Peaceful=Source.peaceful;Out.PreserveFace=Source.preserveFace;Out.Skin=Source.skin;Out.Voice=UTF8_TO_TCHAR(Source.voice.c_str());
-    for(const auto& Value:Source.parts)Out.Parts.Add(UTF8_TO_TCHAR(Value.c_str()));
-    for(const auto& Value:Source.armors)Out.Armors.Add(UTF8_TO_TCHAR(Value.c_str()));
-    for(const auto& Value:Source.weapons)Out.Weapons.Add(UTF8_TO_TCHAR(Value.c_str()));
-    return Out;
-}
-}
 AEICoopReplica::AEICoopReplica()
 {
     PrimaryActorTick.bCanEverTick=true;
@@ -78,7 +64,7 @@ bool AEICoopReplica::Initialize(const FEICoopSpawn& Spawn,int64 Epoch,int64 Seri
 bool AEICoopReplica::InitializeReadView(ei::coopview::Metadata Metadata,const FEICoopMotion& Motion,int64 Serial)
 {
     if(!ei::coopview::valid(Metadata))return false;
-    const auto Look=CoopReadViewLook(Metadata.appearance);
+    const auto Look=EICoopViewWire::FromAppearance(Metadata.appearance);
     return InitializeResolved(MoveTemp(Metadata),Look,Motion,Serial);
 }
 bool AEICoopReplica::InitializeResolved(ei::coopview::Metadata Metadata,const FEICoopLook& Look,const FEICoopMotion& Pose,int64 Serial)
@@ -95,7 +81,7 @@ bool AEICoopReplica::RebaseReadView(ei::coopview::Metadata Metadata,const FEICoo
 {
     if(!Figure || !ei::coopview::valid(Metadata))return false;
     if(!Metadata.epoch || Metadata.epoch>uint64(MAX_int64) || Metadata.version>uint64(MAX_int64) || Serial<=0 || !EICoopViewWire::ValidPose(Pose))return false;
-    const auto Look=CoopReadViewLook(Metadata.appearance);
+    const auto Look=EICoopViewWire::FromAppearance(Metadata.appearance);
     const auto Motion=EICoopViewWire::Decode(Pose,int64(Metadata.epoch),Serial);
     ei::coopview::Stream CandidateView;
     if(!CandidateView.prepare(Metadata.epoch) || !CandidateView.baseline(MoveTemp(Metadata),Motion))return false;
@@ -131,7 +117,7 @@ ei::coopview::Decision AEICoopReplica::ApplyViewMetadata(int64 Epoch,const FEICo
 ei::coopview::Decision AEICoopReplica::ApplyReadViewMetadata(ei::coopview::Metadata Metadata)
 {
     if(!ei::coopview::valid(Metadata))return ei::coopview::Decision::Invalid;
-    const auto Look=CoopReadViewLook(Metadata.appearance);
+    const auto Look=EICoopViewWire::FromAppearance(Metadata.appearance);
     return ApplyResolvedMetadata(MoveTemp(Metadata),Look);
 }
 ei::coopview::Decision AEICoopReplica::ApplyResolvedMetadata(ei::coopview::Metadata Meta,const FEICoopLook& Look)

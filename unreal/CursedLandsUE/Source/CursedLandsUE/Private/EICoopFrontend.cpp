@@ -1,6 +1,7 @@
 // The Multiplayer screen's state and the normal player route into a session:
 // MainMenu's _host / _join / _start_coop / _leave_net / _stop_net.
 #include "EICoopFrontend.h"
+#include "EIServer.h"
 #include "EICoopSessionCharacter.h"
 #include "EIAtomicFile.h"
 #include "Misc/ScopeExit.h"
@@ -43,7 +44,8 @@
 #include "HAL/FileManager.h"
 #include "IPAddress.h"
 #include "Kismet/GameplayStatics.h"
-#include "GenericPlatform/GenericPlatformHttp.h"
+#include "EngineLogs.h"
+#include "Logging/LogScopedVerbosityOverride.h"
 #include "Misc/CommandLine.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Misc/FileHelper.h"
@@ -68,19 +70,8 @@ public:
 		const bool bGameView = !Focus.IsValid() || Focus->GetTypeAsString() == TEXT("SViewport");
 		return bGameView && Fe->HandleChatKey(E);
 	}
-	virtual bool HandleMouseMoveEvent(FSlateApplication&, const FPointerEvent& E) override
-	{
-		ObserveGuestBarPointer(E);
-		return false;
-	}
-	virtual bool HandleMouseButtonUpEvent(FSlateApplication&, const FPointerEvent& E) override
-	{
-		if (E.IsTouchEvent()) ObserveGuestBarPointer(E);
-		return false;
-	}
 	virtual bool HandleMouseButtonDownEvent(FSlateApplication&, const FPointerEvent& E) override
 	{
-		if (E.IsTouchEvent()) ObserveGuestBarPointer(E);
 		auto* Fe = Frontend.Get();
 		if (!Fe || !Fe->InGame() || !Fe->Overlay().IsValid() || E.GetEffectingButton() != EKeys::LeftMouseButton) return false;
 		const auto Overlay = Fe->Overlay();
@@ -94,14 +85,6 @@ public:
 		return true;
 	}
 private:
-	void ObserveGuestBarPointer(const FPointerEvent& Event) const
-	{
-		if (const auto* Fe = Frontend.Get())
-		{
-			if (auto* Guest = EICoopGuest::Guest(Fe->GetGameInstance()))
-				Guest->RecordGuestEnemyBarPointer(Event.GetCursorDelta(), Event.IsTouchEvent());
-		}
-	}
 	TWeakObjectPtr<UEICoopFrontend> Frontend;
 };
 
@@ -121,17 +104,20 @@ UEICoopFrontend* UEICoopFrontend::Get(const UObject* Context)
 void UEICoopFrontend::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
-	LoadProfile();
 	LanDiscovery = MakeShared<FEICoopLan>(this);
-	DirectoryClient = MakeShared<FEICoopDirectory>(this);
-	UpnpClient = MakeShared<FEICoopUpnp>(this);
+	if (!EIServer::Requested())
+	{
+		LoadProfile();
+		DirectoryClient = MakeShared<FEICoopDirectory>(this);
+		UpnpClient = MakeShared<FEICoopUpnp>(this);
+	}
 	Ticker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateUObject(this, &UEICoopFrontend::Tick));
 	if (GEngine)
 	{
 		NetFailureHandle = GEngine->OnNetworkFailure().AddUObject(this, &UEICoopFrontend::NetworkFailure);
 		TravelFailureHandle = GEngine->OnTravelFailure().AddUObject(this, &UEICoopFrontend::TravelFailure);
 	}
-	if (FSlateApplication::IsInitialized())
+	if (!EIServer::Requested() && FSlateApplication::IsInitialized())
 	{
 		Input = MakeShared<FEICoopInput>(this);
 		FSlateApplication::Get().RegisterInputPreProcessor(Input);
@@ -139,6 +125,7 @@ void UEICoopFrontend::Initialize(FSubsystemCollectionBase& Collection)
 }
 void UEICoopFrontend::Deinitialize()
 {
+	LoginLog.Reset();
 	FTSTicker::GetCoreTicker().RemoveTicker(Ticker);
 	if (GEngine)
 	{
@@ -537,7 +524,7 @@ ei::netmenu::Game UEICoopFrontend::HostInfo() const
 {
 	ei::netmenu::Game G;
 	G.name = TCHAR_TO_UTF8(*PlayerName);
-	G.players = FMath::Max(1, Players().Num());
+	G.players = Players().Num();
 	G.max = MaxPlayers;
 	G.pw = !HostPassword.IsEmpty();
 	G.port = HostPort > 0 ? HostPort : ei::netmenu::GamePort;
@@ -563,6 +550,7 @@ ei::netmenu::Game UEICoopFrontend::HostInfo() const
 // ------------------------------------------------------------ the screen
 void UEICoopFrontend::Attach()
 {
+	if (EIServer::Requested()) return;
 	UGameViewportClient* Viewport = GetGameInstance() ? GetGameInstance()->GetGameViewportClient() : nullptr;
 	if (!Viewport || !FSlateApplication::IsInitialized()) return;
 	if (!Panel.IsValid())
@@ -616,6 +604,7 @@ void UEICoopFrontend::CloseScreen()
 bool UEICoopFrontend::ScreenUp() const {return Panel.IsValid() && Panel->IsUp();}
 void UEICoopFrontend::EndSessionState()
 {
+	LoginLog.Reset();
 	bHosting = bJoining = bInGame = false;
 	HeroOffers.Reset();
 	HeroPick.Reset();
@@ -682,6 +671,42 @@ void UEICoopFrontend::StartHosting()
 		Status = EIText::T(TEXT("Could not start hosting."));
 		return;
 	}
+	if (!BeginHosting(World, Status)) return;
+	// Session.host: the listen server on the lobby level. The screen stays up.
+	const FString Options = FString::Printf(TEXT("game=/Script/CursedLandsUE.EICoopSessionGameMode?listen?EICoopCapacity=%d"), MaxPlayers);
+	UGameplayStatics::OpenLevel(World, FName(*World->GetOutermost()->GetName()), true, Options);
+}
+bool UEICoopFrontend::PrepareServer(UWorld* World, FString& Error)
+{
+	if (!EIServer::Load(Error)) return false;
+	const auto& Server = EIServer::Settings();
+	auto* Data = UEIGameDataSubsystem::Get(World);
+	if (!Data || !Data->EnsureOpen(UEIGameDataSubsystem::DefaultRoot(), Error)) return false;
+	EIRulesProfiles::Bind(World, Data->CampaignId());
+	if (!(Error = EIMods::ModeError(Server.bCampaign ? "campaign_coop" : "original_multiplayer")).IsEmpty()) return false;
+	PlayerName = Server.Name;
+	HostPassword = Server.Password;
+	MaxPlayers = Server.MaxPlayers;
+	Page = Server.bCampaign ? ei::netmenu::Page::HostCoop : ei::netmenu::Page::HostLmp;
+	if (!(Error = SessionRefusal()).IsEmpty()) return false;
+	if (Server.bCampaign)
+	{
+		StartSlot = Server.Save;
+		if (StartSlot.IsEmpty() && Server.bAllowSaves && IFileManager::Get().FileExists(*EISaves::SlotPath(EIServer::CheckpointSlot())))
+			StartSlot = EIServer::CheckpointSlot();
+		if (!StartSlot.IsEmpty() && !EISaves::Readable(StartSlot, &Error)) return false;
+	}
+	else if (auto* Lmp = UEILmpSubsystem::Get(World))
+	{
+		if (!Lmp->Bases().Contains(Server.Base)) {Error = TEXT("unknown multiplayer base");return false;}
+		Lmp->BaseChoice = Server.Base;
+	}
+	return BeginHosting(World, Error);
+}
+bool UEICoopFrontend::BeginHosting(UWorld* World, FString& Error)
+{
+	auto* Session = UEICoopSessionSubsystem::Get(World);
+	if (!Session) {Error = TEXT("session subsystem unavailable");return false;}
 	if (ei::netmenu::lmpPage(Page))
 	{
 		// Session.new_lmp_game: every peer on the multiplayer database, this host's character.
@@ -689,18 +714,22 @@ void UEICoopFrontend::StartHosting()
 		FString Why;
 		if (!Lmp || !Lmp->BeginGame(Lmp->BaseChoice, Why))
 		{
-			Status = Why.IsEmpty() ? EIText::T(TEXT("Could not start hosting.")) : Why;
+			Error = Why.IsEmpty() ? EIText::T(TEXT("Could not start hosting.")) : Why;
 			if (Lmp) Lmp->Leave();
-			return;
+			return false;
 		}
 	}
 	bHosting = true;
+#if !NO_LOGGING
+	// World.cpp prints login options before PreLogin gets a chance to see
+	// them. Keep warnings and errors, and restore the old level on leave.
+	if ((EIServer::Requested() || !HostPassword.IsEmpty()) && LogNet.GetVerbosity() > ELogVerbosity::Warning)
+		LoginLog = MakeShared<FLogScopedVerbosityOverride>(&LogNet, ELogVerbosity::Warning);
+#endif
 	EICoopSessionIdentity::SetMenuSession(true);
 	Status.Reset();
 	Session->SetMenuStart(ei::netmenu::lmpPage(Page) ? FString() : StartSlot);
-	// Session.host: the listen server on the lobby level. The screen stays up.
-	const FString Options = FString::Printf(TEXT("game=/Script/CursedLandsUE.EICoopSessionGameMode?listen?EICoopCapacity=%d"), MaxPlayers);
-	UGameplayStatics::OpenLevel(World, FName(*World->GetOutermost()->GetName()), true, Options);
+	return true;
 }
 void UEICoopFrontend::LobbyWorldBegan(UWorld* World)
 {
@@ -720,6 +749,11 @@ void UEICoopFrontend::LobbyWorldBegan(UWorld* World)
 	HostPort = World->URL.Port;
 	if (auto* NetDriver = World->GetNetDriver())
 		if (const TSharedPtr<const FInternetAddr> Local = NetDriver->GetLocalAddr(); Local.IsValid()) HostPort = Local->GetPort();
+	if (EIServer::Requested())
+	{
+		if (HostPort != EIServer::Settings().Port) {EIServer::Fail(TEXT("requested port unavailable"));return;}
+		EIServer::Log(FString::Printf(TEXT("listening on port %d, capacity %d"), HostPort, MaxPlayers));
+	}
 	// A guest's own base is not offered to anyone.
 	if (LanDiscovery.IsValid() && !bLocalOnly) LanDiscovery->Listen();
 	if (DirectoryClient.IsValid() && !bLocalOnly) DirectoryClient->ReloadPublishing();
@@ -803,7 +837,6 @@ void UEICoopFrontend::Join()
 	FString Key;
 	if (IFileManager::Get().FileSize(*GuestResumeFile) == 32 && FFileHelper::LoadFileToString(Key, *GuestResumeFile))
 		FGuid::ParseExact(Key, EGuidFormats::Digits, GuestResumeKey);
-	if (!JoinPassword.IsEmpty()) Url += FString::Printf(TEXT("?EIPassword=%s"), *FGenericPlatformHttp::UrlEncode(JoinPassword));
 	GEngine->SetClientTravel(World, *Url, TRAVEL_Absolute);
 }
 void UEICoopFrontend::RememberResumeKey(const FGuid& Key)
@@ -961,6 +994,7 @@ void UEICoopFrontend::GameplayActive(AEICoopSessionPlayerController* Controller)
 	}
 	else if (!bHosting) return;
 	bInGame = true;
+	if (EIServer::Requested()) EIServer::Log(FString::Printf(TEXT("world ready, players %d"), ConnectedPlayers()));
 	Status.Reset();
 	if (Panel.IsValid()) Panel->Close();
 	Attach();
@@ -1146,10 +1180,14 @@ bool UEICoopFrontend::Tick(float DeltaSeconds)
 	if (LanDiscovery.IsValid()) LanDiscovery->Tick(DeltaSeconds);
 	if (DirectoryClient.IsValid()) DirectoryClient->Tick(DeltaSeconds);
 	if (UpnpClient.IsValid()) UpnpClient->Tick(DeltaSeconds);
-	if (MenuSession() || ScreenUp()) Attach();
-	TickLobbyMusic(CurrentWorld(GetGameInstance()));
-	if (FrameDelay > 0 && (FrameDelay -= DeltaSeconds) <= 0 && Frame.IsValid()) FEIFrozenFrame::Request(Frame);
+	if (!EIServer::Requested())
+	{
+		if (MenuSession() || ScreenUp()) Attach();
+		TickLobbyMusic(CurrentWorld(GetGameInstance()));
+		if (FrameDelay > 0 && (FrameDelay -= DeltaSeconds) <= 0 && Frame.IsValid()) FEIFrozenFrame::Request(Frame);
+	}
 	if (auto* Lmp = GetGameInstance()->GetSubsystem<UEILmpSubsystem>()) Lmp->TickFrame(CurrentWorld(GetGameInstance()));
+	if (EIServer::Requested()) return true;
 	TickAway();
 	TickHostModsDownload();
 	EICoopMenuDriver::Tick(this, DeltaSeconds);
@@ -1202,8 +1240,8 @@ TArray<FEICoopPlayerLine> UEICoopFrontend::Players() const
 	const bool bReady = Roster && Roster->ready();
 	if (bReady)
 		for (const auto& Row : Roster->owners())
-			if (Row.owner.value == 0) Out.Add({UTF8_TO_TCHAR(Row.label.c_str()), 0, 0});
-	if (bHosting && Out.IsEmpty()) Out.Add({PlayerName, 0, 0});
+			if (Row.owner.value == 0 && !Row.label.empty()) Out.Add({UTF8_TO_TCHAR(Row.label.c_str()), 0, 0});
+	if (bHosting && Out.IsEmpty() && !EIServer::Requested()) Out.Add({PlayerName, 0, 0});
 	if (!bReady) return Out;
 	for (const auto& P : Roster->players())
 		if (P.owner.value != 0) Out.Add({UTF8_TO_TCHAR(P.label.c_str()), P.owner.value, int32(P.seat.value)});
@@ -1236,19 +1274,18 @@ void UEICoopFrontend::ChatReceived(int32 Seat, const FString& Name, const FStrin
 void UEICoopFrontend::Notice(const FString& Line)
 {
 	// PAR-1f92ad9: the host's own notice and a guest's received one, each in its seat's language.
-	const FString Text = EIText::Shown(Line);
-	if (FieldNotice(GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr, Text)) return;
-	OverlayNotice(Text);
+	if (FieldNotice(GetGameInstance() ? GetGameInstance()->GetWorld() : nullptr, Line)) return;
+	OverlayNotice(EIText::Shown(Line));
 }
 void UEICoopFrontend::OverlayNotice(const FString& Text)
 {
 	if (OverlayWidget.IsValid()) OverlayWidget->AddNotice(Text);
 }
-bool UEICoopFrontend::FieldNotice(UWorld* World, const FString& Text)
+bool UEICoopFrontend::FieldNotice(UWorld* World, const FString& Text, const FLinearColor& Color)
 {
 	AEIPlayGameState* GS = World ? World->GetGameState<AEIPlayGameState>() : nullptr;
 	if (!GS || Text.IsEmpty()) return false;
-	GS->AddSeatMessage(Text);
+	GS->AddSeatMessage(Text, Color);
 	return true;
 }
 FString UEICoopFrontend::CurrentGuestZone() const

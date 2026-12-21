@@ -100,7 +100,9 @@ UMaterialInterface* AEIPortraits::Unlit(UMaterialInterface* Lit, bool bItem)
 	{
 		return Lit;
 	}
-	UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(Base, this);
+	// All dolls share these skins. OwnMaterial checks a material's outer against the figure owner to recognise a private
+	// override, so keep the cache outside that owner and let the first wound take a private copy.
+	UMaterialInstanceDynamic* M = UMaterialInstanceDynamic::Create(Base, GetTransientPackage());
 	UTexture* Tex = nullptr;
 	if (Lit->GetTextureParameterValue(FHashedMaterialParameterInfo(TEXT("Tex")), Tex) && Tex)
 	{
@@ -973,28 +975,40 @@ void AEIPortraits::RetainViews(const TSet<const AActor*>& Shown)
 	}
 }
 
-FString AEIPortraits::DollLook(const AEIUnit* Unit)
+namespace
 {
-	const FEIUnitSpawn& Spawn = Unit->SpawnRecord;
-	const auto GearLook = [](const TArray<FString>* Gear)
-	{
-		if (!Gear) return FString(TEXT("*"));
-		return FString::JoinBy(*Gear, TEXT(","), &PreviewItem);
-	};
-	// The build too: a creation screen's Strength / Dexterity / Height change it on the same figure (GitHub #155).
-	// AUD-5e584f1 (paperdoll.gd: the shown texture and the effective build): the texture, the part list and the
-	// figure's build with its body effects, so another unit's look or an expired effect is never kept.
-	const FVector C = Unit->FigureComplexion();
-	return FString::Join(TArray<FString>{Spawn.Template, Spawn.Prototype, Spawn.Texture, FString::Join(Spawn.Parts, TEXT(",")),
-		GearLook(Unit->ShownArmors()), GearLook(Unit->ShownWeapons()), FString::Printf(TEXT("%.4f,%.4f,%.4f|%d"), C.X, C.Y, C.Z, Spawn.Skin)}, TEXT("|"));
+// BuildDollAppearance draws the effective build, the face, the visible equipment and
+// the listed parts. Durability and spent charges do not change the drawn outfit.
+FString DollAppearanceKey(const ei::unitview::Record& View)
+{
+    const auto& A = View.appearance;
+    FString Key = FString::Printf(TEXT("%.9g,%.9g,%.9g|%.9g,%.9g,%.9g|%d,%d,%d,%d"),
+        A.complexion[0], A.complexion[1], A.complexion[2],
+        A.portraitComplexion[0], A.portraitComplexion[1], A.portraitComplexion[2],
+        A.ownArmors, A.ownWeapons, A.skin, View.party);
+    const auto Append = [&Key](const std::string& Value)
+    {
+        Key += FString::Printf(TEXT("%d:%s;"), int32(Value.size()), UTF8_TO_TCHAR(Value.c_str()));
+    };
+    Append(A.model);
+    Append(A.prototype);
+    Append(A.texture);
+    Append(A.portraitModel);
+    Append(A.portraitTexture);
+    Key += TEXT("|");
+    for (const auto& Part : A.parts) Append(Part);
+    for (const auto* Items : {&A.armors, &A.weapons})
+    {
+        Key += TEXT("|");
+        for (const auto& Item : *Items) Append(ei::shops::unworn(Item));
+    }
+    return Key;
+}
 }
 
-bool AEIPortraits::BuildDoll(FDollView& V,AEIUnit* Unit,float Rate)
+FString AEIPortraits::DollLook(const AEIUnit* Unit)
 {
-    if(!Unit)return false;
-    // The figure's build with its body effects (ReadNative: AEIUnit::FigureComplexion), as the key has it.
-    const auto Look=EIUnitView::ReadNative(*Unit,{}, {},true);
-    return BuildDollAppearance(V,Look,DollLook(Unit),Rate);
+    return DollAppearanceKey(EIUnitView::ReadLocalPortrait(*Unit));
 }
 
 // The dressing doll's idle for its weapon, by the adb's chances (Paperdoll.show_info; the field's idle pick, GitHub #232):
@@ -1055,6 +1069,7 @@ bool AEIPortraits::BuildDollAppearance(FDollView& V,const ei::unitview::Record& 
 	// GitHub #282: the travel map holds the world while the party dresses there; the idle runs on, as the original's
 	// on its own clock (timeGetTime / 1024 * 15; Godot paperdoll._sample_camp_pose) and as the other previews do.
 	F->SetTickableWhenPaused(true);
+	F->SkinOverride = A.skin;  // the story actor's face, including a panel built from a replica (GH-364)
 	F->SetupFace(Look.party, A.portraitModel.empty() ? TOptional<FVector>()
 		: TOptional<FVector>(FVector(A.portraitComplexion[0], A.portraitComplexion[1], A.portraitComplexion[2])));
 	if (!Base || !F->SetupGear(UTF8_TO_TCHAR(A.model.c_str()), UTF8_TO_TCHAR(A.prototype.c_str()), UTF8_TO_TCHAR(A.texture.c_str()), FVector(A.complexion[0],A.complexion[1],A.complexion[2]), PartsShown, A.ownArmors?&Armor:nullptr, A.ownWeapons?&Weapons:nullptr))
@@ -1186,50 +1201,40 @@ UMaterialInstanceDynamic* AEIPortraits::Doll(AEIUnit* Unit, float Angle, float K
 		ReleaseDoll();
 		return nullptr;
 	}
-	if (CampDollSubject.Get() != Unit || (CampDoll.Figure && CampDoll.bLit != LitDolls()))
-	{
-		ReleaseDoll();
-	}
-	if (DollLook(Unit) != CampDoll.Key)
-	{
-		if (!BuildDoll(CampDoll, Unit, ei::camp::DollClipRate))
-		{
-			ReleaseDoll();
-			return nullptr;
-		}
-		CampDollSubject = Unit;
-		DollKey = CampDoll.Key;
-		DollClip = CampDoll.Clip;
-		++DollsBuilt;
-	}
-	// GitHub #276, CL-54: placed every frame it is shown, as it is captured, about the idle's mean torso (CL-570):
-	// the body sways over planted feet and turns about its middle.
-	CampDoll.Angle = Angle;
-	CampDoll.K = K;
-	PlaceDoll();
-	// The figure idles: a capture every frame it is shown.
-	LightDoll(CampDoll);
-	CampDoll.Capture->CaptureSceneDeferred();
-	++Captures;
-	++DollCaptures;
-	return CampDoll.Material;
+	// Character creation has a preview actor, without an inventory document.
+	FEICharacterView Preview;
+	Preview.Ready = true;
+	Preview.Equipment.Native = Unit;
+	Preview.Look = EIUnitView::ReadLocalPortrait(*Unit);
+	return DollCharacter(&Preview, Angle, K);
 }
 
 UMaterialInstanceDynamic* AEIPortraits::DollCharacter(const FEICharacterView* Character,float Angle,float K)
 {
     if(!Character || !Character->Ready){ReleaseDoll();return nullptr;}
     if(!CampCharacterSubject || !CampCharacterSubject->SameCharacter(*Character) || (CampDoll.Figure && CampDoll.bLit!=LitDolls()))ReleaseDoll();
-    const auto& A=Character->Look.appearance;
-    FString Key=FString::Printf(TEXT("character|%s|%s|%s|%.4f,%.4f,%.4f|%d,%d"),UTF8_TO_TCHAR(A.model.c_str()),UTF8_TO_TCHAR(A.prototype.c_str()),UTF8_TO_TCHAR(A.texture.c_str()),A.complexion[0],A.complexion[1],A.complexion[2],A.ownArmors,A.ownWeapons);
-    for(const auto* Values:{&A.parts,&A.armors,&A.weapons}){Key+=TEXT("|");for(const auto& Value:*Values)Key+=FString::Printf(TEXT("%d:%s;"),int32(Value.size()),UTF8_TO_TCHAR(Value.c_str()));}
-    if(Key!=CampDoll.Key)
+    const FString Key = DollAppearanceKey(Character->Look);
+    if (Key != CampDoll.Key)
     {
-        if(!BuildDollAppearance(CampDoll,Character->Look,Key,ei::camp::DollClipRate)){ReleaseDoll();return nullptr;}
-        CampCharacterSubject=MakeShared<FEICharacterView>(*Character);
-        DollKey=CampDoll.Key;DollClip=CampDoll.Clip;++DollsBuilt;
+        if (!BuildDollAppearance(CampDoll, Character->Look, Key, ei::camp::DollClipRate))
+        {
+            ReleaseDoll();
+            return nullptr;
+        }
+        CampCharacterSubject = MakeShared<FEICharacterView>(*Character);
+        DollKey = CampDoll.Key;
+        DollClip = CampDoll.Clip;
+        ++DollsBuilt;
     }
-    CampDoll.Angle=Angle;CampDoll.K=K;PlaceDoll();  // every frame, as Doll (GitHub #276, CL-54)
-    LightDoll(CampDoll);CampDoll.Capture->CaptureSceneDeferred();++Captures;++DollCaptures;return CampDoll.Material;
+    // GitHub #276, CL-54: keep placing and capturing the idle even when its model is unchanged.
+    CampDoll.Angle = Angle;
+    CampDoll.K = K;
+    PlaceDoll();
+    LightDoll(CampDoll);
+    CampDoll.Capture->CaptureSceneDeferred();
+    ++Captures;
+    ++DollCaptures;
+    return CampDoll.Material;
 }
 
 void AEIPortraits::PlaceDoll()
@@ -1319,7 +1324,6 @@ void AEIPortraits::ReleaseDoll()
 {
     CampCharacterSubject.Reset();
 	ReleaseView(CampDoll);
-	CampDollSubject.Reset();
 	DollKey.Reset();
 	DollClip.Reset();
 }
@@ -1601,14 +1605,12 @@ void AEIPortraits::ReleaseBoard(const FString& Key)
 
 UMaterialInstanceDynamic* AEIPortraits::PanelFigure(AEIUnit* Unit, float K, float Shade)
 {
-	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
-	if (!Unit || !Unit->Figure || !Data || !Data->IsOpen())
+	if (!Unit || !Unit->Figure)
 	{
 		ReleasePanelFigure();
 		return nullptr;
 	}
-	return CapturePanelFigure(DollLook(Unit), Unit->Figure, nullptr, Unit->Stats.InfoScale, Unit->Stats.Altitude, K, Shade,
-		[&] { return BuildDoll(PanelDoll, Unit, 1.0f); });
+	return PanelFigureView(Unit, EIUnitView::ReadLocalPortrait(*Unit), Unit->Figure, K, Shade);
 }
 
 UMaterialInstanceDynamic* AEIPortraits::CapturePanelFigure(const FString& Key, const UEIFigureComponent* From,
@@ -1689,22 +1691,7 @@ UMaterialInstanceDynamic* AEIPortraits::PanelFigureView(AActor* Subject,const ei
 {
     if(!Subject || !ei::unitview::valid(View) || !View.hasPanelScale)
     {ReleasePanelFigure();return nullptr;}
-    const auto& Look=View.appearance;
-    FString Key=FString::Printf(TEXT("view|%s|%s|%s|%g,%g,%g|%d,%d"),UTF8_TO_TCHAR(Look.model.c_str()),UTF8_TO_TCHAR(Look.prototype.c_str()),
-        UTF8_TO_TCHAR(Look.texture.c_str()),Look.complexion[0],Look.complexion[1],Look.complexion[2],Look.ownArmors,Look.ownWeapons);
-    const auto AppendLook = [&Key](const std::vector<std::string>& Values, bool bEquipment)
-    {
-        Key += TEXT("|");
-        for (const auto& Value : Values)
-        {
-            // Durability and spent charges arrive from the host during play and do not change the drawn outfit.
-            const auto Visible = bEquipment ? ei::shops::unworn(Value) : Value;
-            Key += FString::Printf(TEXT("%d:%s;"), int32(Visible.size()), UTF8_TO_TCHAR(Visible.c_str()));
-        }
-    };
-    AppendLook(Look.parts, false);
-    AppendLook(Look.armors, true);
-    AppendLook(Look.weapons, true);
+    const FString Key = DollAppearanceKey(View);
     return CapturePanelFigure(Key, Pose, &View, View.infoScale, View.altitude, K, Shade,
         [&] { return BuildDollAppearance(PanelDoll, View, Key, 1.0f); });
 }

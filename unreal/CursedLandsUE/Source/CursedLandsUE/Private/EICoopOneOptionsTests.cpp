@@ -2,9 +2,9 @@
 // CL-427: GameHUD._on_esc_board "options" (game_hud.gd:1186-1188, its closed signal at :191) is one GameHUD for every
 // peer in Godot. The port kept the host's AEIPlayGameMode::OpenOptions (the Esc menu opened first where it was not up)
 // and a guest copy, SeatOpenOptions, that gave up without its menu. Both seats now run FieldOpenOptions
-// (EIOptionsFlow.cpp) on their own Esc menu slots (SeatEscSlots, CL-379).
+// (EIOptionsFlow.cpp) on their own Esc menu slots (SeatScreens, CL-379).
 #include "EICoopSessionPlayerController.h"
-#include "EIEscSeat.h"
+#include "EISeatScreens.h"
 #include "EIMessageBox.h"
 #include "EIOptionsScreen.h"
 #include "EIPlayGameMode.h"
@@ -49,8 +49,8 @@ bool FEICoopOneOptionsOpenTest::RunTest(const FString& Parameters)
     const auto Run = [&](AEICampaignViewController& Seat, const TCHAR* Name) -> bool
     {
         const auto Say = [Name](const TCHAR* What) { return FString::Printf(TEXT("%s: %s"), Name, What); };
-        FEIEscSeatSlots S;
-        if (!TestTrue(*Say(TEXT("the seat names its menu")), Seat.SeatEscSlots(S) && S.Valid())) return false;
+        FEISeatScreens S;
+        if (!TestTrue(*Say(TEXT("the seat names its menu")), Seat.SeatScreens(S) && S.Valid())) return false;
         Seat.FieldCloseEscMenu();
         if (!TestFalse(*Say(TEXT("starts with its menu down")), Seat.FieldEscMenuUp())) return false;
 
@@ -62,7 +62,7 @@ bool FEICoopOneOptionsOpenTest::RunTest(const FString& Parameters)
         const TSharedPtr<SEIOptions> Panel = *S.Options;
         const int32 Opens = Panel->Opens;
 
-        // Closing the options closes the menu (game_hud.gd:191 _options.closed -> _close_menu).
+        // A direct entry has no parent menu.
         Panel->Close();
         TestTrue(*Say(TEXT("closing the options closes the menu")),
             !Seat.FieldEscMenuUp() && !(*S.Menu)->IsUp() && !S.Frame->IsValid());
@@ -74,14 +74,24 @@ bool FEICoopOneOptionsOpenTest::RunTest(const FString& Parameters)
         Seat.FieldEscAction(TEXT("options"));
         TestTrue(*Say(TEXT("the board opens the one screen again")), *S.Options == Panel && Panel->IsUp() && Panel->Opens == Opens + 1);
         if (bAtOnce) TestTrue(*Say(TEXT("the board covers the signpost")), (*S.Menu)->IsCovered());
+        if (bAtOnce)
+        {
+            const auto Frame = *S.Frame;
+            const bool bPaused = World->IsPaused();
+            Panel->Cancel();
+            TestTrue(*Say(TEXT("cancel uncovers the same signpost")), !Panel->IsUp() && (*S.Menu)->IsUp() &&
+                !(*S.Menu)->IsCovered() && *S.Frame == Frame);
+            TestEqual(*Say(TEXT("the parent keeps its pause state")), World->IsPaused(), bPaused);
+            Seat.FieldEscAction(TEXT("options"));
+        }
         Seat.FieldCloseEscMenu();
         TestTrue(*Say(TEXT("the menu's close takes the options down")), !Panel->IsUp() && !Seat.FieldEscMenuUp());
         return true;
     };
 
     if (!Run(*Host, TEXT("host"))) return false;
-    FEIEscSeatSlots HostSlots;
-    Host->SeatEscSlots(HostSlots);
+    FEISeatScreens HostSlots;
+    Host->SeatScreens(HostSlots);
     TestTrue(TEXT("host: its screen is the mode's OptionsPanel"), HostSlots.Options->Get() == Mode->OptionsPanel.Get());
     Mode->OpenOptions();
     TestTrue(TEXT("host: the mode's OpenOptions is the shared open"), Mode->OptionsPanel.IsValid() && Mode->OptionsPanel->IsUp() && Host->FieldEscMenuUp());
@@ -89,7 +99,7 @@ bool FEICoopOneOptionsOpenTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("host: closed with the menu"), Mode->OptionsPanel->IsUp() || Host->FieldEscMenuUp());
 
     if (!Run(*Guest, TEXT("guest"))) return false;
-    TestTrue(TEXT("guest: its screen lives on its controller"), Guest->GuestOptions().IsValid() && Guest->GuestOptions() != Mode->OptionsPanel);
+    TestTrue(TEXT("guest: its screen lives on its controller"), Guest->FieldOptions().IsValid() && Guest->FieldOptions() != Mode->OptionsPanel);
     TestFalse(TEXT("guest: a network game's menu leaves the world running"), World->IsPaused());
     return true;
 }

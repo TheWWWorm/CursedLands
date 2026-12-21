@@ -120,23 +120,26 @@ std::vector<Id> rosterOrder(std::vector<Id> units, const std::vector<Id>& roster
 	return out;
 }
 
-// The selection's aggression for the mode toggle (FieldToggleAggression): -1 with none of the seat's units selected,
-// 0 or 1 when they all agree, -2 when mixed (CL-380: both seats fold their own units' flags here).
-inline int selectionAggression(const std::vector<bool>& aggressive) {
-	int v = -1;
-	for (const bool flag : aggressive) {
-		const int a = flag ? 1 : 0;
-		v = v == -1 ? a : v == a ? v : -2;
+// GameHUD._selected_gait and _selected_aggression: -1 empty, -2 mixed, otherwise unanimous.
+template<typename T>
+inline int commonSelection(const std::vector<T>& values) {
+	int mode = -1;
+	for (const T value : values) {
+		const int next = int(value);
+		if (mode != -1 && mode != next) return -2;
+		mode = next;
 	}
-	return v;
+	return mode;
 }
 
-// pad_field.gd _gait_entries' preselected mode (CL-470): GameHUD._selected_gait, the selected units' gait when they
-// all agree (-1 none, -2 mixed, game_hud.gd:1039-1045); else the leader's (-1 without one).
+inline int selectionAggression(const std::vector<bool>& aggressive) {
+	return commonSelection(aggressive);
+}
+
+// pad_field.gd _gait_entries (CL-470): the page can retain the gait of a selection with no leader.
 inline int selectionGait(const std::vector<int>& gaits, int leaderGait) {
-	int v = -1;
-	for (const int g : gaits) v = v == -1 ? g : v == g ? v : -2;
-	return v >= 0 ? v : leaderGait;
+	const int agreed = commonSelection(gaits);
+	return agreed >= 0 ? agreed : leaderGait;
 }
 
 // Game.my_units, select1..3: the n-th living member, not the roster slot. -1 none.

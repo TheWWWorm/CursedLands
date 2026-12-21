@@ -2293,7 +2293,8 @@ bool FEICampaignQueuedCastEligibilityTest::RunTest(const FString& Parameters)
 #if WITH_DEV_AUTOMATION_TESTS
 // GitHub #255: game.exe 54ee10 ends a cast from a wand or potion (an item of kind 5 or 8) as it ends a learned spell,
 // with the noise of 26 ticks at twice the caster's hearing detectability unless the spell's prototype is of type 1.
-// The belt's instant use (FieldBeltUse with bNow -> AEIUnit::UseQuick, both seats on the authority) cast with no noise.
+// GH-369. The goblin doll and wands play a normal cast. Charge and noise both wait for release,
+// even on the belt shortcut. A potion never enters the cast queue.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampaignBeltCastNoiseTest, "CursedLands.Campaign.Combat.BeltCastNoise",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
 
@@ -2353,7 +2354,8 @@ bool FEICampaignBeltCastNoiseTest::RunTest(const FString& Parameters)
     Row.Complexion = Stats.Complexion;
     Row.Side = 0;
     int32 Cases = 0;
-    for (const std::string& Item : {WandArrow, Potion, WandSense})
+    const std::string Doll = "wand 6.rock|weak", WandWeak = "wand 1.malachite|weak";
+    for (const std::string& Item : {WandArrow, Potion, WandSense, Doll, WandWeak, Doll})
     {
         Row.Location.X += 2000.f;
         auto* Hero = AEIPlayGameMode::SpawnUnitIn(World, Row, true);
@@ -2363,18 +2365,58 @@ bool FEICampaignBeltCastNoiseTest::RunTest(const FString& Parameters)
         Hero->QuickItems = {UTF8_TO_TCHAR(Item.c_str())};
         const std::string Spell = ei::shops::beltSpell(Db, Item);
         // PAR-391c819: only a wand's cast ends in 54ee10 with the noise; a potion is used at once, silently (554f50).
-        const bool bLoud = TypeOf(Spell) != 1 && ei::shops::isWand(Db, Item);
+        const bool bWand = ei::shops::isWand(Db, Item);
+        const bool bLoud = TypeOf(Spell) != 1 && bWand;
+        auto* AI = Cast<AEIUnitAI>(Hero->GetController());
+        FEIUnitSpawn Victim = Row;
+        Victim.Side = 1;
+        Victim.Location.X += 300.f;
+        auto* Enemy = AEIPlayGameMode::SpawnUnitIn(World, Victim, false);
+        if (!TestTrue(TEXT("belt controller and nearby target"), AI && Enemy)) return false;
+        Net->RestoreMask(Enemy, {Hero->Side});
+        Enemy->SetFogged(false);
+        Hero->SetActorRotation((Enemy->GetActorLocation() - Hero->GetActorLocation()).Rotation());
         const int32 Made = Net->NoisesMade, Cast = Spells->CastNoises;
-        if (!TestTrue(FString::Printf(TEXT("%hs is used at once"), Item.c_str()), Hero->UseQuick(Hero->QuickItems[0], Hero)))
-            return false;
+        const float Mana = Hero->Mana;
+        const FString Id = Hero->QuickItems[0];
+        const bool bAimed = Item == Doll && Cases == 5;
+        const FString Label = Id + (bAimed ? TEXT(" aimed") : TEXT(" shortcut"));
+        const bool bAccepted = bAimed ? EIBeltCast::OrderBelt(*Hero, Id, Enemy, nullptr, false, false, 0).bOk
+                                     : EIBeltCast::UseNow(*Hero, Id, 0);
+        if (!TestTrue(Label + TEXT(" accepted"), bAccepted)) return false;
+        if (bWand)
+        {
+            TestEqual(Label + TEXT(" enters the cast order"), AI->CastOrders, 1);
+            TestTrue(Label + TEXT(" no immediate payment"), Hero->QuickUses == 0 && Hero->QuickItems[0] == Id);
+            TestEqual(Label + TEXT(" silent on input"), Spells->CastNoises, Cast);
+            if (AI->IsCasting())
+            {
+                if (ei::spells::offensive(Db, Spell)) TestTrue(Label + TEXT(" targets the enemy"), AI->ActTarget() == Enemy);
+                AI->CastTick(ei::play::LogicTick);
+                TestTrue(Label + TEXT(" starts with an animation"), AI->LastCastClip.Contains(TEXT("cast")) &&
+                    AI->LastCastFire > 0 && AI->CastsStarted == 1 && Spells->PendingCount() == 1);
+                for (int32 I = 0; I < AI->LastCastFire; ++I) Spells->Tick(ei::play::LogicTick);
+                TestTrue(Label + TEXT(" unspent until the release tick"), Hero->QuickUses == 0 && Hero->QuickItems[0] == Id);
+                TestEqual(Label + TEXT(" silent during windup"), Spells->CastNoises, Cast);
+                Spells->Tick(ei::play::LogicTick);
+                TestEqual(Label + TEXT(" charge paid once at release"), Hero->QuickUses, 1);
+                TestTrue(Label + TEXT(" spell cost from the item"), Hero->QuickItems.Num() == 1 &&
+                    FMath::IsNearlyEqual(ei::shops::charge(Db, TCHAR_TO_UTF8(*Hero->QuickItems[0])),
+                        ei::shops::charge(Db, Item) - float(ei::spells::parse(Db, Spell).mana)));
+                TestEqual(Label + TEXT(" no stamina charge"), Hero->Mana, Mana);
+            }
+        }
+        else
+            TestTrue(Label + TEXT(" potion used immediately"), Hero->QuickItems.IsEmpty() && Hero->QuickUses == 1 &&
+                AI->CastOrders == 0 && Spells->PendingCount() == 0);
         TestEqual(FString::Printf(TEXT("%hs (%hs, type %d): the cast's noise"), Item.c_str(), Spell.c_str(), TypeOf(Spell)),
             Spells->CastNoises - Cast, bLoud ? 1 : 0);
         TestEqual(FString::Printf(TEXT("%hs: the hostility net hears it"), Item.c_str()), Net->NoisesMade - Made, bLoud ? 1 : 0);
         ++Cases;
     }
-    TestEqual(TEXT("three belt uses"), Cases, 3);
+    TestEqual(TEXT("six belt uses"), Cases, 6);
 
-    // PAR-391c819: the aimed belt order with a potion (EIBeltCast::Order, both seats) drinks it at once: the fight goes
+    // PAR-391c819: the aimed belt order with a potion (EIBeltCast::OrderBelt, both seats) drinks it at once: the fight goes
     // on, no cast starts, no noise. Before, the potion became a cast order that dropped the attack, played the cast clip
     // and healed one cast time later.
     Row.Location.X += 2000.f;
@@ -2393,7 +2435,7 @@ bool FEICampaignBeltCastNoiseTest::RunTest(const FString& Parameters)
     AEIPlayerController::IssueAttackOrder(*Drinker, *DrinkerAI, *Foe, -1, false, false);
     if (!TestEqual(TEXT("the hero attacks"), FString(DrinkerAI->OrderKind()), FString(TEXT("attack")))) return false;
     const int32 Noises = Spells->CastNoises, Orders = DrinkerAI->CastOrders;
-    const EIBeltCast::FCast Drunk = EIBeltCast::Order(*Drinker, UTF8_TO_TCHAR(Potion.c_str()), Drinker, nullptr, false, false);
+    const EIBeltCast::FCast Drunk = EIBeltCast::OrderBelt(*Drinker, UTF8_TO_TCHAR(Potion.c_str()), Drinker, nullptr, false, false);
     TestTrue(TEXT("the belt order takes the potion"), Drunk.bOk);
     TestEqual(TEXT("it is used up at once"), Drinker->QuickUses, 1);
     TestEqual(TEXT("the attack goes on (before: a cast order)"), FString(DrinkerAI->OrderKind()), FString(TEXT("attack")));

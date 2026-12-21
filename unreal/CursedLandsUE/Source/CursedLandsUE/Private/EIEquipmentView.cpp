@@ -7,6 +7,25 @@
 #include "EIFormats_hud.h"
 #include "EIUnrealConvert.h"
 
+FEIEquipmentView AEICampaignViewController::FieldEquipment(uint64 Unit, bool bWeaponCells) const
+{
+	// A HUD cell and a wheel page must agree on the same living, visible, controlled character.
+	if (!FieldMember(Unit).Selectable()) return {};
+	const auto Source = SeatCharacter(Unit);
+	if (!Source.bInventoryReady) return {};
+	FEIEquipmentView Out;
+	if (AEIUnit* Native = Source.Native)
+	{
+		// Only the authority can allocate missing cell identities. A guest receives those identities.
+		if (bWeaponCells) Native->EnsureWeaponCellInstances();
+		Out = EIEquipmentView::FromNative(Native);
+	}
+	else if (Source.Saved)
+		Out = EIEquipmentView::FromRecord(*Source.Saved, true, Unit, HUDContext().epoch);
+	Out.OwnHero = Out.Ready && Unit == FieldLivingHero();
+	return Out;
+}
+
 namespace EIEquipmentView
 {
 bool ValidInstances(int32 Count,const TArray<FGuid>& Instances,const TArray<FGuid>& Cells)
@@ -29,13 +48,23 @@ TArray<int32> CellOrder(const TArray<FString>& Weapons,const TArray<FString>& Sl
     for(int I:ei::hud::weaponCellOrder(Utf8(Weapons),Utf8(Slots)))Out.Add(I);
     return Out;
 }
-int32 FindQuick(const TArray<FString>& Items,const FString& Item,int32 Slot)
+int32 FindQuick(const TArray<FString>& Items, const FString& Item, int32 Slot, EQuickPick Pick)
 {
-    const auto Base=[](const FString& Text){FString Head,Tail;return Text.Split(TEXT("@"),&Head,&Tail)?Head:Text;};
-    const FString Want=Base(Item);
-    if(Items.IsValidIndex(Slot)&&Base(Items[Slot]).Equals(Want,ESearchCase::IgnoreCase))return Slot;
-    const int32 Exact=Items.IndexOfByKey(Item);if(Exact!=INDEX_NONE)return Exact;
-    return Items.IndexOfByPredicate([&](const FString& Value){return Base(Value).Equals(Want,ESearchCase::IgnoreCase);});
+    if (Item.IsEmpty()) return INDEX_NONE;
+    const auto Base = [](const FString& Text)
+    {
+        FString Head, Tail;
+        return Text.Split(TEXT("@"), &Head, &Tail) ? Head : Text;
+    };
+    const FString Want = Base(Item);
+    const auto Same = [&](const FString& Value) { return Base(Value).Equals(Want, ESearchCase::IgnoreCase); };
+    const bool bInPlace = Items.IsValidIndex(Slot) && Same(Items[Slot]);
+    if (bInPlace && (Pick == EQuickPick::Armed || Items[Slot] == Item)) return Slot;
+
+    // A redraw can race a reorder. If both copies recharged, keep the original cell ahead of another copy.
+    const int32 Exact = Items.IndexOfByKey(Item);
+    if (Exact != INDEX_NONE) return Exact;
+    return bInPlace ? Slot : Items.IndexOfByPredicate(Same);
 }
 namespace
 {
@@ -65,39 +94,19 @@ FEIEquipmentView FromRecord(const FEISavedUnit& Record,bool Ready,uint64 Entity,
     FEIEquipmentView Out;Out.Entity=Entity;Out.Epoch=Epoch;Out.Ready=Ready;Out.Allowed=Ready && !Record.bScriptBlocked;
     Fill(Out,Record.Weapons,Record.WeaponSlots,Record.WeaponInstances,Record.WeaponCellInstances,Record.QuickItems);return Out;
 }
-FEIEquipmentView ReadGuest(AEICoopSessionPlayerController& Guest, int64 Entity)
-{
-    if (!Entity || !Guest.GuestInventoryReady()) return {};
-    const auto Context = Guest.HUDContext();
-    const auto* View = Guest.HUDView(Entity);
-    if (!View || !ei::unitview::canSelectOwned(*View, Context.player, Context.epoch)) return {};
-    const auto* Record = Guest.GuestRecord().PartyRecord(Entity, Guest.GuestOwnEntity());
-    // canSelectOwned: the view says the unit lives; the record's copy is not read (CL-36).
-    return Record ? FromRecord(*Record, View->alive, Entity, Context.epoch) : FEIEquipmentView{};
-}
 FEIEquipmentView Read(APlayerController* Controller)
 {
-    if (auto* Guest = Cast<AEICoopSessionPlayerController>(Controller))
+    if (const auto* Guest = Cast<AEICoopSessionPlayerController>(Controller); Guest && !ei::coophud::valid(Guest->HUDContext()))
     {
-        if (!Guest->HasGameplayBaseline())
-        {
-            // The inventory record can be displayed before the field has a selectable actor.
-            const auto& View = Guest->GuestRecord();
-            auto Preview = FromRecord(View.Hero, Guest->GuestInventoryReady() && View.bHero, 0, 0);
-            Preview.Allowed = false;
-            Preview.OwnHero = Preview.Ready;  // the record's hero is this player's own
-            return Preview;
-        }
-        const auto& Selected = Guest->HUDSelection().selected();
-        if (Selected.empty()) return {};
-        auto Out = ReadGuest(*Guest, Selected.front());
-        Out.OwnHero = Out.Ready && int64(Selected.front()) == Guest->GuestOwnEntity();
-        return Out;
+        // The lobby preview has no field entity and cannot issue orders.
+        const auto& View = Guest->GuestRecord();
+        auto Preview = FromRecord(View.Hero, Guest->GuestInventoryReady() && View.bHero, 0, 0);
+        Preview.Allowed = false;
+        Preview.OwnHero = Preview.Ready;
+        return Preview;
     }
-    const auto* Local=Cast<AEIPlayerController>(Controller);
-    auto Out=FromNative(Local && !Local->Selection().IsEmpty()?Local->Selection()[0].Get():nullptr);
-    Out.OwnHero=Out.Ready && Local && Out.Native.Get()==static_cast<const AEICampaignViewController*>(Local)->SeatBirdHero();  // the host player's own hero
-    return Out;
+    const auto* Seat = Cast<AEICampaignViewController>(Controller);
+    return Seat ? Seat->FieldEquipment(Seat->SeatFirstSelected()) : FEIEquipmentView{};
 }
 bool BeltCell(const FEIEquipmentView& View, int32 Slot, FString& Item, uint64& Holder)
 {
@@ -120,8 +129,7 @@ int32 ResolveQuick(const FEIEquipmentView& Drawn, const FEIEquipmentView& Curren
 {
     // CL-357: the pad wheel's belt follows the keys' rule (BeltCell): the order refuses a held holder.
     if (!SameActor(Drawn, Current, false) || !Drawn.Quick.IsValidIndex(Cell) || Drawn.Quick[Cell].IsEmpty()) return INDEX_NONE;
-    if (Current.Quick.IsValidIndex(Cell) && Current.Quick[Cell] == Drawn.Quick[Cell]) return Cell;
-    return FindQuick(Current.Quick, Drawn.Quick[Cell]);
+    return FindQuick(Current.Quick, Drawn.Quick[Cell], Cell, EQuickPick::Drawn);
 }
 int32 Resolve(const FEIEquipmentView& Drawn,const FEIEquipmentView& Current,int32 Cell)
 {

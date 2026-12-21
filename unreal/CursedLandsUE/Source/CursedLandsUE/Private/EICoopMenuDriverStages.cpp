@@ -2,7 +2,6 @@
 #include "EICoopMenuDriver.h"
 #include "EICoopMenuDriverInternal.h"
 #include "EICoopPlayerController.h"
-#include "EIFigurePick.h"
 #include "EIFigureComponent.h"
 #include "EIUnit.h"
 #include "EICoopReplica.h"
@@ -149,9 +148,9 @@ bool StageEnemyBarPair(FEnemyBarPairSample& S, AEIPlayGameMode& Mode, AEICameraP
 	return HostAI->UICombatTarget() == Full && EnemyAI->UICombatTarget() == Guest;
 }
 
-bool ReadEnemyBarPairIds(const TArray<TSharedPtr<FJsonValue>>& Chats, TArray<int64>& Ids)
+bool ReadActorTrio(const TArray<TSharedPtr<FJsonValue>>& Chats, const FString& Prefix, TArray<int64>& Ids)
 {
-	const FString Prefix = TEXT("Hostess: bar actors ");
+	Ids.Reset();
 	for (int32 I = Chats.Num() - 1; I >= 0; --I)
 	{
 		const FString Line = Chats[I]->AsString();
@@ -168,6 +167,146 @@ bool ReadEnemyBarPairIds(const TArray<TSharedPtr<FJsonValue>>& Chats, TArray<int
 		return true;
 	}
 	return false;
+}
+
+// GH-368. The original River and Islands shaman chooses its own spell, target and path.
+// Leave one ally eligible on a clear stretch of ground and let the standing observer see it.
+bool StageSupportCast(FCoopMenuDriverState& D, AEIPlayGameMode& Mode)
+{
+	auto* View = AEIPlayGameMode::MainHero(&Mode);
+	auto* Grid = UEIGridNav::Get(&Mode);
+	auto* Net = UEIHostilitySubsystem::Get(&Mode);
+	AEIUnit* Caster = nullptr;
+	AEIUnit* Ally = nullptr;
+	for (AEIUnit* U : Mode.Units)
+	{
+		if (!U || U->bPlayerUnit || !U->IsAlive()) continue;
+		if (!Caster && U->Prototype == TEXT("OrcFemaleRuneMM5")) Caster = U;
+		else if (!Ally && U->Prototype == TEXT("OrcMaleF3")) Ally = U;
+	}
+	auto* AI = Caster ? Cast<AEIUnitAI>(Caster->GetController()) : nullptr;
+	if (!View || !AI || !Ally || !Mode.Map || !Grid || !Net || Caster->RelationToSide(Ally->Side) != 0) return false;
+	for (AEIUnit* U : Mode.Units)
+	{
+		if (!U || U == Caster || U == Ally || !U->IsAlive()) continue;
+		if (U->bPlayerUnit) U->bAggressive = false;
+		else U->SetScriptHidden(true);
+	}
+	// Exercise the alliance table with distinct sides, including the chooser's lookup.
+	Ally->SetSide(27);
+	Mode.Map->SetRelation(Caster->Side, Ally->Side, 0);
+	Mode.Map->SetRelation(Ally->Side, Caster->Side, 0);
+	Mode.Map->SetRelation(Caster->Side, View->Side, 1);
+	Mode.Map->SetRelation(View->Side, Caster->Side, 1);
+	FVector Start, End;
+	auto Place = [&](AEIUnit* U, FVector At)
+	{
+		Net->RestoreMask(U, {});
+		if (auto* Bot = Cast<AEIUnitAI>(U->GetController())) Bot->ScriptResetTarget();
+		U->SetScriptHidden(false);
+		At.Z = Mode.Map->HeightAtEI(At.X / 100, -At.Y / 100) * 100 + U->GetSimpleCollisionHalfHeight();
+		U->SetActorLocationAndRotation(At, (End - Start).Rotation(), false, nullptr, ETeleportType::TeleportPhysics);
+		U->SetLogicSpot(At);
+		U->NoteLogicDrawn(At);
+		Grid->SyncPlacedUnit(U);
+	};
+	bool bOpen = false;
+	for (int32 I = 0; I < 24 && !bOpen; ++I)
+	{
+		const FVector Along = FRotator(0, I * 15, 0).Vector();
+		const FVector Middle = View->LogicLocation() + FVector::CrossProduct(Along, FVector::UpVector) * 400;
+		if (!Grid->NearestWalkable(Caster, Middle - Along * 1000, 1, Start)
+			|| !Grid->NearestWalkable(Ally, Middle + Along * 1000, 1, End)) continue;
+		Place(Caster, Start);
+		bOpen = Grid->LineClear(Caster, End, false);
+	}
+	if (!bOpen)
+	{
+		D.Report->SetBoolField(TEXT("no_clear_route"), true);
+		return false;
+	}
+	Place(Ally, End);
+	FEISavedUnit Post;
+	Post.bSupportPost = true;
+	Post.SupportPostFrom = Post.SupportPostTo = FVector2D(Start.X / 100, -Start.Y / 100);
+	AI->RestoreSupportPost(Post);
+	ei::spells::Buff Effect;
+	Effect.ticks = 1200;
+	Caster->AddBuff("strength", Effect);
+	Caster->Mana = Caster->Stats.MaxMana;
+	Effect.stun = true;
+	Ally->Buffs.erase("strength");
+	Ally->AddBuff("stun", Effect);
+	D.Shaman = Caster;
+	D.SupportAlly = Ally;
+	D.CalmBefore = AI->AiCalmCasts;
+	D.SpellsBefore = AI->CastsStarted;
+	return true;
+}
+
+// GH-367. Use all three real bodies and ids. Hold the orc in view while both clients see the
+// changed health limits. The blow goes through TakeDamage, normal death and normal replication.
+bool StageLethalParty(FCoopMenuDriverState& D, AEIPlayGameMode& Mode)
+{
+	auto* Session = UEICoopSessionSubsystem::Get(&Mode);
+	const auto Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
+	AEIUnit* Host = AEIPlayGameMode::MainHero(&Mode);
+	AEIUnit* Guest = Guests.IsEmpty() ? nullptr : Guests[0];
+	AEIUnit* Orc = nullptr;
+	for (AEIUnit* U : Mode.Units)
+		if (U && U->IsAlive() && U->Prototype == TEXT("OgreGipatF7") && Session && Session->EntityOf(U) > 0) { Orc = U; break; }
+	if (!Orc || !Host || !Guest || !Mode.Map) return false;
+	D.LethalIds.Reset();
+	for (AEIUnit* Unit : {Host, Guest, Orc})
+	{
+		if (!Unit->IsAlive() || Unit->Body.empty) return false;
+		if (auto* AI = Cast<AEIUnitAI>(Unit->GetController())) AI->ScriptStop();
+		Unit->bAggressive = false;
+		D.LethalIds.Add(Session->EntityOf(Unit));
+		ei::spells::Buff Effect;
+		Effect.ticks = 1200;
+		Effect.hpMul = Unit == Guest ? .75f : 1.5f;
+		Unit->AddBuff(Unit == Guest ? "weakness" : "strength", Effect);
+	}
+	ei::spells::Buff Hold;
+	Hold.ticks = 1200;
+	Hold.stun = true;
+	Orc->AddBuff("stun", Hold);
+	FVector Spot = Guest->LogicLocation() + FVector(320, 100, 0);
+	Spot.Z = Mode.Map->HeightAtEI(Spot.X / 100, -Spot.Y / 100) * 100 + Orc->GetSimpleCollisionHalfHeight();
+	Orc->SetScriptHidden(false);
+	Orc->SetActorLocation(Spot, false, nullptr, ETeleportType::TeleportPhysics);
+	Orc->SetLogicSpot(Spot);
+	Orc->NoteLogicDrawn(Spot);
+	if (auto* Grid = UEIGridNav::Get(Orc)) Grid->SyncPlacedUnit(Orc);
+	return true;
+}
+
+bool RecordLethalParty(FCoopMenuDriverState& D, UWorld* World, AEICoopSessionPlayerController* PC, const FString& Tag)
+{
+	auto* Session = UEICoopSessionSubsystem::Get(World);
+	if (!Session || D.LethalIds.Num() != 3) return false;
+	const TCHAR* Names[] = {TEXT("_host"), TEXT("_guest"), TEXT("_orc")};
+	for (int32 I = 0; I < 3; ++I)
+	{
+		const int64 Entity = D.LethalIds[I];
+		AActor* Actor = PC ? PC->HUDSubject(Entity) : Session->GameplaySubject(Entity);
+		EIUnitView::Presentation Pose;
+		if (!EIUnitView::ReadPresentation(Actor, Pose) || !Pose.Figure) return false;
+		ei::unitview::Record Local;
+		if (auto* Body = Cast<AEIUnit>(Actor)) Local = EIUnitView::ReadLocalPortrait(*Body);
+		const auto* View = PC ? PC->HUDView(Entity) : &Local;
+		if (!View) return false;
+		const FString Label = Tag + Names[I];
+		Record(D, Label + TEXT("_id"), double(Entity));
+		Record(D, Label + TEXT("_hp"), View->health);
+		Record(D, Label + TEXT("_max"), View->maxHealth);
+		D.Report->SetBoolField(Label + TEXT("_alive"), View->alive);
+		D.Report->SetBoolField(Label + TEXT("_standing"), Pose.Alive);
+		D.Report->SetBoolField(Label + TEXT("_visible"), Pose.Visible);
+		D.Report->SetStringField(Label + TEXT("_clip"), Pose.Figure->CurrentClip());
+	}
+	return true;
 }
 
 bool StageImmediateSpell(FCoopMenuDriverState& D, AEIPlayGameMode& Mode, const FString& Stage)
@@ -260,7 +399,8 @@ bool StageImmediateSpell(FCoopMenuDriverState& D, AEIPlayGameMode& Mode, const F
 	const int32 Skill = int32(FMath::Max3(Lightning.complex, Fireball.complex, Healing.complex)) + 1;
 	for (int32& Rank : Caster->Skills) Rank = FMath::Max(Rank, Skill);
 	Caster->Stats.Intel = 50.0f;
-	Caster->Stats.MaxMana = Caster->Mana = 1000.0f;
+	Caster->Stats.MaxMana = 1000.0f;
+	Caster->Mana = Stage == TEXT("dry") ? 0.0f : Caster->Stats.MaxMana;
 	// A fixed pool: since GH-310 a new class hero starts with its campaign level's health (27 for the Thief at the
 	// start), and the staged target's blow (its AI steps with the grid, not the actor tick) took the half left in one
 	// hit, so the guest's hero died in the first stage and its spell bar was gone for the next (2026-12-03).
@@ -683,6 +823,22 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 		return Script && Script->RecordedEval(What.RightChop(11).TrimStartAndEnd(), true, Number, Error) && Number != 0;
 	}
 	if (P[0] == TEXT("coverack")) return bool(D.CoverAck);
+	if (P[0] == TEXT("lmpcast"))
+	{
+		// Once the guest has started the cast the AI can already be idle.
+		// The enemy bar still knows exactly which unit the spell was paid for.
+		auto* Session = World ? UEICoopSessionSubsystem::Get(World) : nullptr;
+		const TArray<AEIUnit*> Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
+		const auto* AI = !Guests.IsEmpty() && Guests[0] ? Cast<AEIUnitAI>(Guests[0]->GetController()) : nullptr;
+		double Before = 0;
+		if (!AI || !D.Report->TryGetNumberField(TEXT("armed_casts"), Before) || AI->CastsStarted <= Before) return false;
+		const auto* Target = AI->UICombatTarget();
+		if (!Target) return false;
+		D.Report->SetNumberField(TEXT("lmpfog_cast_target"), Session->EntityOf(Target));
+		D.Report->SetNumberField(TEXT("lmpfog_cast_x"), Target->LogicLocation().X);
+		D.Report->SetNumberField(TEXT("lmpfog_cast_y"), Target->LogicLocation().Y);
+		return true;
+	}
 	if (P[0] == TEXT("lmpnewseen"))
 	{
 		// CL-602 (guest): "lmpnewseen N": every body that was not among its subjects at "lmpfog mark", as its first
@@ -696,10 +852,12 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 			if (!View || View->party) continue;
 			D.NewSubjects.Add(Id, View->visible);
 		}
-		int32 Shown = 0;
-		for (const auto& Pair : D.NewSubjects) Shown += Pair.Value;
+		TArray<TSharedPtr<FJsonValue>> Shown;
+		for (const auto& Pair : D.NewSubjects)
+			if (Pair.Value) Shown.Add(MakeShared<FJsonValueNumber>(double(Pair.Key)));
+		D.Report->SetArrayField(TEXT("lmpfog_first_visible_ids"), Shown);
 		D.Report->SetNumberField(TEXT("lmpfog_spawn_seen"), D.NewSubjects.Num());
-		D.Report->SetNumberField(TEXT("lmpfog_spawn_first_visible"), Shown);
+		D.Report->SetNumberField(TEXT("lmpfog_spawn_first_visible"), Shown.Num());
 		return D.NewSubjects.Num() >= (P.Num() > 1 ? FCString::Atoi(*P[1]) : 1);
 	}
 	if (P[0] == TEXT("coverinterrupted"))
@@ -805,6 +963,21 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 		return Hud->SpellTiles == 3 && Hud->SpellDimmed == 0
 			&& Hud->SpellCells == TArray<FString>{TEXT("lightning"), TEXT("fireball"), TEXT("healing")};
 	}
+	if (P[0] == TEXT("companionfree"))
+	{
+		// The opening narration can occupy Zak for tens of seconds.
+		// Wait for the same action that a HUD move will ask for.
+		auto* Guest = GuestPC(Instance, World);
+		if (!Guest) return false;
+		const auto Context = Guest->HUDContext();
+		for (const int64 Id : Guest->HUDParty())
+		{
+			if (Id == Guest->GuestOwnEntity()) continue;
+			const auto* View = Guest->HUDView(Id);
+			if (View && ei::unitview::canRequest(*View, Context.player, Context.epoch, ei::unitview::Action::Move)) return true;
+		}
+		return false;
+	}
 	if (P.Num() == 2 && P[0] == TEXT("spell_permission"))
 	{
 		auto* Guest = GuestPC(Instance, World);
@@ -863,6 +1036,12 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 		return Equipment.Instances[Cell] != D.CachedWeaponId;
 	}
 	const FProjectilePairSample& Projectile = D.Projectile;
+	if (P[0] == TEXT("projectileready"))
+	{
+		const AEIUnit* Shooter = Projectile.Shooter.Get();
+		const auto* AI = Shooter ? Cast<AEIUnitAI>(Shooter->GetController()) : nullptr;
+		return AI && Shooter->IsAlive() && !Shooter->bScriptBlocked && !AI->DirectInputBusy();
+	}
 	if (P[0] == TEXT("projectiletarget") && P.Num() == 2)
 	{
 		auto* Guest = GuestPC(Instance, World);
@@ -995,13 +1174,12 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 	{
 		auto* Guest = GuestPC(Instance, World);
 		auto* Host = Cast<AEIPlayerController>(Instance->GetFirstLocalPlayerController(World));
-		APlayerController* Controller = Guest ? static_cast<APlayerController*>(Guest) : Host;
+		AEICampaignViewController* Controller = Guest ? static_cast<AEICampaignViewController*>(Guest) : Host;
 		const auto* Map = AEIMapActor::Find(World);
 		const auto* Chest = Map ? Map->FindLever(FCString::Atoi64(*P[1])) : nullptr;
 		if (!Controller || !Chest) return false;
 		float X = 0, Y = 0;
-		const bool Pointer = Guest ? Guest->HUDPointer(X, Y) : Host->CursorPosition(X, Y);
-		if (Pointer && EIPickLever(*Controller, X, Y) == Chest && (!Guest || !Guest->HUDUnderCursor()))
+		if (PointingAtLever(*Controller, *Chest, X, Y) && !Controller->FieldPointerUnit())
 		{
 			const double Now = FPlatformTime::Seconds();
 			if (D.ChestHoverSince == 0.0) D.ChestHoverSince = Now;
@@ -1017,7 +1195,7 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 			else Controller->SetMouseLocation(FMath::RoundToInt(Pixel.X), FMath::RoundToInt(Pixel.Y));
 			SlateMove(Instance, Pixel);
 		}
-		else if (Guest) Guest->GuestLookAt(Chest->GetActorLocation());
+		else if (Guest) Guest->FieldLookAt(Chest->GetActorLocation());
 		return false;
 	}
 	if (P[0] == TEXT("noguesthero"))
@@ -1059,18 +1237,16 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 		if (P[0] == TEXT("village")) return GuestSide ? GuestSide->GuestRecord().bVillage : UEIBriefingSubsystem::IsVillage(World);
 		if (P[0] == TEXT("topics")) return DriverTalk && DriverTalk->Box() && DriverTalk->Box()->Mode == SEIDialogBox::EMode::Topics;
 		if (P[0] == TEXT("talking")) return DriverTalk && DriverTalk->IsTalking();
+		if (P[0] == TEXT("talkphrase") && P.Num() == 2)
+			return DriverTalk && DriverTalk->IsTalking() && DriverTalk->Box() && DriverTalk->Box()->Phrase == FCString::Atoi(*P[1]);
 		if (P[0] == TEXT("talkdone")) return DriverTalk && !DriverTalk->IsActive();
 		if (P[0] == TEXT("shop")) return DriverCamp && DriverCamp->IsOpen() && DriverCamp->ShopId != 0;
-		if (P[0] == TEXT("map")) return GuestSide ? GuestSide->GuestTravelMap() && GuestSide->GuestTravelMap()->IsOpen() : HostMode && HostMode->TravelMap && HostMode->TravelMap->IsOpen();
-		if (P[0] == TEXT("nomap")) return GuestSide ? !GuestSide->GuestTravelMap() || !GuestSide->GuestTravelMap()->IsOpen() : !HostMode || !HostMode->TravelMap || !HostMode->TravelMap->IsOpen();
+		const auto* ScreenSeat = World ? Cast<AEICampaignViewController>(World->GetFirstPlayerController()) : nullptr;
+		if (P[0] == TEXT("map")) return ScreenSeat && ScreenSeat->SeatMapUp();
+		if (P[0] == TEXT("nomap")) return !ScreenSeat || !ScreenSeat->SeatMapUp();
 		if (P[0] == TEXT("merged")) return Fe->MergedCount >= FCString::Atoi(*P[1]);
 		if (P[0] == TEXT("quicksaved")) return UGameplayStatics::DoesSaveGameExist(EISaves::StorageSlot(TEXT("quick")), 0);
-		if (P[0] == TEXT("hostleavebox"))
-		{
-			const auto* Host = World ? Cast<AEIPlayerController>(World->GetFirstPlayerController()) : nullptr;
-			return Host && Host->IsLeaveBoxUp();
-		}
-		if (P[0] == TEXT("leavebox")) return GuestSide && GuestSide->GuestLeaveBoxUp();
+		if (P[0] == TEXT("hostleavebox") || P[0] == TEXT("leavebox")) return ScreenSeat && ScreenSeat->IsLeaveBoxUp();
 		if (P[0] == TEXT("corpseseen") && GuestSide) return PickEntity(D, Fe, TEXT("corpse"), GuestSide) != 0;
 		if (P[0] == TEXT("guestproto"))
 		{
@@ -1079,10 +1255,9 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 			const TArray<AEIUnit*> Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
 			return !Guests.IsEmpty() && Guests[0]->Prototype.Contains(What.RightChop(11));
 		}
-		// This seat's Esc menu: the guest's own, or the host's game mode's (CL-151).
-		if (P[0] == TEXT("escmenu")) return GuestSide ? GuestSide->GuestMenuUp() : HostMode && HostMode->IsEscMenuOpen();
-		if (P[0] == TEXT("noescmenu")) return GuestSide ? !GuestSide->GuestMenuUp() : HostMode && !HostMode->IsEscMenuOpen();
-		if (P[0] == TEXT("objectives")) return GuestSide && GuestSide->GuestObjectives().IsValid() && GuestSide->GuestObjectives()->IsUp();
+		if (P[0] == TEXT("escmenu") || P[0] == TEXT("noescmenu"))
+			return ScreenSeat && ScreenSeat->FieldEscMenuUp() == (P[0] == TEXT("escmenu"));
+		if (P[0] == TEXT("objectives")) return ScreenSeat && ScreenSeat->FieldObjectives() && ScreenSeat->FieldObjectives()->IsUp();
 		if (const auto* Hud = GuestSide ? Cast<AEIHUD>(GuestSide->GetHUD()) : nullptr)
 		{
 			if (P[0] == TEXT("tutorial") && P.Num() > 1)
@@ -1130,6 +1305,11 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 			}
 			return P[0] == TEXT("hostgait") ? Guests[0]->Gait() == FCString::Atoi(*P[1]) : !Guests[0]->bAggressive;
 		}
+		if (P[0] == TEXT("trophy") && P.Num() > 1)
+		{
+			const auto* GS = World ? World->GetGameState<AEIPlayGameState>() : nullptr;
+			return GS && GS->TrophyIds.Contains(P[1]);
+		}
 		if (P[0] == TEXT("hostlooted"))
 		{
 			// CL-218: the host's own hero has taken a body.
@@ -1148,12 +1328,13 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 			FString Line = Data && Data->IsOpen() ? Data->TextLine(TEXT("string no_way")) : FString();
 			Line.TrimStartAndEndInline();
 			if (Line.IsEmpty()) return false;
+			D.Report->SetStringField(TEXT("exit_line"), Line);
 			if (Fe->Overlay().IsValid() && Fe->Overlay()->LastLine().Contains(Line)) return true;
-			// With the message log open, a host's line goes to the field log, not the notice.
+			// Observe the field log even while the player has folded it away.
 			const auto* GS = World ? World->GetGameState<AEIPlayGameState>() : nullptr;
 			return GS && GS->Messages.ContainsByPredicate([&Line](const FEIMessage& M) {return M.Text.Contains(Line);});
 		}
-		if (P[0] == TEXT("gameover")) return GuestSide ? GuestSide->GuestDeathNotice().IsValid() && GuestSide->GuestDeathNotice()->IsUp() : HostMode && HostMode->IsGameOver();
+		if (P[0] == TEXT("gameover")) return GuestSide ? GuestSide->SeatNoticeUp() : HostMode && HostMode->IsGameOver();
 		if (P[0] == TEXT("ownedhireready") && GuestSide)
 		{
 			const auto Context = GuestSide->HUDContext();
@@ -1209,6 +1390,29 @@ bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What)
 	return EINetDriver::Holds(Fe, P);
 }
 void Record(FCoopMenuDriverState& D, const FString& Key, double Value) {D.Report->SetNumberField(Key, Value);}
+
+void RecordFieldLog(FCoopMenuDriverState& D, const FString& Pre, const AEIHUD& Hud)
+{
+	D.Report->SetBoolField(Pre + TEXT("log_visible"), Hud.IsFieldLogShown());
+	D.Report->SetBoolField(Pre + TEXT("log_open"), Hud.MessageLog().open);
+	Record(D, Pre + TEXT("log_mode"), Hud.MessageLog().mode);
+	Record(D, Pre + TEXT("log_message_lines"), Hud.LogLines[0]);
+	D.Report->SetStringField(Pre + TEXT("log_listing"), FString::Join(Hud.CollectedItemLines(), TEXT("\n")));
+	if (const auto* GS = Hud.GetWorld()->GetGameState<AEIPlayGameState>())
+	{
+		TArray<FString> Messages, Colours, Trophies;
+		for (const FEIMessage& Message : GS->Messages)
+		{
+			Messages.Add(Message.Text);
+			Colours.Add(Message.Color.ToFColor(true).ToHex().Left(6));
+		}
+		for (int32 I = 0; I < GS->TrophyIds.Num(); ++I)
+			Trophies.Add(FString::Printf(TEXT("%s[%d]"), *GS->TrophyIds[I], GS->TrophyCounts[I]));
+		D.Report->SetStringField(Pre + TEXT("log_messages"), FString::Join(Messages, TEXT("\n")));
+		D.Report->SetStringField(Pre + TEXT("log_colors"), FString::Join(Colours, TEXT("\n")));
+		D.Report->SetStringField(Pre + TEXT("log_trophies"), FString::Join(Trophies, TEXT("\n")));
+	}
+}
 // What this process's camp screen reads: the hero's copy on a guest, the hero on the host.
 void HeroFields(FCoopMenuDriverState& D, const FString& Prefix, const AEIUnit* U, UWorld* World)
 {
@@ -1353,30 +1557,34 @@ int64 PickEntity(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Sp
 	return 0;
 }
 // A unit's figure on the screen, where a player would point.
-// A body where the host's pointer would take it (CL-311): a shown part's middle that the controller's own pick
-// (FEIFigurePick, as AEIPlayerController::UnitUnderCursor ranks the drawn parts) gives to the body. A lying figure
-// is often drawn away from its actor point, and a living unit's part there wins the click over the body.
-bool BodyPixel(const APlayerController* PC, const AEIUnit* Body, FVector2D& Out)
+// Click the same shown part on either seat. A lying figure can be offset from its actor point
+// (CL-311), or covered at the centre by a standing hero (CL-474).
+bool ClickUnitPixel(const AEICampaignViewController* PC, const AActor* Body, uint64 Key, FVector2D& Out)
 {
-	if (!PC || !Body || !Body->Figure) return false;
-	TArray<TPair<FBox, FTransform>> Parts;
-	Body->Figure->ShownPartBoxes(Parts);
-	for (const auto& Part : Parts)
+	if (!Key || !UnitPixel(PC, Body, Out)) return false;
+	if (PC->FieldUnitAtScreen(Out) == Key) return true;
+	if (const auto* Figure = Body->FindComponentByClass<UEIFigureComponent>())
 	{
-		FVector2D Pixel;
-		if (!PC->ProjectWorldLocationToScreen(Part.Value.TransformPosition(Part.Key.GetCenter()), Pixel, true)) continue;
-		FEIFigurePick Pick(*PC, Pixel, true);
-		const AEIUnit* Best = nullptr;
-		for (TActorIterator<AEIUnit> It(PC->GetWorld()); It; ++It)
+		TArray<TPair<FBox, FTransform>> Parts;
+		Figure->ShownPartBoxes(Parts);
+		for (const auto& Part : Parts)
 		{
-			const AEIUnit* U = *It;
-			if (!U->Figure || U->IsHidden() || U->bScriptHidden || U->bFogged) continue;
-			if (Pick.Consider(*U->Figure, U->GetActorLocation(), U->IsAlive())) Best = U;
+			FVector2D Pixel;
+			if (PC->ProjectWorldLocationToScreen(Part.Value.TransformPosition(Part.Key.GetCenter()), Pixel)
+				&& PC->FieldUnitAtScreen(Pixel) == Key) { Out = Pixel; return true; }
 		}
-		if (Best == Body) { Out = Pixel; return true; }
 	}
-	return false;
+	for (int32 R = 6; R <= 60; R += 6)
+		for (int32 Step = 0; Step < 16; ++Step)
+		{
+			const float Angle = Step * UE_TWO_PI / 16.0f;
+			const FVector2D Try = Out + FVector2D(FMath::Cos(Angle), FMath::Sin(Angle)) * R;
+			if (PC->FieldUnitAtScreen(Try) == Key) { Out = Try; return true; }
+		}
+	// Still exercise the original click when the target is entirely occluded.
+	return true;
 }
+
 bool UnitPixel(const APlayerController* PC, const AActor* A, FVector2D& Out)
 {
 	if (!PC || !A) return false;

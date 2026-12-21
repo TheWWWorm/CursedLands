@@ -425,6 +425,8 @@ public:
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 
 private:
+	FString LoadTerrainMeshes(const FString& MapName, const AEIMapActor* ArenaAtlasSource);
+	void AddTerrainHull(UStaticMesh* Hull);
 	// Terrain: the zone's #res .mpr (the quest's #res names it); MobName: its object map (LMP's quest key).
 	void MergeSideQuest(const FString& Terrain, const FString& MobName);
 	// The overlays' unit NIDs placed after that many saved AddMob files (CL-324, CL-730).
@@ -659,6 +661,8 @@ private:
 	{
 		ei::Image Image;
 		bool bMasked = false, bUpscaled = false;
+		ei::Image Detail;
+		bool bAuthoredDetail = false;
 	};
 	TMap<FString, FPreparedImage> PreparedImages;
 	int32 SharedTextureUses = 0;  // object textures another arena courtyard already made

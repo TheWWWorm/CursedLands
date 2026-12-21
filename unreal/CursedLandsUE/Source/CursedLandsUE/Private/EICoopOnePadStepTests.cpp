@@ -53,14 +53,15 @@ bool FEICoopOnePadFieldStepTest::RunTest(const FString& Parameters)
     Host->SetViewTarget(HostCam);
     Guest->SetViewTarget(GuestCam);
     Host->Selected.Reset();
-    Host->DirectMode = 1;Guest->GuestDirect.Mode = 1;
+    Host->DirectMode = 1;Guest->DirectMode = 1;
 
     // Each seat holds a soft target the refresh must drop: no leader, no candidates.
-    AEIPlayerController::FPadSoftTarget Held;Held.Unit = Mark;
     const auto Hold = [&]
     {
-        Host->PadCycleTargets = {Held};Host->SeatChoosePadTarget(0, 0.0);
-        Guest->GuestPadTarget.Unit = 41;
+        Host->PadTarget = Host->FieldPadUnit(AEIPlayerController::KeyOf(Mark));
+        // No replica stream in this input fixture. Test retention of the stored target across the camera step.
+        Guest->PadTarget = Host->PadTarget;
+        Guest->PadTarget.Unit = 41;
     };
     Pad->State.config = ei::pad::Config();
     Pad->State.axes[0] = {};Pad->State.axes[1] = {0.8, -0.6};  // the right stick alone: turn right and zoom
@@ -85,13 +86,13 @@ bool FEICoopOnePadFieldStepTest::RunTest(const FString& Parameters)
     SameTurn(TEXT("no leader: the right stick turns both cameras alike (before: the host's did not turn)"));
     TestEqual(TEXT("no leader: both cameras zoom alike"), GuestCam->GetCameraDistance(), HostCam->GetCameraDistance());
     TestEqual(TEXT("no leader: the refresh runs on both seats alike"), Guest->FieldPadTargetRefreshes, Host->FieldPadTargetRefreshes);
-    TestEqual(TEXT("no leader: the soft target goes on both seats alike"), Guest->GuestPadTarget.IsEmpty(), Host->PadSoftTarget().IsEmpty());
+    TestEqual(TEXT("no leader: the soft target goes on both seats alike"), !Guest->PadTarget.Body.IsValid(), !Host->PadTarget.Body.IsValid());
     if (bReady)
     {
         TestEqual(TEXT("no leader: the host's camera turns (pad_field.gd pad_turn)"), HostCam->TurnInputNow(), Turn);
         TestFalse(TEXT("no leader: the host's camera zooms (pad_zoom)"), FMath::IsNearlyEqual(HostCam->GetCameraDistance(), HostFar));
         TestEqual(TEXT("no leader: the host's refresh ran"), Host->FieldPadTargetRefreshes, 1);
-        TestTrue(TEXT("no leader: both soft targets dropped (_candidates is empty)"), Host->PadSoftTarget().IsEmpty() && Guest->GuestPadTarget.IsEmpty());
+        TestTrue(TEXT("no leader: both soft targets dropped (_candidates is empty)"), !Host->PadTarget.Body.IsValid() && !Guest->PadTarget.Body.IsValid());
     }
 
     // A held spell point keeps each seat's target (no refresh on either); the stick still turns both cameras.
@@ -100,16 +101,16 @@ bool FEICoopOnePadFieldStepTest::RunTest(const FString& Parameters)
     Step(true);
     TestEqual(TEXT("a spell point: no refresh on the host"), Host->FieldPadTargetRefreshes, bReady ? 1 : 0);
     TestEqual(TEXT("a spell point: no refresh on the guest"), Guest->FieldPadTargetRefreshes, bReady ? 1 : 0);
-    TestTrue(TEXT("a spell point: both targets kept"), !Host->PadSoftTarget().IsEmpty() && !Guest->GuestPadTarget.IsEmpty());
+    TestTrue(TEXT("a spell point: both targets kept"), Host->PadTarget.Body.IsValid() && Guest->PadTarget.Body.IsValid());
     SameTurn(TEXT("a spell point: both cameras turn alike"));
     Pad->Reticle.Reset();
 
     // A direct view (the stick steers the body there): no refresh, and the pad's turn let go on both seats.
-    Host->DirectMode = 3;Guest->GuestDirect.Mode = 3;
+    Host->DirectMode = 3;Guest->DirectMode = 3;
     Step(true);
     TestEqual(TEXT("a direct view: no refresh on either seat"), Host->FieldPadTargetRefreshes + Guest->FieldPadTargetRefreshes, bReady ? 2 : 0);
     TestTrue(TEXT("a direct view: both cameras let the pad's turn go"), HostCam->TurnInputNow() == 0.0f && GuestCam->TurnInputNow() == 0.0f);
-    Host->DirectMode = 1;Guest->GuestDirect.Mode = 1;
+    Host->DirectMode = 1;Guest->DirectMode = 1;
     Step(true);
     SameTurn(TEXT("tactical again: both cameras turn alike"));
     // The pointer shown or the pad not driving (bSteer false): the same release on both seats.
@@ -138,18 +139,26 @@ bool FEICoopOnePadFieldStepTest::RunTest(const FString& Parameters)
     // takes_input with a leader). A guest outside the session's world (no FieldPadReady) and without a leader neither
     // walks nor steers; before, its direct view steered whenever the pad drove.
     Pad->State.axes[0] = {0, -1};Pad->State.axes[1] = {};
-    Guest->GuestDirect.Mode = 3;Guest->GuestDirect.Entity = 41;
-    Guest->bGuestPadSteering = false;
+    Guest->DirectMode = 3;Guest->GuestDirect.Entity = 41;
+    Guest->bPadSteering = false;
     TestFalse(TEXT("guest: no field and no leader, no pad steer"), Guest->FieldPadSteers(true));
-    Guest->GamepadFieldStep(*Pad, true, 0.1f);
-    TestFalse(TEXT("guest: its direct view does not steer outside the field (before: it steered)"), Guest->bGuestPadSteering);
+    Guest->GamepadStep(*Pad, 0.1f);
+    TestFalse(TEXT("guest: its direct view does not steer outside the field (before: it steered)"), Guest->bPadSteering);
     Host->DirectMode = 3;
     TestFalse(TEXT("host: no leader, no pad steer"), Host->FieldPadSteers(true));
     TestFalse(TEXT("not driving: no pad steer on either seat"), Host->FieldPadSteers(false) || Guest->FieldPadSteers(false));
     Host->GamepadStep(*Pad, 0.1f);
     TestTrue(TEXT("host: no steer, no direct walk input"), Host->PadMoveInput.IsZero());
+    // A held first-person look has just switched to shoulder view while input
+    // is blocked. The pad must not clamp or turn the saved look before it can steer.
+    Host->DirectMode = Guest->DirectMode = 2;
+    Host->DirectTilt = Guest->DirectTilt = 70.f;
+    Host->GamepadStep(*Pad, .1f);
+    Guest->GamepadStep(*Pad, .1f);
+    TestEqual(TEXT("blocked host keeps the stored pitch"), Host->DirectTilt, 70.f);
+    TestEqual(TEXT("blocked guest keeps the stored pitch"), Guest->DirectTilt, 70.f);
     Guest->GamepadStopSteering();
-    Host->DirectMode = 1;Guest->GuestDirect.Mode = 1;Guest->GuestDirect.Entity = 0;
+    Host->DirectMode = 1;Guest->DirectMode = 1;Guest->GuestDirect.Entity = 0;
 
     // ONE-e3fb252: the stick's walk start centres either seat's camera on the walker, in the modern style with cam_follow
     // on only. Before, the host's camera was locked to the walker and a guest's never moved.

@@ -1107,6 +1107,16 @@ EI_TEST_CASE(testModStoreInstall, "ModStore installs, resolves, mounts and remov
 	CHECK(!store.importPackage(zip, "n1"));
 	CHECK(store.catalog().count("a.tex@1.0.0") == 1);
 	CHECK(fileBytes(root / "a.tex@1.0.0/assets/grass.mmp") == picture);
+	const auto mountedArt = [&]() {
+		ProfileMods selected;
+		selected.packages = {"a.tex@1.0.0"};
+		const auto active = mount(store.catalog(), selected, "cursed_lands");
+		return active.artHashes.at(active.overrides.at("textures.res").at("sub/grass.mmp"));
+	};
+	// CL-1001. Publishing moved the directory. Use the inspected bytes, without re-reading
+	// that asset or looking up the hash of an earlier install at the destination path.
+	const auto firstArt = mountedArt();
+	CHECK(firstArt.size() == 64);
 	// No staging left, the original package untouched.
 	size_t folders = 0;
 	for (const auto& item : fs::directory_iterator(root)) { (void)item; ++folders; }
@@ -1128,6 +1138,7 @@ EI_TEST_CASE(testModStoreInstall, "ModStore installs, resolves, mounts and remov
 	CHECK(store.catalog().at("a.tex@1.0.0").digest == digestBefore);
 	// Load audit LDP: an unchanged installed asset is not hashed again on a rescan.
 	CHECK(assetHashReads() == readsBefore);
+	CHECK(mountedArt() == firstArt && assetHashReads() == readsBefore);
 	{
 		// The same size, other bytes, a later write time: hashed again, and the digest follows the bytes.
 		const fs::path grass = root / "a.tex@1.0.0/assets/grass.mmp";
@@ -1137,6 +1148,7 @@ EI_TEST_CASE(testModStoreInstall, "ModStore installs, resolves, mounts and remov
 		store.rescan();
 		CHECK(assetHashReads() == readsBefore + 1);
 		CHECK(store.catalog().count("a.tex@1.0.0") == 1 && store.catalog().at("a.tex@1.0.0").digest != digestBefore);
+		CHECK(mountedArt() != firstArt);
 		std::ofstream(grass, std::ios::binary) << "new picture";
 		fs::last_write_time(grass, when + std::chrono::seconds(4));
 		store.rescan();
@@ -2138,6 +2150,15 @@ EI_TEST_CASE(testModJoinPlan, "GH-307: a refused guest's plan for the host's set
 	CHECK(!plan.obtainable());
 	const JoinPlan host = planJoin(setup({row("listed.rules", "3.0.0", 'b', true), row("gone.rules", "1.0.0", 'b', true)}, ""), here, entries);
 	CHECK(host.obtainable() && !host.downloadable());
+	// A server declining direct transfers still permits catalog and local copies.
+	const auto privateSetup = [&](const std::string& r) {
+		const auto original = setup({r}, "");
+		CHECK(joinOffer(original, true) == original);
+		return planJoin(joinOffer(original, false), here, entries);
+	};
+	CHECK(!privateSetup(row("gone.rules", "1.0.0", 'b', true)).obtainable());
+	CHECK(privateSetup(row("listed.rules", "3.0.0", 'b', true)).obtainable());
+	CHECK(privateSetup(row("rules.pack", "1.2.0", 'a', true)).ready());
 	CHECK((fetch.catalog == std::vector<std::string>{"listed.rules@3.0.0"}));
 	// The catalog's other version of that package is not the host's.
 	CHECK(!planJoin(setup({row("listed.rules", "3.1.0", 'b', true)}, ""), here, entries).downloadable());

@@ -8,6 +8,7 @@
 #include "EIPlayGameMode.h"
 #include "EIPlayGameState.h"
 #include "EIUnit.h"
+#include "EIPlayerController.h"
 #include "EIUnitAI.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -86,6 +87,9 @@ bool FEIInteractionWalkReplacementTest::RunTest(const FString& Parameters)
         }
         if (!TestNotNull(TEXT("actual loot and theft settlement state"), World->GetGameState<AEIPlayGameState>())) return;
 
+        auto* Host = World->SpawnActor<AEIPlayerController>();
+        if (!TestNotNull(TEXT("party controller for revival"), Host)) return;
+        World->AddController(Host);
         double LaneY = -1000;
         const auto Run = [&](EInteraction Interaction, const TCHAR* Name, bool bFar, bool bOldWalk, bool bPreviousLever = false, bool bShutIn = false)
         {
@@ -145,6 +149,8 @@ bool FEIInteractionWalkReplacementTest::RunTest(const FString& Parameters)
             if (!TestTrue(Label + TEXT(" has actual actor and eligible interaction target"),
                 Unit && AI && (Lever ? Lever->IsUsable() : Target && (Interaction != EInteraction::Loot || Target->IsLootable()))))
                 return;
+            if (Interaction == EInteraction::Revive) Host->SetParty({Unit, Target});
+            else Host->SetParty({Unit});
             AI->Possess(Unit);
             auto* Path = Cast<UEIPathFollowingComponent>(AI->GetPathFollowingComponent());
             if (!TestTrue(Label + TEXT(" has its normal native path follower"), Path && AI->GetPawn() == Unit)) return;

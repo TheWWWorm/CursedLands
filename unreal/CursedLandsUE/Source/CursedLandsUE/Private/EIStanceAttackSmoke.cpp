@@ -65,7 +65,7 @@ void AEIPlayerController::StanceAttackSmoke()
 		// Out of sight until the order (a creature in view stood the leader up by itself).
 		T->SetActorLocation(U->GetActorLocation() + FVector(0, 0, -20000.f), false, nullptr, ETeleportType::TeleportPhysics);
 		T->GetCharacterMovement()->StopMovementImmediately();
-		SetSelectionGait(GStance.Stance == 2 ? 0 : 1);  // as the posture buttons and keys do
+		FieldSetGait(GStance.Stance == 2 ? 0 : 1);  // as the posture buttons and keys do
 		GStance.At = Now;
 		GStance.Step = 1;
 		return;

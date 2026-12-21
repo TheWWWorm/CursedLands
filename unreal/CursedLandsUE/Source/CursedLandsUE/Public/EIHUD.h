@@ -10,6 +10,9 @@
 #include "EIHUD.generated.h"
 
 namespace ei::unitview { struct Record; }
+namespace EIUnitView { struct Presentation; }
+struct FEICoopGuestView;
+namespace ei::coophud { struct Context; struct Face; }
 struct FEIControlGuideFrame;
 
 // Canvas HUD of the playable slice: the selection rectangle, selected unit
@@ -29,6 +32,8 @@ public:
 	friend class FEIUiDriver;
 	friend class FEISpellTextureCacheTest;  // CursedLands.Campaign.Hud.SpellTextureCached (AUD-adde770)
 	friend class FEIPanelTabTipKeysTest;
+	friend class FEICoopGuestQuestItemsTest;
+	friend class FEICoopOnePadExamineTest;
 	friend class FEILogTabTipKeysTest;  // AUD-1beaee0: the log tabs name their bound keys
 	friend class FEICoopOneUnderMenusTest;  // CL-368: the targeting line drawn under the menus
 	friend class FEICoopOneFaceWikiTest;  // CL-421: the host's drawn face strip
@@ -52,6 +57,7 @@ public:
     void DrawControlGuide(const FEIControlGuideFrame& Frame);
 	void ControlGuideFields(class FJsonObject& J) const;
 	const TArray<FString>& HoverTipForDiagnostics() const { return TipLines; }
+	FVector2f HoverAnchorForDiagnostics() const { return TipAnchor; }
 	int32 ControlGuideLayout = 0, ControlGuideLines = 0;
 	bool bControlReticleDrawn = false;
 	uint64 ControlGuidePaintFrame = 0;
@@ -127,7 +133,8 @@ public:
 	bool ItemInfoUp() const;
 	// ui/action_strip.gd and ui/village_name.gd (EIActionStrip.cpp).
 	bool ClickJournal(float X, float Y);
-	bool FieldWidgetsVisible() const;
+	// A portrait lookup can precede PlayerOwner on a newly created HUD.
+	bool FieldWidgetsVisible(const class AEICampaignViewController* Requester = nullptr) const;
 	void DrawActionStrip(class APlayerController* PC, float Scale);
 	bool ClickActionStrip(float X, float Y, float Scale);
 	// The strip cell under a point (-1 none), Scale the 800 x 600 frame's: what a click arms, what the tip names and
@@ -152,21 +159,25 @@ public:
 	UPROPERTY(Transient) TMap<FString, TObjectPtr<class UTexture2D>> StripGlows;
 	int32 StripShown = 0, StripClicks = 0;
 	FString VillageNameShown, VillageNameSeen;
-	// Same authored HUD for the bounded authority/replica controller. All data
-	// comes from its read model; mutation remains in the ownership facade.
-	bool ClickCoopHud(class AEICoopPlayerController* PC, float X, float Y);
-	// The weapon bar's and the belt's clicks on either seat (ONE-gear): a weapon cell made active (WeaponUnit: the
-	// host's selected unit; a guest's drawn equipment view), a lower belt cell picked or used at once by the seat's
-	// SeatUseBelt, a quest item's cell inspected.
-	bool ClickGearAt(class AEICampaignViewController* Seat, class AEIUnit* WeaponUnit, float X, float Y, float W, float H);
-	int64 CoopFaceAt(class AEICoopPlayerController* PC, float X, float Y, float W, float H) const;
+	// The click refers to the same equipment view that drew the bar and belt.
+	bool ClickGearAt(class AEICampaignViewController* Seat, float X, float Y, float W, float H);
+	uint64 FieldFaceKeyAt(class AEICampaignViewController& Seat, float X, float Y, float W, float H) const;
 	// The face strip's room in 800 units at a W x H canvas (ei::coophud::faceRoom).
 	static float CoopFaceRoom(float W, float H);
-	// enemy_bars.gd _engaged over this party's links: whether Unit is fighting the party (CL-340: the host's bars and
-	// a guest's view, with its own hero and companions, ask the same rule). Aimed: the seat's aimed target or null.
-	static bool EnemyBarFighting(class AEIUnit& Unit, const TArray<class AEIUnit*>& Party, const class AEIUnit* Aimed);
-	// ei::enemybars::hostileToParty over these units (CL-651: a guest's aimed unit's half of fighting).
-	static bool EnemyBarHostileToParty(const class AEIUnit& Unit, const TArray<class AEIUnit*>& Party);
+	// The menu driver must point at the cells on screen, even for a hire with a lower network id.
+	static std::vector<ei::coophud::Face> DrawnPartyFaces(const APlayerController& Controller);
+	// The authority reads these facts once per unit. Aim belongs to the viewer and is applied at draw time.
+	struct FEnemyBarRelations
+	{
+		bool bOutgoing = false, bIncoming = false, bEngaged = false, bPartyHostile = false;
+		void Publish(FEICoopGuestView& View, int64 Entity) const;
+		static TMap<int64, FEnemyBarRelations> Read(const FEICoopGuestView& View);
+		bool Fighting(bool bAimed) const { return ei::enemybars::fighting(bEngaged, bAimed, bPartyHostile); }
+	};
+	static FEnemyBarRelations EnemyBarRelations(const class AEIUnit& Unit, const TArray<const class AEIUnit*>& Party);
+	static bool EnemyBarActing(const class AEIUnit* Leader);
+	static ei::enemybars::View EnemyBarView(class AEICampaignViewController& Seat, bool bDirect, bool bFirstPerson,
+		const AActor* DirectLeader, TArray<const class AEIUnit*>& NativeParty);
 	// The spell column's picked cell on either seat: the seat's armed spell (SeatArmedSpell), never a belt item's.
 	static bool SpellCellPicked(const class AEICampaignViewController* Seat, const FString& Spell);
 	// enemy_bars.gd entries(): w.is_enemy(lead, u) and w.is_enemy(u, lead) towards the seat's lead (its first living
@@ -263,10 +274,10 @@ public:
 #if !UE_BUILD_SHIPPING
 	float FaceHealthLimit = 0.f, FaceManaLimit = 0.f;
 #endif
-	int32 FaceOwn = 0;  // FaceUnits before the other players' heroes (PartyFaces' read-only cells)
+	int32 FaceOwn = 0;  // own portraits before the other players' read-only cells
 	// The strip drawn last (ei::hud::faceStrip, a guest's layout too: ONE-c51fa46): a cell, the cell under a point.
 	ei::hud::Rect FaceCellAt(int32 I) const;
-	int32 HostFaceAt(float W, float H, float X, float Y) const;
+	int32 DrawnFaceAt(float W, float H, float X, float Y) const;
 	void DrawNotify();
 	double NotifyAt = -1.0;  // real seconds of the last Notify
 	ei::hud::DialState MoveDial, ClockDial;
@@ -283,7 +294,7 @@ public:
 	// play buttons\battle\sling.wav when it slides, click.wav for a button.
 	// The window and its mode last across zones and loads.
 	void KeyLog(int32 Mode);
-	bool CanShowGuestLog(const class AEICoopPlayerController* PC) const;
+	bool CanShowFieldLog(const class AEICampaignViewController* PC) const;
 	void ResetGuestLog();
 	bool IsFieldLogShown() const;
 	float FieldLogBottom(float ViewWidth, float ViewHeight) const;
@@ -327,10 +338,7 @@ public:
 	// UnitPanel.examine (the gamepad's examined unit): shown instead of the
 	// hovered or selected one while it lives; null clears it.
 	void ExamineUnit(class AEIUnit* Unit);
-	class AEIUnit* ExaminedUnit() const { return Examined.Get(); }
-	// unit_panel.gd _pick's hover gate on every seat: the pointer's unit counts with no interface under the pointer
-	// (gui_get_hovered_control) and the mouse not ignored for the pad (ignore_hover, AUD-d83bb06).
-	bool PanelReadsHover(const class AEICampaignViewController* Seat) const;
+	class AEIUnit* ExaminedUnit() const;
 	// A spell's textures.res picture for the pad wheel (SpellSlots.icon).
 	class UTexture2D* WheelSpellIcon(int32 Texture) { return SpellIcon(Texture, false); }
 	// PadPrompts' marker over the pad's soft target (EIGamepadTarget.cpp).
@@ -345,7 +353,8 @@ public:
 	TArray<FString> WorldLabelTexts;
 	int32 PadMarkersDrawn = 0;
 	const ei::hud::UnitPanel& UnitPanelState() const { return Panel; }
-	int64 CoopPanelSubjectForDiagnostics() const { return CoopPanelEntity; }
+	int64 CoopPanelSubjectForDiagnostics() const { return int64(PanelEntity); }
+	class AEIUnit* PanelUnitForDiagnostics() const;
 	int32 PanelClicks = 0, PanelKeys = 0, PanelTris = 0;
 	int32 PanelTabSounds = 0;  // GitHub #226: view tab clicks that played battle\click.wav (smoke)
 	int32 OverheadBarsDrawn = 0;
@@ -366,73 +375,52 @@ protected:
 private:
 	void DrawSelectionFrame(const FVector2D& A,const FVector2D& B);
     void DrawCoopHUD(class AEICoopPlayerController* PC);
-	void DrawCoopGear(class AEICoopPlayerController* PC, float Scale);
 	// The weapon bar, the belt and their tips on every seat (CL-518): the seat's equipment view (EIEquipmentView::Read,
 	// whose Ready is the one hero rule) and its pointer. Before, the host restated Ready for the bar and read the
 	// belt apart; a guest returned after the weapon tip.
-	void DrawGear(const struct FEIEquipmentView& Equipment, bool bPointer, float MX, float MY, float Scale);
-	// A guest's dials, minimap, purse and journal (EICoopGuestHud.cpp).
-	void DrawCoopGuestField(class AEICoopPlayerController* PC);
-	// GameHUD's frame on every seat (CL-524): the field's widgets and their order, one list. A seat gives what it
-	// draws over its own units (the selection frame, the flying numbers, the panel, the faces, the dials, log and
-	// minimap, the bar and belt, the lever tip and the pointer); the rest are the seats' shared widgets. Before,
-	// DrawHUD and DrawCoopHUD each listed the widgets, so a new one could reach one seat only.
+	void DrawGear(AEICampaignViewController& Seat, bool bPointer, float MX, float MY, float Scale);
+	// The panel and floating numbers read unit pictures. The minimap reads markers from
+	// the local world or the authority's published lists. Every other widget is shared.
 	struct FFieldFrameSeat
 	{
 		class AEICampaignViewController* Seat = nullptr;
-		bool bBox = false;
-		FVector2D BoxA = FVector2D::ZeroVector, BoxB = FVector2D::ZeroVector;
-		bool bPointer = false;  // the field tip's pointer, off the HUD
-		float MX = 0.0f, MY = 0.0f;
-		TFunction<void()> Numbers, Panel, Faces, Dials, Gear;
-		TFunction<bool(TArray<FString>&)> LeverTip;
+		bool bCampaign = true;
+		TFunction<void()> Numbers;
+		TFunction<void(const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)> MapFeed;
 		const FBox2D* TutorialFaceCue = nullptr;
 	};
 	void DrawFieldFrame(const FFieldFrameSeat& Frame);
-	// GameHUD's input, one routing for every seat (CL-532): the journal, the tutorial card, the action strip, the
-	// minimap, the unit panel, the log, a face, the spell column, the gear and the dials. A seat gives only its
-	// primitives: whether its log and its panel's detail tabs show, its face under a point, its gear and dial clicks.
+	// One order for all clicks. A local co-op controller has the unit controls only.
 	struct FFieldClickSeat
 	{
 		class AEICampaignViewController* Seat = nullptr;
-		bool bTutorial = true, bLog = true, bPanelDetails = true;
-		TFunction<bool(float X, float Y, uint64& Unit, AActor*& Body, bool& bOwn)> FaceAt;
-		TFunction<bool(float X, float Y)> Gear, Dial;
+		bool bCampaign = true, bPanelDetails = true;
 	};
 	bool ClickFieldHud(const FFieldClickSeat& Click, float X, float Y, float W, float H);
 	bool ClickFieldDial(float X, float Y, float W, float H);
-	bool ClickCoopGuestField(class AEICoopPlayerController* PC, float X, float Y, float W, float H);
 	FString MapZoneShown;
-	void DrawCoopPanel(class AEICoopPlayerController* PC);
 	// UnitPanel._draw's mark on the hovered tab, both seats.
 	void DrawPanelTabMark(ei::hud::PanelTab Hover, float Off, float K);
 	// _draw_buff_icons, both seats: the effects' icons down the top right with their seconds left.
 	void DrawPanelBuffIcons(const TArray<struct FEICoopPanelEffect>& Effects, float Off, float K);
-	void DrawCoopFaces(class AEICoopPlayerController* PC);
-	TArray<int64> CoopFaceEntities;
-	int64 CoopPanelEntity = 0;
 	void DrawFlyingNumbers(class APlayerController* PC);
 	void DrawFlyingNumbersAt(class APlayerController* PC, const AActor* Subject,
 		class UEIFigureComponent* Figure, FVector Head, bool bParty, TArray<FEIFlyingNumber>& Numbers);
 	void DrawReplicaFlyingNumbers(class AEICoopPlayerController* PC);
 	void DrawShadowText(const FString& Text, const FLinearColor& Color, float X, float Y, class UFont* Font, float Scale);
 	void DrawJournal(class UFont* Font, float Scale);
-	void DrawDials(class AEIPlayerController* PC, class UFont* Font, float Scale);
-	// The dials from the selection's gaits and aggression and the clock's sector.
-	void PaintDials(const std::vector<int>& Gaits, const std::vector<int>& Aggression, int32 Clock, bool bCursor, float MX, float MY, float Scale);
+	void DrawDials(class AEICampaignViewController* PC, bool bCursor, float MX, float MY, float Scale);
 	// Textured triangles on Texture (the battle00 atlas when null).
 	void DrawTris(const std::vector<ei::hud::Tri>& Tris, class UTexture2D* Texture = nullptr, float Opacity = 1.0f);
 	void UpdateEnemyBars(float DeltaSeconds);
 	void DrawEnemyBars(APlayerController* PC);
-	void UpdateReplicaEnemyBars(class AEICoopSessionPlayerController& PC, const struct FEICoopGuestView& Guest, float DeltaSeconds);
 	void EnemyBarSmoke(float DeltaSeconds);
 	TSharedPtr<struct FEIEnemyBarProbe> EnemyBarProbe;
 	ei::enemybars::Unit EnemyBarActor(AActor& Subject);
 	// Whether a bar anchored there would be drawn on this seat's screen (drawable's front and clip rule), for the cap's
 	// count (AUD-5a5df2f). True without a player view to test against.
 	bool EnemyBarInView(const FVector& Top) const;
-	ei::enemybars::Unit EnemyBarUnit(class AEIUnit* Unit);
-	ei::enemybars::Unit EnemyBarReplica(class AEICoopReplica& Replica, const ei::unitview::Record& View);
+	ei::enemybars::Unit EnemyBarUnit(AActor* Subject, EIUnitView::Presentation* Shown = nullptr);
 	struct FEnemyBarActor { TWeakObjectPtr<AActor> Subject; uint64 Identity = 0; };
 	struct FEnemyBarPaint {
 		double Alpha = 0, Fraction = 0, Top = 0;
@@ -444,7 +432,8 @@ private:
 	TMap<uint32, FEnemyBarPaint> EnemyBarPaints;
 	uint64 EnemyBarIdentity = 0;
 	bool bEnemyBarsActive = false;
-	void DrawMinimap(class AEIPlayerController* PC, float Scale);
+	void ReadMapUnits(class AEIPlayerController* PC, const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies);
+	void ReadMapUnits(class AEICoopSessionPlayerController* PC, const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies);
 	// The panel round the camera's look-at point; Feed lists the markers.
 	// Minimap._draw_marks' units on every seat (ONE-minimap): the shown, living bodies the fog lists, with the quest
 	// lights' points. Party and Red are the seat's (a unit of its own party, PAR-9cdabe9; is_enemy towards its own
@@ -459,8 +448,8 @@ private:
 		TFunctionRef<bool(const AActor&)> Party, TFunctionRef<bool(const AActor&)> Red, int64 Player,
 		std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies);
 	void PaintMinimap(class APlayerController* PC, const class AEICameraPawn* Cam, TFunctionRef<void(const FVector&, std::vector<ei::hud::MapUnit>&, std::vector<ei::Vec2>&, std::vector<ei::Vec2>&)> Feed, bool bCursor, float MX, float MY, float Scale);
-	class AEICameraPawn* ViewCamera() const;
 	bool ClickMinimap(float X, float Y, float W, float H);
+	friend struct FEICoopOnePageSeats;  // OneMinimapPan presses the live panel over the native and replica parties.
 	friend class FEICoopOnePanelLinesTest;  // CursedLands.Coop.Architecture.OnePanelLines (CL-514)
 	friend class FEIPanelExperienceTest;  // CursedLands.Coop.Panel.NetworkExperienceRow (AUD-e6c8893)
 	friend class FEIPanelHeroLevelTest;  // CursedLands.Coop.Panel.ConsiderHeroLevel (PAR-7d9c4ba)
@@ -469,7 +458,7 @@ private:
 	friend class FEIMinimapDirectCentreTest;  // CursedLands.Campaign.Hud.MinimapDirectCentre (AUD-1310cf7)
 	friend class FEIJournalScrollbarTest;  // CursedLands.Campaign.Hud.JournalScrollbar (AUD-226d081)
 	friend class FEILogPortraitClickTest;  // CursedLands.Campaign.Hud.LogTabsReachablePortrait (AUD-1e10b08)
-	void DrawUnitPanel(class AEIPlayerController* PC);
+	void DrawUnitPanel(class AEICampaignViewController* PC);
 	using FPanelLinePainter = TFunctionRef<void(const ei::hud::Rect&, const FString&, FLinearColor, bool, bool)>;
 	void DrawPanelDetails(const struct FEICoopPanelDetails& Details, bool bParty, bool bCompare,
 		class UEIGameDataSubsystem& Data, float K, const FPanelLinePainter& Text);
@@ -505,8 +494,10 @@ private:
 		TFunction<class UMaterialInstanceDynamic*(class AEIPortraits&, float K, float Shade)> Figure;  // null: none
 	};
 	void DrawPanel(const FPanelSeat& Seat);
+	void DrawPanelView(class AEICampaignViewController& PC, const ei::unitview::Record* View, AActor* Subject,
+		const ei::coophud::Context& Context, bool bSupportsDetails, TFunctionRef<const FEICoopPanelDetails*(bool)> QueryDetails);
 	// UnitPanel._process in real time: the slide, and true when the 0.1 s pick is due.
-	bool PanelTick();
+	bool PanelTick(class AEICampaignViewController* Seat, uint64& Pick);
 	// The panel in view on a details view, or on the general view with the effect icons (character_buff_icons).
 	bool PanelWantsDetails() const;
 	// Remake option "revive" (ReviveOverlay, EIRevive.cpp): the progress bars
@@ -540,8 +531,10 @@ private:
 	bool NumbersTried = false;
 	int32 FlyingUnanchored = 0;  // AUD-e76d8fc: numbers left undrawn for want of a drawn anchor part
 	ei::hud::UnitPanel Panel;
-	TWeakObjectPtr<class AEIUnit> PanelUnit, Examined;
+	TWeakObjectPtr<AActor> PanelSubject;
+	uint64 PanelEntity = 0, LastPanelExamined = 0;
 	float PanelPickLeft = 0.0f;
+	uint64 LastPanelFace = 0;
 	// The panel's texts in the Times composite font: a Slate widget over the
 	// viewport (canvas text does not draw a composite font), refilled each frame.
 	TSharedPtr<class SEIPanelText> PanelText;
@@ -560,14 +553,12 @@ private:
 	void DrawPartyFaceCell(const class AEICampaignViewController& Seat, class AEIPortraits* Stage, AActor* Subject,
 		const ei::unitview::Record& View, const ei::hud::Layout& L, const ei::hud::Rect& Cell,
 		bool bOwn, bool bSelected, bool bFollowed, std::vector<ei::hud::Tri>& Parts);
-	void DrawFaces(class AEIPlayerController* PC);
-	class AEIUnit* SelectedWeaponUnit() const;
+	void DrawFaces(class AEICampaignViewController* PC);
 	void CaptureWeaponBar(class AEIUnit* Unit);
 	void CaptureEquipmentView(const struct FEIEquipmentView& View);
 	void DrawWeaponCells();
-	void DrawBeltCells();
+	void DrawBeltCells(int32 Armed);
 	TSharedPtr<struct FEIEquipmentView> EquipmentShown;
-	bool SelectDrawnWeapon(class AEIUnit* Unit, int32 Cell);
 	void DrawSpells(class APlayerController* Controller, float Scale);
 	// "spell%04d" (bGlow: its alpha as the picked cell's added 0x40), loaded once.
 	class UTexture2D* SpellIcon(int32 Texture, bool bGlow);
@@ -593,8 +584,6 @@ private:
 	TMap<int32, TObjectPtr<class UTexture2D>> SpellIcons;
 	UPROPERTY(Transient)
 	TMap<int32, TObjectPtr<class UTexture2D>> SpellGlowIcons;
-	int32 LastBeltCell = -1;
-	double LastBeltClickTime = 0.0;
 	unsigned BeltMask() const;
 	// BeltStrip._process and the weapon bar's and belt's _get_tooltip, both seats: the hero's first four quick
 	// items and the party's first four quest items; the tip over a weapon cell or a belt cell (its bound key).
@@ -613,7 +602,7 @@ private:
 	void DrawFieldTip(UFont* Font, float Scale, float MX, float MY, TFunctionRef<bool(TArray<FString>&)> LeverTip);
 	bool bTipBelow = false;  // TipBottom is the tip's top (under the top-centre log)
 	void LoadAtlas();
-	void DrawLog(APlayerController* PC, float Scale);
+	void DrawLog(class AEICampaignViewController* PC, float Scale);
 	void HideLog();
 	bool ClickLog(float X, float Y, float W, float H);
 	ei::hud::MessageLog Log;
@@ -640,8 +629,21 @@ private:
 	TArray<FString> WeaponItems;  // the cells drawn last
 	TArray<FGuid> DrawnWeaponInstances;
 	float WeaponHeight = 0.0f;    // the screen height they were drawn for
-	TArray<TWeakObjectPtr<class AEIUnit>> FaceUnits;  // the cells drawn last
-	std::vector<ei::hud::Rect> FaceCells;
+	struct FPartyFace
+	{
+		uint64 Unit = 0;
+		TWeakObjectPtr<AActor> Body;
+		bool bOwn = false;
+	};
+	struct FPartyStrip
+	{
+		TArray<FPartyFace> Faces;
+		std::vector<ei::hud::Rect> Cells;
+		int32 At(float W, float H, float X, float Y) const;
+	};
+	FPartyStrip DrawnFaces;
+	FPartyStrip PartyStrip(class AEICampaignViewController& Seat, float W, float H) const;
+	FPartyFace FieldFaceAt(class AEICampaignViewController& Seat, float X, float Y, float W, float H) const;
 	UPROPERTY(Transient)
 	TObjectPtr<class UTexture2D> DialTexture;
 	bool bDialTextureTried = false;

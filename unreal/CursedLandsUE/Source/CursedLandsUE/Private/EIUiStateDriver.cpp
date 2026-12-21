@@ -533,7 +533,7 @@ void FEIUiDriver::Reset()
 	{
 		PC->StripScience();
 	}
-	H->Examined = nullptr;
+	H->ExamineUnit(nullptr);
 	H->Panel.view = ei::hud::PanelTab::General;
 	H->Panel.open = true;
 	H->PanelPickLeft = 0.0f;
@@ -826,7 +826,7 @@ bool FEIUiDriver::Run(const TArray<TSharedPtr<FJsonValue>>& A)
 	}
 	if (Sel(TEXT("arm_belt")))
 	{
-		PC->UseBelt(int32(Num(1)), false);
+		PC->FieldBeltUse(int32(Num(1)), false);
 		return true;
 	}
 	if (Sel(TEXT("arm_follow")))
@@ -846,18 +846,18 @@ bool FEIUiDriver::Run(const TArray<TSharedPtr<FJsonValue>>& A)
 	}
 	if (Sel(TEXT("speed")))
 	{
-		PC->SetClockSector(int32(Num(1)));
+		PC->FieldClock(int32(Num(1)));
 		return true;
 	}
 	if (Sel(TEXT("gait")))
 	{
 		const FString G = Str(1);
-		PC->SetSelectionGait(G == TEXT("crawl") ? 0 : G == TEXT("sneak") ? 1 : G == TEXT("walk") ? 2 : 3);
+		PC->FieldSetGait(G == TEXT("crawl") ? 0 : G == TEXT("sneak") ? 1 : G == TEXT("walk") ? 2 : 3);
 		return true;
 	}
 	if (Sel(TEXT("aggression")))
 	{
-		PC->ToggleAggression();
+		PC->FieldToggleAggression();
 		return true;
 	}
 	if (Sel(TEXT("minimap_toggle")))

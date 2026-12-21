@@ -1,5 +1,7 @@
 // AEIPlayGameMode: saves, snapshots, party records, travel and restoring a save.
 #include "EIPlayGameMode.h"
+#include "EIUnitView.h"
+#include "EIServer.h"
 #include "EIFormats_training.h"
 #include "EITextKeyed.h"
 #include "EISavedSpawnIndex.h"
@@ -11,7 +13,13 @@
 #include "EICoopSessionSubsystem.h"
 #include "EIMods.h"
 
-bool AEIPlayGameMode::QuickSave()
+void AEIPlayGameMode::SaveWarning(const FString& Line, FEISaveReply* Reply)
+{
+	if (Reply) Reply->Line = Line;
+	else if (auto* GS = GetWorld()->GetGameState<AEIPlayGameState>()) GS->AddMessage(Line);
+}
+
+bool AEIPlayGameMode::QuickSave(FEISaveReply* Reply)
 {
 	// GitHub #314 stage 2 (owner, Q-86): no save while a guest is away at the base on its own; every seat is told.
 	const FEIQuickFacts Facts = UEICoopSessionSubsystem::QuickFacts(this, 0);
@@ -20,10 +28,10 @@ bool AEIPlayGameMode::QuickSave()
 		if (Facts.bSplit) UEICoopSessionSubsystem::Get(this)->NoticeAll(EIText::Keyed(Refusal));
 		return false;
 	}
-	return SaveToSlot(UEISaveGame::QuickSlot);
+	return SaveToSlot(UEISaveGame::QuickSlot, FString(), nullptr, Reply);
 }
 
-bool AEIPlayGameMode::SaveToSlot(const TCHAR* Slot, const FString& Name, const FEIFrozenFrame* Frame)
+bool AEIPlayGameMode::SaveToSlot(const TCHAR* Slot, const FString& Name, const FEIFrozenFrame* Frame, FEISaveReply* Reply)
 {
 	// CampaignState.save: ERR_UNAVAILABLE once a formula mod failed.
 	if (EIMods::FormulaStopped())
@@ -31,16 +39,24 @@ bool AEIPlayGameMode::SaveToSlot(const TCHAR* Slot, const FString& Name, const F
 		++SaveFailures;
 		return false;
 	}
-	if (!AllowsCampaignPersistence()) return false;
+	if (!AllowsCampaignPersistence() || (EIServer::Requested() && bEnding)) return false;
+	const bool bAuto = FCString::Strcmp(Slot, UEISaveGame::AutoSlot) == 0;
+	// Server saves share one atomic checkpoint within this profile and port.
+	// Never write the operator's starting save or personal quick/auto slots.
+	const FString Checkpoint = EIServer::Requested() ? EIServer::CheckpointSlot() : FString();
+	if (!Checkpoint.IsEmpty()) Slot = *Checkpoint;
  if(GetWorld()->GetNetMode()==NM_Standalone && !EIRulesProfiles::Ready())return false;
 	// AUD-40a5599: the host's guests still watch a film; the save is written after its release.
-	if (UEIMovieSubsystem* Movies = UEIMovieSubsystem::Get(this); Movies && Movies->DefersSave(Slot, Name)) return false;
+	if (UEIMovieSubsystem* Movies = UEIMovieSubsystem::Get(this); Movies && Movies->DefersSave(Slot, Name))
+	{
+		if (Reply) Reply->bDeferred = true;
+		return false;
+	}
 	UEISaveGame* Save = MakeSaveGame(true);
 	if (!Save)
 	{
 		return false;
 	}
-	AEIPlayGameState* GS = GetWorld()->GetGameState<AEIPlayGameState>();
 	IFileManager::Get().MakeDirectory(*EISaves::Directory(), true);
 	const bool bOk = EISaves::WriteSave(Slot, Save);
 	bOk ? ++Saves : ++SaveFailures;
@@ -62,12 +78,11 @@ bool AEIPlayGameMode::SaveToSlot(const TCHAR* Slot, const FString& Name, const F
 		{
 			if (!EISaves::WriteShot(Slot, *Frame)) ++SidecarFailures;
 		}
-		else
+		else if (!EIServer::Requested())
 		{
 			EISaves::WriteShotLater(Slot, GetWorld());  // the view's next frame
 		}
 	}
-	const bool bAuto = FCString::Strcmp(Slot, UEISaveGame::AutoSlot) == 0;
 	Autosaves += bOk && bAuto ? 1 : 0;
 	if (bOk)
 	{
@@ -78,17 +93,18 @@ bool AEIPlayGameMode::SaveToSlot(const TCHAR* Slot, const FString& Name, const F
 		AEIHUD::NotifyLine(GetWorld()->GetFirstPlayerController(), TEXT("string notify_saving"), TEXT("Game saved."));
 		if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this); Session && EICoopSessionIdentity::MenuSession())
 		{
+			if (!Checkpoint.IsEmpty()) Session->SetMenuStart(Checkpoint);
 			FEICoopGuestEvent Saved;
 			Saved.Kind = EEICoopGuestEvent::Saved;
 			Session->BroadcastGuests(Saved);
 		}
 	}
-	if (GS && (!bOk || (bInfoMissing && !bAuto)))
+	if (!bOk || (bInfoMissing && !bAuto))
 	{
 		// Faults stay in the log, where they can be read again.
 		++SaveLogLines;
-		GS->AddMessage(!bOk ? EIText::T(TEXT("Could not save the game."))
-			: EIText::T(TEXT("The game was saved, but its name and time could not be stored.")));
+		SaveWarning(EIText::Keyed(!bOk ? TEXT("Could not save the game.")
+			: TEXT("The game was saved, but its name and time could not be stored.")), Reply);
 	}
 	return bOk;
 }
@@ -232,6 +248,7 @@ UEISaveGame* AEIPlayGameMode::MakeSnapshot(bool bCancelSwaps, bool bSaveShots, T
 		{
 			Save->LogLines.Add(M.Text);
 			Save->LogColors.Add(M.Color);
+			Save->LogSources.Add(M.Source);
 		}
 		Save->TrophyIds = GS->TrophyIds;
 		Save->TrophyCounts = GS->TrophyCounts;
@@ -491,12 +508,7 @@ void AEIPlayGameMode::WritePartyRecord(const AEIUnit* U, FEISavedUnit& S) const
 	U->SaveState(S);
 	S.bRoster = U->bRosterUnit;
 	S.DisplayName = U->DisplayName;
-	S.Prototype = U->Prototype;
-	S.MobName = U->MobName;
-	S.LookTemplate = U->SpawnRecord.Template;
-	S.LookTexture = U->SpawnRecord.Texture;
-	S.LookParts = U->SpawnRecord.Parts;
-	S.LookComplexion = U->SpawnRecord.Complexion;
+	EIUnitView::CaptureLook(*U, S);
 	S.bZoneUnit = U->SpawnIndex >= 0;
 	// The F order (the remake keeps the unit's orders in its save).
 	const AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController());
@@ -510,6 +522,10 @@ void AEIPlayGameMode::WritePartyRecord(const AEIUnit* U, FEISavedUnit& S) const
 void AEIPlayGameMode::ArrivalPartyRecord(FEISavedUnit& P)
 {
 	P.FollowSpawn = -1;
+	// campaign_state.gd apply_body: personal enemies belong to the zone
+	// that assigned those faction numbers. In Gipath, side 2 in the field
+	// would become the villagers and their animals on arrival (GH-359).
+	P.Hostility.Reset();
 	// Lua posts, routes and target ids belong to the previous zone.
 	P.ScriptNpc = {};
 	P.PatrolPoint = -1;
@@ -642,9 +658,7 @@ void AEIPlayGameMode::TravelNow()
 			// LmpTravel.host_can_leave: the quest's world stays while a guest plays it ("no_way").
 			++TravelsRefused;
 			++Lmp->HostLeavesRefused;
-			UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
-			const FString Line = Data && Data->IsOpen() ? Data->TextLine(TEXT("string no_way")).TrimStartAndEnd() : FString();
-			if (auto* GS = GetWorld()->GetGameState<AEIPlayGameState>(); GS && !Line.IsEmpty()) GS->AddMessage(Line);
+			if (auto* Session = UEICoopSessionSubsystem::Get(this)) Session->NoticeBlockedExit(0);
 			return;
 		}
 		case ei::lmp::Departure::RejoinQuest:
@@ -862,7 +876,7 @@ void EIAddControlledMembers(const TArray<TObjectPtr<AEIUnit>>& Units, AEIPlayerC
 			PC.AddMember(U);  // restored AddUnitUnderControl units and mercenaries
 		}
 		else if (U->bPet && U->bPlayerUnit && U->IsAlive()
-			&& !(Session && (Session->FollowerOwnerOf(U) > 0 || Session->GuestOwnerOf(U) > 0)))
+			&& !(Session && Session->PartyOwnerOf(U) > 0))
 		{
 			PC.AddMember(U);  // the host's living pets (a guest's are its own seat's: AssignFollower)
 		}
@@ -916,26 +930,25 @@ FString AEIPlayGameMode::CurrentAllod() const
 	return Z.found ? FString(UTF8_TO_TCHAR(Z.allod.c_str())).ToLower() : FString();
 }
 
-bool AEIPlayGameMode::QuickLoad()
+bool AEIPlayGameMode::CheckLoadSlot(const FString& Slot, FEISaveReply* Reply)
 {
-	// Audit 2026-11-10 P2: an LMP quest refuses a campaign load before any save is looked at.
+	// Session.load_game decodes the save before leaving the live world.
+	FString Error;
+	if (EISaves::Readable(Slot, &Error, true)) return true;
+	++UnreadableLoads;
+	SaveWarning(Error, Reply);
+	return false;
+}
+
+bool AEIPlayGameMode::QuickLoad(FEISaveReply* Reply)
+{
 	if (!AllowsCampaignLoad()) {++LoadsRefused;return false;}
 	if (!UGameplayStatics::DoesSaveGameExist(EISaves::StorageSlot(UEISaveGame::QuickSlot), 0))
 	{
-		if (AEIPlayGameState* GS = GetWorld()->GetGameState<AEIPlayGameState>())
-		{
-			GS->AddMessage(EIText::T(TEXT("No quick save.")));
-		}
+		SaveWarning(EIText::Keyed(TEXT("No quick save.")), Reply);
 		return false;
 	}
-	// Session.load_game: decoded before the world changes; a bad slot keeps this level.
-	FString Error;
-	if (!EISaves::Readable(UEISaveGame::QuickSlot, &Error))
-	{
-		++UnreadableLoads;
-		if (AEIPlayGameState* GS = GetWorld()->GetGameState<AEIPlayGameState>()) GS->AddMessage(Error);
-		return false;
-	}
+	if (!CheckLoadSlot(UEISaveGame::QuickSlot, Reply)) return false;
 	// A refused trip has no MapLoaded callback to lower a cover. Prepare only after dispatch accepts it.
 	return OpenCampaignLevel(FString::Printf(TEXT("game=play?EILoad=%s"), UEISaveGame::QuickSlot), [this]
 	{
@@ -1085,7 +1098,7 @@ void AEIPlayGameMode::RestoreSnapshot(const UEISaveGame& Save, const FDeployedPe
 		// Rebirth fixshops rebuilds the traders on a disk load. A trip carries the current stock.
 		if (!bArrival && EIMods::Current().fourMixedShops && !EILmp::Active(this)) GS->Shops.Reset();
 		else GS->Shops = Save.Shops;
-		GS->RestoreLog(Save.LogLines, Save.LogColors, Save.TrophyIds, Save.TrophyCounts);
+		GS->RestoreLog(Save);
 	}
 	auto Check = [this](const AEIUnit* U, const FEISavedUnit& S)
 	{

@@ -491,8 +491,8 @@ bool FEICameraCrossStylePoseTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("an original 45 degree save keeps its pitch"), Load(0, 45.0f), 45.0f, 0.5f);
 	return !HasAnyErrors();
 }
-// AUD-5f9f6be: a jump (the minimap's Follow(nullptr) + Focus, the guest's GuestLookAt) stops the pan it interrupts;
-// the eased pan velocity used to carry the view on past the chosen point after the keys were released.
+// AUD-5f9f6be. FieldLookAt on either seat stops the pan it interrupts. Eased pan
+// velocity used to carry the view past the chosen point after the keys were released.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICameraFocusStopsPanTest, "CursedLands.Campaign.Camera.FocusStopsPan",
 	(EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::ServerContext |
 	 EAutomationTestFlags::CommandletContext) | EAutomationTestFlags::EngineFilter)

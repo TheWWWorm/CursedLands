@@ -2686,7 +2686,7 @@ static std::vector<uint8_t> resizeBilinear(const Image& img, int w, int h) {
 	return out;
 }
 
-Image composeImages(std::vector<Image> images) {
+Image composeImages(std::vector<Image> images, bool mipmaps) {
 	images.erase(std::remove_if(images.begin(), images.end(), [](const Image& i) { return !i.valid(); }), images.end());
 	if (images.empty()) return {};
 	int w = 0, h = 0;
@@ -2716,7 +2716,7 @@ Image composeImages(std::vector<Image> images) {
 	out.width = w;
 	out.height = h;
 	out.mips.push_back(std::move(base));
-	mmp::generateMips(out);
+	if (mipmaps) mmp::generateMips(out);
 	return out;
 }
 
@@ -5864,24 +5864,21 @@ bool leverLegacyEnabled(const Lever& l, bool enabled, bool recallSwitch) {
 	return enabled;
 }
 
+bool leverKeyFits(const std::vector<int32_t>& science, const std::vector<int>& questScriptIds) {
+	return science.size() >= 3 && (science[0] & 8) && science[1] > 0 &&
+		std::find(questScriptIds.begin(), questScriptIds.end(), science[1]) != questScriptIds.end();
+}
+
 bool leverScienceOk(const std::vector<int32_t>& science, float useValue, const std::vector<int>& questScriptIds) {
-	if (science.size() < 3) return true;
+	if (science.size() < 3 || leverKeyFits(science, questScriptIds)) return true;
+	if (!(science[0] & 1)) return false;
 	// The value is stored as float32 and rounded to nearest-even (FISTP).
 	const double value = double(float(useValue));
 	const double lower = std::floor(value);
 	const double fraction = value - lower;
 	const int64_t lo = int64_t(lower);
 	const int64_t v = fraction < 0.5 || (fraction == 0.5 && lo % 2 == 0) ? lo : lo + 1;
-	std::vector<std::array<int64_t, 3>> keys{{1, 0, v}};
-	for (int sid : questScriptIds)
-		if (sid > 0) keys.push_back({8, sid, v});
-	for (const auto& k : keys) {
-		const int64_t u = int64_t(science[0]) & k[0];
-		if ((u & 8) && k[1] == int64_t(science[1])) return true;
-		const int64_t lock = int64_t(science[2]);
-		if ((u & 7) && (lock == 0 || lock <= k[2])) return true;
-	}
-	return false;
+	return science[2] == 0 || science[2] <= v;
 }
 
 std::vector<int32_t> scriptScience(double id, double value, const double flags[4]) {
@@ -9870,6 +9867,12 @@ int stepCrossed(const std::array<int32_t, 4>& steps, float prev, float cur, bool
 
 bool stepLeft(int index, bool firstStepRight) { return ((index & 1) == 0) != firstStepRight; }
 
+void facePrint(Sole& s, float fx, float fy) {
+	// The original's pi - acos(dir.y), negated for dir.x < 0. The cell's top (sin, -cos) is its toe.
+	if (fx == 0.0f && fy == 0.0f) return;
+	s.angle = std::atan2(fy, fx) + 1.5707963267948966f;
+}
+
 Sole sole(const std::vector<Vec3>& points, float forwardX, float forwardY) {
 	Sole s;
 	if (points.empty()) return s;
@@ -9897,9 +9900,7 @@ Sole sole(const std::vector<Vec3>& points, float forwardX, float forwardY) {
 	s.y = ay * midA + fy * midF;
 	s.w = std::clamp((hiA - loA) * 0.5f, 0.025f, 0.32f);
 	s.h = std::clamp((hiF - loF) * 0.5f, 0.045f, 0.46f);
-	// The original's print angle, pi - acos(dir.y) (negated for dir.x < 0), is the facing angle + pi / 2: the cell's
-	// top, (sin, -cos)(angle), then points along the facing (GitHub #145: - pi / 2 laid every print toe backwards).
-	s.angle = std::atan2(fy, fx) + 1.5707963267948966f;
+	facePrint(s, fx, fy);
 	s.height = bottom;
 	return s;
 }

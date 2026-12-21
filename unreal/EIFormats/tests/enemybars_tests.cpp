@@ -1,4 +1,5 @@
 #include "../EIFormats_enemybars.h"
+#include "../EIFormats_gamepad.h"
 #include "ei_test.h"
 
 namespace {
@@ -96,20 +97,37 @@ EI_TEST_CASE(testEnemyBarEligibility, "enemy bars eligibility, priority, strict 
 EI_TEST_CASE(testEnemyBarRealInputSwitches, "enemy bars Auto ownership ignores jitter, warps and touch compatibility events") {
     using namespace ei::enemybars;
     InputUse input;
-    input.gamepad(); CHECK(shows(Auto,input.pad,input.touch));
-    input.mouse(12,16,0); CHECK(input.pad);  //20px vector length, not28px axis sum
-    input.mouse(0,19.9,0); CHECK(input.pad);
-    input.mouse(.1,0,0); CHECK(!input.pad);
-    input.gamepad(); input.ignoreMouseUntil = 3;
-    input.mouse(100,0,2); CHECK(input.pad); input.mouse(0,40,3); CHECK(!input.pad);
-    input.gamepad(); input.key(true,true); CHECK(input.pad); input.key(true,false,true); CHECK(input.pad);
-    input.key(); CHECK(!input.pad);
-    input.touching(10); input.mouse(100,0,10.9); CHECK(input.touch);
-    input.mouse(100,0,11,true); CHECK(input.touch);
-    input.key(); CHECK(input.touch);  // TouchInput.enabled is independent of PadInput.active.
-    input.mouse(39,0,11); CHECK(input.touch); input.mouse(1,0,11); CHECK(!input.touch);
-    input.touching(12); input.pinnedTouch = true; input.mouse(100,0,14); CHECK(input.touch);
-    input.gamepad(); CHECK(input.pad && !input.touch);
+    ei::pad::State driver;
+    const auto refresh = [&] { input.gamepad(driver.driving && driver.config.enabled); };
+    const auto gamepad = [&] { driver.active(); refresh(); };
+    const auto move = [&](double x, double y, double now, bool emulated = false) {
+        if (!emulated) driver.mouse(x, y, now);
+        input.mouse(x, y, now, emulated || now < driver.ignoreMouseUntil);
+        refresh();
+    };
+    const auto key = [&](bool repeat = false, bool bridge = false) {
+        if (ei::pad::keyboardTakesOver(true, repeat, bridge)) driver.deactivate();
+        refresh();
+    };
+    gamepad(); CHECK(shows(Auto,input.pad,input.touch));
+    move(12,16,0); CHECK(input.pad);  // 20 px of motion
+    move(0,19.9,0); CHECK(input.pad);
+    move(.1,0,0); CHECK(!input.pad);
+    gamepad(); driver.ignoreMouseUntil = 3;
+    move(100,0,2); CHECK(input.pad); move(0,40,3); CHECK(!input.pad);
+    gamepad(); key(true); CHECK(input.pad); key(false,true); CHECK(input.pad);
+    key(); CHECK(!input.pad);
+    input.touching(10); move(100,0,10.9); CHECK(input.touch);
+    move(100,0,11,true); CHECK(input.touch);
+    key(); CHECK(input.touch);  // TouchInput.enabled is independent of PadInput.active.
+    move(39,0,11); CHECK(input.touch); move(1,0,11); CHECK(!input.touch);
+    input.touching(12); input.pinnedTouch = true; move(100,0,14); CHECK(input.touch);
+    gamepad(); CHECK(input.pad && !input.touch);
+    driver.device = 1;
+    CHECK(!driver.ownerConnection(false, false)); refresh();
+    CHECK(!shows(Auto,input.pad,input.touch));
+    gamepad(); driver.config.enabled = false; refresh();
+    CHECK(!input.pad);
 }
 
 EI_TEST_CASE(testEnemyBarDirectPolicy, "enemy bars direct friendly units, first-person self and uncapped candidates") {

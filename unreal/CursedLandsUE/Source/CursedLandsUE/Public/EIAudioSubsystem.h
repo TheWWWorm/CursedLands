@@ -17,6 +17,8 @@ class USoundSubmix;
 class USubmixEffectEISwapPreset;
 class USubmixEffectReverbPreset;
 
+enum class EEIAckDelivery : uint8 { Refused, Local, Routed };
+
 // The installation's sounds (EIAudio) and the party's acknowledgement voices
 // (GameSound.ack / _ack_queue). A sfx.res WAV is decoded once (ei::audio)
 // and played as a UE procedural sound wave in the Voice sound group, 2D.
@@ -62,14 +64,16 @@ public:
 	// waves routed through them.
 	bool bSubmixes = false, bSwapOn = false, bReverbOn = false, bCaveZone = false, bEffectsSettled = false;
 	int32 SubmixWaves = 0;
-	// GameSound.ack for `Unit` (any unit; only party units speak).
-	static void Ack(AEIUnit* Unit, int32 Code);
+	// Both seats use the live party body. A delivered order keeps the authority's original line and context.
+	static EEIAckDelivery Ack(AActor* Body, int32 Code, int32 Said = -1, int64 Context = -1);
 	// ai.gd _react: an NPC's reaction line (acks.db section 2), heard when a
-	// party unit has noticed the NPC (UnitFog.noticed_for; here: perceives
-	// or sees it), without a distance test; played as the party's acks.
+	// party unit has noticed the NPC (UnitFog.noticed_for, retained notice
+	// or current perception). Campaign parties share notice. LMP keeps it personal.
 	static void React(AEIUnit* Unit, int32 Code);
 	// PAR-dcfa2e9: the voice step's decided remark (AEIUnitAI::StepRemarks), heard as React's comment says.
 	static void SayRemark(AEIUnit* Unit, int32 Code);
+	// An already addressed reaction, using the same shown body and voice on every seat.
+	static bool HearRemark(AActor* Speaker, int32 Code);
 
 	virtual void Tick(float DeltaTime) override;
 	virtual bool IsTickableWhenPaused() const override { return bZoneStarted; }
@@ -99,7 +103,7 @@ public:
 	// context mask (Say's pickMasked), as the host chose it.
 	// An acknowledgement shown on its seat, the host's unit or a guest's replica alike (CL-519): the party face reacts
 	// (PartyFaces.acknowledge: the kill smiles, refusals shake, orders nod), then the line (SayLine; an empty prototype
-	// still counts and plays its item sounds). The seat decides only whose ack it is and reads its life and stance.
+	// still counts and plays its item sounds). Ack resolves life, party membership and stance before presentation.
 	static void AckShown(const UObject* WorldContext, AActor* Body, const FString& Prototype, int32 Code, int32 Said, int64 Context = -1);
 	// GameSound.ui: an interface sound (sfx.res path), 2D at full volume.
 	static void Ui(const UObject* WorldContext, const FString& Path);
@@ -178,6 +182,7 @@ public:
 	TMap<int32, int32> AmbientTypeTicks;  // type -> ticks among the top three
 	// Impacts and the Bored lines.
 	int32 Impacts = 0, ImpactsSilent = 0, BoredSaid = 0, BoredTicks = 0, BoredMaxCounter = 0;
+	int32 BoredPlayed = 0, BoredOverSpeech = 0;
 	// CL-170: the world's playing sounds against the device's voices, counted every 5 s and logged (LogEIAudio).
 	int32 VoicesPlaying = 0, VoicesLooping = 0, VoicesPeak = 0, VoicesMax = 0, ZoneLoopsHeld = 0, ZoneLoopsReleased = 0;
 	int32 OneShotsFar = 0;  // one-shots Play3D left unstarted as out of the listener's hearing
@@ -245,6 +250,7 @@ private:
 		double NextAt = -1.0;
 		int32 Code = -1;  // the playing line's code
 		TWeakObjectPtr<UAudioComponent> Sound;
+		bool Playing() const;
 		TMap<FString, double> LastPlayed;
 		// A say_block line playing until this time holds the unit's block flag.
 		double BlockUntil = -1.0;
@@ -350,8 +356,6 @@ private:
 	TWeakObjectPtr<AEIMapActor> Map;
 	UPROPERTY(Transient)
 	TObjectPtr<USoundAttenuation> Attenuation;
-	// Context: the Bored line's mask context (ei::acks::boredContext), -1 otherwise.
-	void Say(AEIUnit* Unit, int32 Code, int64 Context = -1);
 	// GameSound.ack's one line on every seat (ONE-ack): `Code`'s item sound at `At`, then (not during an absence)
 	// the line of `Prototype` for `Said`, the quiet code, queued under the order's own `Code` through `Voice`
 	// (nullptr: 2D without a queue). Context >= 0: a Bored line's mask.

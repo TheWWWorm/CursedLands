@@ -8,7 +8,6 @@
 #include "Dom/JsonObject.h"
 #include "EIAudioSubsystem.h"
 #include "EIMods.h"
-#include "EICoopSessionSubsystem.h"
 #include "EIFigureComponent.h"
 #include "EIFormats_camp.h"
 #include "EIGameData.h"
@@ -21,14 +20,12 @@
 #include "EIUIFont.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
-#include "EICoopSessionPlayerController.h"
 #include "EIFormats_progression.h"
 #include "EIFormats_revive.h"
 #include "EIUnitView.h"
 #include "EICoopReplica.h"
 #include "Engine/Canvas.h"
 #include "Engine/DamageEvents.h"
-#include "EngineUtils.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Fonts/FontMeasure.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -141,17 +138,19 @@ FString AEIUnitAI::KneelCrossClip(const AEIUnit* U, uint32 From, uint32 To)
 
 bool AEIUnit::CanHelpUp(const AEIUnit* Fallen) const
 {
-	return Fallen && ei::progression::revivable(!Fallen->IsAlive(), UEIGameplaySettings::FieldReviveAllowed(this), Fallen->IsPartyHero())
-		&& ei::progression::canHelp(IsAlive(), !IsHidden() && !bScriptHidden, IsPartyHero(), Fallen == this);
+	// Recheck the two records throughout approach and use. Party membership can change during the hold.
+	return IsValid(Fallen) && Fallen->GetWorld() == GetWorld()
+		&& ei::progression::revivable(!Fallen->IsAlive(), UEIGameplaySettings::FieldReviveAllowed(this), EIUnitView::PartyHero(*Fallen))
+		&& ei::progression::canHelp(IsAlive(), !IsHidden() && !bScriptHidden, EIUnitView::PartyHero(*this), Fallen == this);
 }
 
-void AEIUnitAI::OrderRevive(AEIUnit* Body, bool bRun)
+bool AEIUnitAI::OrderRevive(AEIUnit* Body, bool bRun)
 {
 	bOrderFailed = false;  // unit.gd order(): a new order (AUD-5db09b1)
 	AEIUnit* U = Unit();
 	if (State == EState::Dead || !U || !U->CanHelpUp(Body))
 	{
-		return;
+		return false;
 	}
 	PartyLeader.Reset();
 	bFollowMove = false;
@@ -160,7 +159,7 @@ void AEIUnitAI::OrderRevive(AEIUnit* Body, bool bRun)
 		// The same order again (a click, then the double-click's second): Revive.order stands a low helper as well.
 		if (LootPhase == 0) AEIPlayerController::DoubleStand(U, bRun, Body->GetActorLocation(), FMath::Max(30.0f, LootReachTo(Body) - 10.0f));
 		U->bRunning |= bRun;
-		return;
+		return true;
 	}
 	StopWalkForInteraction();
 	++ReviveOrders;
@@ -184,9 +183,11 @@ void AEIUnitAI::OrderRevive(AEIUnit* Body, bool bRun)
 	if (FVector::Dist2D(U->GetActorLocation(), Body->GetActorLocation()) <= Stop)
 	{
 		LootPhase = 1;
-		return;
+		return true;
 	}
-	MoveToLocation(Body->GetActorLocation(), Stop, false, true, true, true, nullptr, true);
+	// OnMoveCompleted may already have rejected the approach before MoveToLocation returns.
+	const auto Result = MoveToLocation(Body->GetActorLocation(), Stop, false, true, true, true, nullptr, true);
+	return Result != EPathFollowingRequestResult::Failed && State == EState::Looting && bReviving && LootTarget.Get() == Body;
 }
 
 float AEIUnitAI::ReviveProgress() const
@@ -307,79 +308,81 @@ AEIUnit* AEIPlayerController::ReviveTarget(AEIUnit* Unit) const
 
 namespace
 {
-// Revive.order's target rule for any player's click (ONE-revive): a fallen body of the players' parties (the host's
-// own, a guest's hero or follower). Asker is the seat primitive: the clicking host controller, whose party counts
-// even when it is not in the world's player list (an automation's spawned controller).
-bool FallenPartyBody(const AEIUnit* Body, const AEIPlayerController* Asker,
-	TFunctionRef<bool(const AEIPlayerController&, const AEIUnit*)> InParty)
+// Game.revive_target and Revive.order (CL-330). Keep selection order for ties. Only the source
+// of the rows differs between a local selection, a published one and a submitted order.
+template <class Member, class Read>
+uint64 BestReviver(const ei::revive::Unit& Body, bool bEnabled, const TArray<Member>& Selection, Read ReadUnit)
 {
-	if (!Body || Body->IsAlive() || !Body->GetWorld()) return false;
-	if (Asker && InParty(*Asker, Body)) return true;
-	for (FConstPlayerControllerIterator It = Body->GetWorld()->GetPlayerControllerIterator(); It; ++It)
-		if (const auto* Player = Cast<AEIPlayerController>(It->Get()); Player && InParty(*Player, Body)) return true;
-	const auto* Session = UEICoopSessionSubsystem::Get(Body);
-	return Session && (Session->GuestOwnerOf(Body) > 0 || Session->FollowerOwnerOf(Body) > 0);
-}
-
-// CL-330: the host's facts of a unit for ei::revive, its seat primitive (a guest reads its records in GuestCanRevive).
-// A body is shown as ReadNative tells a guest (not script-hidden, not fogged: the record's visible), a helper as
-// AEIUnit::CanHelpUp and the AI's OrderRevive judge it (not hidden), so the helper chosen is one the AI takes.
-ei::revive::Unit HostReviveFacts(const AEIUnit& U, bool bShown)
-{
-	ei::revive::Unit Out;
-	Out.id = U.GetUniqueID();
-	Out.alive = U.IsAlive();
-	Out.visible = bShown;
-	Out.heroRecord = U.IsPartyHero();
-	Out.obeys = AEIPlayerController::Obeys(&U, "loot");
-	const FVector At = U.GetActorLocation();
-	Out.x = At.X;
-	Out.y = At.Y;
-	return Out;
-}
-
-// Game.revive_target and Revive.order on the host for a selection (CL-330): the helper ei::revive::helper picks, the
-// rule a guest's GuestCanRevive runs. Asker is the clicking host controller (its party counts, FallenPartyBody), null
-// for a guest's click.
-AEIUnit* ReviverAmong(AEIUnit* Body, const TArray<TWeakObjectPtr<AEIUnit>>& Selection, const AEIPlayerController* Asker)
-{
-	if (!Body) return nullptr;
-	const auto InParty = [](const AEIPlayerController& P, const AEIUnit* B)
-	{ return P.PartyUnits().ContainsByPredicate([B](const TWeakObjectPtr<AEIUnit>& U) { return U.Get() == B; }); };
-	ei::revive::Unit Fallen = HostReviveFacts(*Body, !Body->bScriptHidden && !Body->bFogged);
-	Fallen.party = FallenPartyBody(Body, Asker, InParty);
-	TArray<AEIUnit*> Units;
 	std::vector<ei::revive::Unit> Helpers;
-	for (const auto& Member : Selection)
-		if (AEIUnit* U = Member.Get())
-		{
-			Units.Add(U);
-			Helpers.push_back(HostReviveFacts(*U, !U->IsHidden() && !U->bScriptHidden));
-		}
-	const int Index = ei::revive::helper(Fallen, UEIGameplaySettings::FieldReviveAllowed(Body), Helpers);
-	return Index >= 0 ? Units[Index] : nullptr;
+	Helpers.reserve(Selection.Num());
+	for (const auto& Entry : Selection) Helpers.push_back(ReadUnit(Entry));
+	const int Index = ei::revive::helper(Body, bEnabled, Helpers);
+	return Index >= 0 ? Helpers[Index].id : 0;
 }
+}
+
+bool AEICampaignViewController::SeatReviveEnabled() const
+{
+	return UEIGameplaySettings::FieldReviveAllowed(this);
+}
+
+ei::revive::Unit AEICampaignViewController::FieldReviveUnit(uint64 Key, const ei::coophud::Context& Context) const
+{
+	// The click and cursor use the same actor, world and order record. A render
+	// hide can precede the next published row, so also require the body on screen.
+	const auto Ref = SeatUnitRef(Key);
+	if (!Key || Ref.Key != Key || !Ref.bShown) return {};
+	ei::unitview::Record Local;
+	const auto* View = Ref.View ? Ref.View : SeatMemberView(Key, Local, EEISeatView::Orders);
+	if (!View || View->identity.entity != Key) return {};
+	ei::revive::Unit Row;
+	Row.id = Key;
+	Row.alive = View->alive;
+	Row.visible = ei::unitview::canInspect(*View, Context.epoch);
+	Row.heroRecord = ei::unitview::hasTrait(View->targetTraits, ei::unitview::TargetTrait::PartyHero);
+	Row.party = View->party;
+	Row.obeys = ei::unitview::canRequest(*View, Context.player, Context.epoch, ei::unitview::Action::Move);
+	Row.x = View->feet[0];
+	Row.y = View->feet[1];
+	return Row;
+}
+
+uint64 AEICampaignViewController::FieldReviver(uint64 Body) const
+{
+	if (!Body) return 0;
+	const auto Context = HUDContext();
+	// FieldMember in SeatOwnUnitStates already requires an admitted seat in the current world.
+	TArray<FEISeatMember> Selection;
+	SeatOwnUnitStates(Selection, true);
+	if (Selection.IsEmpty()) return 0;
+	const auto Fallen = FieldReviveUnit(Body, Context);
+	return BestReviver(Fallen, SeatReviveEnabled(), Selection,
+		[this, &Context](const FEISeatMember& Member) { return FieldReviveUnit(Member.Unit, Context); });
 }
 
 AEIUnit* AEIPlayerController::SelectedReviver(AEIUnit* Unit) const
 {
-	return ReviverAmong(Unit, Selected, this);
+	return UnitByKey(FieldReviver(KeyOf(Unit)));
 }
 
-AEIUnit* AEIPlayerController::ReviverFor(AEIUnit* Body, const TArray<TWeakObjectPtr<AEIUnit>>& Selection)
+AEIUnit* AEIPlayerController::ReviverFor(AEIUnit* Body, const TArray<TWeakObjectPtr<AEIUnit>>& Selection,
+	int64 CommandOwner) const
 {
-	// A guest's click on the host: the same rule with no asking controller.
-	return ReviverAmong(Body, Selection, nullptr);
+	if (!IsValid(Body) || Body->GetWorld() != GetWorld()) return nullptr;
+	auto Context = HUDContext();
+	Context.player = CommandOwner;
+	const auto Fallen = FieldReviveUnit(KeyOf(Body), Context);
+	return UnitByKey(BestReviver(Fallen, SeatReviveEnabled(), Selection,
+		[this, &Context](const TWeakObjectPtr<AEIUnit>& Member)
+		{
+			return FieldReviveUnit(KeyOf(Member.Get()), Context);
+		}));
 }
 
 bool AEIPlayerController::StartRevive(AEIUnit* Best, AEIUnit* Body, bool bRun)
 {
-	AEIUnitAI* AI = Best ? Cast<AEIUnitAI>(Best->GetController()) : nullptr;
-	if (!AI)
-	{
-		return false;
-	}
-	AI->OrderRevive(Body, bRun);
+	AEIUnitAI* AI = IsValid(Best) ? Cast<AEIUnitAI>(Best->GetController()) : nullptr;
+	if (!AI || !AI->OrderRevive(Body, bRun)) return false;
 	UEIAudioSubsystem::Ack(Best, ei::acks::USE_OBJECT);  // Game's order acks: "revive" is USE_OBJECT
 	return true;
 }
@@ -393,17 +396,30 @@ bool AEIPlayerController::OrderRevive(AEIUnit* Body, bool bRun)
 	return true;
 }
 
+float EIUnitView::Presentation::ReviveProgress() const
+{
+	if (const auto* Replica = Cast<AEICoopReplica>(Actor)) return Replica->ReviveProgress;
+	const auto* Unit = Cast<AEIUnit>(Actor);
+	const auto* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr;
+	return AI ? AI->ReviveProgress() : -1.0f;
+}
+
+FString EIUnitView::RevivePrompt(const FString& Name)
+{
+	return EIText::T(TEXT("Help %s up")).Replace(TEXT("%s"), *Name);
+}
+
 FString EIUnitView::RevivePrompt(const ei::unitview::Record& View, const UObject* Context)
 {
-	return EIText::T(TEXT("Help %s up")).Replace(TEXT("%s"), *LocalizedName(View, Context));
+	return RevivePrompt(LocalizedName(View, Context));
 }
 
 void AEIHUD::DrawReviveOverlay(APlayerController* PC)
 {
 	ReviveLabel.Reset();
 	ReviveBars = 0;
-	auto* Guest = GetNetMode() == NM_Client ? Cast<AEICoopSessionPlayerController>(PC) : nullptr;
-	if (!Canvas || !PC || !(Guest ? Guest->GuestRecord().bRevive : UEIGameplaySettings::FieldReviveAllowed(this))) return;
+	const auto* Seat = Cast<AEICampaignViewController>(PC);
+	if (!Canvas || !Seat || !Seat->SeatReviveEnabled()) return;
 	const float K = float(Canvas->ClipY) / 600.0f;
 	const auto Bar = [&](const FVector& Feet, float F)
 	{
@@ -414,38 +430,18 @@ void AEIHUD::DrawReviveOverlay(APlayerController* PC)
 		DrawRect(EIUIFont::TextColor, X, Y, W * F, H);
 		++ReviveBars;
 	};
-	if (GetNetMode() == NM_Client)
+	EIUnitView::ForEachPresentation(*GetWorld(), [&](const EIUnitView::Presentation& Shown)
 	{
-		// A replica's origin is its feet.
-		for (TActorIterator<AEICoopReplica> It(GetWorld()); It; ++It)
-			if (!It->IsHidden() && !It->IsActorBeingDestroyed()) Bar(It->GetActorLocation(), It->ReviveProgress);
-	}
-	else
-	{
-		for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
-		{
-			const AEIUnitAI* AI = Cast<AEIUnitAI>(It->GetController());
-			if (!It->IsHidden()) Bar(It->GetActorLocation() - FVector(0.0f, 0.0f, It->GetCapsuleComponent()->GetScaledCapsuleHalfHeight()), AI ? AI->ReviveProgress() : -1.0f);
-		}
-	}
+		if (Shown.Visible && IsValid(Shown.Actor)) Bar(Shown.Feet, Shown.ReviveProgress());
+	});
 	ReviveBarsMax = FMath::Max(ReviveBarsMax, ReviveBars);
 
 	float MX = 0.0f, MY = 0.0f;
-	if (Guest)
-	{
-		if (!Guest->HUDPointer(MX, MY)) return;
-		const auto* View = Guest->HUDView(Guest->HUDUnderCursor());
-		if (!View || !Guest->GuestCanRevive(*View)) return;
-		ReviveLabel = EIUnitView::RevivePrompt(*View, this);
-	}
-	else if (auto* Host = Cast<AEIPlayerController>(PC))
-	{
-		auto* Target = Host->CursorPosition(MX, MY) ? Host->ReviveTarget(Host->HoveredUnit()) : nullptr;
-		if (!Target) return;
-		// The host's unit read as the view a guest receives (EICoopViewWire), so both seats name it alike.
-		ReviveLabel = EIUnitView::RevivePrompt(EIUnitView::ReadNative(*Target, {}, Target->ReadNameSource(), true), this);
-	}
-	else return;
+	if (!Seat->FieldPointerAt(MX, MY)) return;
+	const uint64 Key = Seat->FieldPointerUnit();
+	FEISeatUnit Target;
+	if (!Key || !Seat->SeatUnit(Key, Target) || !Seat->FieldUnitRevivable(Target)) return;
+	ReviveLabel = EIUnitView::RevivePrompt(Target.Name);
 	const int32 Size = ei::camp::fontPx(1, K);
 	const FSlateFontInfo Font = EIUIFont::Info(Size);
 	const float W = FSlateApplication::IsInitialized()

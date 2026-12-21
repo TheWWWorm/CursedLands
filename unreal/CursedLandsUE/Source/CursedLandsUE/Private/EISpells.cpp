@@ -1000,6 +1000,11 @@ void UEISpellSubsystem::ImpactTick()
 	}
 }
 
+bool UEISpellSubsystem::HasPendingCast(const AEIUnit* Caster) const
+{
+	return Pending.ContainsByPredicate([Caster](const FPending& P) { return P.Caster.Get() == Caster; });
+}
+
 int32 UEISpellSubsystem::DropPending(const AEIUnit* Caster)
 {
 	const int32 N = Pending.RemoveAll([Caster](const FPending& P) { return P.Caster.Get() == Caster; });
@@ -1053,6 +1058,7 @@ void UEISpellSubsystem::ReleasePending(float Seconds)
 			continue;
 		}
 		const int32 AreasBefore = Areas.Num(), LastingsBefore = Lastings.Num(), TimedBefore = Timed.Num();
+		if (!Due.Item.IsEmpty()) C->LastQuickSpell = Due.Spell;
 		CastUnit(C, Due.Spell, T, Due.Point);
 		// _area_later waits on the world's timers: a countdown started in this tick first runs on the next, and the loop below is this tick's.
 		for (int32 New = AreasBefore; New < Areas.Num(); ++New)

@@ -1,6 +1,4 @@
 #include "EIPlayerController.h"
-#include "EICoopPlayerController.h"
-#include "Engine/GameInstance.h"
 #include "EIGamepadSubsystem.h"
 
 #include "Dom/JsonObject.h"
@@ -142,12 +140,9 @@ TOptional<TSharedRef<SWidget>> UEIGameViewportClient::MapCursor(FViewport* InVie
 		DefaultCursorRoot = Root;
 		DefaultGameCursor = SNew(SEIGameCursor).LogDefaultPaint(FParse::Param(FCommandLine::Get(), TEXT("EIViewportCursorProbe")));
 	}
-	ei::cursor::Kind Kind = ei::cursor::Default;
-	if (Type == EMouseCursor::Default && GetGameInstance())
-		if (auto* Coop = Cast<AEICoopPlayerController>(GetGameInstance()->GetFirstLocalPlayerController(GetWorld())))
-			Kind = Coop->HUDCursorKind();
-	if (!DefaultGameCursor->SetStrip(Kind, *Data, Height)
-		&& (Kind == ei::cursor::Default || !DefaultGameCursor->SetStrip(ei::cursor::Default, *Data, Height))) return {};
+	// Menus and Slate controls use the default strip. Each field controller owns
+	// the custom cursor installed in this viewport, including on a network client.
+	if (!DefaultGameCursor->SetStrip(ei::cursor::Default, *Data, Height)) return {};
 	return StaticCastSharedRef<SWidget>(DefaultGameCursor.ToSharedRef());
 }
 
@@ -165,13 +160,26 @@ bool AEIHUD::CursorOverHud(float X, float Y, float W, float H) const
 	return PanelBody.contains(X / K, Y / K) || ei::hud::panelTabAtScreen(Panel, X, Y, W, H) != ei::hud::PanelTab::None
 		|| LogBody.contains(LL.x800(X), LL.y800(Y)) || ei::hud::logButtonAt(Log, LL.x800(X), LL.y800(Y)) != ei::hud::LogButton::None
 		|| (MapPicture && ei::hud::minimapHas(MapPanel, ML.x800(X), ML.y800(Y)))
-		|| HostFaceAt(W, H, X, Y) >= 0 || ei::hud::spellCellAt(X, Y, SpellCells.Num(), W, H) >= 0
+		|| DrawnFaceAt(W, H, X, Y) >= 0 || ei::hud::spellCellAt(X, Y, SpellCells.Num(), W, H) >= 0
 		|| ei::hud::beltAt(BeltMask(), DialSize, W, H, X, Y) >= 0
 		|| (Y >= H - DialSize && (X < DialSize * 3.0f || X >= W - DialSize))
 		|| StripCellAt(X, Y, H / 600.0f) >= 0;  // the action strip's cells (ClickActionStrip's own test, AUD-6343c78)
 }
 
-void AEIPlayerController::ReleaseGameCursor()
+static bool PadHidesFieldCursor(const APlayerController& Seat)
+{
+	const auto* Pad = UEIGamepadSubsystem::Get(&Seat);
+	return Pad && Pad->Driving() && !Pad->Pointer();
+}
+
+EMouseCursor::Type AEICampaignViewController::GetMouseCursor() const
+{
+	// PadUI._process. Hiding the desktop cursor alone still lets Slate paint a
+	// software cursor. Ask at the viewport query, even before a pointer sample.
+	return PadHidesFieldCursor(*this) ? EMouseCursor::None : Super::GetMouseCursor();
+}
+
+void AEICampaignViewController::ReleaseGameCursor()
 {
 	if (ULocalPlayer* LP = GetLocalPlayer(); GameCursor && LP && LP->ViewportClient
 		&& LP->ViewportClient->GetSoftwareCursorWidget(EMouseCursor::Custom) == GameCursor)
@@ -181,10 +189,9 @@ void AEIPlayerController::ReleaseGameCursor()
 	if (GameCursor && GameCursor->ProbeDesktopCursor.IsSet() && FSlateApplication::IsInitialized())
 		FSlateApplication::Get().SetCursorPos(GameCursor->ProbeDesktopCursor.GetValue());
 	GameCursor.Reset();
-	ReleaseLeaveBox();
 }
 
-void AEIPlayerController::UpdateGameCursor()
+void AEICampaignViewController::UpdateGameCursor()
 {
 	using namespace ei::cursor;
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
@@ -195,17 +202,14 @@ void AEIPlayerController::UpdateGameCursor()
 	static const bool bProbe = FParse::Param(FCommandLine::Get(), TEXT("EIPlayCursor"));
 	if ((bProbe || FParse::Param(FCommandLine::Get(), TEXT("EICursorPaintProbe"))) && !PlacedCursor.IsSet() && W > 0 && H > 0) PlaceCursor(W / 2, H / 2);
 	if (!LP || !LP->ViewportClient || !Data || !Data->IsOpen() || !FSlateApplication::IsInitialized() ||
-		W <= 0 || H <= 0 || !CursorPosition(X, Y))
+		W <= 0 || H <= 0 || !FieldPointerAt(X, Y))
 	{
 		CurrentMouseCursor = DefaultMouseCursor;
 		return;
 	}
-	// PadUI: while the pad drives the field without its pointer, no cursor is drawn.
-	if (const UEIGamepadSubsystem* Pad = UEIGamepadSubsystem::Get(this); Pad && Pad->Driving() && Pad->Field() && !GamepadPointer())
-	{
-		CurrentMouseCursor = EMouseCursor::None;
-		return;
-	}
+	// CurrentMouseCursor is None before the first viewport update. It cannot
+	// determine whether a seat may install the widget that replaces it.
+	if (PadHidesFieldCursor(*this)) return;
 	if (!GameCursor)
 	{
 		GameCursor = SNew(SEIGameCursor);
@@ -222,7 +226,7 @@ void AEIPlayerController::UpdateGameCursor()
 			if (ProjectWorldLocationToScreen(Target->GetActorLocation(), P))
 			{
 				PlaceCursor(FMath::RoundToInt(P.X), FMath::RoundToInt(P.Y));
-				CursorPosition(X, Y);
+				FieldPointerAt(X, Y);
 			}
 		}
 	}
@@ -246,11 +250,13 @@ void AEIPlayerController::UpdateGameCursor()
 			}
 		}
 	}
-	// The seats' one rule (FieldCursorKind, CL-365) at the host's pointer.
+	// One cursor rule (CL-365) at this seat's pointer.
 	const Kind Chosen = FieldCursorKind(X, Y, W, H);
 	CurrentMouseCursor = GameCursor->SetStrip(Chosen, *Data, H) ? EMouseCursor::Custom : DefaultMouseCursor.GetValue();
-	if (FParse::Param(FCommandLine::Get(), TEXT("EICursorPaintProbe"))) FSlateApplication::Get().QueryCursor();
-	if (bProbe) ProbeGameCursor(W, H);
+	if (bProbe)
+	{
+		if (auto* Host = Cast<AEIPlayerController>(this)) Host->ProbeGameCursor(W, H);
+	}
 }
 
 // Game._update_cursor on every seat (CL-365). The host's UpdateGameCursor and a guest's HUDCursorKind each wrote
@@ -264,8 +270,8 @@ ei::cursor::Kind AEICampaignViewController::FieldCursorKind(float X, float Y, in
 	using namespace ei::cursor;
 	// hud.blocks_input and a control under the pointer (the wiki, the guide, an item's box, the offers, camp, a talk,
 	// a film: LocalUIAvailable), a load, and the seat's own screens.
-	const UEILoadingScreen* Loading = UEILoadingScreen::Get(this);
-	if (SeatCursorCovered() || (Loading && Loading->BlocksGameplayInput()) || !EIControlGuide::LocalUIAvailable(*this, false))
+	if (!ei::coophud::valid(HUDContext()) || (SeatDirectDriving() && !FieldDirectCursor())
+		|| FieldAimWheelUp() || FieldViewBlocked(false))
 		return Default;
 	FieldHover F;
 	FieldCursorHover(X, Y, W, H, F);
@@ -273,13 +279,22 @@ ei::cursor::Kind AEICampaignViewController::FieldCursorKind(float X, float Y, in
 	{
 		// A party face is an armed spell's, belt item's or Follow's target; any other face is interface.
 		FEISeatCursorFace Face;
-		if (SeatCursorFace(X, Y, W, H, Face)) return ei::cursor::portrait(F.pending, F.selected, Face.bAlive, Face.Valid);
+		if (FieldCursorFace(X, Y, W, H, Face)) return ei::cursor::portrait(F.pending, F.selected, Face.bAlive, Face.Valid);
 		if (Hud->CursorOverHud(X, Y, float(W), float(H))) return Default;
 	}
 	if (IsInputKeyDown(EKeys::MiddleMouseButton) || IsInputKeyDown(EKeys::RightMouseButton)) return Kind::Camera;
 	FieldProbes P;
-	if (!SeatCursorFacts(F, P)) return Default;
+	if (!HUDCursorFacts(FieldPointerUnit(), F, P, true)) return Default;
+	FieldCursorWorld(P);
 	return ei::cursor::field(F, P);
+}
+
+void AEICampaignViewController::FieldCursorWorld(ei::cursor::FieldProbes& P)
+{
+	P.anyExit = [this] { return FieldPointerExit(false); };
+	P.openExit = [this] { return FieldPointerExit(true); };
+	P.lever = [this] { return FieldPointerLever() != nullptr; };
+	P.directLever = [this] { return FieldPointerLever(true) != nullptr; };
 }
 
 void AEICampaignViewController::FieldCursorHover(float X, float Y, int32 W, int32 H, ei::cursor::FieldHover& F, bool bPointer) const
@@ -313,54 +328,54 @@ void AEICampaignViewController::FieldCursorHover(float X, float Y, int32 W, int3
 bool AEICampaignViewController::FieldEnemyOf(const AEIUnit* First, const AEIUnit* U)
 {
 	// game.gd _update_cursor: world.is_enemy(selected[0], u) on every peer (CL-422). The authority asks it for the
-	// host's first selected unit (SeatCursorFacts) and for each unit of every guest's party (the view's PartyHostile,
+	// host's first selected unit (HUDCursorFacts) and for each unit of every guest's party (the view's PartyHostile,
 	// EICoopGuest::AddPartyHostile); the guest's view held one list, against its hero, for any selection.
 	const AEIUnitAI* AI = First ? Cast<AEIUnitAI>(First->GetController()) : nullptr;
 	return AI && AI->IsHostile(U);
 }
 
-bool AEIPlayerController::SeatCursorCovered() const
-{
-	// The host's own screens over its field (FieldInputBlocked: its aim wheel, a leave box, the Esc menu, an ending,
-	// the route map); a load, a talk, camp and a film are FieldCursorKind's shared covers.
-	return FieldInputBlocked();
-}
-
-bool AEIPlayerController::SeatCursorFace(float X, float Y, int32 W, int32 H, FEISeatCursorFace& Face)
+bool AEICampaignViewController::FieldCursorFace(float X, float Y, int32 W, int32 H, FEISeatCursorFace& Face)
 {
 	const AEIHUD* Hud = Cast<AEIHUD>(GetHUD());
-	AEIUnit* Unit = Hud ? Hud->FaceUnitAt(X, Y, float(W), float(H)) : nullptr;
-	if (!Unit) return false;
-	Face.Prototype = Unit->Prototype;
-	Face.bAlive = Unit->IsAlive();
-	const TWeakObjectPtr<AEIUnit> Weak(Unit);
-	Face.Valid = [this, Weak] { return Weak.IsValid() && PortraitTargetValid(Weak.Get()); };
+	const uint64 Key = Hud ? Hud->FieldFaceKeyAt(*this, X, Y, float(W), float(H)) : 0;
+	FEISeatUnit Unit;
+	if (!Key || !SeatUnit(Key, Unit)) return false;
+	Face.Prototype = Unit.Prototype;
+	Face.bAlive = Unit.bAlive;
+	const TWeakObjectPtr<AActor> Body(Unit.Body);
+	Face.Valid = [this, Key, Body] { return Body.IsValid() && FieldCastPortrait(Key, true); };
 	return true;
 }
 
-bool AEIPlayerController::SeatCursorFacts(ei::cursor::FieldHover& F, ei::cursor::FieldProbes& P)
+bool AEICampaignViewController::HUDCursorFacts(uint64 Target, ei::cursor::FieldHover& F, ei::cursor::FieldProbes& P, bool bPointer)
 {
-	// The host's facts: its unit under its pointer (hostile to its first selected unit: world.is_enemy(selected[0], u))
-	// and its own lever, exit and cast tests.
-	float X = 0, Y = 0;
-	if (!CursorPosition(X, Y)) return false;
-	AEIUnit* Unit = UnitUnderCursor();
-	FieldCursorUnit(KeyOf(Unit), F);  // the unit's facts, a guest's the same way (CL-995)
-	auto ExitUnder = [this](bool bOpenOnly)
+	if (!SeatCursorReady()) return false;
+	FieldCursorUnit(Target, F);
+	P.pendingValid = [this, Target, bPointer]
 	{
 		FVector Ground;
-		return GroundUnderCursor(Ground) && (bOpenOnly ? OpenExitAt(Ground) : ExitAtPoint(Ground)) >= 0;
-	};
-	P.anyExit = [ExitUnder] { return ExitUnder(false); };
-	P.openExit = [ExitUnder] { return ExitUnder(true); };
-	P.lever = [this, X, Y] { return PickLever(X, Y) != nullptr; };
-	P.directLever = [this, X, Y] { return EIDirectUseLever(PickLever(X, Y)) != nullptr; };  // PAR-2baef0c
-	P.pendingValid = [this, Unit]
-	{
-		FVector Ground;
-		return CastOn(Unit, GroundUnderCursor(Ground) ? &Ground : nullptr, true);
+		return FieldCanAimPending(Target, bPointer && FieldPointerGround(Ground) ? &Ground : nullptr);
 	};
 	return true;
+}
+
+ei::cursor::Kind AEICampaignViewController::HUDContextCursor(uint64 Target)
+{
+	// The same facts, without a pointer's edge, forced mode or ground point.
+	ei::cursor::FieldHover F;
+	ei::cursor::FieldProbes P;
+	FieldCursorHover(0, 0, 0, 0, F, false);
+	if (!HUDCursorFacts(Target, F, P)) return ei::cursor::Default;
+	FieldCursorWorld(P);
+	return ei::cursor::field(F, P);
+}
+
+ei::cursor::Kind AEICampaignViewController::HUDCursorKind()
+{
+	int32 W = 0, H = 0;
+	float X, Y;
+	GetViewportSize(W, H);
+	return W > 0 && H > 0 && FieldPointerAt(X, Y) ? FieldCursorKind(X, Y, W, H) : ei::cursor::Default;
 }
 
 void AEIPlayerController::CursorFields(FJsonObject& J) const
@@ -399,6 +414,7 @@ static FBox LeverAim(const AEILever& Lever)
 // Stages record the last frame's resolved strip before changing the pointer.
 void AEIPlayerController::ProbeGameCursor(int32 W, int32 H)
 {
+	if (!GameCursor) return;
 	SEIGameCursor& C = *GameCursor;
 	if (C.ProbeStep > 9 || Selected.IsEmpty() || !Selected[0].IsValid() || FPlatformTime::Seconds() < C.ProbeAt) return;
 	// -EIPlayLeverCursor (CL-159): the whole party selected, the pointer on the nearest usable object. The hand shows
@@ -452,7 +468,7 @@ void AEIPlayerController::ProbeGameCursor(int32 W, int32 H)
 		case 3:
 		{
 			float X = 0, Y = 0;
-			const bool bPicked = Lever && CursorPosition(X, Y) && PickLever(X, Y) == Lever;
+			const bool bPicked = Lever && FieldPointerAt(X, Y) && PickLever(X, Y) == Lever;
 			// The camera can still be moved off the object after the placement (the party's arrival view on a
 			// fresh start): focus and place again, a few times, before reading the cursor (a package missed the
 			// chest in about one run in three).

@@ -2,19 +2,32 @@
 
 #include "GameFramework/PlayerController.h"
 #include "EIFormats_direct.h"
+#include "EIFormats_enemybars.h"
+#include "EIFormats_gamepad.h"
+#include "EIFormats_field_input.h"
 #include "EIFormats_cursor.h"
 #include "EIFormats_unit_view.h"
+#include "EIFormats_coop_hud.h"
+#include "EIFieldLog.h"
 #include "EICampaignViewController.generated.h"
 
 enum class EIFieldTargetMode : uint8 { None, Follow, Science };
 struct FEIDirectHint;
+struct FEIDirectOrder;
+struct FEICoopGuestEvent;
 struct FEIControlGuideFrame;
 namespace EIDirectAim { struct CameraView; struct SpellTarget; }
-namespace EIUnitView { struct Presentation; }
-namespace ei::enemybars { struct InputUse; }
-namespace ei::controls { struct Click; enum class Forced; }
+namespace EIUnitView { struct Presentation; struct CasterView; }
+struct FEICoopPanelDetails;
+enum class EEISeatView : uint8 { Member, Orders, Panel };
+namespace ei::coop { enum class Action : uint8_t; struct Command; }
+namespace ei::pad { struct Vec; }
+namespace ei::revive { struct Unit; }
+namespace ei::controls { struct Circle; struct Click; enum class Forced; enum class Command; }
 namespace EIGamepadRing { struct FPageState; }
 struct FEIEquipmentView;
+struct FEISavedUnit;
+class AEIUnit;
 class SEIAimWheel;
 class UEIGamepadSubsystem;
 class AEILever;
@@ -26,6 +39,12 @@ struct FEISeatHintTarget
 	bool bUnit = false, bAlive = false, bRevivable = false, bExit = false;
 	FString Name;
 	const AEILever* Lever = nullptr;
+};
+struct FEISeatBeltChoice
+{
+	uint64 Holder = 0;
+	FString Item;
+	int32 Slot = INDEX_NONE;
 };
 struct FEISeatClick
 {
@@ -81,20 +100,80 @@ struct FEISeatPadUnit
 // CL-995: one unit as a seat reads it, with no decision: its seat key and shown body, feet and shown name, drawn on this
 // seat's field, life, any player's party unit, selected here, the player its record names (a guest's own > 0; the host's
 // Commander), and the authority's answers for this player: Briefings.can_talk_to and the village's readiness, the
-// lootable trait and the body's owner, Game.revive_target. The shared Field* code decides from these (FieldUnitPlayer,
+// lootable trait and the body's owner. The shared Field* code decides from these (FieldUnitPlayer,
 // FieldUnitMine, FieldUnitTalkable, FieldUnitLootable, FieldUnitRevivable): each seat had decided them itself.
 struct FEISeatUnit
 {
 	uint64 Unit = 0;
 	AActor* Body = nullptr;
 	FVector Feet = FVector::ZeroVector;
-	FString Name;
+	FString Name, Prototype;
+	int32 Skin = -1;
 	bool bShown = false, bAlive = false, bParty = false, bSelected = false;
 	int64 Player = -1;
-	bool bTalks = false, bTalkReady = false, bLootTrait = false, bRevive = false;
+	bool bTalks = false, bTalkReady = false;
 	int64 BodyOwner = -1;
+	uint8 TargetTraits = 0, EnabledActions = 0;
+	bool PartyHero() const { return ei::unitview::hasTrait(TargetTraits, ei::unitview::TargetTrait::PartyHero); }
+	bool LootTrait() const { return ei::unitview::hasTrait(TargetTraits, ei::unitview::TargetTrait::Lootable); }
+};
+// A cheap pass for the direct prompt. Resolving names, dialogue and revive helpers for every living unit
+// on every frame would be unnecessary work.
+struct FEISeatUnitRef
+{
+	uint64 Key = 0;
+	bool bAlive = false;
+	AActor* Body = nullptr;
+	bool bShown = false;
+	// An immediate read only, just like Body. The guest supplies its current published row.
+	const ei::unitview::Record* View = nullptr;
+	bool bVisible = false, bParty = false;
+	AActor* LiveBody() const { return bAlive && bShown ? Body : nullptr; }
+};
+using FEISeatUnitVisitor = TFunctionRef<void(const FEISeatUnitRef&)>;
+// The player's roster as read from the party or the replicated rows. Keep the fallen here for
+// camera placement, revival detection, and the pad's feedback. Only living faces can be selected.
+// Local party keys are already ordered. A network view also has the published hero and
+// companion order because replication can deliver their actors in a different order.
+struct FEISeatRoster
+{
+	std::vector<uint64> Units;
+	std::vector<uint64> Order;
+};
+
+// Borrowed for a single read. A live unit carries its effective skills and gear. A published
+// character carries its training and gear, with the effective lever skill supplied separately.
+struct FEISeatCharacter
+{
+	AEIUnit* Native = nullptr;
+	const FEISavedUnit* Saved = nullptr;
+	const float* PublishedLever = nullptr;
+	bool bInventoryReady = false;
+	int32 ScienceLevel() const;
+	TOptional<float> LeverSkill() const;
+};
+
+struct FEISeatMember
+{
+	uint64 Unit;
+	bool bAlive, bShown, bParty;
+	float Health, MaxHealth;
+	int32 Level;
+	int32 Gait = -1;
+	bool bAggressive = false;
+	FVector Feet = FVector::ZeroVector;
+	bool Selectable() const { return bAlive && bShown && bParty; }
 };
 // pad_field.gd ["context", "down"] (pad_field.gd:629-634) on every seat (FieldPadContextChoice, CL-354).
+// A mixed selection has no lit dial sector. The gait wheel can still preselect its leader's mode.
+struct FEISeatModes
+{
+	TArray<uint64> Actors;
+	std::vector<int> Gaits;
+	int32 WheelGait = -1;
+	int32 Aggression = -1;
+};
+
 enum class EIPadContext : uint8 { CastSelf, Forced, Ring };
 // game.gd cast_on SCIENCE (game.gd:1391-1404) on every seat (FieldScienceChoice, CL-343).
 enum class EIScienceClick : uint8 { None, Steal, Lever };
@@ -106,6 +185,13 @@ struct FEIPadCandidate
 	TWeakObjectPtr<AActor> Body;
 	TWeakObjectPtr<AEILever> Lever;
 	double Score = 0.0;
+	FVector At = FVector::ZeroVector;
+	uint64 Epoch = 0;
+
+	bool operator==(const FEIPadCandidate& Other) const
+	{
+		return Epoch == Other.Epoch && Unit == Other.Unit && Body == Other.Body && Lever == Other.Lever;
+	}
 };
 // The pad's soft target as a seat shows it (FieldPadMarker, FieldPadExamine, CL-339): a unit (its seat key, shown body,
 // feet, life and shown name) or a usable object.
@@ -116,7 +202,7 @@ struct FEISeatPadMark
 	FVector Feet = FVector::ZeroVector;
 	bool bAlive = false;
 	FString Name;
-	const AEILever* Lever = nullptr;
+	AEILever* Lever = nullptr;
 };
 
 // pad_field.gd _ring_entries' unit as a seat shows it (FieldRingClick, CL-446): its shown name and life, and the
@@ -125,6 +211,7 @@ struct FEISeatPadMark
 struct FEISeatRingUnit
 {
 	FString Name;
+	bool bLever = false;
 	bool bAlive = false, bOwn = false, bHostile = false, bTalkable = false, bLootable = false, bRevivable = false;
 };
 
@@ -176,13 +263,27 @@ public:
 	int64 MinimapPlayer() const { return SeatLocalPlayer(); }
 	bool StripFollowOn() const { return FieldTargetMode == EIFieldTargetMode::Follow; }
 	bool StripScienceOn() const { return FieldTargetMode == EIFieldTargetMode::Science; }
-	virtual void GamepadStopSteering() {}
-	virtual AActor* DirectViewSubject() const { return nullptr; }
+	void GamepadStep(const UEIGamepadSubsystem& Pad, float Dt);
+	void GamepadStopSteering();
+	virtual void BeginPlay() override;
+	// DirectControl: the visible subject, the local camera and the controls for this seat.
+	int32 DirectViewMode() const { return DirectMode; }
+	bool FirstPersonView() const { return DirectMode == 3; }
+	bool HasDirectView() const { return FieldDirectView() && SeatDirectDriving(); }
+	bool HasDirectPointer() const { return bDirectPointer; }
+	AActor* DirectViewSubject() const { return HasDirectView() ? SeatDirectHeldBody() : nullptr; }
+	void SeatPadView(int32 Mode) { PadViewRequest = Mode; bPadViewChosen = true; }
+	void SeatDirectHold(uint64 Leader, AActor* Body, float Heading, float Tilt);
+	int32 FieldSelectionCount() const { return SeatSelectedCount(); }
+	uint64 SeatFirstSelected() const;
+	FEIEquipmentView FieldEquipment(uint64 Unit, bool bWeaponCells = false) const;
 
 	// One implementation for every co-op seat (EIFieldSeat.cpp): Game._key_action's field keys, the touch
 	// target's cancel, Follow and Use/Steal arming and the pad's B. Both seats' bindings call FieldKeyAction
-	// with a FieldKeyNames() entry; a seat only supplies the Seat* primitives below.
-	static const TArray<FString>& FieldKeyNames();
+	// with a FieldKeyActions() entry; a seat only supplies the Seat* primitives below.
+	static const TMap<FString, FString>& FieldKeyActions();
+	static TArray<FKey> FieldKeysFor(const FString& Name);
+	const class UInputMappingContext* MappingContext() const { return CampaignKeys; }
 	static TArray<FKey> FieldFixedKeys(const FString& Action);  // keys keyboard.ini does not remap (J, G, B, PgUp, PgDn)
 	bool FieldKeyAction(const FString& Action);  // a key: its own Ctrl / Alt, the keyboard's spell shortcut
 	// The travel map's keys on every seat (travel_map.gd _unhandled_key_input, game_hud.gd map.help / _travel_quick):
@@ -194,12 +295,12 @@ public:
 	// switch, takes a field key bound to the same key.
 	bool FieldViewKeyTakes(const FString& Action) const;
 	int32 FieldKeysTakenByView = 0;
-	// game.gd set_speed on every seat (CL-355): 0 toggles the pause, 1 normal, 2 fast. The seat's own game menu
-	// refuses; then the authority's gate (AEIPlayerController::ClockAllowed: the shared-clock switch, a village or the
-	// route map, a film's hold; a guest asks the host's published answer), the grant with its notice
-	// (Session.can_change_clock: the host's own clock always, a guest by the host's permission), the click and the
-	// seat's request. The host's SetClockSector and a guest's GuestClockSector are this call.
+	// Game.set_speed: 0 toggles pause, 1 normal, 2 accelerated. All inputs and both seats use this request.
 	void FieldClock(int32 Sector);
+	void FieldClockKey(int32 Sector);
+	bool SeatClockAllowed(int32 Sector) const;
+	bool SeatClockPermitted(int32 Sector) const;
+	bool SeatFieldPaused() const { return SeatClockDial() == 0; }
 	// pad_field.gd ["pause", "hold"] on every seat (CL-355): nothing while the clock stands, else fast from normal and
 	// normal from fast, read from the seat's shown clock (a guest's is the host's).
 	void FieldPadSpeedHold();
@@ -215,6 +316,27 @@ public:
 	bool PadFieldAction(const FString& Action, int32 Index, bool bModifier);  // PadField._confirm / _system entries
 	// PadField._on_action's field buttons and the wheels' picks (menu, pointer, views, examine, chat, A, the ring),
 	// either seat; A and the ring wait for the field (takes_input).
+	// The same wheel and soft target drive every seat. Only the identity of a unit is local.
+	struct FPadEntryInfo
+	{
+		FString Short, Tip, Item;
+		bool bEnabled = true, bOn = false;
+		double Angle = -1.0;
+		std::string Icon;
+		int32 SpellTexture = -1, Gait = -1;
+		TSharedPtr<const struct FEIEquipmentView> Equipment;
+	};
+	mutable int32 PadWheelPreselect = -1;
+	mutable FString PadRingTitle;
+	int32 PadLastAim = 0;
+	FVector PadRingGround = FVector::ZeroVector;
+	void FieldPadOrder(const FEISeatPadMark& Target, bool bAdd);
+	void GamepadAction(const FString& Action, int32 Index = INDEX_NONE);
+	void GamepadEntries(const FString& Kind, int32 Page, TArray<FString>& Labels, TArray<FString>& Commands,
+		TArray<int32>& Indices, TArray<FPadEntryInfo>* Info = nullptr) const;
+	void PadRingEntries(TArray<FString>& Labels, TArray<FString>& Commands, TArray<int32>& Indices, TArray<FPadEntryInfo>* Info, FString& Title) const;
+	FVector PadStickGround(const ei::pad::Vec& Stick) const;
+	int32 IssuedLeverOrders() const { return FieldLeverOrders; }
 	void FieldPadAction(const FString& Action, int32 Index, bool bModifier);
 	// Tactical pointer mode is local to this seat. In direct view the pad uses the same pointer as Tab.
 	bool GamepadPointer() const { return FieldDirectView() ? SeatDirectPointer() : bGamepadPointer; }
@@ -237,11 +359,28 @@ public:
 	// FieldPadMarker: marker(), the target's feet, head (a living body's height, 0.6 m when dead, 1.4 m over an
 	// object), shown name and cursor. The seat shows its target (SeatPadTargetShown) and its examination.
 	void FieldPadExamine();
+	bool FieldExaminingUnit() { return SeatExaminedUnit() != 0; }
+	const ei::coophud::Selection& HUDSelection() const { return HUDChoice; }
+	bool InspectHUD(int64 Entity);
+	void ClearInspectHUD();
+	virtual bool HUDPanelDetailsSupported() const { return false; }
+	virtual const FEICoopPanelDetails* SeatPanelDetails(uint64 Unit, FEICoopPanelDetails& Local) { return nullptr; }
 	// pad_field.gd _on_mode on every seat: leaving the pad ends its examination (unit_panel.examine = null), so the
 	// pad's pinned unit does not outlast the switch to the mouse (AUD-d83bb06).
 	void FieldPadModeLeft();
 	void FieldExamineTarget();
 	void FieldPadTargetChosen(bool bKept);
+	// The ring freezes the current target while its menu is open. Unit keys can be reused after travel,
+	// so both the weak actor and its current row must still match when the target is consumed.
+	FEIPadCandidate PadTarget, PadRingTarget;
+	double PadManualUntil = 0.0;
+	void FieldUpdatePadTarget(const FVector& GroundDir);
+	FEIPadCandidate FieldPadUnit(uint64 Key) const;
+	bool FieldReadPadTarget(bool bRing, FEISeatUnit& Out, AEILever*& Lever) const;
+	bool SeatPadHasTarget() const;
+	void SeatClearPadTarget() { PadTarget = {}; PadManualUntil = 0.0; }
+	bool FieldPadTargetAt(float X, float Y);
+	FVector FieldPadAhead(const FVector& GroundDir) const;
 	bool FieldPadMarker(FVector& Feet, FVector& Head, FString& Name, int32& Cursor) const;
 	// The soft target is a unit (its mark stacks over the unit's HP bar), not a usable object.
 	bool FieldPadMarksUnit() const;
@@ -254,9 +393,10 @@ public:
 	// target's click facts, its shown name and whether the leader is this player's hero (the steal's own gate), for
 	// EIGamepadRing::Build. The last forced order's facts are kept for the probes.
 	// The ground under this seat's pointer, as its movement clicks pick it (the console's cursor; AUD-637773f).
-	bool FieldPointerGround(FVector& Out) { return SeatPointerGround(Out); }
+	bool FieldPointerGround(FVector& Out) const;
 	void FieldPadForced(bool bAlt, const FVector& GroundDir);
 	void FieldPadOpenRing(const FVector& GroundDir);
+	bool FieldRingLeaderIsHero() const;
 	void FieldRingClick(ei::controls::Click& Out, FString& Title, bool& bHeroLeads) const;
 	// Game.forced_on (game.gd:486-508) on every seat (CL-333; the host's ForcedClick and a guest's GuestForced were
 	// copies): Alt moves to the unit's place or the ground; a living unit is attacked at the held aim whatever its side;
@@ -264,19 +404,19 @@ public:
 	// order (no target and no ground). The last decided order is kept for the probes.
 	bool FieldForcedOn(ei::controls::Forced Mode, const FEIForcedTarget& On, const FVector* Ground, bool bRun, int32 Aim);
 	FEIForcedOrder FieldForcedLast;
+	int32 FieldFollowOrders = 0;
+	int32 Submitted[uint8(ei::coop::Action::Count)] = {};
+	int32 FieldPadMoves() const { return Submitted[uint8(ei::coop::Action::PadWalk)]; }
 	uint64 FieldPadForcedUnit = 0;
-	// Game.order_on (game.gd:1099-1180) on every seat (CL-338; the host's OrderOn and a guest's HUDLeftRelease were
-	// copies): the seat's facts of the clicked unit decide through ei::controls::orderOn what is the seat's own, the
-	// selection of an own unit (FieldSelectClicked) and the village's ground walk; every order on a unit is the
-	// authority's (SeatClickOrder: the host's ApplyClickOrder, a guest's Click order) with the pointer's ground and lever;
-	// with no unit the lever's use or the ground move. bPointer false: no pointer (a pad's or a direct view's interact),
-	// so no lever or ground is picked. False: nothing done.
-	bool FieldOrderOn(uint64 Unit, AActor* Body, bool bAdd, bool bDouble, bool bPointer);
-	// Game._click and _cast_at (game.gd _unhandled_input's release) on every seat (CL-494; the host's OnClickEnd and a
-	// guest's HUDLeftRelease with HUDForcedClick sequenced them apart and computed _forced_mode in three places): a
-	// picked choice (Follow, Use/Steal, a spell or a belt item) takes the click unless a forced order is held; a dragged
-	// frame selects; a key-armed aim is spent only on a living unit; a forced order (FieldForcedOn); else order_on
-	// (FieldOrderOn). The armed and wheel aims are spent (aim_press_once). A..B: the released gesture on the screen.
+	// Game.order_on (game.gd:1099-1180, CL-338). The seat reads the clicked unit, then ei::controls::orderOn
+	// decides between selection, a village walk and a command for the authority. A pointer may also pick a
+	// lever or the ground. A pad or direct interaction supplies its own target. Returns false if nothing ran.
+	// The click's ordered actors, including a direct view. A village talk or walk takes the first living party member.
+	TArray<uint64> FieldClickParty(bool bVillageLeader) const;
+	bool FieldOrderOn(uint64 Unit, AActor* Body, bool bAdd, bool bDouble, bool bPointer, AEILever* TargetLever = nullptr);
+	// Game._click and _cast_at (CL-494). Resolve a picked choice, a drag selection, a forced order or an
+	// ordinary click in that order. A held forced order bypasses the picked choice. A keyboard aim is spent
+	// only on a living unit. A and B bound the released gesture on the screen.
 	void FieldWorldClick(const FVector2D& A, const FVector2D& B, bool bBox, bool bAdd);
 	// Game._click on an own unit: on_off.wav; a double click follows it with the camera; Shift toggles it in the
 	// selection, else it is the selection; a unit selected by the click says "selected".
@@ -297,15 +437,22 @@ public:
 	// and the cursor read of their units. Each seat had built these itself (two copies of nine).
 	static int64 FieldUnitPlayer(const FEISeatUnit& U) { return U.Player > 0 ? U.Player : U.bParty ? 0 : -1; }
 	bool FieldUnitMine(const FEISeatUnit& U) const { return FieldUnitPlayer(U) == SeatLocalPlayer(); }
+	bool FieldOwnLivingUnit(uint64 Key, FEISeatUnit& Unit) const;
 	bool FieldUnitTalkable(const FEISeatUnit& U) const { return U.bAlive && SeatVillage() && U.bTalks; }
-	bool FieldUnitLootable(const FEISeatUnit& U) const { return !U.bAlive && U.bLootTrait && FieldMayLoot(U.BodyOwner); }
-	static bool FieldUnitRevivable(const FEISeatUnit& U) { return !U.bAlive && U.bRevive; }
+	bool FieldUnitLootable(const FEISeatUnit& U) const { return !U.bAlive && U.LootTrait() && FieldMayLoot(U.BodyOwner); }
+	uint64 FieldReviver(uint64 Body) const;
+	bool FieldUnitRevivable(const FEISeatUnit& U) const { return !U.bAlive && U.bShown && FieldReviver(U.Unit) != 0; }
 	bool FieldPadUnits(uint64 Leader, FVector& LeaderAt, TArray<FEISeatPadUnit>& Out) const;
+	FString FieldUnitName(uint64 Unit) const
+	{
+		FEISeatUnit Shown;
+		return Unit && SeatUnit(Unit, Shown) ? Shown.Name : FString();
+	}
 	void FieldLabelUnits(uint64 Leader, TArray<FEISeatLabelUnit>& Out) const;
 	bool FieldInteractUnitAt(const FVector2D& At, uint64 Skip, FEISeatInteractUnit& Out) const;
 	bool FieldRingUnit(FEISeatRingUnit& Out) const;
 	FEISeatClick FieldPadClick() const;
-	bool FieldPadTargetShown(FEISeatPadMark& Out) const;
+	bool FieldPadTargetShown(FEISeatPadMark& Out, bool bRing = false) const;
 	FEISeatHintTarget FieldDirectHintTarget() const;
 	void FieldClickFacts(uint64 Unit, ei::controls::Click& C) const;
 	void FieldCursorUnit(uint64 Unit, ei::cursor::FieldHover& F) const;
@@ -357,7 +504,7 @@ public:
 	uint32 FieldGuideContacts = 0;
 	double FieldGuideDue = 0.0, FieldGuideHitUntil = 0.0;
 	uint64 FieldGuideFrameAt = 0;
-	// The wheel follows the seat's pointer (SeatAimWheelPointer) and its part is read (-1: Default) on every seat (CL-417).
+	// The wheel follows the seat's pointer (FieldPointerAt) and its part is read (-1: Default) on every seat (CL-417).
 	void FieldHoverAimWheel();
 	int32 FieldAimWheelPart() const;
 	// A right press or Esc already spent this frame (by the wheel or an aim taken back): it does nothing else.
@@ -371,7 +518,10 @@ public:
 	// unless it was placed (PlacedCursor), a warp that is no mouse use. Remove: the level is going.
 	void FieldOpenAimWheel(bool bDirectView);
 	bool FieldDirectAimKeys(TArray<FKey>& Keys) const;
-	static TArray<FKey> FieldAimPartKeys(int32 Part);
+	const TArray<FKey>& FieldAimPartKeys(int32 Part) const;
+	mutable TArray<FKey> AimKeys[6];
+	mutable uint64 AimKeyRevision = 0;
+	mutable bool bAimClassic = false;
 	static void FieldBuildDirectBindings(TMap<FString, TArray<FKey>>& Keys);
 	void FieldCloseAimWheel();
 	void FieldRemoveAimWheel();
@@ -393,15 +543,22 @@ public:
 	// first, then mouse look's centre (CL-425) unless the aim wheel is up, else the mouse. The host's CursorPosition and
 	// a guest's HUDPointer are it.
 	bool FieldPointerAt(float& X, float& Y) const;
-	// Either seat's pointer moved there and kept for FieldPointerAt; the warp is no mouse use (SeatInputUse's grace).
+	bool SelectionBox(FVector2D& A, FVector2D& B) const;
+	virtual void FlushPressedKeys() override;
+	// Either seat's pointer moved there and kept for FieldPointerAt; the warp is no mouse use (pad_ui.gd).
 	void PlaceCursor(int32 X, int32 Y);
 	// direct_control.gd's captured mouse look on every seat (CL-425): a direct view, its leader driven, no Tab pointer.
 	bool FieldMouseLook() const;
 	// game.pick_unit's skip at the seat's field pointer on every seat (CL-459): mouse look's pointer is the crosshair,
 	// which never picks the leader (FieldDirectLeader; direct_control.gd:534, 673, 894); any other pointer picks every
-	// unit, the leader too (game.gd:476, 1087, 1286, 1754). 0: none skipped. The host's cursor pick (UnitUnderCursor)
-	// and a guest's (HUDUnderCursor) pass it.
+	// unit, the leader too (game.gd:476, 1087, 1286, 1754). 0: none skipped.
 	uint64 FieldPointerPickSkip() const;
+	// game.pick_unit takes full viewport pixels. A direct crosshair and a pointer can skip different units.
+	uint64 FieldUnitAtScreen(const FVector2D& At, uint64 Skip = 0) const;
+	TOptional<FVector2D> FieldPointerPixel() const;
+	uint64 FieldPointerUnit() const;
+	AActor* FieldPointerBody() const;
+	void FieldSelectionBodies(TSet<const AActor*>& Out) const;
 	// direct_control.gd _capture on every seat (CL-433): Tab's pointer or the open aim wheel shows the cursor and stops
 	// a driven direct view's mouse look; the click that closed the wheel does not (FieldDirectStrike's own rule).
 	bool FieldDirectCursor() const;
@@ -417,7 +574,7 @@ public:
 	// arms it through Game._key_action's selection check (ArmFieldTarget).
 	void FieldStripClick(EIFieldTargetMode Mode);
 	// action_strip.gd _process on every seat (CL-463; action_strip.gd:66-74): the strip's cells (0 none, 1 Follow, 2
-	// Follow and Use/Steal) over the seat's selected units (SeatSelectedStates); none in a direct view.
+	// Follow and Use/Steal) over the retained selection, including in a direct view.
 	int32 FieldStripCells() const;
 	// action_strip.gd _get_tooltip's level on every seat (CL-472): Skills.unit_level(_hero(), "science") of the first
 	// selected unit while it lives (action_strip.gd:83-87, 119-123); -1 for none, so no tip.
@@ -446,6 +603,16 @@ public:
 	// Game._spell_shortcut: a spell key picks its slot; with spell_double_tap_self a second tap of a picked
 	// friendly spell casts it on the caster (as its portrait), and taps while that cast runs do nothing.
 	void FieldSpellShortcut(int32 Slot, bool bMod);
+	// The HUD, keyboard and wheel read the same slots (CL-450). An armed
+	// belt item lights its own cell, including when its spell is also learned.
+	EIUnitView::CasterView FieldSpells(uint64 Caster) const;
+	bool SeatCasterSpell(uint64 Caster, int32 Slot, FString& Spell) const;
+	// A learned pick holds the spell code. Resolve its caster when aiming or sending.
+	int32 SpellPicks = 0;
+	virtual void SeatDisarmSpell() {}
+	FString SeatArmedSpell() const { return SeatBeltPicked() ? FString() : SeatPendingSpell(); }
+	bool SeatSpellSlot(uint64 Caster, int32 Slot, FString& Spell, bool& bUsable, std::vector<ei::unitview::SpellNeed>& Needs) const;
+	bool SeatChoiceArmed() const { return SeatBeltPicked() ? SeatBeltChoice().Holder != 0 : !SeatPendingSpell().IsEmpty(); }
 	// Game.issue's _self_cast_key: a seat's self-cast order (the burst its tap started).
 	void NoteSelfCast(uint64 Caster, const FString& Spell);
 	int32 SpellDoubleTaps = 0;
@@ -453,17 +620,26 @@ public:
 	// not met. <what is missing>" in the message log.
 	void FieldSpellRefused(const FString& Spell, const std::vector<ei::unitview::SpellNeed>& Needs);
 	int32 SpellRefusals = 0, SpellCastsNow = 0;
-	// BeltStrip.use for a belt cell 0-3, either seat (cells 4+ are quest items).
-	void FieldBeltUse(int32 Slot, bool bNow);
+	// BeltStrip.use, cells 0-3. One click arms or cancels an aimed item.
+	// A double click or modified shortcut uses a potion on its owner or
+	// orders a cast. The cast spends the charge on release (GH-369).
+	void FieldBeltUse(int32 Slot, bool bNow, TOptional<double> ClickTime = {});
 	// CL-357: the belt's holder and its item at a cell 0-3 for every seat (false: none usable), the one rule the keys
 	// (FieldBeltUse) and the pad wheel (EIEquipmentView::ResolveQuick) read: EIEquipmentView::BeltCell.
 	bool FieldBeltItem(int32 Slot, FString& Item, uint64& Holder);
 	// GitHub #317: the belt cell whose wand or potion waits for its target (belt_strip.gd picked: the pending spell
 	// is this holder's item in this cell), for every seat's HUD; the cell is drawn raised and lit (beltPlace).
-	bool FieldBeltCellArmed(int32 Slot);
+	int32 FieldArmedBeltSlot();
 	// SpellSlots.use for a spell cell 0-7, either seat: a cell's click (a double click casts at once), its key
 	// (Ctrl/Alt casts at once) and the pad's spell entries.
 	void FieldUseSpell(int32 Slot, bool bNow);
+	bool FieldCastNow(uint64 Target, const FString& Spell);
+	bool FieldCanAimPending(uint64 Target, const FVector* Ground = nullptr) const;
+	bool FieldAimPending(uint64 Target, const FVector* Ground);
+	bool FieldCastPortrait(uint64 Target, bool bPreviewOnly = false);
+	bool FieldCastInPlace() const;
+	void FieldSpellSubmitted(uint64 Caster, uint64 Target, const FString& Spell, FVector2D From, FVector2D At);
+	void FieldHoldSelfCast(uint64 Caster);
 	// PartyFaces._gui_input on every seat (party_faces.gd:203-226; CL-335: AEIHUD::ClickHud and ClickCoopHud each had
 	// it): an armed spell, belt item or Follow takes the face as its target (cast_portrait; an unfit one stays armed,
 	// the click consumed); a second click within 0.35 s follows the unit with the camera and, for one's own, watches it
@@ -478,7 +654,7 @@ public:
 	int32 FieldLastSpellCell = -1;
 	double FieldLastSpellTime = -1.0;
 	// GameHUD.set_move_mode and toggle_aggression, either seat.
-	void FieldSetGait(int32 Gait);
+	void FieldSetGait(int32 Gait, bool bWalkIfActive = false);
 	void FieldToggleAggression();
 	// game.gd "revived" + _keep_selection, either seat (CL-142): this player's unit risen again is selected,
 	// focused and followed when nothing is selected and it is the player's only living unit.
@@ -487,19 +663,28 @@ public:
 	// goes to it and follows it (the camera keeps cam_follow's centring rule). The host's load then applies the
 	// save's camera record on top.
 	void FieldAttachWorld();
+	bool FieldSelectFirstOwn();
+	int32 SeatOwnLiving() const;
+	void FieldCameraFollowSelected();
+	// A minimap jump cancels the portrait follow before moving the tactical camera.
+	void FieldLookAt(const FVector& Location);
+	// The faces and the control guide mark a continuous follow, never a one-time camera centre.
+	AActor* CameraFollowed() const;
+	// CameraRig.view_slot: keys, the pad and the options smoke all count successful stores and recalls here.
+	bool FieldViewSlot(int32 Slot, bool bStore);
+	static bool ViewSlotOn(class AEICameraPawn* Cam, int32 Slot, bool bStore);
+	int32 ViewStores = 0, ViewRecalls = 0;
+	bool FieldVillageStartView(const FString& Zone);
 	// PAR-8b08698, either seat: the zone the seat stands in and, on an arrival (Entrance > 0, 1-based as map.txt), the
 	// arrival view its camera takes: the entrance's #view heading and the battle view the seat kept (game.exe sends
 	// the placement to every player). The host passes its ArrivalEntrance, a guest the baseline's.
 	void FieldZoneView(const FString& Zone, int32 Entrance);
-	// The field's input on either seat (CL-386), as GameData.free_mouse_mode / apply_mouse_mode and GameHUD's
-	// TouchActions: AEIPlayerController::BeginPlay and a guest's EnableGameplayPresentation set one input mode (game and
-	// UI, the pointer kept during capture, the viewport locked per confine_mouse) and install the touch bar (z 1700,
-	// once; each seat makes its own bar); an options change applies the lock again on either seat (ApplyKeyBindings,
-	// ApplyGuestKeyBindings).
+	// GameData.free_mouse_mode and GameHUD.TouchActions. Local play starts at BeginPlay.
+	// A guest first needs a baseline and keeps a covering screen during a same-world refresh.
 	static EMouseLockMode FieldMouseLock();
 	void FieldInputMode();
 	void FieldApplyMouse();
-	void FieldTouchActions(TSharedPtr<class SEITouchActions>& Bar, TFunctionRef<TSharedRef<class SEITouchActions>()> Make);
+	void FieldActivateInput(bool bNewWorld);
 	EMouseLockMode FieldInputLock = EMouseLockMode::DoNotLock;  // the lock FieldInputMode last set
 	int32 FieldInputModes = 0, FieldMouseApplies = 0;
 	// The seat's own interface (the HUD's dials, gear and faces, the touch bar) calls its primitives directly.
@@ -526,21 +711,30 @@ public:
 	void FieldAskLeave(int32 Exit, const FString& Note = FString());
 	// pad_field.gd _rumble_poll / _light_poll's facts on either seat (ONE-d4aec7c): each own unit's alive flag and
 	// the leader with its health.
-	virtual void SeatPadFeedback(TArray<TPair<uint64, bool>>& Party, uint64& Leader, float& Health, float& MaxHealth, int32& Level) const {}
+	void SeatPadFeedback(TArray<TPair<uint64, bool>>& Party, uint64& Leader, float& Health, float& MaxHealth, int32& Level) const;
 	// pad_field.gd cycle_party on either seat (ONE-cycle): the next own living unit after the leader, selected alone
 	// with "Selected", the camera centred on it, the walk and the soft target dropped.
 	void FieldCycleParty(int32 Step);
-	void FieldVillageWalk(const FVector& Ground, bool bRun, TFunctionRef<void(uint64, const FVector&, bool)> Move);
+	void FieldVillageWalk(const FVector& Ground, bool bRun);
 	// direct_control.gd leader() on either seat (ONE-direct): the first living own selected unit. The pad's leader too
 	// (CL-431: the host's DirectLeader and a guest's GuestPadLeader resolve this key). pad_field.gd leader() is
 	// selected[0] unless dead, and game.gd _keep_selection drops the dead and other players' units from the selection
 	// every frame (game.gd:212, 222-226), so its first is this unit.
+	FEISeatMember FieldLeaderState() const;
+	FEISeatModes FieldSelectedModes() const;
+	int32 SeatSelectionAggression() const { return FieldSelectedModes().Aggression; }
+	int32 SeatLeaderGait() const { return FieldLeaderState().Gait; }
 	uint64 FieldDirectLeader() const;
-	// enemy_bars.gd shows() and direct_control.gd keyboard_guides_visible on every seat (CL-440): the input in use
-	// (PadInput.active, TouchInput.enabled) as the seat's record (SeatInputUse) with the seat's own feed read in first
-	// (SeatRefreshInputUse). Every reader asks this; a write (the aim wheel's warp grace) goes through SeatInputUse,
-	// which reads nothing in (CL-383). Null without a record.
+	// One local input record for the HUD, control guide and Auto view. Only the pad adapter decides
+	// whether an enabled, connected device is driving. A read also catches a silent disconnect.
 	const ei::enemybars::InputUse* FieldInputUse();
+	ei::enemybars::InputUse* SeatInputUse() { return &DeviceInput; }
+	virtual void UpdateForceFeedback(class IInputInterface* InputInterface, const int32 ControllerId) override;
+	virtual bool InputKey(const FInputKeyEventArgs& Args) override;
+	virtual bool InputTouch(FTouchId TouchId, ETouchType::Type Type, const FVector2D& Location, float Force, uint64 Timestamp) override;
+	void RecordInputDeviceMouse(const FVector2D& Delta, bool bTouch = false);
+	void FlushInputDeviceMouse();
+	void RecordInputDevicePad();
 	// direct_control.gd active()'s wants(control_mode, PadInput.active == "pad") on every seat (CL-448): the view
 	// (1 tactical, 2 shoulder, 3 eyes) a control mode asks for with the seat's input in use (FieldInputUse).
 	int32 FieldViewFor(int32 ControlMode);
@@ -556,7 +750,8 @@ public:
 	// Use/Steal on a unit (its seat key and body) or none: nothing without a selection; a living unit not of the party is
 	// the theft's victim; else the lever (CL-343). FieldScienceOn acts on it: the first selected unit steals, or uses
 	// the lever under the seat's pointer (bPointer) or the given one (the pad's target).
-	EIScienceClick FieldScienceChoice(uint64 Unit, const AActor* Body) const;
+	bool FieldScienceVictim(uint64 Unit) const;
+	EIScienceClick FieldScienceChoice(uint64 Unit) const;
 	void FieldScienceOn(uint64 Unit, AActor* Body, bool bDouble, class AEILever* Lever, bool bPointer);
 	// cast_self (pad_field.gd:338-343): game.cast_portrait(leader()), the picked choice at the seats' one leader.
 	void FieldPadCastSelf();
@@ -568,9 +763,11 @@ public:
 	// direct_control.gd active() on either seat (CL-361): a direct view is chosen, with or without a usable leader
 	// (the host's DirectSelected, a guest's GuestPadDirect).
 	bool FieldDirectView() const;
-	// direct_control.gd _process's u := leader() on every seat (CL-437): FieldDirectLeader's body as the seat shows it
-	// (SeatDirectBody), null without one. A chosen direct view holds it (on and u); usable() refuses only its control.
-	AActor* FieldDirectBody() const;
+	// A stored key can outlast selection. Slots and direct control require the current living leader.
+	AActor* FieldLeaderBody(uint64 Leader) const;
+	// direct_control.gd _process holds the visible leader even when input is covered (CL-437).
+	AActor* FieldDirectBody() const { return FieldDirectBody(FieldDirectLeader()); }
+	AActor* FieldDirectBody(uint64 Leader) const;
 	// The field's pause over a direct view on every seat (CL-451, CL-452): the seat's paused clock (SeatFieldPaused: the
 	// host's world, a guest's view of the host's clock) but the aim wheel's own pause (SeatAimWheelPause, CL-412).
 	bool FieldDirectPaused() const;
@@ -578,18 +775,15 @@ public:
 	// take steering (SeatDirectSteers) and a paused field (CL-554) turn the view and walk nowhere.
 	ei::direct::ControlFrame FieldDirectStep(ei::direct::ControlInput Input, float& Heading, float& Tilt, bool& bWaitNeutral) const;
 	// Its primitive: whether the authority lets this seat's leader walk by the stick (AEIUnit::DirectSteeringScale).
-	virtual bool SeatDirectSteers() const { return true; }
-	// Whether the aim and the facing follow the view, and the step's walk (CL-976). A seat's primitives: its leader
-	// steered (true as a walk starts) and faced along the view; a guest's send the request its authority obeys.
+	bool SeatDirectSteers() const;
+	// DirectControl.step and steer on both seats. Only the final delivery crosses the network.
 	bool FieldDirectAims() const;
 	void FieldDirectLegs(const ei::direct::ControlFrame& Frame, bool bSprint, float DeltaSeconds);
-	virtual bool SeatDirectSteer(const ei::direct::ControlFrame& Frame, bool bSprint, float DeltaSeconds) { return false; }
-	virtual void SeatDirectFace() {}
 	// direct_control.gd _process's `not can` for a held view on every seat (CL-451): a chosen view with its leader's
 	// body whose control usable(true) refuses (FieldPadReady) or the field's pause takes (FieldDirectPaused).
 	// FieldCoverDirect: that view's control given up, the view kept: no capture, the buffered strike dropped, the walk
 	// stopped, the stick waiting for neutral, the posture's hold ended (the seat's primitives).
-	bool FieldDirectCovered() const;
+	bool FieldDirectCovered(const AActor* Leader) const;
 	void FieldCoverDirect();
 	// direct_control.gd _process's view apply on every seat (CL-336). FieldDirectTake: the view takes that leader (the
 	// one it held let go with its walk stopped; none held: the tactical pose kept for the way back), heading its facing,
@@ -604,7 +798,7 @@ public:
 	// (FieldDirectPaused). Every view change of a seat (a key, the pad, Auto, the option) waits for it.
 	bool FieldDirectSwitchReady() const;
 	// The release of the click that closed the aim wheel on every seat (CL-454): true once for that click, which ends
-	// it; the seat's world click (the host's OnClickEnd, a guest's HUDLeftRelease) takes it and makes no click of it.
+	// it. FieldRelease consumes it before any click reaches the world.
 	bool FieldTakeAimWheelClick();
 	// switch_view and cycle_view on every seat (CL-464; direct_control.gd:302-340): the pad's chosen view (Chosen >= 1)
 	// or the key's cycle from Current under can_switch (FieldDirectSwitchReady), saved as control_mode by
@@ -612,7 +806,7 @@ public:
 	int32 FieldChooseView(int32 Current, int32 Chosen, bool bKey);
 	// game.gd _unhandled_input's left button on every seat (CL-465; game.gd:809-834): its press and its release are not
 	// the field's while the direct view's control takes them (FieldDirectControlAllowed), the aim wheel is up or the
-	// click that closed it is held, or the seat's screens cover the field (SeatClicksCovered: hud.blocks_input).
+	// click that closed it is held, or the seat's screens cover the field (FieldScreenUp: hud.blocks_input).
 	bool FieldClickRefused() const;
 	// enemy_bars.gd active() and entries() on every seat (CL-449): direct := game.direct.active() (FieldDirectView,
 	// with or without a leader), first person, and the leader's body (FieldDirectBody; null without one).
@@ -621,6 +815,7 @@ public:
 	// (the attack held, FieldDirectStrike's read), attacks or casts (SeatDirectCombatAction), the body the spell picker
 	// takes at the screen's centre (EIDirectAim::PickSpellTarget: a unit on the host, a replica on a guest).
 	AActor* FieldEnemyBarAimed() const;
+	bool SeatDirectCombatAction(AActor*& Leader) const;
 	// direct_control.gd usable() and attack()'s gate on either seat (CL-359): a direct view driving its leader, no
 	// pointer, no aimed-strike wheel, the pad's field gate (FieldPadReady, CL-435: the session's world, no screen or
 	// loading over it) and the clock running.
@@ -683,19 +878,22 @@ public:
 	// direct view, the field taking input), the soft target re-chosen each 0.12 s along the movement stick (not while
 	// a spell point is held; with no living leader _candidates is empty and the target goes) and the right stick
 	// turning and zooming the camera, a living leader or not (game.rig.pad_turn / pad_zoom). The pad's tick calls it
-	// for the seat that owns the view; the seat supplies SeatFieldOpen (FieldTakesInput) and SeatUpdatePadTarget.
+	// for the seat that owns the view; FieldTakesInput reads its camera and screens before FieldUpdatePadTarget.
 	void FieldPadTacticalStep(UEIGamepadSubsystem& Pad, bool bSteer, float Dt);
 	int32 FieldPadTargetRefreshes = 0;
 	bool bFieldPadTurned = false;  // the pad set the camera's turn: released once when it stops steering
 	// The seat's own units for those: its living ones in the faces' order, its living selected ones in order; one
 	// selected alone saying "Selected"; a unit's feet; the pad's soft target dropped.
-	virtual void SeatOwnLivingUnits(TArray<uint64>& Out) const {}
-	virtual void SeatOwnSelectedLiving(TArray<uint64>& Out) const {}
-	virtual void SeatSelectOnlySaid(uint64 Unit) {}
-	virtual bool SeatUnitFeet(uint64 Unit, FVector& Out) const { return false; }
-	virtual void SeatClearPadTarget() {}
+	void SeatOwnLivingUnits(TArray<uint64>& Out) const;
+	void SeatOwnSelectedLiving(TArray<uint64>& Out) const;
+	// The same roster drives the portrait strip, number keys, touch, pad and selection frame.
+	bool SeatSelectMember(int32 Index, bool bAdd = false);
+	bool SeatSelectAll(uint64& First, AActor*& FirstBody);
+	bool SeatUnitFeet(uint64 Unit, FVector& Out) const;
 	// Quick save / load allowed now on this seat: the pad ring's entries and the keys alike (ONE-ring).
 	virtual FEIQuickFacts SeatQuickFacts() const { return {}; }
+	// Used after permission is checked, including the authority's Load offer on defeat.
+	void FieldSubmitQuick(bool bSave, bool bLatest);
 	// CL-994: one quick save and load rule (ei::coopguest::quickRefusal) for the keys, the pad's ring, the Esc menu, the
 	// game's own saves and a guest's request: the English line of the reason it is refused, null when it may go ahead.
 	static const TCHAR* FieldQuickRefusal(bool bSave, const FEIQuickFacts& Facts);
@@ -708,15 +906,18 @@ public:
 	// load shortcuts; the save / load boards for the manager, the quick ones the host allows for another player
 	// (Load: the host's newest save, CL-172); options; the quit question. Each seat supplies its screens.
 	void FieldEscAction(const FString& Action);
+	void FieldOpenOverlay(bool bPlayers);
 	// Session._on_event "msg" / "loot_copy": message.emit -> GameHUD.log_msg on the host and every guest (CL-217).
-	void FieldSeatMessage(const FString& Text, const FLinearColor& Color = FLinearColor(FColor(0xe4, 0xd7, 0xa7)));  // EIFieldLogColor (PAR-d88fda5)
+	void FieldSeatMessage(const FString& Text, const FLinearColor& Color = EIFieldLogColor(), const FEIFieldSource& Source = {});
+	static FString FieldPickupText(const UObject* Context, const FEIFieldSource& Source);
 	// GameHUD._quest_note on every seat, host or guest alike (CL-253): a whole quest done, the messenger bird to this
 	// seat's own living hero; with a label, the journal's pulse, the note's sound (the highest of a frame) and the
 	// "<got / done / failed> <title>" line in the quest's colour. The authority decides the label, quest, objective
 	// and sound; each seat presents them here.
 	void FieldSeatQuestNote(const FString& Label, const FString& Quest, int32 Objective, int32 SoundPriority, bool bBird);
 	// GameHUD._send_bird: this seat's own living hero, or none.
-	virtual AActor* SeatBirdHero() const { return nullptr; }
+	AActor* SeatBirdHero() const;
+	uint64 FieldLivingHero() const;
 	// Session.take_loot -> GameHUD._got_items on the finder's seat, host or guest alike (CL-218): the zone's trophies
 	// and one "You picked up:" line per item id with its count, then the money.
 	void FieldSeatPickedUp(const TArray<FString>& Ids, const TArray<int32>& Counts, int32 Money);
@@ -725,23 +926,14 @@ public:
 	// player's); a loot copy's taker, this seat's own hero. SeatSmiles counts the smiles this seat showed.
 	void FieldSeatSmile(const AActor* Body);
 	void FieldSeatSmileParty(int64 Party);
-	void FieldSeatSmileCopy();
+	void FieldSeatLootCopy(const FEICoopGuestEvent& Event);
 	int32 SeatSmiles = 0;
 	// The body this seat shows for one of its own units (SeatOwnLivingUnits' keys): the host's unit, a guest's replica.
-	virtual AActor* SeatOwnBody(uint64 Unit) const { return nullptr; }
-	// This seat draws its field log now (a guest: once its baseline, bag and field are in).
-	virtual bool SeatFieldLogReady() const { return true; }
+	AActor* SeatOwnBody(uint64 Unit) const;
 	virtual bool SeatCanManageGame() const { return false; }  // Session.can_manage_game
-	virtual void SeatCloseEsc() {}
-	virtual void SeatOpenPlayers() {}
-	virtual void SeatOpenSaveLoad(bool bSave) {}
 	// GameHUD._on_esc_board "options" on every seat (CL-427): the Options screen on the seat's Esc menu slots
-	// (SeatEscSlots), the menu opened first where it is not up, its closing closing the menu.
+	// (SeatScreens), the menu opened first where it is not up, its closing closing the menu.
 	void FieldOpenOptions();
-	virtual void SeatEscCovered(bool bCovered) {}
-	virtual class SEIMessageBox* SeatEscBox() { return nullptr; }
-	virtual void SeatQuitConfirmed() {}
-	virtual void SeatEscNotPorted() {}
 	// GameHUD._open_menu / _close_menu on every seat (CL-379): the signpost built once (menus.reg's boards, its
 	// BuildVersion footer, the saveload box, the boards the game refuses), opened over a modal frozen frame with the
 	// pointer shown (never during the shader warm-up), closed with its options and its box answered no. FieldEscMenuUp
@@ -757,12 +949,14 @@ public:
 	bool FieldCancelPress(bool bEsc);
 	// FieldFaceClick's primitives (CL-335): an armed choice for a portrait (a spell, a belt item, Follow), cast_portrait
 	// on that unit, the camera following it (false: not shown here), focus_portrait, the click's selection.
-	virtual bool SeatPortraitArmed() const { return false; }
-	virtual void SeatCastPortrait(uint64 Unit, AActor* Body) {}
-	virtual bool SeatFollowFace(uint64 Unit, AActor* Body) { return false; }
-	virtual void SeatSelectFace(uint64 Unit, AActor* Body) {}
+	bool FieldFollowFace(uint64 Unit, AActor* Body);
 	void FieldCloseEscMenu(bool bRestorePause = true);
 	bool FieldEscMenuUp() const;
+	TSharedPtr<class SEIEscMenu> FieldEscMenu();
+	TSharedPtr<class SEIMessageBox> FieldEscQuestion();
+	TSharedPtr<class SEIOptions> FieldOptions();
+	void FieldCoverEsc(bool bCovered);
+	void FieldQuitConfirmed();
 	// Menus with a frozen frame over the field. The HUD and co-op nameplates share this list.
 	bool SeatMenusOver() const;
 	// GameHUD.blocks_input's screens on every seat (game_hud.gd:1227; CL-329: the host's FieldScreenUp and a guest's
@@ -770,34 +964,60 @@ public:
 	// menu, the leave box, the zone objectives, the death notice, the seat's map and the ending. FieldInputBlocked:
 	// those or the aim wheel.
 	bool FieldScreenUp() const;
+	bool SeatFieldOpen() const;
+	bool FieldViewBlocked(bool bJournalBlocks = true) const;
 	bool FieldInputBlocked() const;
 	// camera_rig.gd _input_blocked on every seat (CL-496): those, the window's and a text field's focus and the
 	// local overlays (LocalUIAvailable: journal, guide, wiki, item info, camp, offers, a talk, a film) and the seat's
 	// modal game-over box (hud._panel_open). The tactical camera's pan, turn and wheel stop under it.
 	bool FieldCameraBlocked() const;
+	static const TArray<FString>& FieldCameraActions();
+	void ApplyKeyBindings();
+	int32 KeyBindingsApplied = 0;
+	void FieldCameraWheel(float Notches);
+	bool FieldTacticalInput(AEICameraPawn& Camera);
+	void FieldStopTacticalInput(AEICameraPawn* Camera);
+	bool FieldRunFrame(float DeltaSeconds, TFunctionRef<bool()> PrepareView, TFunction<void()> BeforeAim = {});
+	bool FieldSuspendInput(bool bFieldReady);
+	void FieldAimAndCancel(bool bCovered);
 	virtual bool SeatGameOverUp() const { return false; }
 	// FieldScreenUp's primitives (CL-329): this seat's own screens.
-	virtual bool SeatLeaveBoxUp() const { return false; }
-	virtual bool SeatObjectivesUp() const { return false; }
-	virtual bool SeatNoticeUp() const { return false; }
-	virtual bool SeatMapUp() const { return false; }
+	bool IsLeaveBoxUp() const;
+	void AnswerLeaveBox(bool bYes);
+	bool SeatObjectivesUp() const;
+	bool SeatNoticeUp() const;
+	bool SeatMapUp() const;
+	// The reliable offer may arrive either side of the general view. A visible map or the authority's
+	// travel hold covers field input. Controls on the actual map still use SeatMapUp.
+	bool FieldZoneHolding() const;
+	bool SeatCampaignCovered() const;
+	bool SeatWorldReady() const { return SeatWorldLoaded() && !FieldZoneHolding(); }
+	// Inventory is also usable in the field once the seat has its bag. Management needs camp.
+	bool FieldCampAvailable() const;
+	bool FieldInventoryReady() const { return SeatBagReady() || FieldCampAvailable(); }
+	void FieldToggleCamp();
 	virtual bool SeatEndingUp() const { return false; }
 	// Its primitives: where the seat's menu lives; what its game allows (the Save and Load boards); a board's press,
 	// into FieldEscAction; the authority's world clock under the menu (single player pauses; a network game never
 	// stops the shared world); the seat's own screens beside it, built with it and kept over it once the frame comes.
-	virtual bool SeatEscSlots(struct FEIEscSeatSlots& Out) { return false; }
+	virtual bool SeatScreens(struct FEISeatScreens& Out) { return false; }
+	struct FEISeatScreens FieldScreens() const;
+	class AEITravelMap* FieldTravelMap() const;
+	TSharedPtr<class SEIZoneObjectives> FieldObjectives() const;
+	TSharedPtr<class SEIDeathNotice> FieldDeathNotice() const;
+	void FieldTravelObjectives(const FString& Zone);
+	void SeatOpenQuests();
 	// Whether this game keeps saves at all now, whoever may ask for them (Issue 142).
 	bool FieldEscCampaignAllows(bool bSave) const;
-	virtual void SeatEscPressed(const FString& Action) {}
 	// The seat's direct key (its DirectBinding keys) pressed this frame: the host's own keys, a guest's GuestDirect.
-	virtual bool SeatDirectKeyPressed(const TCHAR* Action) const { return false; }
-	virtual void SeatEscPause(bool bOn) {}
-	virtual void SeatEscBuilt() {}
-	virtual void SeatEscShown() {}
+	bool SeatDirectKeyPressed(const TCHAR* Action) const;
 	// UpdateSpellPoint's source (ONE-aim): an armed spell or belt item's caster, its id and the pad's soft target.
-	virtual bool SeatPadAimSource(AActor*& Caster, FString& Spell, TOptional<FVector>& Target) const { return false; }
+	bool SeatPadAimSource(AActor*& Caster, FString& Spell, TOptional<FVector>& Target) const;
 	int32 WorldAttaches = 0;
 	int32 RevivedFocus = 0;
+	FEISeatBeltChoice LastBeltPress;
+	uint64 LastBeltEpoch = 0;
+	double LastBeltClickTime = 0.0;
 	int32 BeltPicks = 0, BeltUses = 0, BeltRefusals = 0;
 	FString LastSpellRefusal;  // the last refusal line, for the probes
 	// PadField._ahead: 5 m from the leader's feet along the stick (or the camera's yaw), pulled back to the
@@ -810,9 +1030,10 @@ public:
 	int32 PadAim = -1;
 	int32 TouchForce = 0;
 	int32 FieldKeysRun = 0;
-	// CL-543: the usable object under this seat's pointer outside a village (SeatPointerLever, as FieldOrderOn and
-	// the Use cursor ask it): the glow outline's object on every seat.
-	class AEILever* FieldPointerObject() { return SeatVillage() ? nullptr : SeatPointerLever(); }
+	// Game.pick_lever: the skill aim and glow take the raw pick. A plain click needs a usable door key.
+	bool FieldDirectUseBlocked(const class AEILever& Lever) const;
+	class AEILever* FieldPointerLever(bool bPlain = false) const;
+	class AEILever* FieldPointerObject() const { return SeatVillage() ? nullptr : FieldPointerLever(); }
 	virtual void UpdateHiddenComponents(const FVector& ViewLocation, TSet<FPrimitiveComponentId>& Hidden) override;
 
 protected:
@@ -829,129 +1050,116 @@ protected:
 		uint64 Caster = 0;
 		FString Spell;
 		double At = 0.0;
+		bool bObserved = false;
 	};
 	FSeatSpellKey LastSpellKey, SelfCastKey;
 	bool SelfCastKeyBlocked(uint64 Caster, const FString& Spell, double Now);
 	// The seat primitives FieldKeyAction and the shared flows call.
-	virtual bool SeatKeysBlocked() const { return true; }
 	// Game.world_tooltip on every seat: the lever under X, Y and its science need for the acting units.
 	bool FieldLeverTip(float X, float Y, TArray<FString>& Lines) const;
-	virtual bool SeatLeverTipReady() const { return false; }
-	virtual bool SeatChoiceArmed() const { return false; }  // a spell or a belt item waits for its target
 	// CL-36 primitives for FieldDirectHint, FieldPadVerb and FieldPadHints.
-	virtual bool SeatPendingFriendly() const { return false; }  // the armed spell is a friendly one
-	virtual bool SeatSelfCastOk() const { return false; }  // and the direct leader may take it now
-	virtual bool SeatPadHasTarget() const { return false; }
-	virtual bool SeatFieldPaused() const { return false; }
-	virtual bool SeatPointerOnUnit() const { return false; }
+	bool SeatPendingFriendly() const;  // the armed spell is a friendly one
+	bool SeatSelfCastOk() const;  // and the direct leader may take it now
 	// FieldControlReady's seat primitive (CL-426): the seat's field is the session's world (the authority's always; a
 	// guest's with the host's baseline in hand).
 	virtual bool SeatFieldSession() const { return false; }
-	virtual bool SeatHoverPersona(int64& ScriptId) const { return false; }  // the unit under FieldPointerAt: VillagePersonaReady's script id
-	// FieldCursorKind's primitives (CL-365): the seat's own screens over its field (true: the plain arrow), its held
-	// field gesture, a party face under its pointer (that unit's life and the armed choice's test on it) and the unit
-	// under its pointer with the seat's own tests (false: the seat has no field facts yet).
-	virtual bool SeatCursorCovered() const { return true; }
-	virtual bool SeatFieldGestureActive() const { return false; }
-	virtual bool SeatCursorFace(float X, float Y, int32 W, int32 H, FEISeatCursorFace& Face) { return false; }
-	virtual bool SeatCursorFacts(ei::cursor::FieldHover& F, ei::cursor::FieldProbes& P) { return false; }
-	// FieldWikiPointerContext's primitives (CL-364): the seat's pointer and the prototype of its unit under it.
-	virtual bool SeatWikiPointer(float& X, float& Y) const { return false; }
-	virtual FString SeatWikiCreature() { return FString(); }
+	virtual const int64* SeatPersona(uint64 Unit) const { return nullptr; }  // VillagePersonaReady's id
+	// FieldCursorKind reads a gesture, a party face and the visible unit under the pointer from the same seat.
+	bool SeatFieldGestureActive() const { return FieldGesture.active; }
+	mutable ei::controls::FieldGesture FieldGesture;
+	virtual ei::coophud::Context HUDContext() const;
+	uint64 SeatGestureWorld() const;
+	void FieldPress();
+	void FieldRelease();
+	void FieldValidateGesture(bool bCovered);
+	bool FieldCursorFace(float X, float Y, int32 W, int32 H, FEISeatCursorFace& Face);
+	virtual bool SeatCursorReady() const { return true; }
+	// Refresh the local selection against a newly received roster before processing the gesture.
+	virtual void RefreshHUD() {}
 public:
 	// Game._update_cursor on either seat (CL-365, EIGameCursor.cpp): the seat's covering screens and the shared ones
 	// (a load, hud.blocks_input and a control under the pointer: LocalUIAvailable), a party face under an armed choice
 	// (pending_cursor), the interface, a held turn button, then ei::cursor::field from FieldCursorHover and the seat's
 	// unit facts. X, Y: the seat's pointer in a W x H viewport.
 	ei::cursor::Kind FieldCursorKind(float X, float Y, int32 W, int32 H);
+	bool HUDCursorFacts(uint64 Target, ei::cursor::FieldHover& F, ei::cursor::FieldProbes& P, bool bPointer = false);
+	ei::cursor::Kind HUDContextCursor(uint64 Target);
+	ei::cursor::Kind HUDCursorKind();
+	virtual EMouseCursor::Type GetMouseCursor() const override;
 	// The facts every seat reads alike: rig.edge (a tactical camera's edges only: not in a direct view, on a touch
 	// screen or under a held gesture), the selection, the village, Game._forced_mode (the touch bar's Force first) and
 	// the armed choice. bPointer false: no pointer state (no edge, no forced mode), as the probes ask about a unit.
 	void FieldCursorHover(float X, float Y, int32 W, int32 H, ei::cursor::FieldHover& F, bool bPointer = true) const;
+	void FieldCursorWorld(ei::cursor::FieldProbes& P);
+	int32 ExitAtPoint(const FVector& At) const;
+	int32 OpenExitAt(const FVector& At) const;
+	bool FieldPointerExit(bool bOpenOnly);
 	// world.is_enemy(selected[0], u) (game.gd _update_cursor, CL-422): U hostile to the seat's first selected unit
 	// First. The authority's rule: the host's cursor asks it, and a guest's view carries it for each of its units.
 	static bool FieldEnemyOf(const class AEIUnit* First, const class AEIUnit* U);
 	// GameHUD._unhandled_key_input's subject on either seat (CL-364, EIWikiFlow.cpp): the interface under the seat's
-	// pointer (an item, then the seat's own party face: SeatCursorFace), else off the interface the unit under it. Item: an item or
+	// pointer (an item, then the seat's own party face: FieldCursorFace), else off the interface the unit under it. Item: an item or
 	// spell for SEIWiki::OpenContext; Page: a wiki key. False: nothing under the pointer (the home page).
 	bool FieldWikiPointerContext(FString& Page, FString& Item);
 	bool FieldWikiContextAt(float X, float Y, int32 W, int32 H, FString& Page, FString& Item);
 #if WITH_DEV_AUTOMATION_TESTS
+	friend class FEICoopOneUnitFactsTest;
+	friend class FEICoopOneBeltTest;
 	friend class FEICoopOneFieldCursorTest;
+	friend class FEICoopOnePadRumbleDispatchTest;
+	friend class FEICoopOneClickRefusedTest;
+	friend class FEICoopOneDirectStrikeTest;
 	friend class FEICoopOneControlGuideTest;  // CL-430: the seats' guide primitives
 	friend class FEICoopOnePadHintsTest;  // PAR-0bb11eb: the strip's gates
 	friend class FEICoopOneDirectTakeTest;  // CL-336: the view's take and release primitives
 	friend class FEICoopOneCancelPressTest;  // CL-334
 	friend class FEICoopOneFaceClickTest;  // CL-335
+	friend class FEICoopFrameRosterTest;
 	friend class FEICoopOneWorldClickTest;  // CL-494
 	friend class FEICoopOneScreenListTest;  // CL-329
 #endif
 public:
+	int32 SelectAcks = 0;  // selection replies admitted for local presentation
 	// Drivers and smokes (AUD-2f31b03): the seat's shown loot marks and its loot rule, read as the field asks them.
-	void FieldShownLoot(TArray<FEISeatInteractUnit>& Out) const { SeatShownLoot(Out); }
+	void FieldShownLoot(TArray<FEISeatInteractUnit>& Out) const;
 	bool FieldMayLootFor(int64 BodyOwner) const { return FieldMayLoot(BodyOwner); }
 	int64 FieldLocalPlayer() const { return SeatLocalPlayer(); }
 protected:
-	// FieldLeverActors / FieldLeverTip: a unit's lever skill (false: none known), the quest ids the levers ask about,
-	// and the direct view's pointer shown (direct_control.gd pointer).
-	virtual bool SeatLeverSkill(uint64 Unit, float& Out) const { return false; }
-	virtual void SeatLeverQuestIds(TArray<int32>& Out) const {}
-	virtual bool SeatDirectPointer() const { return false; }
+	// The quest ids the levers ask about and the direct view's pointer (direct_control.gd).
+	virtual std::vector<int> SeatLeverQuestIds() const { return {}; }
+	bool SeatDirectPointer() const { return bDirectPointer; }
 	// FieldEnemyBarAimed's primitives (CL-651): the seat's direct key bindings, and whether its direct leader is in an
 	// attack or cast action (the host: its AI; a guest: the host's fact in its view, EnemyBarActing).
-	virtual const TMap<FString, TArray<FKey>>* SeatDirectBindings() const { return nullptr; }
-	virtual bool SeatDirectCombatAction() const { return false; }
+	const TMap<FString, TArray<FKey>>* SeatDirectBindings() const { return &DirectKeys; }
 	// FieldDirectTogglePointer's primitives (CL-499): the seat's pointer flag set, its field gesture cancelled.
-	virtual void SeatSetDirectPointer(bool bOn) {}
-	virtual void SeatCancelFieldGesture() {}
+	void SeatSetDirectPointer(bool bOn) { bDirectPointer = bOn; bDirectPointerSeen |= bOn; }
 	// FieldDirectControlAllowed, FieldDirectStrike and FieldDirectInteract (CL-358, CL-359): the direct view drives a
 	// unit now (the field's gate is the shared FieldPadReady, CL-435); the stick waits for neutral; a script
 	// holds the leader (the host's own check; a guest's orders meet the authority's Obeys); the leader's shown body
 	// and heading; the crosshair unit and the shown lootable bodies but the leader's; the walk stopped (false: not
 	// sent); the orders (true: given): order_on for a unit, use_lever, the move to an exit; the friendly cast on the
 	// leader.
-	virtual bool SeatDirectDriving() const { return false; }
-	virtual bool SeatDirectWaitNeutral() const { return true; }
-	virtual bool SeatDirectLeaderBlocked() const { return false; }
-	virtual bool SeatDirectSource(EIUnitView::Presentation& Out, float& Heading) const { return false; }
-	virtual AActor* SeatDirectBody(uint64 Leader) const { return nullptr; }  // FieldDirectBody's (CL-437)
+	bool SeatDirectDriving() const { return SeatDirectHeld() != 0; }
+	bool SeatDirectWaitNeutral() const { return bDirectWaitNeutral; }
+	bool SeatDirectLeaderBlocked() const;
+	bool SeatDirectSource(EIUnitView::Presentation& Out, float& Heading) const;
 	// FieldCoverDirect's and FieldDirectPaused's primitives (CL-451): the walk this seat steers stopped, the seat's
 	// stick waiting for neutral with the posture's hold ended, and the open aim wheel holding its own pause.
-	virtual void SeatStopDirectMove() {}
-	virtual void SeatDirectHoldNeutral() {}
+	bool SeatStopDirectMove(bool bForce = false);
+	void SeatDirectHoldNeutral();
 	// FieldDirectTake's and FieldDirectRelease's primitives (CL-336): the leader the seat's view holds (0 none) and its
 	// body, taking a leader (the authority's unit or the guest's request) with the view's heading and tilt, letting the
-	// held one go back to its orders, and the tactical camera following a unit.
+	// held one go back to its orders. FieldFollowFace then handles the tactical camera.
 	virtual uint64 SeatDirectHeld() const { return 0; }
-	virtual AActor* SeatDirectHeldBody() const { return nullptr; }
-	virtual void SeatDirectHold(uint64 Leader, AActor* Body, float Heading, float Tilt) {}
-	// The view's pitch now (direct_control.gd tilt: kept across leaders and activations, PAR-0aad55f).
-	virtual float SeatDirectTiltNow() const { return -7.0f; }
-	virtual void SeatDirectLetGo() {}
-	virtual void SeatDirectFollow(uint64 Leader, AActor* Body) {}
-	virtual bool SeatAimWheelPause() const { return false; }
-	// FieldClickRefused's primitive (CL-465): the seat's screens over its field that take its mouse clicks.
-	virtual bool SeatClicksCovered() const { return true; }
-	// FieldControlGuide's primitives (CL-430): the seat's follow marker shown (hint_baseline), the armed spell's test
-	// on the crosshair's body or ground (game.pending_target / pending_in_range), the leader's hostility to a body,
-	// its strike's melee target (the authority's AI picks it; a guest previews it from its shown bodies), and the
-	// leader held by a script as the authority decides (GameSound.blocked: the host's own SeatDirectLeaderBlocked; a
-	// guest reads its view, while its orders still meet the authority's Obeys, CL-359).
-	virtual bool SeatGuideFollowMarker() { return false; }
-	virtual bool SeatPendingAimOk(AActor* Body, const FVector* Ground) { return false; }
-	virtual bool SeatDirectHostile(AActor* Body) { return false; }
-	virtual AActor* SeatDirectMelee(const EIUnitView::Presentation& Source, const FVector& Direction) { return nullptr; }
-	virtual bool SeatDirectLeaderHeld() { return false; }
+	AActor* SeatDirectHeldBody() const;
+	virtual void SeatBindDirect(uint64 Leader, AActor* Body) {}
+	bool SeatAimWheelPause() const { return bAimWheelOpen && bAimWheelHoldsPause; }
+	// The guide reads a picked body's seat key. All previews use the same pending spell, attack and hostility rules.
+	bool SeatGuideFollowMarker() const { return CameraFollowed() != nullptr; }
+	virtual uint64 SeatUnitKey(const AActor* Body) const { return 0; }
 	// FieldCrosshairUnit's primitive (CL-460): the unit the seat shows at a screen point, Skip never picked (0: none).
-	virtual uint64 SeatUnitAtScreen(const FVector2D& At, uint64 Skip) const { return 0; }
-	virtual void SeatShownLoot(TArray<FEISeatInteractUnit>& Out) const {}
-	virtual bool SeatDirectInteractStop() { return false; }
-	virtual bool SeatInteractUnit(uint64 Unit, AActor* Body) { return false; }
-	virtual bool SeatInteractLever(AEILever& Lever) { return false; }
-	virtual bool SeatInteractExit(int32 Exit, const FVector& At) { return false; }
-	virtual void SeatDirectCastSelf() {}
-	// FieldPadCastSelf's primitive (CL-354): the seat's picked spell or belt item cast at that unit, as a click on its face.
-	virtual void SeatCastPendingOn(uint64 Unit) {}
+	mutable TSharedPtr<struct FEIFieldPickCache> FieldPickCache;
+	bool SeatInteractExit(int32 Exit, const FVector& At);
 	// Session.my_index: the player this seat is (the host 0; CL-471).
 	virtual int64 SeatLocalPlayer() const { return 0; }
 	// LmpRules.body_lootable for this seat's player: a body of another player is not offered for Loot by the reticle, the
@@ -960,51 +1168,32 @@ protected:
 	bool FieldMayLoot(int64 BodyOwner) const;
 	// FieldScienceChoice's and FieldScienceOn's primitives (CL-343): a living unit not of the players; the first
 	// selected unit's theft from it; that unit's use of the lever.
-	virtual bool SeatScienceVictim(uint64 Unit, const AActor* Body) const { return false; }
-	virtual void SeatStealOn(uint64 Unit, AActor* Body, bool bDouble) {}
-	virtual void SeatScienceLever(class AEILever& Lever, bool bDouble) {}
-	virtual void SeatCloseAimWheel() {}
-	virtual int32 SeatSelectedCount() const { return 0; }
-	// FieldStripCells' primitive (CL-463): the seat's selected units it still has, each with whether it lives.
-	virtual void SeatSelectedStates(TArray<TPair<uint64, bool>>& Out) const {}
-	// FieldStripScienceLevel's primitive (CL-472): that selected unit's Use/Steal (science) skill, 0 without one.
-	virtual int32 SeatUnitScience(uint64 Unit) const { return 0; }
-	// FieldPadPageState's gait primitive (CL-470): the gait of each unit the seat has selected (GameHUD._selected_gait).
-	virtual void SeatSelectedGaits(std::vector<int>& Out) const {}
-	// The n-th living own unit, saying "Selected"; bAdd toggles it instead. True when it ends selected.
-	virtual bool SeatSelectMember(int32 Index, bool bAdd = false) { return false; }
-	// Every living own unit selected; the first one (Game.my_units()[0]) in First / FirstBody. False when none.
-	virtual bool SeatSelectAll(uint64& First, AActor*& FirstBody) { return false; }
-	virtual void SeatCameraFollowSelected() {}  // the camera follows the first selected unit; none stops it
-	virtual int32 SeatOwnLiving() const { return 0; }  // Game.my_units().size()
-	virtual bool SeatSelectFirstOwn() { return false; }  // selected = [my_units()[0]], no "Selected" line
+	virtual void SeatStealOn(uint64 Thief, uint64 Unit, AActor* Body, bool bDouble) {}
+	int32 SeatSelectedCount() const;
+	FEISeatMember FieldFirstSelection() const;
+	virtual FEISeatCharacter SeatCharacter(uint64 Unit) const { return {}; }
+	// Write the chosen keys to the local units or HUD view, without changing their order or playing a sound.
+	virtual void SeatWriteSelection(const std::vector<uint64>& Units) {}
+	void FieldRefreshCameraFollow(AEICameraPawn& Camera);
+	bool bFollowPending = false;
+	// The body the camera actually took. A one-time centre leaves this empty.
+	TWeakObjectPtr<AActor> FieldFollowed;
+	void FieldFocusParty();
 	virtual class AEICameraPawn* SeatCamera() const { return nullptr; }
-	virtual void SeatViewSlotUsed(bool bStore) {}
-	virtual void SeatClock(int32 Sector) {}
-	// FieldClock's primitives (CL-355): the seat's own game menu up (the host's Esc menu, a guest's own); the authority's
-	// gate for a sector; the seat's grant (the host owns its clock); the request (the host applies it, a guest sends its
-	// order); the shown clock, 0 paused, 1 normal, 2 fast.
-	virtual bool SeatClockMenuUp() const { return false; }
-	virtual bool SeatClockAllowed(int32 Sector) const { return false; }
-	virtual bool SeatClockPermitted(int32 Sector) const { return true; }
+	virtual ei::controls::Circle VillageLimit() const;
+	// Read the authority's clock and apply a local request or send it to the authority.
+	virtual bool SeatClockEnabled() const { return false; }
+	virtual int32 SeatClockMask() const { return 0; }
 	virtual void SeatApplyClock(int32 Sector) {}
 	virtual int32 SeatClockDial() const { return 1; }
 	// The dials (FieldSetGait, FieldToggleAggression): a selection; Session.command_allowed's gait and aggression;
 	// the gait for the selection; _selected_aggression (1 all, 0 none, -2 mixed, -1 nothing); aggression for it.
-	virtual bool SeatHasSelection() const { return false; }
-	virtual bool SeatGaitAllowed(int32 Gait) const { return false; }
-	virtual bool SeatAggressionAllowed() const { return false; }
-	virtual void SeatApplyGait(int32 Gait) {}
-	virtual int32 SeatSelectionAggression() const { return -1; }
-	virtual void SeatApplyAggression(bool bOn) {}
-	// The spell keys (FieldSpellShortcut): the caster's spell at a slot (the caster is FieldDirectLeader, CL-450; false:
-	// none there); the picked spell (empty when none, or a belt item is picked); its cancel; the caster's own cast of the
-	// spell (false when it cannot cast it); the portrait's cast on the caster (an unfit one stays picked).
-	virtual bool SeatCasterSpell(uint64 Caster, int32 Slot, FString& Spell) { return false; }
-	virtual FString SeatArmedSpell() const { return FString(); }
-	virtual void SeatDisarmSpell() {}
-	virtual bool SeatSelfCastState(uint64 Caster, const FString& Spell, bool& bStarted, float& ClipTime, float& ClipLength, bool& bWaiting) { return false; }
-	virtual bool SeatCastOnCaster(uint64 Caster) { return false; }
+	bool SeatHasSelection() const { return SeatFirstSelected() != 0; }
+	bool CommandAllowed(ei::controls::Command Command, int32 Gait = 2, bool bSwarm = false) const;
+	bool SeatGaitAllowed(int32 Gait) const;
+	bool SeatAggressionAllowed() const;
+	virtual void SeatApplyGait(const TArray<uint64>& Units, int32 Gait) {}
+	virtual void SeatApplyAggression(const TArray<uint64>& Units, bool bOn) {}
 	// The belt (FieldBeltUse; its holder and item are FieldBeltItem's, CL-357): Session "use" allowed; a hostile unit
 	// in view for an offensive item; the use at once (true: made); this item already picked by that unit; and picking
 	// it.
@@ -1014,181 +1203,179 @@ protected:
 	// The pad (FieldPadAction): the Esc menu; the view now and a requested one; examine the
 	// soft target; end a direct view's buffered strike; stop the stick's walk; A's act (its gate: FieldPadReady, CL-432).
 	// The soft targets in reach (their world points; Current: the one held now, -1 none) and the choice of one.
-	virtual int32 SeatPadTargets(TArray<FVector>& At, int32& Current) { return 0; }
-	virtual void SeatChoosePadTarget(int32 Index, double HeldUntil) {}
-	virtual void SeatPadMenu() {}
-	virtual int32 SeatPadViewMode() const { return 0; }
-	virtual void SeatPadView(int32 Mode) {}
-	virtual void SeatCancelDirectInput() {}
-	virtual void SeatPadStopSteering() {}
+	void SeatCancelDirectInput();
+	bool SeatSubmitStrike(const EIDirectAim::CameraView& View, int32 Aim);
+	bool FieldSubmitDirect(const FEIDirectOrder& Order, float DeltaSeconds = 0.f);
+	virtual bool SeatSendDirect(const FEIDirectOrder& Order, float DeltaSeconds) { return false; }
+	bool FieldStickOrder(uint64 Unit, const FVector* Direction = nullptr);
+	ei::pad::WalkGesture<uint64> PadWalk;
+	bool bPadSteering = false;
 	// FieldPadTacticalStep (CL-381): the soft target re-chosen along a ground direction.
-	virtual void SeatUpdatePadTarget(const FVector& GroundDir) {}
 	// CL-995: the units the seat knows (their keys), one of them as it reads it (false: none), hostility to one of this
-	// player's units (world.is_enemy: FieldEnemyOf, a guest's PartyHostileTo), a leader the seat may order through the
-	// pad (the host's leads through its AI), and the seat's first selected unit (0: none). FieldPadCandidates (CL-429):
+	// player's units (world.is_enemy: FieldEnemyOf, a guest's PartyHostileTo). FieldPadCandidates (CL-429):
 	// whether the friendly spell or belt item picked may be aimed at a unit (Game.pending_target).
-	virtual void SeatUnits(TArray<uint64>& Out) const {}
-	virtual bool SeatUnit(uint64 Unit, FEISeatUnit& Out) const { return false; }
+	// A list, a camera and a full click must agree about the same body's presence in this field.
+	FEISeatUnitRef FieldUnitRef(uint64 Key, AActor* Body, bool bAlive, bool bParty, bool bVisible, const ei::unitview::Record* View = nullptr) const;
+	virtual FEISeatUnitRef SeatUnitRef(uint64 Unit) const { return {}; }
+	virtual void SeatVisitUnits(FEISeatUnitVisitor Visit) const {}
+	virtual void SeatUnitDetails(const FEISeatUnitRef& Ref, FEISeatUnit& Out) const {}
+	void SeatUnits(TArray<FEISeatUnitRef>& Out) const;
+	bool SeatUnit(uint64 Unit, FEISeatUnit& Out) const;
+	ei::revive::Unit FieldReviveUnit(uint64 Key, const ei::coophud::Context& Context) const;
+	virtual bool SeatReviveEnabled() const;
 	virtual bool SeatHostileTo(uint64 Against, uint64 Unit) const { return false; }
-	virtual bool SeatLeads(uint64 Leader) const { return true; }
-	virtual uint64 SeatFirstSelected() const { return 0; }
-	virtual bool SeatPadPendingTargetOk(const FEISeatPadUnit& Unit) const { return false; }
-	virtual void SeatPadPointerClick() {}  // A as that pointer's left click
-	virtual TArray<FKey> SeatAimKeys(int32 I) const { return {}; }
-	virtual bool SeatAimWheelShown() const { return false; }
-	// FieldTakesInput's seat primitive, the aim wheel's and the pad's (CL-419): the seat's field is up and its own to
-	// see (its camera as the view) with no screen or panel of its own over it. Not the wheel itself.
-	virtual bool SeatFieldOpen() const { return false; }
 	// FieldOpenAimWheel, FieldCloseAimWheel and FieldAimTick (CL-383): the seat's pointer (the host's CursorPosition,
-	// a guest's HUDPointer); mouse look let go (direct_control.gd _capture(false)); the seat's device record, whose
-	// grace keeps the wheel's pointer warp from counting as mouse use (PadInput.ignore_mouse_until); the wheel opened
+	// a guest's HUDPointer); mouse look let go (direct_control.gd _capture(false)); the pad's grace during
+	// pointer warps (PadInput.ignore_mouse_until); the wheel opened
 	// and closed (the host's single-player pause hold, pad_field.gd _hold_pause: a network game never pauses); the aim
 	// keys blocked (the wheel or a screen over the field).
-	virtual bool SeatAimWheelPointer(float& X, float& Y) const { return false; }
-	virtual void SeatReleaseMouseLook() {}
-	virtual ei::enemybars::InputUse* SeatInputUse() { return nullptr; }
-	// FieldInputUse's feed (CL-440): what the seat reads into its record before a read (a guest's pad drive; the
-	// host's record is fed by its input observer as the input comes, so it reads nothing in).
-	virtual void SeatRefreshInputUse() {}
-	virtual void SeatAimWheelOpened() {}
-	virtual void SeatAimWheelClosed() {}
-	virtual bool SeatAimKeysBlocked() const { return true; }
-	virtual bool SeatBeltAllowed() const { return false; }
-	virtual bool SeatBeltHasEnemy(uint64 Holder) const { return false; }
+	void SeatReleaseMouseLook() { SetDirectMouseLook(false); }
+	ei::enemybars::InputUse DeviceInput;
+	FVector2D PendingDeviceMouse = FVector2D::ZeroVector;
+	void WarpFieldCursor(int32 X, int32 Y);
+	void SeatAimWheelOpened();
+	void SeatAimWheelClosed();
+	bool bAimWheelHoldsPause = false, bAimWheelPausedBefore = false;
+	bool SeatBeltAllowed() const;
 	// Slot (AUD-b4c1ab1): the belt cell the item is on, so a recharge cannot send the use to another copy.
-	virtual bool SeatBeltUseNow(uint64 Holder, const FString& Item, bool bOffensive, int32 Slot = INDEX_NONE) { return false; }
-	virtual bool SeatBeltArmed(uint64 Holder, const FString& Item, const FString& Spell, int32 Slot = INDEX_NONE) const { return false; }
+	virtual bool SeatBeltUseNow(uint64 Holder, const FString& Item, int32 Slot, bool bInPlace) { return false; }
+	// A picked item belongs to the unit that supplied it, even after the selection changes.
+	int32 ArmedBeltSlot(const FEIEquipmentView& Gear) const { return MatchBeltSlot(Gear, SeatBeltIdentity()); }
+	int32 MatchBeltSlot(const FEIEquipmentView& Gear, const FEISeatBeltChoice& Pick) const;
+	FEISeatBeltChoice SeatBeltChoice(FEIEquipmentView* OutGear = nullptr) const;
+	bool FieldBeltTarget(bool bPreviewOnly, FEIEquipmentView* OutGear = nullptr) const;
+	virtual FEISeatBeltChoice SeatBeltIdentity() const { return {}; }
 	virtual void SeatArmBelt(uint64 Holder, const FString& Item, const FString& Spell, int32 Slot = INDEX_NONE) {}
-	virtual void SeatUseSpell(int32 Slot, bool bNow) { FieldUseSpell(Slot, bNow); }  // SpellSlots.use, the pad's spell entries
-	// The spells (FieldUseSpell): the caster's spell at a slot (the caster is FieldDirectLeader, CL-450), whether it
-	// may use it and what it lacks (false: none there, or this seat's field takes no input); the cast's refusal sound
-	// (a village, a caster this seat may not order; null: allowed); a hostile unit in view for an offensive spell; the
-	// cast at once (on that
-	// enemy, else on the caster; true: sent) and picking the spell.
-	virtual bool SeatSpellSlot(uint64 Caster, int32 Slot, FString& Spell, bool& bUsable, std::vector<ei::unitview::SpellNeed>& Needs) { return false; }
+	void SeatUseSpell(int32 Slot, bool bNow) { FieldUseSpell(Slot, bNow); }  // SpellSlots.use, the pad's spell entries
 	// The cast gate (CL-356): Session.command_allowed for a cast on this seat (a village refuses it), and whether this
 	// seat may order the caster (the host its own units; a guest what the host lets it request).
-	virtual bool SeatCastAllowed() const { return false; }
-	virtual bool SeatMayOrderCaster(uint64 Caster) const { return false; }
-	virtual bool SeatSpellHasEnemy(uint64 Caster) const { return false; }
-	virtual bool SeatCastNow(uint64 Caster, const FString& Spell, bool bOffensive) { return false; }
-	virtual void SeatPickSpell(uint64 Caster, const FString& Spell) {}
-	virtual int32 SeatLeaderGait() const { return -1; }
-	virtual void SeatUseBelt(int32 Slot, bool bNow) {}
-	virtual bool SeatPanelsReady() const { return true; }
+	bool SeatCastAllowed() const;
+	bool SeatMayOrderCaster(uint64 Caster) const;
+	virtual uint64 SeatQuickEnemy(uint64 Caster) { return 0; }
+	uint64 FieldLearnedCaster(const FString& Spell) const;
+	virtual bool SeatStoreSpell(uint64 Caster, const FString& Spell) { return false; }
+	virtual FString SeatPendingSpell() const { return {}; }  // includes a picked belt item's spell
+	virtual bool SeatAimPending(uint64 Target, const FVector* Ground, bool bPreviewOnly) { return false; }
+	bool SeatPanelsReady() const { return SeatFieldSession() && SeatBagReady(); }
 	virtual bool SeatVillage() const { return false; }
-	virtual void SeatOpenQuests() {}
 	void HandleDirectObjectivesKey(const TMap<FString, TArray<FKey>>& Bindings);
-	virtual void SeatQuick(bool bSave, bool bLatest) {}
-	virtual void SeatToggleCamp() {}
-	virtual bool SeatHasPendingChoice() const { return false; }  // a picked spell or belt item
-	virtual void SeatCancelPendingChoice() {}
-	virtual bool SeatExamining() const { return false; }
-	virtual void SeatEndExamination() {}
+	void SeatCancelPendingChoice() { SeatDisarmSpell(); SeatClearBelt(); }
+	virtual void SeatClearBelt() {}
+	// The examination belongs to the local choice and to this exact actor, even if a key is reused.
+	ei::coophud::Selection HUDChoice;
+	TWeakObjectPtr<AActor> ExaminedBody;
 	// FieldPadExamine, FieldPadMarker and FieldPadTargetChosen (CL-339, CL-332): the pad's soft target (its unit's key,
 	// 0: none, or its object), the unit its panel examines (0: none) and the examination of a unit.
-	virtual uint64 SeatPadTargetKey(const AEILever*& Lever) const { Lever = nullptr; return 0; }
-	virtual uint64 SeatExaminedUnit() const { return 0; }
-	virtual void SeatExamineUnit(uint64 Unit, AActor* Body) {}
-	virtual void SeatStopSelection() {}  // every living selected unit stops
-	// pad_field.gd act() on the pad's soft target (PadAct): a pending spell or belt item cast there (true when
-	// one was pending), Follow it, Use/Steal it (a lever when no unit), or the ordinary click rules on it.
-	// CL-501: the seat's cast of its picked spell or belt item at the pad's spell point, else at its soft target
-	// (true: made, its pick ended). FieldPadCastPending decides around it on every seat.
-	virtual bool SeatPadCastPick(const FVector* Point) { return false; }
-	virtual void SeatPadFollowTarget() {}
-	virtual void SeatPadScienceTarget() {}
-	virtual void SeatPadClickTarget() {}
-	// pad_field.gd _ring_pick on the ring's target (RingPick): the aimed strike, the click rules (bAdd: the
-	// selection toggle), Ctrl's forced attack, the leader's steal, Follow, the examination (none clears it), the
-	// lever, and the ring's ground point (0 move, 1 run, 2 Alt's forced move, 3 Ctrl's swarm move).
-	virtual void SeatRingAim(int32 Part) {}
-	virtual void SeatRingClick(bool bAdd) {}
-	virtual void SeatRingForced() {}
-	virtual bool SeatRingLeaderIsHero() const { return false; }
-	virtual void SeatRingSteal() {}
-	virtual void SeatRingFollow() {}
-	virtual void SeatRingToPadTarget() {}  // "examine": target = t, the ring's target is the soft target (FieldExamineTarget)
-	virtual void SeatRingLever() {}
-	virtual void SeatRingGround(int32 Kind) {}
-	// FieldPadForced, FieldPadOpenRing and FieldRingClick's primitives (CL-444, CL-445, CL-446): game.forced_on as the
-	// seat gives it (a unit's key and shown body, 0: the ground; the host's ForcedClick, a guest's GuestForced); the unit
-	// the seat shows at a screen point made its soft target (game.pick_unit, the pad's leader excluded; false: none);
-	// the ground ahead of the leader (PadAheadFrom over the seat's leader and camera); the ring's target set to the soft
-	// target with that ground; the ring target's unit as the seat shows it (false: none) and whether it is an object.
-	virtual void SeatPadForcedOn(bool bAlt, uint64 Unit, AActor* Body, const FVector* Ground, int32 Aim) {}
-	// FieldForcedOn's primitives (CL-333): the seat's orders for its selection: the move (bGround: tagged as an exit
-	// click), the attack on that unit and the swarm move.
-	virtual void SeatForcedMove(const FVector& To, bool bRun, bool bGround) {}
-	virtual void SeatForcedAttack(const FEIForcedTarget& On, bool bRun, int32 Aim) {}
-	virtual void SeatForcedSwarm(const FVector& To, bool bRun, int32 Aim) {}
-	// FieldOrderOn's primitives (CL-338): the pointer's ground and usable lever; the authority's order on a unit; the
-	// lever's use, the ground move and the village walk of the seat's selection; the selection's edit (bAdd toggles;
-	// true when the unit is selected after it) and its "selected" line. The clicked unit's facts are FieldClickFacts.
+	uint64 SeatExaminedUnit();
+	// Every seat builds a command from the same current unit records. Only submission differs.
+	// One current selection, or the single village walker independent of the selection.
+	bool FieldPrepareOrders(ei::coop::Action Action, const ei::unitview::Record* Target, const FVector& At, bool bRun,
+		int32 Aim, uint64 Only, TFunctionRef<void(const ei::coop::Command&)> Emit) const;
+	bool OrderMove(const FVector& Goal, bool bRun, bool bExitClick = false, TOptional<int32> SwarmAim = {}, uint64 Only = 0);
+	bool FieldUnitOrder(ei::coop::Action Action, uint64 Target = 0, bool bRun = false, int32 Aim = -1);
+	bool FieldSubmitOrder(const ei::coop::Command& Command, const FVector* Ground = nullptr);
+	// Ground is the exact local hit, including elevation. The wire takes its coordinates from Command.
+	virtual bool SeatSubmitOrder(const ei::coop::Command& Command, const FVector* Ground = nullptr) { return false; }
+	FVector OrderPoint = FVector::ZeroVector;
+	double OrderTime = -100.0;
+	void SeatStopSelection();
+	// FieldOrderOn reads the pointer, clicked unit and lever. The authority applies the unit click.
 	// FieldWorldClick's primitives (CL-494): the click's double test (the seat's gesture), the unit under the pointer as
 	// the seat shows it (key 0: none), a picked belt item, Follow's and the picked spell's or item's use on that unit
 	// (the choice ends whatever it found) and the frame's selection.
-	virtual bool SeatClickDouble() { return false; }
-	virtual void SeatFieldUnit(FEIForcedTarget& Out) const {}
+	void FieldPointerTarget(FEIForcedTarget& Out) const;
 	virtual bool SeatBeltPicked() const { return false; }
-	virtual void SeatFollowClick(const FEIForcedTarget& On) {}
+	void SeatFollowClick(const FEIForcedTarget& On);
 	// One follow order to the leader for every other selected unit, through the seat's transport (CL-502).
-	virtual void SeatFollowLeader(uint64 Leader) {}
-	virtual void SeatCastClick(const FEIForcedTarget& On, const FVector* Ground) {}
+	void SeatFollowLeader(uint64 Leader);
 	// The frame's selection; the first own unit inside it in First / FirstBody. False when the frame holds none.
-	virtual bool SeatBoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd, uint64& First, AActor*& FirstBody) { return false; }
-	virtual bool SeatPointerGround(FVector& Out) { return false; }
-	virtual class AEILever* SeatPointerLever() { return nullptr; }
-	virtual bool SeatClickOrder(uint64 Unit, AActor* Body, bool bAdd, bool bDouble, const FVector* Ground, class AEILever* Lever) { return false; }
-	virtual bool SeatUseLever(class AEILever& Lever, bool bRun) { return false; }
-	virtual bool SeatGroundMove(const FVector& To, bool bRun) { return false; }
-	virtual void SeatVillageMove(uint64 Leader, const FVector& Goal, bool bRun) {}
-	virtual bool SeatSelectClicked(uint64 Unit, AActor* Body, bool bAdd) { return false; }
-	virtual void SeatSaySelected(uint64 Unit, AActor* Body) {}
-	// The shared "Selected" acknowledgement of a click, frame or key (PAR-67988e6): the seat's SeatSaySelected.
-	void FieldSaySelected(uint64 Unit, AActor* Body) { ++FieldSelectedSaid; SeatSaySelected(Unit, Body); }
-	int32 FieldSelectedSaid = 0;
-	virtual bool SeatPadTargetAt(float X, float Y) { return false; }
-	virtual FVector SeatPadAhead(const FVector& GroundDir) { return FVector::ZeroVector; }
-	virtual void SeatRingTakeTarget(const FVector& Ground) {}
-	virtual uint64 SeatRingTargetKey() const { return 0; }  // the ring's unit (0: none; FieldRingUnit)
-	virtual bool SeatRingHasLever() const { return false; }
-	// FieldPadPageState's primitives (CL-457; the hero record is SeatRingLeaderIsHero, the aggression
-	// SeatSelectionAggression, the gait SeatLeaderGait, the picked spell SeatArmedSpell): the leader's known spells, the
+	bool SeatBoxSelect(const FVector2D& A, const FVector2D& B, bool bAdd, uint64& First, AActor*& FirstBody);
+	virtual bool SeatClickOrder(uint64 Unit, const TArray<uint64>& Units, bool bAdd, bool bDouble, const FVector* Ground, class AEILever* Lever) { return false; }
+	int32 FieldLeverOrders = 0;
+	bool FieldUseLever(AEILever& Lever, bool bRun, bool bFirstOnly = false);
+	virtual bool SeatUseLever(class AEILever& Lever, bool bRun, const TArray<uint64>& Units) { return false; }
+	bool SeatSelectClicked(uint64 Unit, bool bAdd);
+	// A click, frame or key can request a reply before this seat has a live world.
+	void FieldSaySelected(uint64 Unit, AActor* Body);
+	int32 FieldSelectedSaid = 0;  // requests, including a selection in a held view
+	// FieldPadPageState's primitives (CL-457; the hero record is FieldRingLeaderIsHero, the aggression
+	// SeatSelectionAggression, the gait SeatLeaderGait, the picked spell SeatArmedSpell): the
 	// first eight with whether each may be used (false: no such leader); its equipment, the weapon cells made first for
 	// the weapons page, and the belt item picked for it (false: none); the inventory's records in (the host's always); a
 	// network game (Session.multiplayer_game).
-	virtual bool SeatPadLeaderSpells(uint64 Leader, std::vector<ei::unitview::KnownSpell>& Out) const { return false; }
-	virtual bool SeatPadEquipment(uint64 Leader, bool bWeapons, TSharedPtr<const FEIEquipmentView>& Out, FString& Belt) const { return false; }
-	virtual bool SeatPadInventoryReady() const { return true; }
+	void SeatPadEquipment(uint64 Leader, bool bWeapons, TSharedPtr<const FEIEquipmentView>& Out, int32& BeltSlot) const;
+	virtual bool SeatBagReady() const { return false; }
 	virtual bool SeatNetworkGame() const { return false; }
 	// FieldPadWorldLabels' primitives (CL-458): this player's living units as eyes (game.my_units, UnitFog.range_of);
 	// the unit fog on; zone exit Exit open. Its units are FieldLabelUnits.
-	virtual void SeatLabelEyes(TArray<FEISeatLabelEye>& Out) const {}
+	void SeatLabelEyes(TArray<FEISeatLabelEye>& Out) const;
+	virtual int32 SeatLabelSight(uint64 Unit) const { return 0; }
 	virtual bool SeatLabelFog() const { return false; }
 	virtual bool SeatLabelExitOpen(int32 Exit) const { return false; }
 	// GH-314: whether this seat leads out of exit Exit: the host out of every open exit; a guest by its own hero
 	// (UEICoopSessionSubsystem::GuestLeadsExit, published per exit).
 	virtual bool SeatLeadsExit(int32 Exit) const { return SeatLabelExitOpen(Exit); }
-	// FieldTutorialUsable and FieldVillageName's primitive: this seat has a world to show (a guest: its baseline, its hero
-	// and no host's map). Which screens cover it is every seat's FieldScreenUp (CL-978).
-	virtual bool SeatWorldReady() const { return false; }
-	// FieldKeepRevivedFocus: each own unit and whether it lives.
-	virtual void SeatOwnUnitStates(TArray<TPair<uint64, bool>>& Out) const {}
+	// Baseline and local hero readiness. SeatWorldReady also accounts for travel on either seat.
+	virtual bool SeatWorldLoaded() const { return false; }
+	// A full roster includes the fallen. Read just the selection, in selection order, for direct control.
+	void SeatOwnUnitStates(TArray<FEISeatMember>& Out, bool bSelection = false) const;
+	bool FieldOwnsView(const ei::unitview::Record& View) const;
+	FEISeatMember FieldMember(uint64 Unit, const ei::unitview::Record* View) const;
+	FEISeatMember FieldMember(uint64 Unit) const;
+	// These supply only keys and storage. The host can fill the local scratch record in place.
+	// A replicated seat borrows the current row directly, even when the party contains a corpse.
+	virtual uint64 SeatHeroKey() const { return 0; }
+	virtual void SeatSelectedKeys(std::vector<uint64>& Out) const {}
+	void FieldReadMembers(const std::vector<uint64>& Keys, TArray<FEISeatMember>& Out) const;
+	virtual const ei::unitview::Record* SeatMemberView(uint64 Unit, ei::unitview::Record& Local, EEISeatView Fields = EEISeatView::Member) const { return nullptr; }
+	virtual AActor* SeatMemberBody(uint64 Unit) const { return nullptr; }
+	// The host's party order, as local unit keys or as the published hero and follower entities.
+	virtual void SeatRoster(FEISeatRoster& Out) const {}
 	TSet<uint64> FieldDeadLastTick;
 	// FieldAskLeave: the box may show over the seat's screens; the seat's box widget (made on first use); the
 	// host's single-player pause on opening; the answer (bAsked false: refused without showing).
-	virtual bool SeatLeaveBoxMayShow() const { return false; }
-	virtual class SEIMessageBox* SeatLeaveBox() { return nullptr; }
+	// GameHUD._leave_box is independent of the menu's quit / save questions on every seat.
+	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+	TSharedPtr<class SEITouchActions> TouchActions;
+	TSharedPtr<class SEIGameCursor> GameCursor;
+	void UpdateGameCursor();
+	void ReleaseGameCursor();
+	TSharedPtr<class SEIMessageBox> LeaveBox;
+	TStrongObjectPtr<class UTexture2D> LeaveBoxTexture;
+	class SEIMessageBox* FieldLeaveBox();
 	virtual void SeatLeaveBoxOpened() {}
 	virtual void SeatLeaveAnswered(int32 Exit, bool bYes, bool bAsked) {}
-	// The mouse wheel on every seat: the journal, else the tactical zoom, else (CL-495) the shoulder view's zoom under
-	// direct_control.gd handle_input's gate (usable() and not pointer: FieldDirectControlAllowed), in the seat's view
-	// mode (its own: the local co-op seat has no SeatPadViewMode). Before, the guest asked its own world's pause (which
-	// never stops) and no field gate.
-	void ApplyCameraWheel(class AEICameraPawn* Camera, float Notches, int32 ViewMode, bool bBlocked);
-	void ApplyDirectAttack(AActor& Subject, const EIDirectAim::CameraView& View, bool bTargeting,
-		TFunctionRef<bool()> Strike, TFunctionRef<void(const EIDirectAim::SpellTarget&)> CastAt);
+	virtual void SetupInputComponent() override;
+	void BindCameraAxis();
+	TWeakObjectPtr<UInputComponent> BoundInput;
+	UPROPERTY(Transient) TObjectPtr<class UInputMappingContext> CampaignKeys;
+	UPROPERTY(Transient) TMap<FString, TObjectPtr<class UInputAction>> FieldActions;
+	UPROPERTY(Transient) TObjectPtr<class UInputMappingContext> DirectContext;
+	UPROPERTY(Transient) TObjectPtr<class UInputAction> DirectBlockAction;
+	bool bDirectContextOn = false;
+	void SyncDirectContext(bool bOn);
+	TMap<FString, TArray<FKey>> DirectKeys;
+	bool DirectHeld(const TCHAR* Action) const;
+	void ApplyControlMode();
+	int32 PadViewRequest = -1;
+	// A chosen view persists. Auto device changes and applying the options only request a view.
+	bool bPadViewChosen = false;
+	int32 DirectMode = 1;
+	bool bDirectPointer = false, bDirectWaitNeutral = false;
+	bool bDirectWalking = false;  // the accepted stick gesture, independent of packet refreshes or a path retry
+	bool bDirectCaptured = false, bDirectPointerSeen = false;
+	float DirectHeading = 0.0f, DirectTilt = -7.0f, PostureHeld = -1.0f;
+	FVector2D PadMoveInput = FVector2D::ZeroVector;
+	bool TickDirectView(float DeltaTime);
+	void DirectAction(bool bInteract);
+	void SetDirectMouseLook(bool bOn);
+	void FieldDropDirectLeader(bool bNotify = true);
+	TMap<FString, TArray<FKey>> CameraKeys;
+	uint64 CameraKeyRevision = 0;
+	bool bCameraClassic = false;
+	FVector2D LastMouse = FVector2D::ZeroVector;
+	bool bHaveLastMouse = false;
+	void ApplyDirectAttack(AActor& Subject, const EIDirectAim::CameraView& View, TFunctionRef<bool()> Strike);
 	bool DirectAttackDue(AActor& Subject, bool bTargeting, bool bHeld, bool bPressed);
 	ei::direct::AttackRepeat DirectRepeat;
 	int32 DirectEyeParts = 0;

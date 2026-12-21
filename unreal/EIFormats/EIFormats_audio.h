@@ -260,7 +260,7 @@ const Line* pick(const std::vector<Line>& ls, int roll, int choice);
 // positive answers (0..5, 7..0xa) with the 0x27 lines, its refusals
 // (0xb..0x13, 0x1d) with the 0x28 lines.
 int quietCode(int code, bool named, bool standing);
-// The line a unit's ack says (UEIAudioSubsystem::Say and a guest's GuestSayAck alike, CL-373): the quiet code for
+// The line selected once by UEIAudioSubsystem::Ack for either seat (CL-373). Use the quiet code for
 // a named unit (ei::play::namedUnit: a player unit, or a scripted id in the named range) and its stance.
 inline int ackSaid(int code, long long scriptId, bool playerUnit, bool standing) {
 	return quietCode(code, ei::play::namedUnit(scriptId, playerUnit), standing);

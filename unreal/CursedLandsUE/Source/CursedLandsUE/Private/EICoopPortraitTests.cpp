@@ -3,6 +3,7 @@
 #include "EIUnit.h"
 #include "EICoopReplica.h"
 #include "EIUnitView.h"
+#include "EICharacterView.h"
 #include "EISaveGame.h"
 #include "EIFigureComponent.h"
 #include "EIGraphicsSettings.h"
@@ -18,6 +19,7 @@
 #include "EngineUtils.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include <limits>
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopPortraitViewTest, "CursedLands.Coop.Player.ReadOnlyPortrait",
@@ -118,6 +120,29 @@ bool FEICoopPortraitViewTest::RunTest(const FString& Parameters)
     if (!TestTrue(TEXT("noncampaign thin figure builds"), Unit->SetupGear(Look))) return false;
     TestEqual(TEXT("noncampaign thin figure retains its authored face"), Unit->Figure->PortraitFigure, FString(TEXT("infaunhumath2face")));
     TestTrue(TEXT("noncampaign face retains its chosen complexion"), Unit->Figure->PortraitComplexion.Equals(Look.Complexion));
+    {
+        // Same actor, body and outfit. A campaign face may be replaced by a custom multiplayer face.
+        auto Sheet = EICharacterView::FromNative(Unit);
+        auto& Face = Sheet.Look.appearance;
+        Face.portraitModel = Trained.appearance.portraitModel;
+        Face.portraitComplexion = Trained.appearance.portraitComplexion;
+        if (!TestNotNull(TEXT("character doll with the campaign face"), Portraits->DollCharacter(&Sheet, 0, 2.4f))) return false;
+        TestTrue(TEXT("authored face on the doll"), Portraits->CampDoll.Figure->PortraitComplexion.Equals(Stats.Complexion, 1.e-4));
+        const int32 CountBefore = Portraits->DollsBuilt;
+        Sheet.Look = EIUnitView::ReadLocalPortrait(*Unit);
+        if (!TestNotNull(TEXT("same character with a chosen face"), Portraits->DollCharacter(&Sheet, 0, 2.4f))) return false;
+        TestTrue(TEXT("the doll refreshes the face without a body change"),
+            Portraits->CampDoll.Figure->PortraitComplexion.Equals(Agility.Build, 1.e-4));
+        TestEqual(TEXT("the face alone rebuilds the doll once"), Portraits->DollsBuilt, CountBefore + 1);
+        auto Display = Sheet.Look;
+        Display.appearance.portraitComplexion = Trained.appearance.portraitComplexion;
+        if (!TestNotNull(TEXT("inspecting the authored face"), Portraits->PanelFigureView(Subject, Display, Unit->Figure, 2.4f, 1))) return false;
+        if (!TestNotNull(TEXT("inspecting the chosen face"), Portraits->PanelFigureView(Subject, Sheet.Look, Unit->Figure, 2.4f, 1))) return false;
+        TestTrue(TEXT("the panel refreshes the face without a body change"),
+            Portraits->PanelDoll.Figure->PortraitComplexion.Equals(Agility.Build, 1.e-4));
+        Portraits->ReleaseDoll();
+        Portraits->ReleasePanelFigure();
+    }
     TestNotNull(TEXT("restore the native portrait before animation checks"), Portraits->FaceView(Subject, View, Cell, 1));
     auto PanelView=View;PanelView.hasPanelScale=true;PanelView.infoScale=1.37f;PanelView.altitude=.42f;
     PanelView.appearance.ownArmors=false;PanelView.appearance.armors.clear();PanelView.appearance.ownWeapons=false;PanelView.appearance.weapons.clear();
@@ -166,6 +191,15 @@ bool FEICoopPortraitViewTest::RunTest(const FString& Parameters)
         TestTrue(TEXT("the panel's figure has the unit's parts"), Ours.Num() > 0 && Ours.Num() == Theirs.Num());
         TestEqual(TEXT("and each stands as the unit's does"), Apart, 0);
         TestTrue(TEXT("the panel's figure shows the unit's wounds"), FMemory::Memcmp(Doll->WoundLevelsShown(), Hurt, sizeof(Hurt)) == 0);
+        // GH-352: copying the six levels alone can leave a clean preview. Check the actual capture materials.
+        TestTrue(TEXT("the field figure paints the wound layer"), Shown->WoundedParts() > 0);
+        TestTrue(TEXT("the panel paints the wound layer"), Doll->WoundedParts() > 0);
+        for (const auto& Skin : Portraits->UnlitSkins)
+        {
+            float On = 0;
+            if (Skin.Value && Skin.Value->GetScalarParameterValue(FHashedMaterialParameterInfo(TEXT("WoundOn")), On))
+                TestEqual(TEXT("the wound did not stain a shared skin"), On, 0.0f);
+        }
         TestEqual(TEXT("and its cut limb"), Doll->SeveredMask(), Cut);
         Shown->SetWounds(Whole);
         Shown->SetSevered(0, false);
@@ -174,6 +208,7 @@ bool FEICoopPortraitViewTest::RunTest(const FString& Parameters)
         Portraits->PanelFigure(Unit, 2.4f, 1);
         TestTrue(TEXT("a healed unit's panel figure is whole again"),
             FMemory::Memcmp(Portraits->PanelDoll.Figure->WoundLevelsShown(), Whole, sizeof(Whole)) == 0 && Portraits->PanelDoll.Figure->SeveredMask() == 0);
+        TestEqual(TEXT("healing clears the painted layer"), Portraits->PanelDoll.Figure->WoundedParts(), 0);
     }
     {
         // GAP-60bc08f: the stage captures the parts drawn as morph meshes (a Will-o'-wisp's are all such).
@@ -194,6 +229,42 @@ bool FEICoopPortraitViewTest::RunTest(const FString& Parameters)
         Wisp->Destroy();
         Portraits->PanelFigure(Unit, 2.4f, 1);
     }
+    {
+        // GH-364: the same body, equipment and prototype with only the story face changed.
+        auto* Naya = World->SpawnActor<AEIUnit>();
+        Naya->Prototype = TEXT("Human Mercenary Thief");
+        const auto NayaStats = Data->UnitStats(Naya->Prototype);
+        Naya->ApplyStats(NayaStats);
+        FEIUnitSpawn Twin;
+        Twin.Prototype = Naya->Prototype;
+        Twin.Template = NayaStats.Figure;
+        Twin.Complexion = NayaStats.Complexion;
+        if (!TestTrue(TEXT("Naya's own model"), Naya->SetupGear(Twin))) return false;
+        auto Shown = EIUnitView::ReadLocalPortrait(*Naya);
+        if (!TestNotNull(TEXT("Naya in the panel"), Portraits->PanelFigure(Naya, 2.4f, 1))) return false;
+        const FString Named = Naya->Figure->PortraitTexture;
+        TestEqual(TEXT("original face on the unit panel"), Portraits->PanelDoll.Figure->PortraitTexture, Named);
+        auto Sheet = EICharacterView::FromNative(Naya);
+        if (!TestNotNull(TEXT("original face on the camp doll"), Portraits->DollCharacter(&Sheet, 0, 2.4f))) return false;
+        const int32 OriginalDolls = Portraits->DollsBuilt;
+        Portraits->DollCharacter(&Sheet, 0.1f, 2.4f);
+        TestEqual(TEXT("turning reuses the same doll"), Portraits->DollsBuilt, OriginalDolls);
+        Sheet.Look.appearance.skin = ei::gear::PlainSkin;
+        if (!TestNotNull(TEXT("same character with a plain face"), Portraits->DollCharacter(&Sheet, 0, 2.4f))) return false;
+        TestTrue(TEXT("doll shows the race's plain face"), Portraits->CampDoll.Figure->PortraitTexture.EndsWith(TEXT("15")));
+        TestEqual(TEXT("changing the skin rebuilds exactly one doll"), Portraits->DollsBuilt, OriginalDolls + 1);
+        Shown.appearance.skin = ei::gear::PlainSkin;
+        if (!TestNotNull(TEXT("story face in the same slot"), Portraits->PanelFigureView(Naya, Shown, Naya->Figure, 2.4f, 1))) return false;
+        TestTrue(TEXT("panel shows the race's plain face"), Portraits->PanelDoll.Figure->PortraitTexture.EndsWith(TEXT("15")));
+        Shown.appearance.skin = -1;
+        Portraits->PanelFigureView(Naya, Shown, Naya->Figure, 2.4f, 1);
+        TestEqual(TEXT("switching only the face invalidates the cached panel"), Portraits->PanelDoll.Figure->PortraitTexture, Named);
+        Sheet.Look.appearance.skin = -1;
+        Portraits->DollCharacter(&Sheet, 0.2f, 2.4f);
+        TestEqual(TEXT("the named face comes back"), Portraits->CampDoll.Figure->PortraitTexture, Named);
+        Portraits->ReleaseDoll();
+        Naya->Destroy();
+    }
     auto* Replica = World->SpawnActor<AEICoopReplica>();
     if (!TestNotNull(TEXT("guest has a displayed replica"), Replica)) return false;
     if (!TestTrue(TEXT("replica has the same figure as the published look"), Replica->Figure->SetupGear(
@@ -206,6 +277,7 @@ bool FEICoopPortraitViewTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("the guest inspector follows the shown body's per-part pose"), Portraits->PanelDoll.Figure->FollowsPose());
     TestTrue(TEXT("guest preview copies speech"), Portraits->PanelDoll.Figure->IsSpeaking());
     TestEqual(TEXT("guest preview copies the displayed wound"), Portraits->PanelDoll.Figure->WoundLevelsShown()[1], uint8(2));
+    TestTrue(TEXT("the guest preview paints the wound layer"), Portraits->PanelDoll.Figure->WoundedParts() > 0);
     Replica->Figure->SetSpeaking(false);
     Portraits->PanelFigureView(Replica, PanelView, Replica->Figure, 2.4f, 1);
     TestFalse(TEXT("guest preview ends speech with its source"), Portraits->PanelDoll.Figure->IsSpeaking());
@@ -223,17 +295,31 @@ bool FEICoopPortraitViewTest::RunTest(const FString& Parameters)
     if (!TestNotNull(TEXT("equipped guest preview builds"), Equipped)) return false;
     const auto* EquippedTarget = Portraits->PanelDoll.Target;
     const int32 EquippedBuilds = Portraits->PanelFiguresBuilt;
+    FEICharacterView EquippedSheet;
+    EquippedSheet.Ready = true;
+    EquippedSheet.Equipment.Entity = PanelView.identity.entity;
+    EquippedSheet.Equipment.Epoch = PanelView.identity.epoch;
+    EquippedSheet.Look = PanelView;
+    if (!TestNotNull(TEXT("guest's equipped camp doll"), Portraits->DollCharacter(&EquippedSheet, 0, 3.6f))) return false;
+    const int32 EquippedDolls = Portraits->DollsBuilt;
     PanelView.appearance.armors[0] = "uniquegipathadagan plate.adamantium|regeneration{ic;e2;e2;e2}@0~196.5";
     PanelView.appearance.weapons[0] = "spiked club.meteoric@3192.125";
     TestTrue(TEXT("wear and spent charges keep the live preview and render target"),
         Portraits->PanelFigureView(Subject, PanelView, Unit->Figure, 3.6f, 1.0f) == Equipped
             && Portraits->PanelDoll.Target == EquippedTarget);
     TestEqual(TEXT("equipment state updates do not rebuild the guest preview"), Portraits->PanelFiguresBuilt, EquippedBuilds);
+    EquippedSheet.Look = PanelView;
+    Portraits->DollCharacter(&EquippedSheet, 0, 3.6f);
+    TestEqual(TEXT("wear and spent charges keep the guest's camp doll"), Portraits->DollsBuilt, EquippedDolls);
     const int32 BeforeReplacement = Portraits->PanelFiguresBuilt;
     PanelView.appearance.armors[0] = "hadagan highest plate.steel";
     TestNotNull(TEXT("changing layers still draws the updated preview"),
         Portraits->PanelFigureView(Subject, PanelView, Unit->Figure, 3.6f, 1.0f));
     TestEqual(TEXT("changing the worn plate rebuilds the guest preview"), Portraits->PanelFiguresBuilt, BeforeReplacement + 1);
+    EquippedSheet.Look = PanelView;
+    Portraits->DollCharacter(&EquippedSheet, 0, 3.6f);
+    TestEqual(TEXT("the new plate rebuilds the doll once"), Portraits->DollsBuilt, EquippedDolls + 1);
+    Portraits->ReleaseDoll();
     PanelView.hasPanelScale=false;
     TestNull(TEXT("missing host display metadata cannot invent a prototype ruler"),Portraits->PanelFigureView(Subject,PanelView,nullptr,1,1));
     TestNull(TEXT("unavailable panel releases its actual capture"),Portraits->PanelDoll.Figure);

@@ -92,6 +92,10 @@ bool FEIReviveApproachTest::RunTest(const FString& Parameters)
 	AEIUnit* Helper = SpawnHero(At - FVector(600.0, 0.0, 0.0));
 	AEIUnitAI* AI = World->SpawnActor<AEIUnitAI>();
 	if (!TestTrue(TEXT("a fallen hero and a helper"), Body && Helper && AI)) return false;
+	auto* Host = World->SpawnActor<AEIPlayerController>();
+	if (!TestNotNull(TEXT("party controller for the approach"), Host)) return false;
+	World->AddController(Host);
+	Host->SetParty({Helper, Body});
 	AI->Possess(Helper);
 	Body->Kill();
 	if (!TestTrue(TEXT("the helper can help the body up"), !Body->IsAlive() && Helper->CanHelpUp(Body))) return false;
@@ -295,7 +299,7 @@ bool FEIFollowSelfReleaseTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("A follows B"), AiA->PartyLeaderUnit() == B)) return false;
 	PC->SetParty({A, B});
 	PC->Selected = {A, B};
-	PC->FollowOn(A);
+	PC->SeatFollowClick({uint64(A->GetUniqueID()), A});
 	TestTrue(TEXT("B follows A"), AiB->PartyLeaderUnit() == A);
 	TestFalse(TEXT("and A, clicked, stops following B (before: kept it, the two following each other)"), AiA->FollowsPartyLeader());
 	// The follow-leader key is a formation follow: the leader keeps its own order.

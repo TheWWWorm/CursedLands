@@ -162,7 +162,7 @@ bool AEICampaignViewController::FieldWikiPointerContext(FString& Page, FString& 
 {
  Page.Reset();Item.Reset();
  float X=0,Y=0;int32 W=0,H=0;
- if(!SeatWikiPointer(X,Y))return false;
+ if(!FieldPointerAt(X,Y))return false;
  GetViewportSize(W,H);
  return FieldWikiContextAt(X,Y,W,H,Page,Item);
 }
@@ -178,34 +178,20 @@ bool AEICampaignViewController::FieldWikiContextAt(float X,float Y,int32 W,int32
  Item=Hud->WikiItemAt(X,Y,float(W),float(H));
  if(!Item.IsEmpty())return true;
  // PartyFaces.wiki_context (party_faces.gd:321, every peer): a party face is its unit's page. CL-421: the seat's own
- // faces (SeatCursorFace); AEIHUD::WikiContextAt asked the host's strip on every seat, so a guest's faces had none.
+ // faces (FieldCursorFace); AEIHUD::WikiContextAt asked the host's strip on every seat, so a guest's faces had none.
  FEISeatCursorFace Face;
- if(SeatCursorFace(X,Y,W,H,Face))
+ if(FieldCursorFace(X,Y,W,H,Face))
  {
   if(Face.Prototype.IsEmpty())return false;
   Page=TEXT("creature/")+Face.Prototype.ToLower();
   return true;
  }
  if(Hud->CursorOverHud(X,Y,float(W),float(H)))return false;
- const FString Prototype=SeatWikiCreature();
- if(Prototype.IsEmpty())return false;
- Page=TEXT("creature/")+Prototype.ToLower();
+ FEISeatUnit Unit;
+ const uint64 Key=FieldPointerUnit();
+ if(!Key || !SeatUnit(Key,Unit) || Unit.Prototype.IsEmpty())return false;
+ Page=TEXT("creature/")+Unit.Prototype.ToLower();
  return true;
-}
-
-FString AEIPlayerController::SeatWikiCreature()
-{
- // The host's unit under its pointer (game.pick_unit).
- const AEIUnit* Unit=HoveredUnit();
- return Unit?Unit->Prototype:FString();
-}
-
-FString AEICoopPlayerController::SeatWikiCreature()
-{
- // The replica under the guest's pointer: the prototype in the authority's record.
- const int64 Id=HUDUnderCursor();
- const auto* View=Id?HUDView(Id):nullptr;
- return View?FString(UTF8_TO_TCHAR(View->appearance.prototype.c_str())):FString();
 }
 
 namespace EIWiki

@@ -1045,7 +1045,7 @@ bool DefeatCommand(UEICoopFrontend* Fe, const FString& Stage, FJsonObject& Repor
 	{
 		const auto& View = PC->GuestRecord();
 		if (!PC->HasGameplayBaseline() || !View.bHero) return false;
-		const auto Notice = PC->GuestDeathNotice();
+		const auto Notice = PC->FieldDeathNotice();
 		ReadNotice(Notice);
 		Row->SetBoolField(TEXT("panel"), Notice && Notice->IsUp());
 		Row->SetBoolField(TEXT("alive"), PC->GuestHeroAlive());
@@ -1153,8 +1153,7 @@ bool LmpRevivalCommand(UEICoopFrontend* Fe, const FString& Stage, FJsonObject& R
 			if (!Fallen || !PC->GuestHeroAlive()) return false;
 			const int64 Entity = int64(Fallen->identity.entity);
 			Row->SetStringField(TEXT("clicked_entity"), LexToString(Entity));
-			Row->SetBoolField(TEXT("clicked"), EICoopGuest::Send(PC, ei::coopguest::Order::Click,
-				FString(), FString(), FString(), {}, {}, false, Entity));
+			Row->SetBoolField(TEXT("clicked"), PC->FieldOrderOn(uint64(Entity), PC->HUDSubject(Entity), false, false, false));
 		}
 		// The hero's pools and life as the guest shows them: its view (CL-36).
 		const auto* Own = PC->GuestOwnView(PC->GuestOwnEntity());
@@ -1875,17 +1874,15 @@ bool Do(UEICoopFrontend* Fe, const FString& Cmd, const FString& Rest, FJsonObjec
 	// then it closes (GitHub #189: no map, only a map, or no screen at the base).
 	if (Cmd == TEXT("lmp_quests"))
 	{
-		// The same journal belongs to the local game mode or the guest controller.
-		auto* GuestPC = Mode ? nullptr : Cast<AEICoopSessionPlayerController>(Instance->GetFirstLocalPlayerController());
-		if (!Mode && !GuestPC) {Result = TEXT("no play mode");}
+		auto* QuestSeat = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController());
+		if (!QuestSeat) {Result = TEXT("no play mode");}
 		else if (Rest == TEXT("open"))
 		{
-			if (Mode) Mode->OpenQuests();
-			else GuestPC->GuestOpenQuests();
+			QuestSeat->SeatOpenQuests();
 		}
 		else
 		{
-			const TSharedPtr<SEIZoneObjectives> O = Mode ? Mode->Objectives : GuestPC->GuestObjectives();
+			const auto O = QuestSeat->FieldObjectives();
 			const bool bUp = O.IsValid() && O->IsUp();
 			Report.SetBoolField(Rest + TEXT("_quests_up"), bUp);
 			Report.SetStringField(Rest + TEXT("_quests_zone"), bUp ? O->Zone : FString());

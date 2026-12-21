@@ -25,6 +25,8 @@ EI_TEST_CASE(coopViewIndependentStreams,"Coop reliable metadata version independ
     meta.appearance.ownArmors=true;meta.appearance.armors.clear();
     CHECK(stream.metadata(meta)==Decision::Accepted);CHECK(stream.metadataVersion()==2);CHECK(stream.motionSerial()==900);
     const auto* record=stream.read();CHECK(record && ei::unitview::valid(*record));
+    CHECK(stream.read(1,49)==record);
+    CHECK(!stream.read(2,49) && !stream.read(1,50) && !stream.read(1,49+(uint64_t(1)<<40)));
     CHECK(record->feet[0]==900 && record->health==140 && record->body[2].current==-12);
     CHECK(record->maxHealth==250 && record->name.value=="Alice" && record->appearance.ownArmors);
     CHECK(stream.motion(viewMotion(1,1,901))==Decision::StaleMetadata);
@@ -115,11 +117,34 @@ EI_TEST_CASE(coopViewTargetFacts,"interaction target facts survive independent m
  CHECK(stream.read()->targetTraits==1);
  meta.version=2;meta.targetTraits=2;CHECK(stream.metadata(meta)==Decision::Accepted);
  CHECK(stream.read()->targetTraits==2 && !stream.read()->alive);
+ CHECK(ei::unitview::hasTrait(stream.read()->targetTraits, ei::unitview::TargetTrait::PartyHero));
+ CHECK(!ei::unitview::hasTrait(stream.read()->targetTraits, ei::unitview::TargetTrait::Lootable));
  meta.version=3;meta.targetTraits=4;CHECK(stream.metadata(meta)==Decision::Invalid);
  CHECK(stream.read()->targetTraits==2 && stream.metadataVersion()==2);
  meta.targetTraits=0;CHECK(stream.metadata(meta)==Decision::Accepted);CHECK(stream.read()->targetTraits==0);
 }
 
+EI_TEST_CASE(coopViewCastStage,"cast stage follows the pose across delays, cancellation and release") {
+    using namespace ei::coopview;
+    using ei::unitview::CastStage;
+    Stream stream;
+    CHECK(stream.prepare(1));
+    CHECK(stream.baseline(viewMetadata(),viewMotion()));
+    CHECK(stream.read()->castStage==CastStage::Idle);
+    auto pose=viewMotion(1,1,2);
+    pose.castStage=CastStage::Queued;
+    CHECK(stream.motion(pose)==Decision::Accepted && stream.read()->castStage==CastStage::Queued);
+    pose.serial=3;pose.castStage=CastStage(3);
+    CHECK(stream.motion(pose)==Decision::Invalid && stream.read()->castStage==CastStage::Queued);
+    pose.castStage=CastStage::Playing;pose.metadata=2;
+    CHECK(stream.motion(pose)==Decision::QueuedFutureMetadata);
+    CHECK(stream.read()->castStage==CastStage::Queued);
+    CHECK(stream.metadata(viewMetadata(1,2))==Decision::Accepted && stream.read()->castStage==CastStage::Playing);
+    pose.serial=4;pose.castStage=CastStage::Idle;
+    CHECK(stream.motion(pose)==Decision::Accepted && stream.read()->castStage==CastStage::Idle);
+    pose.serial=3;pose.castStage=CastStage::Playing;
+    CHECK(stream.motion(pose)==Decision::StaleMotion && stream.read()->castStage==CastStage::Idle);
+}
 EI_TEST_CASE(coopViewCombatFeedback,"combat feedback preserves independent weapon and action revisions") {
  using namespace ei::coopview;
  auto meta=viewMetadata();meta.weaponRange=75;meta.weaponReach=2400;meta.ranged=true;

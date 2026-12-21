@@ -1,8 +1,12 @@
 // Co-op menu driver: Do's unit, talk, map, belt, HUD and session commands (the camp's in EICoopMenuDriverCampCommands.cpp).
 #include "EICoopMenuDriver.h"
 #include "EICoopMenuDriverInternal.h"
+#include "EIAudioSubsystem.h"
+#include "EIGameData.h"
+#include "EIFormats_audio.h"
 #include "EIUnitAI.h"
 #include "EIUnitView.h"
+#include "EIZoneObjectives.h"
 #include "EICoopSessionSubsystem.h"
 #include "EIText.h"
 #include "EIGameplaySettings.h"
@@ -13,6 +17,7 @@
 #include "EILmpWorlds.h"
 #include "EILmp.h"
 #include "EIUnitFog.h"
+#include "EISpells.h"
 #include "EIBriefings.h"
 #include "EIGridNav.h"
 #include "EICoopPlayerController.h"
@@ -25,11 +30,183 @@
 
 namespace EICoopMenuDriver
 {
+static bool RunPartyTravelCommands(FCoopMenuDriverState& D, UWorld* World, const FString& Cmd, const FString& Rest,
+	AEICoopSessionPlayerController* PC, AEIPlayGameMode* Mode, FString& Result)
+{
+	if ((Cmd == TEXT("partycontrol") || Cmd == TEXT("movecompanion")) && PC)
+	{
+		// Read and command companions through the actual guest HUD. When
+		// connected to a headless campaign one seat also commands Zak.
+		const auto Context = PC->HUDContext();
+		int32 Controlled = 0;
+		int64 Companion = 0;
+		for (const int64 Id : PC->HUDSubjects())
+		{
+			const auto* View = PC->HUDView(Id);
+			if (!View || !ei::unitview::canSelectOwned(*View, Context.player, Context.epoch)) continue;
+			++Controlled;
+			if (Id != PC->GuestOwnEntity() && (!Companion || Id < Companion)) Companion = Id;
+		}
+		TArray<FString> Args;
+		Rest.ParseIntoArrayWS(Args);
+		const FString Label = Args.Num() ? Args[0] : Cmd;
+		Record(D, Label + TEXT("_controlled"), Controlled);
+		// The second placed unit in the opening zone is a goblin. Read its
+		// real maximum HP as the player count changes.
+		if (const auto* View = PC->HUDView(2))
+		{
+			D.Report->SetNumberField(Label + TEXT("_unit_2_max_hp"), View->maxHealth);
+			D.Report->SetStringField(Label + TEXT("_unit_2_prototype"), UTF8_TO_TCHAR(View->appearance.prototype.c_str()));
+		}
+		const auto* Body = Companion ? PC->HUDSubject(Companion) : nullptr;
+		if (Body)
+		{
+			const FVector At = Body->GetActorLocation();
+			D.Report->SetNumberField(Label + TEXT("_companion_x"), At.X);
+			D.Report->SetNumberField(Label + TEXT("_companion_y"), At.Y);
+			const auto* View = PC->HUDView(Companion);
+			D.Report->SetBoolField(Label + TEXT("_move_enabled"), View && ei::unitview::canRequest(*View, Context.player, Context.epoch, ei::unitview::Action::Move));
+			if (View) D.Report->SetNumberField(Label + TEXT("_companion_hp"), View->health);
+			if (Cmd == TEXT("movecompanion"))
+			{
+				ei::coop::Command Move;
+				Move.action = ei::coop::Action::Move;
+				Move.actor = uint64(Companion);
+				Move.x = Args.Num() == 3 ? FCString::Atod(*Args[1]) : At.X / 100. + 4.;
+				Move.y = Args.Num() == 3 ? FCString::Atod(*Args[2]) : -At.Y / 100.;
+				Move.run = true;
+				if (!PC->SelectHUD(Companion)) Result = TEXT("selection refused");
+				else if (!PC->SubmitHUD(Move)) Result = TEXT("move refused");
+			}
+		}
+		else if (Cmd == TEXT("movecompanion")) Result = TEXT("no companion");
+	}
+	else if (Cmd == TEXT("mapreport"))
+	{
+		const auto* MapSeat = World ? Cast<AEICampaignViewController>(World->GetFirstPlayerController()) : nullptr;
+		const AEITravelMap* Map = MapSeat ? MapSeat->FieldTravelMap() : nullptr;
+		D.Report->SetBoolField(Rest + TEXT("_map_open"), Map && Map->IsOpen());
+		D.Report->SetBoolField(Rest + TEXT("_map_readonly"), Map && Map->bReadOnly);
+		if (Map)
+		{
+			Record(D, Rest + TEXT("_map_pieces"), Map->Pieces);
+			Record(D, Rest + TEXT("_map_picks"), Map->Picks);
+			D.Report->SetStringField(Rest + TEXT("_map_picked"), Map->Picked);
+			D.Report->SetStringField(Rest + TEXT("_map_allod"), Map->Allod);
+			const auto Page = Map->CoverPage.Pin();
+			D.Report->SetBoolField(Rest + TEXT("_map_objectives"), Page && Page->IsUp());
+			D.Report->SetBoolField(Rest + TEXT("_map_may_confirm"), Page && Page->IsUp() && Page->bMayConfirm);
+		}
+	}
+	else if (Cmd == TEXT("mapobjectives") || Cmd == TEXT("mapconfirm"))
+	{
+		const auto* MapSeat = World ? Cast<AEICampaignViewController>(World->GetFirstPlayerController()) : nullptr;
+		AEITravelMap* Map = MapSeat ? MapSeat->FieldTravelMap() : nullptr;
+		if (!Map || !Map->IsOpen()) Result = TEXT("no map");
+		else if (Cmd == TEXT("mapobjectives") && Map->OnObjectives) Map->OnObjectives(Rest);
+		else if (const auto Page = Map->CoverPage.Pin(); Page && Page->IsUp()) Page->ClickAt(Page->ControlPoint(0));
+		else Result = TEXT("no page");
+	}
+	else if (Cmd == TEXT("mapclick") && (PC || Mode))
+	{
+		// A press on the first offered piece uses the map's own permission check.
+		const auto* MapSeat = World ? Cast<AEICampaignViewController>(World->GetFirstPlayerController()) : nullptr;
+		AEITravelMap* Map = MapSeat ? MapSeat->FieldTravelMap() : nullptr;
+		if (Map && Map->IsOpen())
+		{
+			Map->SmokePressFirst();
+		}
+		else Result = TEXT("no map");
+	}
+	else if (Cmd == TEXT("mapcamp") && PC)
+	{
+		AEITravelMap* Map = PC->FieldTravelMap();
+		if (Map && Map->OnCamp) Map->OnCamp();else Result = TEXT("no map");
+	}
+	else if (Cmd == TEXT("walkexit") && PC)
+	{
+		// The own hero to the first open exit area, the HUD's checked move.
+		const auto* Day = UEIDaylightSubsystem::Get(World);
+		const int64 Self = PC->GuestOwnEntity();
+		bool bSent = false;
+		D.Report->SetStringField(TEXT("guest_zone_type"), Day ? UTF8_TO_TCHAR(Day->Zone.type.c_str()) : TEXT("none"));
+		if (Day && Self > 0)
+		{
+			for (const ei::daylight::ZoneExit& E : Day->Zone.exits)
+			{
+				if (!E.hasRemove || E.to == "none") continue;
+				PC->SelectHUD(Self);
+				ei::coop::Command Command;
+				Command.action = ei::coop::Action::Move;
+				Command.actor = uint64(Self);
+				// SeatInteractExit tags the exit. A plain ground order is
+				// clamped to the village circle before it can reach the gate.
+				Command.aim = int32(&E - Day->Zone.exits.data());
+				Command.x = (E.removeRect[0] + E.removeRect[2]) * 0.5f;
+				Command.y = (E.removeRect[1] + E.removeRect[3]) * 0.5f;
+				Command.run = true;
+				bSent = PC->SubmitHUD(Command);
+				D.Report->SetStringField(TEXT("walk_exit"), UTF8_TO_TCHAR(E.to.c_str()));
+				break;
+			}
+		}
+		if (!bSent) Result = TEXT("refused");
+	}
+	else return false;
+	return true;
+}
+
+static bool RunFieldLogCommands(FCoopMenuDriverState& D, UGameInstance* Instance, UWorld* World,
+	const TSharedPtr<SEICoopOverlay>& Overlay, const FString& Cmd, const FString& Rest, AEIPlayGameMode* Mode, FString& Result)
+{
+	if (Cmd == TEXT("closing_log_line"))
+	{
+		auto* Seat = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
+		auto* Hud = Seat ? Cast<AEIHUD>(Seat->GetHUD()) : nullptr;
+		if (!Hud || !Overlay.IsValid() || !Hud->MessageLog().open || !Hud->IsFieldLogShown()) Result = TEXT("open Messages first");
+		else
+		{
+			// A message can arrive in the frame that the player starts closing the window.
+			Hud->KeyLog(0);
+			D.Report->SetBoolField(TEXT("closing_log_visible"), Hud->IsFieldLogShown() && !Hud->MessageLog().open);
+			Seat->FieldSeatMessage(Rest);
+			D.Report->SetStringField(TEXT("closing_overlay"), Overlay->LastLine());
+			const auto* GS = World->GetGameState<AEIPlayGameState>();
+			Record(D, TEXT("closing_lines"), GS ? GS->Messages.FilterByPredicate([&](const FEIMessage& M) { return M.Text == Rest; }).Num() : 0);
+		}
+	}
+	else if (Cmd == TEXT("quickreport"))
+	{
+		const auto* GS = World->GetGameState<AEIPlayGameState>();
+		if (!GS) Result = TEXT("no game state");
+		else
+		{
+			const auto Count = [GS](const TCHAR* Key)
+			{
+				const FString Text = EIText::T(Key);
+				return GS->Messages.FilterByPredicate([&](const FEIMessage& M) { return M.Text == Text; }).Num();
+			};
+			Record(D, Rest + TEXT("_missing"), Count(TEXT("No quick save.")));
+			Record(D, Rest + TEXT("_failed"), Count(TEXT("Could not load the game.")));
+		}
+	}
+	else if (Cmd == TEXT("fieldlog") || (Cmd == TEXT("hostlog") && Mode))
+	{
+		// The message window key on this seat (0: Messages, 1: Collected Items).
+		if (auto* Hud = Cast<AEIHUD>(Instance->GetFirstLocalPlayerController(World)->GetHUD())) Hud->KeyLog(FCString::Atoi(*Rest));
+		else Result = TEXT("no hud");
+	}
+	else return false;
+	return true;
+}
+
 // Do's commands, part 5: kills, clicks on units, talks, the travel map, merged saves, the journal and variables.
 bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Line, UGameInstance* Instance, UWorld* World,
 	TSharedPtr<SEINetworkPanel>& Screen, TSharedPtr<SEICoopOverlay>& Overlay, FString& Cmd, FString& Rest,
 	AEICoopSessionPlayerController* PC, AEIPlayGameMode* Mode, FString& Result)
 {
+	if (RunPartyTravelCommands(D, World, Cmd, Rest, PC, Mode, Result)) return true;
+	if (RunFieldLogCommands(D, Instance, World, Overlay, Cmd, Rest, Mode, Result)) return true;
 	if (Cmd == TEXT("kill") && Mode)
 	{
 		// A test's quick death through the normal death path: "kill guest" / "kill host" / "kill merc2" (a hired
@@ -142,22 +319,47 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		AEIUnit* Host = AEIPlayGameMode::MainHero(Mode);
 		AEIUnit* Body = Guests.IsEmpty() ? nullptr : Guests[0];
 		if (!Body || !Host || !Mode->Map) { Result = TEXT("no guest hero"); return true; }
+		auto* Hostility = UEIHostilitySubsystem::Get(World);
+		if (!Hostility) { Result = TEXT("no hostility service"); return true; }
+		// The watched NPC and the later spawns are enemies of both heroes. Only
+		// the observing player differs. Stop any previous combat orders.
+		const auto Enemy = [&](AEIUnit& Unit)
+		{
+			Unit.PeaceSides.Remove(Body->Side);
+			Unit.PeaceSides.Remove(Host->Side);
+			Hostility->Register(&Unit);
+			Hostility->RestoreMask(&Unit, {Body->Side, Host->Side});
+			if (auto* AI = Cast<AEIUnitAI>(Unit.GetController()))
+			{
+				AI->ScriptStop();
+				AI->SetActorTickEnabled(false);
+			}
+		};
 		if (Rest == TEXT("setup"))
 		{
 			AEIUnit* Far = nullptr;
 			double FarD = 0.0;
 			for (AEIUnit* U : Mode->Units)
 			{
-				if (!U || U->bPlayerUnit || !U->IsAlive() || U->bScriptHidden) continue;
+				if (!U || U->bPlayerUnit || !U->IsAlive() || U->bScriptHidden
+					|| U->Side < 0 || U->Side >= 32 || !Cast<AEIUnitAI>(U->GetController())) continue;
 				const double Dist = FVector::Dist2D(U->GetActorLocation(), Host->GetActorLocation());
 				if (!Far || Dist > FarD) { Far = U; FarD = Dist; }
 			}
 			const ei::Terrain* Land = Mode->Map->TerrainData();
 			if (!Far || !Land) { Result = TEXT("no npc"); return true; }
 			Watched = Far;
+			// Isolate a single enemy. The normal fog pass still decides who sees it.
+			for (AEIUnit* U : Mode->Units)
+				if (U && U != Far && U != Body && U != Host)
+				{
+					U->PeaceSides.AddUnique(Body->Side);
+					U->PeaceSides.AddUnique(Host->Side);
+				}
+			Host->bAggressive = Body->bAggressive = false;
 			Far->Buffs["silence"].ticks = 3600;
 			D.Report->SetNumberField(TEXT("lmpfog_watched"), Session->EntityOf(Far));
-			if (auto* NpcAI = Cast<AEIUnitAI>(Far->GetController())) NpcAI->ScriptStop();
+			Enemy(*Far);
 			if (auto* AI = Cast<AEIUnitAI>(Body->GetController())) AI->ScriptStop();
 			if (auto* AI = Cast<AEIUnitAI>(Host->GetController())) AI->ScriptStop();
 			const float SizeX = float(Land->sectorsX * ei::Terrain::SECTOR), SizeY = float(Land->sectorsY * ei::Terrain::SECTOR);
@@ -207,7 +409,7 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 				AEIUnit* Unit = AEIPlayGameMode::SpawnUnitIn(World, Spawn, false);
 				if (!Unit) continue;
 				Mode->Units.Add(Unit);  // as AEIPlayGameMode::SpawnUnit: the zone's units, sent to the guests
-				if (auto* AI = Cast<AEIUnitAI>(Unit->GetController())) AI->ScriptStop();
+				Enemy(*Unit);
 				++Made;
 				GuestM = FMath::Min(GuestM, FVector::Dist2D(Unit->GetActorLocation(), Body->GetActorLocation()) / 100.0);
 				HostM = FMath::Max(HostM, FVector::Dist2D(Unit->GetActorLocation(), Host->GetActorLocation()) / 100.0);
@@ -220,10 +422,56 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		const AEIUnit* N = Watched.Get();
 		const UEIUnitFogSubsystem* Fog = UEIUnitFogSubsystem::Get(World);
 		if (!N || !Fog) { Result = TEXT("no npc"); return true; }
+		if (Rest == TEXT("speaker"))
+		{
+			// Use precisely the body that this player's fog has just admitted.
+			D.ImmediateCaster = Body;
+			D.ImmediateTarget = Watched.Get();
+			D.ImmediateDecoy = Watched.Get();
+			return true;
+		}
 		const int64 GuestOwner = Session->GuestOwnerOf(Body);
 		TArray<FVector> HostCircles, GuestCircles;
 		Fog->SightCirclesFor(0, HostCircles);
 		Fog->SightCirclesFor(GuestOwner, GuestCircles);
+		if (Rest == TEXT("armed") || Rest == TEXT("pursue") || Rest == TEXT("lost"))
+		{
+			// A real belt double click, then the state of an attack whose target
+			// is in the host's sight alone. Skip the click gate for the latter
+			// so the combat tick must decide whether to keep the target.
+			auto* AI = Cast<AEIUnitAI>(Body->GetController());
+			if (!AI) { Result = TEXT("no guest AI"); return true; }
+			const FString Pre = Rest + TEXT("_");
+			Record(D, Pre + TEXT("hp"), N->HP);
+			Record(D, Pre + TEXT("x"), N->LogicLocation().X);
+			Record(D, Pre + TEXT("y"), N->LogicLocation().Y);
+			if (auto* Magic = UEISpellSubsystem::Get(World))
+			{
+				Record(D, Pre + TEXT("missiles"), Magic->MissilesLaunched);
+				Record(D, Pre + TEXT("arrived"), Magic->MissileHits);
+				Record(D, Pre + TEXT("expired"), Magic->MissilesExpired);
+				Record(D, Pre + TEXT("hits"), Magic->Hits);
+				Record(D, Pre + TEXT("blanks"), Magic->BlankHits);
+			}
+			Record(D, Pre + TEXT("casts"), AI->CastsStarted);
+			Record(D, Pre + TEXT("orders"), AI->CastOrders);
+			Record(D, Pre + TEXT("losses"), AI->PartyTargetsLost);
+			if (Rest == TEXT("pursue"))
+			{
+				AEIUnit* Other = AEIPlayerController::NearestEnemy(Host);
+				if (!Other || Other == N) { Result = TEXT("no host-only foe"); return true; }
+				Record(D, Pre + TEXT("target"), Session->EntityOf(Other));
+				D.Report->SetBoolField(Pre + TEXT("fogged"), Fog->FoggedFor(Other, GuestOwner));
+				D.Report->SetBoolField(Pre + TEXT("known"), AI->PartyKnows(Other));
+				AI->OrderAttack(Other);
+				D.Report->SetBoolField(Pre + TEXT("ordered"), AI->CurrentTarget() == Other);
+			}
+			else if (Rest == TEXT("lost"))
+				D.Report->SetBoolField(Pre + TEXT("released"), !AI->CurrentTarget());
+			return true;
+		}
+		const auto* WatchedAI = Cast<AEIUnitAI>(N->GetController());
+		D.Report->SetBoolField(TEXT("lmpfog_hostile_to_both"), WatchedAI && WatchedAI->IsHostile(Host) && WatchedAI->IsHostile(Body));
 		D.Report->SetBoolField(TEXT("lmpfog_lmp"), Fog->LmpFog());
 		D.Report->SetNumberField(TEXT("lmpfog_first_range_m"), Fog->FirstRange);
 		D.Report->SetBoolField(TEXT("lmpfog_active"), Fog->IsActive());
@@ -240,7 +488,11 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 	}
 	else if (Cmd == TEXT("killnearest") && Mode)
 	{
-		// A monster's body to loot, its own loot list as dealt.
+		// A monster's own loot unless the test asks for particular stacks after the placement.
+		TArray<FString> Stacks;
+		Rest.ParseIntoArrayWS(Stacks);
+		const FString Placement = Stacks.IsEmpty() ? FString() : Stacks[0];
+		if (!Stacks.IsEmpty()) Stacks.RemoveAt(0);
 		AEIUnit* Main = AEIPlayGameMode::MainHero(Mode);
 		AEIUnit* Best = nullptr;
 		const auto* AI = Main ? Cast<AEIUnitAI>(Main->GetController()) : nullptr;
@@ -250,32 +502,39 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		}
 		if (Best)
 		{
-			// Beside the guest's hero, in its sight: the click below is a player's.
 			auto* KillSession = UEICoopSessionSubsystem::Get(World);
 			const TArray<AEIUnit*> KillGuests = KillSession ? KillSession->GuestHeroes() : TArray<AEIUnit*>();
-			const bool bRobbed = Rest == TEXT("robbed");
-			if ((Rest == TEXT("host") || bRobbed) && Main)
+			const bool bRobbed = Placement == TEXT("robbed");
+			const bool bHost = Placement == TEXT("host") || bRobbed;
+			AEIUnit* Taker = bHost ? Main : KillGuests.IsEmpty() ? nullptr : KillGuests[0];
+			const bool bBeside = bHost || Placement == TEXT("beside");
+			if (Taker)
 			{
-				// CL-218: beside the host's own hero, for the host's own pickup; a body with something to give.
-				const FVector At = Main->GetActorLocation() + FVector(120.f, 0, 0);
+				// Test the pickup itself without a path around the other player or through the ruins.
+				const auto* Looter = Cast<AEIUnitAI>(Taker->GetController());
+				const float Offset = bBeside && Looter ? Looter->LootApproachRadius(Best) : 300.f;
+				const FVector At = Taker->LogicLocation() + FVector(Offset, 0, 0);
 				Best->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
-				Best->SetScriptHidden(false); Best->SetLogicSpot(At); Best->NoteLogicDrawn(At);
+				if (bBeside)
+				{
+					// The next grid tick also publishes a corpse's position. Move its row before killing it,
+					// or a body drawn beside the looter keeps the pathfinding destination it had in the wild.
+					Best->SetScriptHidden(false);
+					Best->SetLogicSpot(At);
+					Best->NoteLogicDrawn(At);
+					if (auto* Grid = UEIGridNav::Get(Best)) Grid->SyncPlacedUnit(Best);
+				}
 				// CL-945: empty pockets from a completed theft. The body can still be collected (Session.lootable).
 				if (bRobbed)
 				{
 					Best->Loot.Reset();
 					Best->bLooted = true;
 				}
-				else if (Best->Loot.IsEmpty()) Best->Loot.Add(TEXT("money[25]"));
-			}
-			else if (!KillGuests.IsEmpty())
-			{
-				const bool Beside = Rest == TEXT("beside");
-				const FVector At = KillGuests[0]->GetActorLocation() + FVector(Beside ? 110.f : 300.f, 0, 0);
-				Best->SetActorLocation(At, false, nullptr, ETeleportType::TeleportPhysics);
-				if (Beside) { Best->SetScriptHidden(false); Best->SetLogicSpot(At); Best->NoteLogicDrawn(At); }
+				else if (bHost && Best->Loot.IsEmpty()) Best->Loot.Add(TEXT("money[25]"));
 			}
 			Best->Kill(ei::anim::BlowSide::Front);
+			// Kill fills Loot from the pockets. Fix only the test's requested contents after it.
+			if (!Stacks.IsEmpty() && !bRobbed) Best->Loot = MoveTemp(Stacks);
 			Record(D, TEXT("killed_entity"), double(UEICoopSessionSubsystem::Get(World)->EntityOf(Best)));
 		}
 		else Result = TEXT("no enemy");
@@ -331,7 +590,8 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		Result = TEXT("nobody");
 		for (AEIUnit* U : Mode->Units)
 		{
-			if (!U || U->bPlayerUnit || !U->IsAlive() || !Talk || !Script) continue;
+			// A hired companion still offers its dismissal dialogue.
+			if (!U || (U->bPlayerUnit && U->MercNumber < 0) || !U->IsAlive() || !Talk || !Script) continue;
 			for (const auto& Row : Talk->Topics(U))
 			{
 				int32 Shop = -1;
@@ -342,12 +602,100 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 			if (Result != TEXT("nobody")) break;
 		}
 	}
+	else if (Cmd == TEXT("storyfaces") && World)
+	{
+		// Read the actual figure and the name used by the local HUD. Do not refresh either one here.
+		const auto* Local = World->GetFirstPlayerController();
+		if (const auto* Hud = Local ? Cast<AEIHUD>(Local->GetHUD()) : nullptr)
+			D.Report->SetStringField(Rest + TEXT("_label"), Hud->VillageNameShown);
+		TArray<TSharedPtr<FJsonValue>> Rows;
+		EIUnitView::ForEachPresentation(*World, [&](const EIUnitView::Presentation& P)
+		{
+			if (P.Prototype() != TEXT("Human Mercenary Thief") || !P.Figure) return;
+			const auto* Native = Cast<AEIUnit>(P.Actor);
+			const auto* Replica = Cast<AEICoopReplica>(P.Actor);
+			const auto* View = Replica ? Replica->ReadView() : nullptr;
+			if (!Native && !View) return;
+			const auto& Portrait = Native ? EIUnitView::ReadLocalPortrait(*Native) : *View;
+			auto Row = MakeShared<FJsonObject>();
+			Row->SetBoolField(TEXT("hero"), P.PlayerUnit);
+			Row->SetStringField(TEXT("shown"), EIUnitView::LocalizedName(Portrait, World));
+			Row->SetStringField(TEXT("face"), P.Figure->PortraitTexture);
+			Row->SetStringField(TEXT("template"), P.Figure->Template());
+			Row->SetNumberField(TEXT("skin"), Portrait.appearance.skin);
+			Row->SetBoolField(TEXT("visible"), P.Visible);
+			if (Native) Row->SetStringField(TEXT("script"), Native->MobName);
+			Rows.Add(MakeShared<FJsonValueObject>(Row));
+		});
+		D.Report->SetArrayField(Rest, Rows);
+	}
+	else if (Cmd == TEXT("storyhover") && World)
+	{
+		auto* Seat = Cast<AEICampaignViewController>(World->GetFirstPlayerController());
+		EIUnitView::ForEachPresentation(*World, [&](const EIUnitView::Presentation& P)
+		{
+			if (!Seat || P.PlayerUnit != (Rest == TEXT("hero")) || P.Prototype() != TEXT("Human Mercenary Thief")) return;
+			FVector2D Pixel;
+			if (Seat->ProjectWorldLocationToScreen(P.Centre(), Pixel))
+				Seat->PlaceCursor(FMath::RoundToInt(Pixel.X), FMath::RoundToInt(Pixel.Y));
+		});
+	}
+	else if (Cmd == TEXT("storypair") && World)
+	{
+		// Place our guest beside the original merc3 for inspection. Leave the story actor untouched.
+		EIUnitView::ForEachPresentation(*World, [&](const EIUnitView::Presentation& P)
+		{
+			if (P.PlayerUnit || P.Prototype() != TEXT("Human Mercenary Thief")) return;
+			if (PC) PC->FieldLookAt(P.Centre());
+			else if (Mode)
+			{
+				const auto* Session = UEICoopSessionSubsystem::Get(World);
+				const auto Guests = Session ? Session->GuestHeroes() : TArray<AEIUnit*>();
+				if (Guests.IsEmpty()) return;
+				AEIUnit* Hero = Guests[0];
+				if (auto* AI = Cast<AEIUnitAI>(Hero->GetController())) AI->ScriptResetTarget();
+				const FVector At = P.Feet + FVector(130, 0, Hero->GetSimpleCollisionHalfHeight());
+				Hero->SetActorLocationAndRotation(At, P.Actor->GetActorRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+				Hero->SetLogicSpot(At);
+				Hero->NoteLogicDrawn(At);
+				if (auto* Camera = Cast<AEICameraPawn>(World->GetFirstPlayerController()->GetPawn()))
+				{
+					Camera->Follow(nullptr);
+					Camera->Focus(P.Centre());
+				}
+			}
+		});
+	}
+	else if (Cmd == TEXT("villagereport") && Mode)
+	{
+		TArray<TSharedPtr<FJsonValue>> Rows;
+		for (AEIUnit* U : Mode->Units)
+		{
+			auto* AI = U ? Cast<AEIUnitAI>(U->GetController()) : nullptr;
+			if (!AI) continue;
+			auto Row = MakeShared<FJsonObject>();
+			Row->SetStringField(TEXT("name"), U->MobName);
+			Row->SetNumberField(TEXT("side"), U->Side);
+			Row->SetNumberField(TEXT("spawn"), U->SpawnIndex);
+			Row->SetBoolField(TEXT("party"), U->bPlayerUnit);
+			Row->SetBoolField(TEXT("hates_home_side"), U->VillageSide >= 0 && AI->HatesSide(U->VillageSide));
+			Row->SetBoolField(TEXT("alive"), U->IsAlive());
+			Row->SetStringField(TEXT("logic"), AI->MotivationsText());
+			Row->SetStringField(TEXT("target"), AI->CurrentTarget() ? AI->CurrentTarget()->Prototype : FString());
+			TArray<FString> Enemies;
+			for (const AEIUnit* Other : Mode->Units)
+				if (Other && AI->IsHostile(Other)) Enemies.Add(Other->Prototype);
+			Row->SetStringField(TEXT("enemies"), FString::Join(Enemies, TEXT("|")));
+			Rows.Add(MakeShared<FJsonValueObject>(Row));
+		}
+		D.Report->SetArrayField(Rest, Rows);
+	}
 	else if (Cmd == TEXT("look") && PC)
 	{
 		// The camera over a unit (a pan), so that a click can find it on the screen.
 		const int64 Entity = PickEntity(D, Fe, Rest, PC);
 		const AActor* A = PC->HUDSubject(Entity);
-		if (A) PC->GuestLookAt(A->GetActorLocation());else Result = TEXT("no unit");
+		if (A) PC->FieldLookAt(A->GetActorLocation());else Result = TEXT("no unit");
 		Record(D, TEXT("look_entity"), double(Entity));
 	}
 	else if (Cmd == TEXT("clickunit") && PC)
@@ -358,27 +706,15 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		if (const auto* View = PC->HUDView(Entity))
 		{
 			Record(D, TEXT("clicked_owner"), double(View->identity.owner));
+			D.Report->SetStringField(TEXT("clicked_prototype"), UTF8_TO_TCHAR(View->appearance.prototype.c_str()));
 			Record(D, TEXT("clicked_player"), double(PC->HUDContext().player));
 			Record(D, TEXT("clicked_party"), View->party ? 1.0 : 0.0);
 			Record(D, TEXT("clicked_alive"), View->alive ? 1.0 : 0.0);
-			Record(D, TEXT("clicked_lootable"), (View->targetTraits & ei::unitview::trait(ei::unitview::TargetTrait::Lootable)) ? 1.0 : 0.0);
+			Record(D, TEXT("clicked_lootable"), ei::unitview::hasTrait(View->targetTraits, ei::unitview::TargetTrait::Lootable) ? 1.0 : 0.0);
 		}
-		if (UnitPixel(PC, PC->HUDSubject(Entity), Pixel))
+		if (ClickUnitPixel(PC, PC->HUDSubject(Entity), uint64(Entity), Pixel))
 		{
-			// CL-474: another figure standing over the unit's centre takes the click there (a body under a hero that
-			// walked onto it). Click a part of the unit the pointer picks, as a player would: the nearest such pixel.
-			if (PC->HUDUnitAt(float(Pixel.X), float(Pixel.Y), 0) != Entity)
-			{
-				bool bFound = false;
-				for (int32 R = 6; R <= 60 && !bFound; R += 6)
-					for (int32 Step = 0; Step < 16 && !bFound; ++Step)
-					{
-						const float A = Step * UE_TWO_PI / 16.0f;
-						const FVector2D Try = Pixel + FVector2D(FMath::Cos(A), FMath::Sin(A)) * R;
-						if (PC->HUDUnitAt(float(Try.X), float(Try.Y), 0) == Entity) {Pixel = Try;bFound = true;}
-					}
-			}
-			Record(D, TEXT("clicked_pick"), double(PC->HUDUnitAt(float(Pixel.X), float(Pixel.Y), 0)));
+			Record(D, TEXT("clicked_pick"), double(PC->FieldUnitAtScreen(Pixel)));
 			SlateClick(Instance, Pixel);D.Target = Entity;Record(D, TEXT("clicked_entity"), double(Entity));
 		}
 		else Result = TEXT("off screen");
@@ -477,6 +813,78 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		if (auto* AI = Cast<AEIUnitAI>(Body->GetController())) AI->ScriptStop();
 		Body->SetActorLocation(FVector(X * 100.0, -Y * 100.0, Mode->Map->HeightAtEI(float(X), float(Y)) * 100.0f + 100.0f), false, nullptr, ETeleportType::TeleportPhysics);
 		Read(TEXT("guest_m"), TEXT("DistanceUnitUnit(") + Id(Body) + TEXT(",") + Target + TEXT(")"));
+	}
+	else if (Cmd == TEXT("guestnotice") && Rest.StartsWith(TEXT("remark ")))
+	{
+		const FString Step = Rest.RightChop(7);
+		auto* Audio = UEIAudioSubsystem::Get(World);
+		if (!Audio) { Result = TEXT("no mixer"); return true; }
+		if (Step.StartsWith(TEXT("read_")))
+		{
+			// SayLine admits a request before the voice table's random chance to play.
+			Record(D, Step + TEXT("_notice"), Audio->AcksByCode.FindRef(ei::acks::NPC_AGGRESSION));
+			Record(D, Step + TEXT("_kill"), Audio->AcksByCode.FindRef(ei::acks::NPC_KILL));
+			Record(D, Step + TEXT("_played"), Audio->AcksPlayed);
+			Record(D, Step + TEXT("_silent"), Audio->AcksSilent);
+			D.Report->SetStringField(Step + TEXT("_last"), Audio->LastAck);
+			return true;
+		}
+		auto* Hero = D.ImmediateCaster.Get();
+		auto* Guard = D.ImmediateTarget.Get();
+		auto* Killer = D.ImmediateDecoy.Get();
+		auto* Observer = Hero ? Cast<AEIUnitAI>(Hero->GetController()) : nullptr;
+		if (!Mode || !Observer || !Guard || !Killer) { Result = TEXT("no remark fixture"); return true; }
+		if (Step == TEXT("setup"))
+		{
+			// Give each staged NPC a real section 2 voice for its line. Only the
+			// authority needs the guest hero's senses to establish party notice.
+			auto* Data = UEIGameDataSubsystem::Get(World);
+			if (!Data) { Result = TEXT("no game data"); return true; }
+			const auto& Game = Data->Game();
+			if (!Game.database || !Game.database->has("acks.db")) { Result = TEXT("no voice table"); return true; }
+			const auto Table = ei::acks::parse(Game.database->read("acks.db"), Game.codePage);
+			const auto Voice = [&](int32 Code) -> FString
+			{
+				FString First;
+				for (const auto& [Section, Names] : Table.sets)
+					for (const auto& [Name, Fields] : Names)
+						if (const auto* Lines = ei::acks::lines(Table, {Name}, Code); Lines && !Lines->empty())
+						{
+							if (ei::acks::pick(*Lines, 99, 0)) return UTF8_TO_TCHAR(Name.c_str());
+							if (First.IsEmpty()) First = UTF8_TO_TCHAR(Name.c_str());
+						}
+				return First;
+			};
+			Guard->SpawnRecord.Voice = Voice(ei::acks::NPC_AGGRESSION);
+			Killer->SpawnRecord.Voice = Voice(ei::acks::NPC_KILL);
+			Hero->Stats.LifeSense = 20.f;
+			Guard->Stats.LifeDetect = Killer->Stats.LifeDetect = 1.f;
+			D.Report->SetBoolField(TEXT("remark_voices"), !Guard->SpawnRecord.Voice.IsEmpty() && !Killer->SpawnRecord.Voice.IsEmpty());
+		}
+		else if (Step == TEXT("personal"))
+		{
+			// A hero uses the very same kill code, privately on the commanding seat.
+			UEIAudioSubsystem::Ack(Hero, ei::acks::NPC_KILL);
+		}
+		else
+		{
+			const bool bKill = Step == TEXT("kill");
+			auto* Speaker = bKill ? Killer : Guard;
+			auto* Mind = Cast<AEIUnitAI>(Speaker->GetController());
+			if (!Mind || !Speaker->IsAlive() || Speaker->bPlayerUnit) { Result = TEXT("no NPC speaker"); return true; }
+			TGuardValue<bool> Hidden(Speaker->bScriptHidden, Step == TEXT("unseen"));
+			TGuardValue<ei::acks::Remarks> Pending(Mind->Remarks, ei::acks::Remarks{});
+			// A script-hidden actor can still be in the remembered set for this tick.
+			D.Report->SetBoolField(Step + TEXT("_noticed"), Observer->Sees(Speaker));
+			D.Report->SetBoolField(Step + TEXT("_remembered"), Observer->HasNoticed(Speaker));
+			if (auto* LocalHero = AEIPlayGameMode::MainHero(Mode))
+				if (const auto* LocalAI = Cast<AEIUnitAI>(LocalHero->GetController()))
+					D.Report->SetBoolField(Step + TEXT("_host_noticed"), LocalAI->Sees(Speaker) || LocalAI->HasNoticed(Speaker));
+			const int32 Before = Mind->RemarksSaid;
+			UEIAudioSubsystem::React(Speaker, bKill ? ei::acks::NPC_KILL : ei::acks::NPC_AGGRESSION);
+			Mind->StepRemarks();
+			Record(D, Step + TEXT("_said"), Mind->RemarksSaid - Before);
+		}
 	}
 	else if (Cmd == TEXT("guestnotice") && Mode)
 	{
@@ -599,28 +1007,6 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		else if (Script->RecordedEval(Expression, true, Number, Error)) D.Report->SetNumberField(Name, Number);
 		else D.Report->SetStringField(Name + TEXT("_error"), Error);
 	}
-	else if (Cmd == TEXT("closing_log_line"))
-	{
-		auto* Seat = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
-		auto* Hud = Seat ? Cast<AEIHUD>(Seat->GetHUD()) : nullptr;
-		if (!Hud || !Overlay.IsValid() || !Hud->MessageLog().open || !Hud->IsFieldLogShown()) Result = TEXT("open Messages first");
-		else
-		{
-			// A message can arrive in the frame that the player starts closing the window.
-			Hud->KeyLog(0);
-			D.Report->SetBoolField(TEXT("closing_log_visible"), Hud->IsFieldLogShown() && !Hud->MessageLog().open);
-			Seat->FieldSeatMessage(Rest);
-			D.Report->SetStringField(TEXT("closing_overlay"), Overlay->LastLine());
-			const auto* GS = World->GetGameState<AEIPlayGameState>();
-			Record(D, TEXT("closing_lines"), GS ? GS->Messages.FilterByPredicate([&](const FEIMessage& M) { return M.Text == Rest; }).Num() : 0);
-		}
-	}
-	else if (Cmd == TEXT("fieldlog") || (Cmd == TEXT("hostlog") && Mode))
-	{
-		// The message window key on this seat (0: Messages, 1: Collected Items).
-		if (auto* Hud = Cast<AEIHUD>(Instance->GetFirstLocalPlayerController(World)->GetHUD())) Hud->KeyLog(FCString::Atoi(*Rest));
-		else Result = TEXT("no hud");
-	}
 	else if (Cmd == TEXT("hostclick") && Mode)
 	{
 		// The host's own mouse on a unit: "hostclick nearest" or "hostclick guest".
@@ -693,7 +1079,7 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 			const AEIUnit* Hovered = HostPC->HoveredUnit();
 			D.Report->SetStringField(TEXT("host_hovered"), Hovered ? Hovered->DisplayName : FString());
 			float CX = 0, CY = 0;
-			HostPC->CursorPosition(CX, CY);
+			HostPC->FieldPointerAt(CX, CY);
 			D.Report->SetStringField(TEXT("host_cursor"), FString::Printf(TEXT("%.0f,%.0f"), CX, CY));
 			FVector2D TargetAt;
 			if (T && HostPC->ProjectWorldLocationToScreen(T->GetActorLocation(), TargetAt)) D.Report->SetStringField(TEXT("host_target_at"), TargetAt.ToString());
@@ -747,6 +1133,7 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 			Record(D, Rest + TEXT("_completed"), Talk->Completed);
 			D.Report->SetStringField(Rest + TEXT("_last"), Talk->LastCompleted);
 			Record(D, Rest + TEXT("_guest_dialogs"), Talk->GuestDialogsShown);
+			D.Report->SetStringField(Rest + TEXT("_dialog_id"), Talk->ActiveVar());
 			Record(D, Rest + TEXT("_guest_topics"), Talk->GuestTopicsShown);
 			Record(D, Rest + TEXT("_shots"), Talk->Shots);
 			Record(D, Rest + TEXT("_fallbacks"), Talk->ShotFallbacks);
@@ -764,6 +1151,7 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 				D.Report->SetNumberField(Rest + TEXT("_eye_above_ground_cm"), Eye.Z - Ground);
 			}
 			D.Report->SetBoolField(Rest + TEXT("_active"), Talk->IsActive());
+			if (Talk->Box()) D.Report->SetBoolField(Rest + TEXT("_voiced"), Talk->Box()->bVoiced);
 			if (Talk->Box()) D.Report->SetNumberField(Rest + TEXT("_phrases"), Talk->Box()->PhraseCount());
 			if (Talk->Box()) D.Report->SetStringField(Rest + TEXT("_box"), FString::Join(Talk->Box()->LineTexts(), TEXT("\n")));  // CL-353
 			// CL-162: the third actor's spot and how far it faces from the midpoint of the other two (FaceCast).
@@ -821,60 +1209,6 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 			if (To.IsEmpty()) Result = TEXT("no exit");else Mode->LeaveToZone(To, Entrance);
 		}
 		else Mode->LeaveToZone(P[0], P.Num() > 1 ? FCString::Atoi(*P[1]) : 1);
-	}
-	else if (Cmd == TEXT("mapreport"))
-	{
-		const AEITravelMap* Map = PC ? PC->GuestTravelMap() : Mode ? Mode->TravelMap.Get() : nullptr;
-		D.Report->SetBoolField(Rest + TEXT("_map_open"), Map && Map->IsOpen());
-		D.Report->SetBoolField(Rest + TEXT("_map_readonly"), Map && Map->bReadOnly);
-		if (Map)
-		{
-			Record(D, Rest + TEXT("_map_pieces"), Map->Pieces);
-			Record(D, Rest + TEXT("_map_picks"), Map->Picks);
-			D.Report->SetStringField(Rest + TEXT("_map_picked"), Map->Picked);
-			D.Report->SetStringField(Rest + TEXT("_map_allod"), Map->Allod);
-		}
-	}
-	else if (Cmd == TEXT("mapclick") && (PC || Mode))
-	{
-		// The map's own press on the first offered piece: a guest's must do nothing.
-		AEITravelMap* Map = PC ? PC->GuestTravelMap() : Mode->TravelMap.Get();
-		if (Map && Map->IsOpen())
-		{
-			Map->SmokePressFirst();
-		}
-		else Result = TEXT("no map");
-	}
-	else if (Cmd == TEXT("mapcamp") && PC)
-	{
-		AEITravelMap* Map = PC->GuestTravelMap();
-		if (Map && Map->OnCamp) Map->OnCamp();else Result = TEXT("no map");
-	}
-	else if (Cmd == TEXT("walkexit") && PC)
-	{
-		// The own hero to the first open exit area, the HUD's checked move.
-		const auto* Day = UEIDaylightSubsystem::Get(World);
-		const int64 Self = PC->GuestOwnEntity();
-		bool bSent = false;
-		D.Report->SetStringField(TEXT("guest_zone_type"), Day ? UTF8_TO_TCHAR(Day->Zone.type.c_str()) : TEXT("none"));
-		if (Day && Self > 0)
-		{
-			for (const ei::daylight::ZoneExit& E : Day->Zone.exits)
-			{
-				if (!E.hasRemove || E.to == "none") continue;
-				PC->SelectHUD(Self);
-				ei::coop::Command Command;
-				Command.action = ei::coop::Action::Move;
-				Command.actor = uint64(Self);
-				Command.x = (E.removeRect[0] + E.removeRect[2]) * 0.5f;
-				Command.y = (E.removeRect[1] + E.removeRect[3]) * 0.5f;
-				Command.run = true;
-				bSent = PC->SubmitHUD(Command);
-				D.Report->SetStringField(TEXT("walk_exit"), UTF8_TO_TCHAR(E.to.c_str()));
-				break;
-			}
-		}
-		if (!bSent) Result = TEXT("refused");
 	}
 	else if (Cmd == TEXT("savehere") && Mode)
 	{
@@ -943,8 +1277,8 @@ bool RunUnitTalkMapCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const 
 		else
 		{
 			D.Report->SetBoolField(Rest + TEXT("_pulse"), Hud->ClockDial.pulse);
-			D.Report->SetBoolField(Rest + TEXT("_objectives"), Mode ? Mode->IsObjectivesOpen()
-				: PC && PC->GuestObjectives().IsValid() && PC->GuestObjectives()->IsUp());
+			const auto* QuestSeat = Cast<AEICampaignViewController>(Local);
+			D.Report->SetBoolField(Rest + TEXT("_objectives"), QuestSeat && QuestSeat->SeatObjectivesUp());
 			Record(D, Rest + TEXT("_quest_sounds"), Script->QuestSounds);
 			D.Report->SetStringField(Rest + TEXT("_ui_log"), FString::Join(Audio->UiLog, TEXT("|")));
 		}
@@ -1049,15 +1383,27 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
             if (!Data || !Data->IsOpen() || !Data->Game().db) { Result = TEXT("no spell database"); return; }
             const FString Spell = UTF8_TO_TCHAR(ei::shops::beltSpell(*Data->Game().db, TCHAR_TO_UTF8(*Item)).c_str());
             if (Spell != TEXT("fireball")) { Result = TEXT("expected the staged fireball wand"); return; }
-            if (Rest == TEXT("arm")) Seat->SeatArmBelt(Holder, Item, Spell);
-            D.Report->SetBoolField(Rest + TEXT("_wand_armed"), Seat->SeatBeltArmed(Holder, Item, Spell));
+            if (Rest == TEXT("arm")) Seat->SeatArmBelt(Holder, Item, Spell, 0);
+            D.Report->SetBoolField(Rest + TEXT("_wand_armed"), Seat->FieldArmedBeltSlot() == 0);
         };
         if (PC) Choice(PC);
         else Choice(Cast<AEIPlayerController>(Instance->GetFirstLocalPlayerController(World)));
     }
-    else if (Cmd == TEXT("belt") && PC)
+	else if (Cmd == TEXT("beltreport"))
 	{
-		// A press on a belt cell of the guest's HUD, the real click ("belt 0", "belt 0 double").
+		auto* Seat = Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(World));
+		const AEIHUD* Hud = Seat ? Cast<AEIHUD>(Seat->GetHUD()) : nullptr;
+		if (!Hud) { Result = TEXT("no field HUD"); return true; }
+		FString Item;
+		uint64 Holder = 0;
+		const bool bFilled = Seat->FieldBeltItem(0, Item, Holder);
+		D.Report->SetNumberField(Rest + TEXT("_clicks"), Hud->BeltClicks);
+		D.Report->SetNumberField(Rest + TEXT("_uses"), Seat->BeltUses);
+		D.Report->SetStringField(Rest + TEXT("_item"), bFilled ? Item : FString());
+	}
+	else if (Cmd == TEXT("belt"))
+	{
+		// Both down/up pairs of "double" reach Slate before the next game frame.
 		TArray<FString> P;
 		Rest.ParseIntoArray(P, TEXT(" "), true);
 		const FVector2D Size = ViewportSize(Instance);
@@ -1099,12 +1445,9 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 	else if (Cmd == TEXT("clickface") && PC)
 	{
 		// The own hero's face on the guest's HUD, the real click.
-		std::vector<ei::coophud::Subject> Subjects;
-		int32 Order = 0;
-		for (const int64 Id : PC->HUDParty()) Subjects.push_back({PC->HUDView(Id), PC->HUDShownFace(Id), Order++});
 		const FVector2D Size = ViewportSize(Instance);
 		bool bHit = false;
-		for (const auto& Face : ei::coophud::faces(std::move(Subjects), PC->HUDContext(), AEIHUD::CoopFaceRoom(float(Size.X), float(Size.Y))))
+		for (const auto& Face : AEIHUD::DrawnPartyFaces(*PC))
 		{
 			if (!Face.own) continue;
 			const auto R = ei::coophud::pixels(Face.cell, float(Size.X), float(Size.Y));
@@ -1126,7 +1469,8 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 	else if (Cmd == TEXT("escboard") && (Mode || PC))
 	{
 		// A board of this seat's Esc menu by its action, through the real click.
-		const auto Menu = Mode ? Mode->EscMenu : PC->GuestEscMenu();
+		auto* MenuSeat = World ? Cast<AEICampaignViewController>(World->GetFirstPlayerController()) : nullptr;
+		const auto Menu = MenuSeat ? MenuSeat->FieldEscMenu() : nullptr;
 		bool bHit = false;
 		for (int32 I = 0; Menu.IsValid() && I < int32(ei::esc::Boards.size()) && !bHit; ++I)
 		{
@@ -1191,7 +1535,8 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 		// as the gamepad sends it; TAG_taken, and TAG_up / TAG_up_after: the menu before and a moment after.
 		TArray<FString> P;
 		Rest.ParseIntoArray(P, TEXT(" "), true);
-		const auto Menu = Mode ? Mode->EscMenu : PC->GuestEscMenu();
+		auto* MenuSeat = World ? Cast<AEICampaignViewController>(World->GetFirstPlayerController()) : nullptr;
+		const auto Menu = MenuSeat ? MenuSeat->FieldEscMenu() : nullptr;
 		if (P.Num() < 2 || !Menu.IsValid()) Result = TEXT("no menu");
 		else
 		{
@@ -1203,7 +1548,7 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 	}
 	else if (Cmd == TEXT("optionscancel") && PC)
 	{
-		if (auto Options = PC->GuestOptions(); Options.IsValid() && Options->IsUp()) Options->Close();else Result = TEXT("not up");
+		if (auto Options = PC->FieldOptions(); Options.IsValid() && Options->IsUp()) Options->Close();else Result = TEXT("not up");
 	}
 	else if (Cmd == TEXT("sideclick"))
 	{
@@ -1373,7 +1718,8 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 	else if (Cmd == TEXT("leaveanswer") && PC)
 	{
 		// The leave box's own answer: "leaveanswer 1" for yes.
-		if (PC->GuestLeaveBoxUp()) PC->GuestLeaveAnswer(FCString::Atoi(*Rest) != 0);else Result = TEXT("no box");
+		if (PC->IsLeaveBoxUp()) PC->AnswerLeaveBox(FCString::Atoi(*Rest) != 0);
+		else Result = TEXT("no box");
 	}
 	else if (Cmd == TEXT("guesthud") && PC)
 	{
@@ -1384,11 +1730,11 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 		Record(D, Pre + TEXT("shared_clock"), R.Clock);
 		if (Overlay.IsValid()) Record(D, Pre + TEXT("player_names"), Overlay->NamesDrawn());
 		D.Report->SetStringField(Pre + TEXT("belt_pending"), PC->GuestBeltPending());
-		D.Report->SetStringField(Pre + TEXT("spell_pending"), UTF8_TO_TCHAR(PC->HUDSelection().pendingSpell().c_str()));
+		D.Report->SetStringField(Pre + TEXT("spell_pending"), PC->SeatArmedSpell());
 		Record(D, Pre + TEXT("spell_double_taps"), PC->SpellDoubleTaps);
 		Record(D, Pre + TEXT("spell_refusals"), PC->SpellRefusals);
 		D.Report->SetBoolField(Pre + TEXT("aim_wheel_up"), PC->FieldAimWheelUp());
-		D.Report->SetBoolField(Pre + TEXT("menu_up"), PC->GuestMenuUp());
+		D.Report->SetBoolField(Pre + TEXT("menu_up"), PC->FieldEscMenuUp());
 		D.Report->SetStringField(Pre + TEXT("spell_refusal"), PC->LastSpellRefusal);
 		if (const auto* Own = PC->HUDView(OwnHeroEntity(PC)); Own && !Own->spells.empty())
 		{
@@ -1400,7 +1746,7 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 		Record(D, Pre + TEXT("belt_aims"), PC->GuestBeltAims);
 		Record(D, Pre + TEXT("belt_refused"), PC->BeltRefusals);
 		// game.gd "ack" to this player and its own selections said here (EICoopGuestAcks.cpp).
-		Record(D, Pre + TEXT("acks"), PC->GuestAcks);
+		Record(D, Pre + TEXT("acks"), PC->GuestAcks());
 		Record(D, Pre + TEXT("acks_refused"), PC->GuestAcksRefused);
 		Record(D, Pre + TEXT("quick_sent"), PC->GuestQuickSent);
 		Record(D, Pre + TEXT("quick_refused"), PC->FieldQuicksRefused);
@@ -1411,11 +1757,21 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 		Record(D, Pre + TEXT("permissions"), R.Permissions);
 		Record(D, Pre + TEXT("money"), R.Money);
 		Record(D, Pre + TEXT("hostile"), R.Hostile.Num());
-		D.Report->SetBoolField(Pre + TEXT("menu_up"), PC->GuestMenuUp());
-		D.Report->SetBoolField(Pre + TEXT("box_up"), PC->GuestMessageBox().IsValid() && PC->GuestMessageBox()->IsUp());
-		D.Report->SetBoolField(Pre + TEXT("options_up"), PC->GuestOptions().IsValid() && PC->GuestOptions()->IsUp());
-		D.Report->SetBoolField(Pre + TEXT("objectives_up"), PC->GuestObjectives().IsValid() && PC->GuestObjectives()->IsUp());
-		if (const auto* Camera = PC->HUDCameraPawn()) D.Report->SetStringField(Pre + TEXT("camera"), Camera->GetActorLocation().ToCompactString());
+		D.Report->SetBoolField(Pre + TEXT("menu_up"), PC->FieldEscMenuUp());
+		const auto QuitBox = PC->FieldEscQuestion();
+		const auto Options = PC->FieldOptions();
+		D.Report->SetBoolField(Pre + TEXT("box_up"), QuitBox && QuitBox->IsUp());
+		D.Report->SetBoolField(Pre + TEXT("leave_up"), PC->IsLeaveBoxUp());
+		D.Report->SetBoolField(Pre + TEXT("options_up"), Options && Options->IsUp());
+		D.Report->SetBoolField(Pre + TEXT("objectives_up"), PC->SeatObjectivesUp());
+		Record(D, Pre + TEXT("selection_size"), double(PC->HUDSelection().selected().size()));
+		if (const auto* Camera = PC->HUDCameraPawn())
+		{
+			D.Report->SetStringField(Pre + TEXT("camera"), Camera->GetActorLocation().ToCompactString());
+			D.Report->SetBoolField(Pre + TEXT("camera_active"), PC->GetViewTarget() == Camera);
+			if (const AActor* Hero = PC->HUDSubject(PC->GuestOwnEntity()))
+				Record(D, Pre + TEXT("camera_hero_distance"), FVector::Dist2D(Camera->GetActorLocation(), Hero->GetActorLocation()));
+		}
 		if (Hud)
 		{
 			// AUD-33ac017: the guest's own LMP bodies on its minimap (the original's multiplayer diamonds).
@@ -1426,6 +1782,10 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 			Record(D, Pre + TEXT("field_strip"), Hud->StripShown);
 			D.Report->SetBoolField(Pre + TEXT("field_visible"), Hud->FieldWidgetsVisible());
 			Record(D, Pre + TEXT("tutorial_received"), EICoopBroadcast::Counts().Tutorials);
+			Record(D, Pre + TEXT("movies"), EICoopBroadcast::Counts().Movies);
+			Record(D, Pre + TEXT("movies_done"), EICoopBroadcast::Counts().Acks);
+			Record(D, Pre + TEXT("movies_released"), EICoopBroadcast::Counts().Releases);
+			Record(D, Pre + TEXT("endings"), EICoopBroadcast::Counts().Endings);
 			Record(D, Pre + TEXT("tutorial_requests"), Hud->TutorialRequests);
 			Record(D, Pre + TEXT("tutorial_cues"), Hud->TutorialCues);
 			Record(D, Pre + TEXT("tutorial_guide_opens"), Hud->GuideOpens);
@@ -1449,21 +1809,7 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 			PC->HUDFields(Input);
 			Record(D, Pre + TEXT("tutorial_orders"), Input.GetNumberField(TEXT("hud_move_requests")) + Input.GetNumberField(TEXT("hud_stop_requests"))
 				+ Input.GetNumberField(TEXT("hud_attack_requests")) + Input.GetNumberField(TEXT("hud_cast_requests")));
-			D.Report->SetBoolField(Pre + TEXT("log_visible"), Hud->IsFieldLogShown());
-			D.Report->SetBoolField(Pre + TEXT("log_open"), Hud->MessageLog().open);
-			Record(D, Pre + TEXT("log_mode"), Hud->MessageLog().mode);
-			Record(D, Pre + TEXT("log_message_lines"), Hud->LogLines[0]);
-			D.Report->SetStringField(Pre + TEXT("log_listing"), FString::Join(Hud->CollectedItemLines(), TEXT("\n")));
-			if (const auto* GS = World->GetGameState<AEIPlayGameState>())
-			{
-				TArray<FString> Messages;
-				for (const FEIMessage& Message : GS->Messages) Messages.Add(Message.Text);
-				D.Report->SetStringField(Pre + TEXT("log_messages"), FString::Join(Messages, TEXT("\n")));
-				// CL-253: each line's colour (the quest notes' own on every seat).
-				TArray<FString> Colours;
-				for (const FEIMessage& Message : GS->Messages) Colours.Add(Message.Color.ToFColor(true).ToHex().Left(6));
-				D.Report->SetStringField(Pre + TEXT("log_colors"), FString::Join(Colours, TEXT("\n")));
-			}
+			RecordFieldLog(D, Pre, *Hud);
 			D.Report->SetBoolField(Pre + TEXT("journal_open"), Hud->IsJournalOpen());
 			Record(D, Pre + TEXT("journal_total"), Hud->JournalTotal);
 			Record(D, Pre + TEXT("journal_drawn"), Hud->JournalLinesDrawn);
@@ -1493,7 +1839,12 @@ bool RunBeltHudSessionCommands(FCoopMenuDriverState& D, UEICoopFrontend* Fe, con
 	}
 	else if (Cmd == TEXT("noticeload") && PC)
 	{
-		if (auto Notice = PC->GuestDeathNotice(); Notice.IsValid()) Notice->Choose(SEIDeathNotice::Hide);else Result = TEXT("no notice");
+		if (auto Notice = PC->FieldDeathNotice(); Notice.IsValid())
+		{
+			D.Report->SetBoolField(TEXT("notice_may_load"), Notice->bAllowLoad);
+			Notice->Choose(Rest == TEXT("load") ? SEIDeathNotice::Load : SEIDeathNotice::Hide);
+		}
+		else Result = TEXT("no notice");
 	}
 	else if (Cmd == TEXT("tomenu")) Fe->LeaveToMenu();
 	// The Multiplayer screen's "Start from" / "Bring" choices by slot (the cycling order changes as saves appear).

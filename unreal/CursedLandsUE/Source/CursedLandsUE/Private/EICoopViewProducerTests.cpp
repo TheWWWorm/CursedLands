@@ -4,6 +4,7 @@
 #include "EICoopState.h"
 #include "EICoopViewWire.h"
 #include "EIUnit.h"
+#include "EIPlayerController.h"
 #include "EIUnitAI.h"
 #include "EIUnitView.h"
 #include "EIFigureComponent.h"
@@ -166,6 +167,11 @@ bool FEICoopViewProducerTest::RunTest(const FString& Parameters)
     const auto Corpse=EICoopViewWire::Capture(*Body,99,-1);
     TestEqual(TEXT("lootable body fact crosses native adapter"),EICoopViewWire::Decode(Corpse,1).targetTraits,uint8(1));
     Body->bPlayerUnit=true;Body->bPet=false;Body->bScriptControlled=false;
+    auto* Host = World->SpawnActor<AEIPlayerController>();
+    if (!TestNotNull(TEXT("host roster for the fallen unit"), Host)) return false;
+    World->AddController(Host);
+    TestEqual(TEXT("a detached character is neither loot nor a party target"), EICoopViewWire::Capture(*Body,99,-1).TargetTraits, uint8(0));
+    Host->AddMember(Body);
     TestEqual(TEXT("party hero body is distinct from loot"),EICoopViewWire::Capture(*Body,99,-1).TargetTraits,uint8(2));
     Body->bScriptControlled=true;
     // Session.lootable spares heroes only: a script-controlled body is loot, still no revival candidate (AUD-53514b3).

@@ -31,10 +31,12 @@ TArray<int32> CellOrder(const TArray<FString>& Weapons,const TArray<FString>& Sl
 // and checks its live charge). While that slot holds the same base item it is the one, whatever its charge now: a
 // recharge changes the text, and the first same-base copy could be another wand. Without a slot (or once it holds
 // another item): the same text, else the first copy with the same base (Session.find_item).
-int32 FindQuick(const TArray<FString>& Items,const FString& Item,int32 Slot=INDEX_NONE);
+// An open wheel has only drawn the item. Follow an exact match if the player moved it before clicking.
+enum class EQuickPick { Armed, Drawn };
+int32 FindQuick(const TArray<FString>& Items, const FString& Item, int32 Slot = INDEX_NONE,
+                EQuickPick Pick = EQuickPick::Armed);
 FEIEquipmentView FromNative(AEIUnit* Unit);
 FEIEquipmentView FromRecord(const FEISavedUnit& Record,bool Ready,uint64 Entity,uint64 Epoch);
-FEIEquipmentView ReadGuest(AEICoopSessionPlayerController& Guest, int64 Entity);
 FEIEquipmentView Read(APlayerController* Controller);
 // CL-357: BeltStrip._process / use for every seat, its keys (FieldBeltItem) and its pad wheel (ResolveQuick): the
 // first selected living hero's item at a cell 0-3 and that holder's id. The script hold is not read here: the strip

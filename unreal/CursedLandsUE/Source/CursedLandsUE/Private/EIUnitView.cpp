@@ -5,6 +5,8 @@
 #include "EIUnitAI.h"
 #include "EIFigureComponent.h"
 #include "EIPlayerController.h"
+#include "EIPlayGameMode.h"
+#include "EILmpHits.h"
 #include "EICoopReplica.h"
 #include "EIGameData.h"
 #include "EIFormats_fog.h"
@@ -47,6 +49,37 @@ int32 ApplyWoundLevels(const ei::unitview::Record& View, UEIFigureComponent& Fig
     }
     Figure.ShowWounds(Body);  // the unit's own function (CL-972)
     return ei::play::severedMask(Body);  // the host's rule (CL-967); a part's `sever` names the damage that cuts it
+}
+
+void CaptureLook(const AEIUnit& Unit, FEISavedUnit& Record)
+{
+    Record.Prototype = Unit.Prototype;
+    Record.MobName = Unit.MobName;
+    Record.LookTemplate = Unit.SpawnRecord.Template;
+    Record.LookTexture = Unit.SpawnRecord.Texture;
+    Record.LookParts = Unit.SpawnRecord.Parts;
+    Record.LookComplexion = Unit.SpawnRecord.Complexion;
+}
+
+void RestoreLook(const FEISavedUnit& Record, FEIUnitSpawn& Spawn)
+{
+    Spawn.Prototype = Record.Prototype;
+    Spawn.Name = Record.MobName;
+    Spawn.Template = Record.LookTemplate;
+    Spawn.Texture = Record.LookTexture;
+    Spawn.Parts = Record.LookParts;
+    Spawn.Complexion = Record.LookComplexion;
+}
+
+void RestorePartyLook(const FEISavedUnit& Record, FEIUnitSpawn& Spawn, bool bLmp)
+{
+    RestoreLook(Record, Spawn);
+    // unit.gd figure_info and mp_character.gd reshape. Campaign heroes keep the authored
+    // face even in a disguise (CL-50). Multiplayer heroes keep the player's chosen build.
+    Spawn.bUsePrototypeFace = Record.Merc < 0 && !Record.bPetRecord && !bLmp;
+    Spawn.bHasArmors = Spawn.bHasWeapons = !Record.bPending || Record.bGear;
+    Spawn.Armors = Record.Armors;
+    Spawn.Weapons = Record.Weapons;
 }
 
 void CarryCharacterFacts(AEIUnit& Unit, const FEISavedUnit& Record, bool bCharacter, bool bExperience, bool bAuthority)
@@ -347,7 +380,7 @@ ei::unitview::Combat Presentation::CombatState() const
     if(const auto* Replica=Cast<AEICoopReplica>(Actor))if(const auto* View=Replica->ReadView())return View->combat;
     return {};
 }
-bool ReadPresentation(AActor* Actor, Presentation& Out)
+bool ReadPresentation(AActor* Actor, Presentation& Out, EDetail Detail)
 {
     Out = {};
     if (!IsValid(Actor) || Actor->IsActorBeingDestroyed()) return false;
@@ -358,9 +391,12 @@ bool ReadPresentation(AActor* Actor, Presentation& Out)
         Out.Feet = Unit->FeetLocation();
         Out.HalfHeight = Unit->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
         Out.Alive = Unit->IsAlive();
+        Out.Health = Unit->HP; Out.MaxHealth = Unit->Stats.MaxHP;
         Out.Visible = !Unit->IsHidden() && !Unit->bScriptHidden && !Unit->bFogged;
-        Out.PlayerUnit = Unit->bPlayerUnit;
-        Out.Radius = Unit->BodyRadius();Out.Stance = uint8(Unit->Stance);
+        Out.PlayerUnit = Out.Party = Unit->bPlayerUnit;
+        Out.Stance = uint8(Unit->Stance);
+        if (Detail == EDetail::Body) return true;
+        Out.Radius = Unit->BodyRadius();
         Out.Moving = ei::ambient::shownMoving(Unit->GetVelocity().Size2D());
         Out.Silenced = ei::spells::buffSilenced(Unit->Buffs);
         Out.BodyOwner = Unit->LmpBodyOwner;
@@ -378,11 +414,15 @@ bool ReadPresentation(AActor* Actor, Presentation& Out)
         // Read shown transforms, not the newest received pose ahead of playback.
         Out.Feet = Replica->GetActorLocation();Out.HalfHeight = Replica->VisualHalfHeight();
         Out.Alive = View->alive;Out.Visible = View->visible && !Replica->IsHidden();
+        Out.Health = View->health; Out.MaxHealth = View->maxHealth;
+        Out.PlayerUnit = View->party || View->identity.owner >= 0;
+        Out.Party = View->party;
+        Out.Stance = View->stance;
+        if (Detail == EDetail::Body) return true;
         Out.FogHidden = Replica->IsHidden() && Replica->bFogShownFogged;
         // The host's sight reach on the record; the walker's visibility by the same stance rule (a walker casts nothing).
         Out.Sight = View->sight;Out.Conspicuity = ei::play::visFactor(View->stance, false);
-        Out.PlayerUnit = View->party || View->identity.owner >= 0;
-        Out.Radius = View->radius;Out.Stance = View->stance;Out.Ground = View->ground;
+        Out.Radius = View->radius;Out.Ground = View->ground;
         Out.Moving = Replica->IsMoving();
         Out.Silenced = ei::spells::buffSilenced(Replica->Effects);  // the host's effect ledger, read by the same rule
         Out.BodyOwner = View->bodyOwner;
@@ -422,6 +462,111 @@ ei::unitview::Record ReadUnit(const AEIUnit& Unit, ei::unitview::Identity Identi
                               bool VisibleToViewer, bool Gameplay);
 }
 
+// The authoritative command bits are read locally and sent to the other seat.
+uint8 EnabledActions(const AEIUnit& Unit)
+{
+    using namespace ei::unitview;
+    if (!Unit.bPlayerUnit || !Unit.IsAlive()) return 0;
+    uint8 Actions = 0;
+    auto Available = [&](Action Kind, const char* Order)
+    {
+        if (AEIPlayerController::Obeys(&Unit, Order)) Actions |= bit(Kind);
+    };
+    Available(Action::Move, "move");
+    Available(Action::Stop, "stop");
+    Available(Action::Attack, "attack");
+    if (!Unit.CannotCast()) Available(Action::Cast, "cast");
+    return Actions;
+}
+
+ei::unitview::CastStage CastStageOf(const AEIUnit& Unit)
+{
+    using ei::unitview::CastStage;
+    const auto* AI = Unit.bPlayerUnit && Unit.IsAlive() ? Cast<AEIUnitAI>(Unit.GetController()) : nullptr;
+    if (!AI || !AI->IsCasting()) return CastStage::Idle;
+    return AI->CastPhaseNow() >= 2 && Unit.Figure ? CastStage::Playing : CastStage::Queued;
+}
+
+// A field spell list borrows just the caster's data. Reading a shortcut checks
+// one slot. Only the replicated record needs all the missing skill lists.
+CasterView ReadSpells(const AActor* Actor)
+{
+    if (const auto* Unit = Cast<AEIUnit>(Actor)) return {Unit->HasTraining() ? Unit : nullptr, nullptr, Unit->Figure.Get()};
+    if (const auto* Replica = Cast<AEICoopReplica>(Actor)) return {nullptr, Replica->ReadView(), Replica->Figure.Get()};
+    return {};
+}
+
+ei::unitview::CastStage CasterView::Stage() const
+{
+    return Local ? CastStageOf(*Local) : Published ? Published->castStage : ei::unitview::CastStage::Idle;
+}
+
+int32 CasterView::Num() const
+{
+    return FMath::Min(8, Local ? Local->Spells.Num() : Published ? int32(Published->spells.size()) : 0);
+}
+
+FString CasterView::Code(int32 Slot) const
+{
+    return Local ? Local->Spells[Slot] : FString(UTF8_TO_TCHAR(Published->spells[size_t(Slot)].code.c_str()));
+}
+
+int32 CasterView::Find(const FString& Spell) const
+{
+    // Game.pending_target looks up the code again within the eight displayed slots.
+    for (int32 Slot = 0; Has(Slot); ++Slot)
+        if (Code(Slot) == Spell) return Slot;
+    return INDEX_NONE;
+}
+
+bool CasterView::Usable(int32 Slot) const
+{
+    return Local ? Local->CanUseSpell(Local->Spells[Slot]) : Published->spells[size_t(Slot)].usable;
+}
+
+std::vector<ei::unitview::SpellNeed> CasterView::Needs(int32 Slot) const
+{
+    return Local ? Local->SpellNeeds(Local->Spells[Slot]) : Published->spells[size_t(Slot)].needs;
+}
+
+void CasterView::CopyTo(std::vector<ei::unitview::KnownSpell>& Out, bool bIncludeNeeds) const
+{
+    Out.clear();
+    Out.reserve(Num());
+    for (int32 I = 0; I < Num(); ++I)
+    {
+        const bool bUsable = Usable(I);
+        Out.push_back({Local ? TCHAR_TO_UTF8(*Local->Spells[I]) : Published->spells[size_t(I)].code, bUsable, {}});
+        if (!bUsable && bIncludeNeeds) Out.back().needs = Needs(I);
+    }
+}
+
+bool PartyHero(const AEIUnit& Unit, const AEIPlayerController* Asker)
+{
+    // A released actor can keep bPlayerUnit and the old owner for a frame. Only the
+    // authority can tell whether it still has a party record. Publish that answer.
+    const UWorld* World = Unit.GetWorld();
+    if (!World || Unit.IsActorBeingDestroyed() || !Unit.IsPartyHero() || Unit.LmpBodyOwner >= 0) return false;
+    const auto InParty = [&Unit, World](const AEIPlayerController* Player)
+    {
+        return IsValid(Player) && Player->GetWorld() == World && Player->PartyUnits().ContainsByPredicate(
+            [&Unit](const TWeakObjectPtr<AEIUnit>& Member) { return Member.Get() == &Unit; });
+    };
+    if (InParty(Asker)) return true;
+    if (const auto* Mode = World->GetAuthGameMode<AEIPlayGameMode>(); Mode && Mode->Party.Contains(&Unit)) return true;
+    for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+        if (InParty(Cast<AEIPlayerController>(It->Get()))) return true;
+    // The guest hero or hire may belong to another player even when absent from the local list.
+    return EILmp::HumanPlayerOf(Unit) > 0;
+}
+
+uint8 TargetTraits(const AEIUnit& Unit, const AEIPlayerController* Asker)
+{
+    using namespace ei::unitview;
+    return (Unit.IsLootable()?trait(TargetTrait::Lootable):0)
+        | (PartyHero(Unit, Asker)?trait(TargetTrait::PartyHero):0);
+}
+
 ei::unitview::Record ReadLocalPortrait(const AEIUnit& Unit)
 {
     return ReadUnit(Unit, {uint64(Unit.GetUniqueID()), 1, 1, -1},
@@ -434,6 +579,24 @@ ei::unitview::Record ReadNative(const AEIUnit& Unit, ei::unitview::Identity Iden
     return ReadUnit(Unit, Identity, MoveTemp(Name), VisibleToViewer, true);
 }
 
+void ReadMember(const AEIUnit& Unit, ei::unitview::Identity Identity, bool VisibleToViewer, ei::unitview::Record& View, bool WithActions)
+{
+    View.identity = Identity;
+    View.party = Unit.bPlayerUnit;
+    View.enabledActions = WithActions ? EnabledActions(Unit) : 0;
+    View.level = FMath::Max(0, Unit.Level());
+    View.alive = Unit.IsAlive();
+    // Camera/render-only hiding must not remove an owned hero's HUD portrait.
+    // World hit tests separately respect render visibility; this is knowledge.
+    View.visible = VisibleToViewer && !Unit.bScriptHidden && !Unit.bFogged;
+    View.health = Unit.HP < 0 ? 0.f : Unit.HP;
+    View.maxHealth = Unit.Stats.MaxHP;
+    const FVector Feet = Unit.FeetLocation();
+    View.feet = {Feet.X, Feet.Y, Feet.Z};
+    View.stance = uint8(Unit.Stance);
+    View.run = Unit.bGaitRun;View.aggressive = Unit.bAggressive;
+}
+
 namespace
 {
 ei::unitview::Record ReadUnit(const AEIUnit& Unit, ei::unitview::Identity Identity, ei::unitview::Name Name,
@@ -441,32 +604,19 @@ ei::unitview::Record ReadUnit(const AEIUnit& Unit, ei::unitview::Identity Identi
 {
     using namespace ei::unitview;
     Record View;
-    View.identity = Identity;
+    ReadMember(Unit, Identity, VisibleToViewer, View, Gameplay);
     View.name = MoveTemp(Name);
-    View.party = Unit.bPlayerUnit;
     View.combat = ReadCombat(Unit);
-    View.targetTraits = (Unit.IsLootable()?trait(TargetTrait::Lootable):0)
-        | (Unit.IsPartyHero()?trait(TargetTrait::PartyHero):0);
+    View.targetTraits = TargetTraits(Unit);
     View.bodyOwner = Unit.LmpBodyOwner >= 0 ? Unit.LmpBodyOwner : -1;
-    View.level = FMath::Max(0, Unit.Level());
     View.sight = Unit.bPlayerUnit ? SightReach(Unit) : 0.f;
-    View.alive = Unit.IsAlive();
-    // Camera/render-only hiding must not remove an owned hero's HUD portrait.
-    // World hit tests separately respect render visibility; this is knowledge.
-    View.visible = VisibleToViewer && !Unit.bScriptHidden && !Unit.bFogged;
-    View.health = Unit.HP < 0 ? 0.f : Unit.HP;
-    View.maxHealth = Unit.Stats.MaxHP;
     View.stamina = Unit.Mana < 0 ? 0.f : Unit.Mana;
     View.maxStamina = Unit.Stats.MaxMana;
     View.radius = Unit.BodyRadius(); // Native presentation/picking is in cm.
     View.hasPanelScale = FMath::IsFinite(Unit.Stats.InfoScale) && Unit.Stats.InfoScale > 0 && FMath::IsFinite(Unit.Stats.Altitude);
     View.infoScale = View.hasPanelScale ? Unit.Stats.InfoScale : 1;
     View.altitude = View.hasPanelScale ? Unit.Stats.Altitude : 0;
-    const FVector Feet = Unit.FeetLocation();
-    View.feet = {Feet.X, Feet.Y, Feet.Z};
     View.yaw = Unit.GetActorRotation().Yaw;
-    View.stance = uint8(Unit.Stance);
-    View.run = Unit.bGaitRun;View.aggressive = Unit.bAggressive;
     View.ground ={Unit.Stats.LegSegment,Unit.Stats.FootprintType,Unit.Stats.bFirstStepRight,Unit.Stats.Detonation};
     View.hasBody = !Unit.Body.empty;
     if (View.hasBody)
@@ -475,25 +625,13 @@ ei::unitview::Record ReadUnit(const AEIUnit& Unit, ei::unitview::Identity Identi
             const auto& Part = Unit.Body.parts[I];
             View.body[I] = {Part.cur, Part.max, Part.lethal, Part.state, Part.type, Part.sever};
         }
-    auto Available = [&](Action ActionValue, const char* Order)
-    {
-        if (View.party && View.alive && AEIPlayerController::Obeys(&Unit, Order))
-            View.enabledActions |= bit(ActionValue);
-    };
     if (Gameplay)
     {
-        Available(Action::Move, "move");
-        Available(Action::Stop, "stop");
-        Available(Action::Attack, "attack");
-        if (!Unit.CannotCast())
-            Available(Action::Cast, "cast");
-        for (int32 I = 0; I < FMath::Min(8, Unit.Spells.Num()); ++I)
-        {
-            const bool bUsable = Unit.CanUseSpell(Unit.Spells[I]);
-            // What is missing travels with an unusable party spell, so a guest's refusal says it as the host's.
-            View.spells.push_back({TCHAR_TO_UTF8(*Unit.Spells[I]), bUsable,
-                bUsable || !View.party ? std::vector<ei::unitview::SpellNeed>() : Unit.SpellNeeds(Unit.Spells[I])});
-        }
+        View.castStage = CastStageOf(Unit);
+        // An owned character publishes the same slots its player can use. An
+        // unowned creature's full inspection record still includes its spells.
+        const CasterView Slots = View.party && Identity.owner >= 0 ? ReadSpells(&Unit) : CasterView{&Unit};
+        Slots.CopyTo(View.spells, View.party);
         for (int32 I = 0; I < FMath::Min(8, Unit.QuickItems.Num()); ++I)
             View.belt.emplace_back(TCHAR_TO_UTF8(*Unit.QuickItems[I]));
     }

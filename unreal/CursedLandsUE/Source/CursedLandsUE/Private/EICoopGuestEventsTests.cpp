@@ -1,4 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
+#include "EICoopGuest.h"
 // AUD-3984ed7: a guest's Received events (its own finds) reach its Collected Items listing and its field log through the
 // one seat rule; ONE-230555f: the host's save is told to every peer (the Saved event) and shown on its HUD.
 #include "EICoopSessionPlayerController.h"
@@ -65,6 +66,36 @@ bool FEICoopGuestReceivedEventTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("in the guest's own language, with the count"), GS->Messages.Last().Text.EndsWith(Data->ItemLogText(Arrow, 3)));
 	PC->ClientGuestEvent_Implementation(Received);
 	TestTrue(TEXT("a second find adds to the count"), GS->TrophyCounts[GS->TrophyIds.IndexOfByKey(Arrow)] == 6);
+
+	// GH-363. A guest restores the receipt in its own language, without granting the same items again.
+	auto* Snapshot = NewObject<UEISaveGame>();
+	Snapshot->LogLines = {TEXT("a personal line"), TEXT("other language")};
+	Snapshot->LogSources = {FEIFieldSource(), GS->Messages.Last().Source};
+	Snapshot->TrophyIds = {Arrow};
+	Snapshot->TrophyCounts = {6};
+	const FString Local = GS->Messages.Last().Text;
+	GS->RestoreLog(*Snapshot);
+	GS->RestoreLog(*Snapshot);
+	if (!TestEqual(TEXT("restoring twice replaces history"), GS->Messages.Num(), 2)) return false;
+	TestEqual(TEXT("pickup uses the receiver's item formatter"), GS->Messages.Last().Text, Local);
+	TestEqual(TEXT("a restored receipt adds no extra trophies"), GS->TrophyCounts[0], 6);
+	TestTrue(TEXT("a personal line stays local"), GS->Messages[0].Source.Kind == EEIFieldLine::Personal);
+	Snapshot->LogSources.Reset();
+	GS->RestoreLog(*Snapshot);
+	TestEqual(TEXT("an older save keeps its rendered text"), GS->Messages.Last().Text, Snapshot->LogLines.Last());
+	TestEqual(TEXT("an older save keeps its item count"), GS->TrophyCounts[0], 6);
+
+	// A coloured order result reaches the same local log as the host's, with no campaign replay.
+	const FLinearColor Gold(FColor(0xff, 0xb3, 0x31));
+	auto Feedback = EICoopGuest::FieldLine(TEXT("owner's order"), Gold);
+	const int32 Before = GS->MessagesAdded;
+	PC->ClientGuestEvent_Implementation(Feedback);
+	TestEqual(TEXT("one line for this seat"), GS->MessagesAdded, Before + 1);
+	TestTrue(TEXT("the guest keeps the order colour and scope"), GS->Messages.Last().Color.Equals(Gold)
+		&& GS->Messages.Last().Text == TEXT("owner's order") && !GS->Messages.Last().Source.IsShared());
+	Feedback.FieldLines.Reset();
+	PC->ClientGuestEvent_Implementation(Feedback);
+	TestEqual(TEXT("an empty order result is ignored"), GS->MessagesAdded, Before + 1);
 
 	// ONE-230555f: the host's save is shown on the guest's HUD as on the host's.
 	FEICoopGuestEvent Saved;

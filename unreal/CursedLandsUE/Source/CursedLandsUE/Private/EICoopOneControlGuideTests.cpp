@@ -1,5 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EIControlGuide.h"
+#include "EICameraPawn.h"
+#include "EIPlayGameMode.h"
 #include "EICoopTestSeat.h"
 #include "EICoopReplica.h"
 #include "EICoopSessionPlayerController.h"
@@ -49,11 +51,17 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
     World->SetGameInstance(GI);
     ON_SCOPE_EXIT {World->DestroyWorld(false);GEngine->DestroyWorldContext(World);};
 
+    const FURL URL(nullptr, TEXT("/Engine/Maps/Entry?game=/Script/CursedLandsUE.EIPlayGameMode"), TRAVEL_Absolute);
+    if (!TestTrue(TEXT("native campaign mode installed"), World->SetGameMode(URL))) return false;
+    World->InitializeActorsForPlay(URL);
     constexpr int64 Entity = 41, Epoch = 3;
     int64 Serial = 0;
     // The host seat: its controller and the leader it drives in first person (the guest's hero, granted to player 1).
     EICoopTestSeat::Set(World, NM_Standalone);
     FActorSpawnParameters Spawn;Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    auto* HostCam = World->SpawnActor<AEICameraPawn>(FVector(1000, -2000, 300), FRotator::ZeroRotator, Spawn);
+    auto* GuestCam = World->SpawnActor<AEICameraPawn>(FVector(1000, -2000, 300), FRotator::ZeroRotator, Spawn);
+    if (!TestTrue(TEXT("both field cameras exist"), HostCam && GuestCam)) return false;
     auto* Unit = World->SpawnActor<AEIUnit>(FVector(1200, -2300, 100), FRotator::ZeroRotator, Spawn);
     auto* Host = World->SpawnActor<AEIPlayerController>();
     if (!TestTrue(TEXT("host unit and controller"), Unit && Host)) return false;
@@ -72,11 +80,17 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
     auto* Map = World->SpawnActor<AEIMapActor>();
     auto* Replica = World->SpawnActor<AEICoopReplica>();
     if (!TestTrue(TEXT("guest controller, map and replica"), Guest && Map && Replica)) return false;
+    Host->SetPawn(HostCam);
+    Host->SetViewTarget(HostCam);
+    Guest->HUDCamera = GuestCam;
+    Guest->SetViewTarget(GuestCam);
     auto& Client = *Guest->CoopClient;
     Client.Baseline = true;Client.Epoch = Epoch;Client.LocalPlayer = 1;Client.Owned = Entity;
     Guest->ReplicaMap = Map;Guest->bHeldPresentation = true;Guest->bGuestInventoryReady = true;
     auto& Saved = Guest->GuestState;
     Saved.bHero = true;
+    Saved.TutorialEpoch = Epoch;
+    Saved.TutorialHero = Entity;
     Saved.Hero.Prototype = TEXT("Human Hero");Saved.Hero.HP = 20;Saved.Hero.MaxHP = 30;Saved.Hero.bDead = false;
     Saved.Clock = 1;
 
@@ -117,7 +131,7 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
     Guest->Replicas.Add(Entity, Replica);
     if (!TestNotNull(TEXT("the guest reads its hero's own view"), Guest->GuestOwnView(Entity))) return false;
     TestTrue(TEXT("the guest selects its hero"), Guest->SelectHUD(Entity));
-    Guest->GuestDirect.Mode = 3;Guest->GuestDirect.Entity = Entity;Guest->GuestDirect.Pointer = false;
+    Guest->DirectMode = 3;Guest->GuestDirect.Entity = Entity;Guest->bDirectPointer = false;
     ON_SCOPE_EXIT {Unit->bScriptBlocked = false;};
 
     const auto Say = [](const TCHAR* Seat, const FString& What) { return FString::Printf(TEXT("%s: %s"), Seat, *What); };
@@ -146,7 +160,7 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
     // EIControlGuide::Available (before: the guest's usable asked its own leader checks besides).
     for (const bool bPointer : {false, true})
     {
-        Host->bDirectPointer = bPointer;Guest->GuestDirect.Pointer = bPointer;
+        Host->bDirectPointer = bPointer;Guest->bDirectPointer = bPointer;
         const FString When = bPointer ? TEXT("the pointer shown") : TEXT("mouse look");
         Seats([&](const TCHAR* Seat, AEICampaignViewController& PC)
         {
@@ -161,13 +175,13 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
             TestEqual(*Say(Seat, When + TEXT(": the village")), Frame.Village, false);
         });
     }
-    Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
-    Host->DirectMode = 1;Guest->GuestDirect.Mode = 1;
+    Host->bDirectPointer = false;Guest->bDirectPointer = false;
+    Host->DirectMode = 1;Guest->DirectMode = 1;
     Seats([&](const TCHAR* Seat, AEICampaignViewController& PC)
     {
         TestFalse(*Say(Seat, TEXT("a tactical view: no direct context")), Guide(PC).Context.direct);
     });
-    Host->DirectMode = 3;Guest->GuestDirect.Mode = 3;
+    Host->DirectMode = 3;Guest->DirectMode = 3;
 
     // _hit_until: the leader's blow lands (its contacts grow, the guest's in the host's next row): the hit ticks on both
     // seats, from the same rule (before: the host's on the platform clock, the guest's by its own entity and epoch).
@@ -183,14 +197,17 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
     });
 
     // GameSound.blocked(u): the leader held by a script, as the authority decides; the host's unit, the guest's view
-    // of it (the attack order refused). The guest seat's own orders still meet the authority's Obeys (CL-359).
+    // of it (the attack order refused). The authority also rechecks orders at execution (CL-359).
     if (!Publish(false)) return false;
-    TestFalse(TEXT("host: a free leader is not held"), Host->SeatDirectLeaderHeld());
-    TestFalse(TEXT("guest: the view's free leader is not held"), Guest->SeatDirectLeaderHeld());
+    TestFalse(TEXT("host: a free leader is not held"), Host->SeatDirectLeaderBlocked());
+    TestFalse(TEXT("guest: the view's free leader is not held"), Guest->SeatDirectLeaderBlocked());
     if (!Publish(true)) return false;
-    TestTrue(TEXT("host: a script holds the leader"), Host->SeatDirectLeaderHeld());
-    TestTrue(TEXT("guest: the authority's view holds the leader"), Guest->SeatDirectLeaderHeld());
-    TestFalse(TEXT("guest: its orders are left to the authority's Obeys"), Guest->SeatDirectLeaderBlocked());
+    TestTrue(TEXT("host: a script holds the leader"), Host->SeatDirectLeaderBlocked());
+    TestTrue(TEXT("guest: the published hold blocks direct orders"), Guest->SeatDirectLeaderBlocked());
+    TestTrue(TEXT("host: field session is ready"), Host->SeatFieldSession());
+    TestFalse(TEXT("guest: no terrain baseline in the isolated world"), Guest->SeatFieldSession());
+    TestEqual(TEXT("host: the crosshair resolves the driven body"), Host->SeatUnitKey(Unit), Host->SeatDirectHeld());
+    TestEqual(TEXT("guest: the crosshair resolves the driven body"), Guest->SeatUnitKey(Replica), Guest->SeatDirectHeld());
     int32 Shown = 0;
     Seats([&](const TCHAR* Seat, AEICampaignViewController& PC)
     {
@@ -200,16 +217,15 @@ bool FEICoopOneControlGuideTest::RunTest(const FString& Parameters)
         TestTrue(*Say(Seat, TEXT("a held leader previews nothing")), Frame.Kind == ei::controlguide::Kind::Neutral && Frame.Status.IsEmpty());
     });
     if (!Publish(false)) return false;
-    // The clock paused (a guest reads the host's): no preview where the reticle shows (before: a guest's feedback read
-    // the world's pause).
+    // This replica has rows, but no terrain. The real pair exercises both paused reticles on a loaded map.
     Saved.Clock = 0;
-    {
-        const FEIControlGuideFrame& Frame = Guide(*Guest);
-        if (ei::controlguide::presentation(Frame.Context).reticle)
-            TestTrue(TEXT("guest: the host's clock paused: no preview"), Frame.Kind == ei::controlguide::Kind::Neutral && Frame.Status.IsEmpty());
-    }
+    TestTrue(TEXT("guest: reads the paused host clock"), Guest->SeatFieldPaused());
+    TestFalse(TEXT("guest: no preview through the loading cover"), ei::controlguide::presentation(Guide(*Guest).Context).reticle);
     Saved.Clock = 1;
-    if (Shown == 0) AddWarning(TEXT("no seat's field takes input here (the window is not active): the held and paused previews are not checked"));
+    TestFalse(TEXT("guest: reads the resumed host clock"), Guest->SeatFieldPaused());
+    if (EIControlGuide::LocalUIAvailable(*Host))
+        TestEqual(TEXT("the ready seat exercised the held preview"), Shown, 1);
+    else AddWarning(TEXT("the local UI has no focus for the held preview"));
     return !HasAnyErrors();
 }
 #endif

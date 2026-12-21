@@ -20,6 +20,20 @@ namespace ei::marks {
 // the others are made hidden. With no eyes to reveal them (no party on this seat), only a seen unit on screen
 // leaves prints, as before.
 enum class StepPrint { None, Shown, Hidden };
+// GH-346: idle clips also have ADB step records. A walking pose played in place while turning can
+// cross its markers too. Only a moving walk/run can advance a footprint trail.
+inline bool walkingStep(uint32_t action, bool moving) {
+    return moving && (action == 4 || action == 5);
+}
+// The same foot can cross a new marker during a direction or clip change without leaving its
+// previous print. Keep the last accepted centre, so a series of short advances still adds up.
+inline bool newFootContact(const Vec2* last, const Sole& sole) {
+    if (!last) return true;
+    const float dx = sole.x - last->x, dy = sole.y - last->y;
+    const float radius = std::min(sole.w, sole.h);
+    return dx * dx + dy * dy > radius * radius;
+}
+
 inline StepPrint stepPrint(bool seen, bool onScreen, bool relevant, bool haveEyes) {
     if (!haveEyes || !relevant) return seen && onScreen ? StepPrint::Shown : StepPrint::None;
     return seen ? StepPrint::Shown : StepPrint::Hidden;

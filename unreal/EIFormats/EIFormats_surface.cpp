@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cmath>
 
 namespace ei::surface {
@@ -70,6 +71,34 @@ Vec2 tileTurn(Vec2 p, int rotation) {
 }
 
 // ------------------------------------------------- gfx_terrain: Detailed ----
+
+void extendTileEdges(Image& atlas) {
+	const int w = atlas.width, h = atlas.height;
+	if (!atlas.valid() || w % 64 || h % w || atlas.rgba().size() != size_t(w) * h * 4) return;
+	atlas.mips.resize(1);
+	uint8_t* pixels = atlas.mips.front().data();
+	const int cell = w / 8, pad = cell / 8;
+	for (int top = 0; top < h; top += cell) {
+		// First extend the two end texels of every interior scanline.
+		for (int y = top + pad; y < top + cell - pad; ++y) {
+			uint8_t* row = pixels + size_t(y) * w * 4;
+			for (int x = 0; x < w; x += cell) {
+				const uint8_t* left = row + (x + pad) * 4;
+				const uint8_t* right = row + (x + cell - pad - 1) * 4;
+				for (int i = 0; i < pad; ++i) {
+					std::copy_n(left, 4, row + (x + i) * 4);
+					std::copy_n(right, 4, row + (x + cell - 1 - i) * 4);
+				}
+			}
+		}
+		// Whole rows now include the four corners of each cell.
+		const size_t pitch = size_t(w) * 4;
+		for (int i = 0; i < pad; ++i) {
+			std::copy_n(pixels + (top + pad) * pitch, pitch, pixels + (top + i) * pitch);
+			std::copy_n(pixels + (top + cell - pad - 1) * pitch, pitch, pixels + (top + cell - i - 1) * pitch);
+		}
+	}
+}
 
 float detailFade(float detail, float d) { return detail * (1.0f - smoothstep(DetailFadeNear, DetailFadeFar, d)); }
 
@@ -269,7 +298,7 @@ const std::map<std::string, Profile>& objectFamilies() {
 		};
 		add(Stone, {"ruins00", "kanianruins00", "crypt00", "fence00"});
 		add(Wood, {"bridge00", "orcbridge00", "suspensionbridge00", "ladder00", "barrel00", "box00", "fence02", "stocks00"});
-		add(Masonry, {"hadoganwall00", "hadoganwall01", "hadoganwall02", "hadogangates00", "hadoganbridge00",
+		add(Masonry, {"altar00", "hadoganwall00", "hadoganwall01", "hadoganwall02", "hadogangates00", "hadoganbridge00",
 			"hadoganstatues00", "kaniangate00", "kanianwalls00", "kaniantower00", "kanianbridge00", "dome00", "crypt01",
 			"dguntorch00", "dguntorchruins01", "dgunbirdruins00", "dgunface02", "cavedoor00", "cavedoor01",
 			"kanianwalls01", "dgungate00", "dgundragon00", "dgundragon01", "warriorstatue00", "podiums00", "teleport00"});
@@ -358,6 +387,56 @@ float highlightTerm(float nDotH, float nDotL, float roughness) {
 
 float reliefVisibility(float texels, float d) {
 	return (1.0f - smoothstep(1.2f, 4.0f, texels)) * (1.0f - smoothstep(14.0f, 40.0f, d));
+}
+
+// surface_detail.gd. Only the matching MMP can use the authored UV islands.
+std::string_view detailFingerprint(std::string_view name) {
+	if (name == "stone03") return "379da2ea1a3acc8ddfc473120f8a96a235bb582bcd6971f930eb709c0adc6126";
+	if (name == "columnruins01") return "58da94fa231fc508aa527c466d3f24cf96275f6ae671284edd52bf4d4bae5f3c";
+	if (name == "bridge00") return "65f4989267e4ff3fdc4e314af3a0492e7a929eee6042c271864d96dfd11292ec";
+	return {};
+}
+
+Image objectRelief(const Image& source, const Profile& profile) {
+	const int w = source.width, h = source.height;
+	if (!source.valid() || profile.relief <= 0 || w > 1024 || h > 1024 || source.rgba().size() != size_t(w) * h * 4) return {};
+	// The Godot shader reads the diffuse texture in linear light. Take the four
+	// samples here, before any enlargement, once per atlas. A zero-alpha neighbour
+	// cannot cast a bump into a visible texel at an island boundary.
+	static const auto linear = [] {
+		std::array<float, 256> t{};
+		for (int c = 0; c < 256; ++c) {
+			const float s = float(c) / 255.0f;
+			t[c] = s < 0.04045f ? s / 12.92f : std::pow((s + 0.055f) / 1.055f, 2.4f);
+		}
+		return t;
+	}();
+	std::vector<float> height(size_t(w) * h);
+	for (size_t i = 0; i < height.size(); ++i) {
+		const auto* p = source.rgba().data() + i * 4;
+		height[i] = p[3] ? luminance({linear[p[0]],linear[p[1]],linear[p[2]]}) : -1.0f;
+	}
+	Image out;
+	out.width = w;
+	out.height = h;
+	auto& normal = out.mips.emplace_back(source.rgba().size());
+	const auto slope = [](float left, float right, float centre) {
+		if (centre < 0.0f) return uint8_t(128);
+		const float delta = (right < 0.0f ? centre : right) - (left < 0.0f ? centre : left);
+		const float d = std::clamp(delta * ReliefSlopeGain, -ReliefSlopeClamp, ReliefSlopeClamp);
+		return uint8_t(128 - std::lround(1024.0f * d));
+	};
+	for (int y = 0; y < h; ++y) {
+		for (int x = 0; x < w; ++x) {
+			const size_t i = size_t(y) * w + x;
+			normal[4*i] = slope(height[x ? i-1 : i+w-1], height[x+1 < w ? i+1 : i+1-w], height[i]);
+			normal[4*i+1] = slope(height[y ? i-w : i+(h-1)*w], height[y+1 < h ? i+w : size_t(x)], height[i]);
+			normal[4*i+2] = uint8_t(std::lround(clamp01(profile.roughness) * 255));
+			normal[4*i+3] = uint8_t(std::lround(clamp01(profile.metal) * 255));
+		}
+	}
+	mmp::generateMips(out);
+	return out;
 }
 
 // ------------------------------------------------ gfx_weather_surfaces ------
@@ -647,6 +726,139 @@ Image upscale2x(const Image& src, bool wrap) {
 	Upscaler2x up(src, wrap);
 	up.run(0, up.rows());
 	return up.take();
+}
+
+void reconstruct2x(const Image& source, Image& prediction, bool wrap) {
+	const int w = source.width, h = source.height;
+	if (!source.valid() || !prediction.valid() || prediction.width != int64_t(w) * 2 || prediction.height != int64_t(h) * 2
+		|| source.rgba().size() != size_t(w) * h * 4 || prediction.rgba().size() != size_t(w) * h * 16) return;
+	// The network is a useful guide for subpixel edges but its denoiser removes painted grain and
+	// fine lines. Measure what is missing at the authored scale, in the same byte space as generateMips.
+	// Keep four times the error so a prediction already matching the original is untouched.
+	const uint8_t* src = source.rgba().data();
+	uint8_t* dst = prediction.mips.front().data();
+	const size_t stride = size_t(w) * 8;
+	using Error = std::array<int16_t, 3>;
+	// Load the next row before overwriting the prediction. Keep row zero separately
+	// for the bottom edge of a repeating texture. Parallel atlas loads need only O(width) each.
+	std::vector<Error> errors(size_t(w) * 4);
+	Error* previous = errors.data();
+	Error* row = previous + w;
+	Error* next = row + w;
+	Error* first = next + w;
+	const auto measure = [&](int y, Error* out) {
+		for (int x = 0; x < w; ++x) {
+			const size_t i = size_t(y) * w + x;
+			const uint8_t* s = src + i * 4;
+			uint8_t* p = dst + 2 * y * stride + size_t(x) * 8;
+			p[3] = p[7] = p[stride + 3] = p[stride + 7] = s[3];
+			if (!s[3]) {
+				out[x] = {}; // keep the network's extended colour under cutouts
+				continue;
+			}
+			for (int c = 0; c < 3; ++c)
+				out[x][c] = int16_t(4 * s[c] - p[c] - p[4 + c] - p[stride + c] - p[stride + 4 + c]);
+		}
+	};
+	measure(0, row);
+	if (wrap) {
+		std::copy_n(row, w, first);
+		measure(h - 1, previous);
+	}
+	// A sharp prediction can still get a weave wrong. The model turns staggered
+	// mail links into stripes. Look for an error that alternates from one row
+	// or column to the next, in the same 8-bit units as the source colour.
+	const auto luma = [](const Error& e) { return (e[0] + e[1] * 2 + e[2]) >> 4; };
+	const auto repeat = [wrap](const uint8_t* s, int pos, int size, std::ptrdiff_t step, int centre, int lo, int hi) {
+		const int swing = std::abs(centre - (lo + hi) / 2) - std::abs(lo - hi);
+		if (swing <= 12 || size < 2 || (!wrap && (pos < 2 || pos + 2 >= size))) return 0;
+		// Check both repeats against the source. Never bridge a transparent
+		// gap or treat an isolated stroke as a repeating pattern.
+		const auto at = [=](int offset) {
+			if (pos + offset < 0) offset += size;
+			else if (pos + offset >= size) offset -= size;
+			return s + offset * step;
+		};
+		const auto* prev = at(-2);
+		const auto* after = at(2);
+		if (!at(-1)[3] || !at(1)[3] || !prev[3] || !after[3]) return 0;
+		int change = 0;
+		for (int c = 0; c < 3; ++c)
+			change = std::max({change, std::abs(s[c] - prev[c]), std::abs(s[c] - after[c])});
+		return std::clamp(3 * (swing - 12 - change), 0, 64);
+	};
+	// Sample the residual at +/- 1/4 pixel. In a denoised area keep its exact mean
+	// (the stipple of altar00 disappears if we smooth the residual here too). Ramp in
+	// a small curvature term at edges to avoid a 2x2 grid along letters and silhouettes.
+	for (int y = 0; y < h; ++y) {
+		if (y + 1 < h) measure(y + 1, next);
+		const Error* up = y || wrap ? previous : row;
+		const Error* down = y + 1 < h ? next : wrap ? first : row;
+		for (int x = 0; x < w; ++x) {
+			const uint8_t* s = src + (size_t(y) * w + x) * 4;
+			if (!s[3]) continue;
+			const Error& left = row[x ? x - 1 : wrap ? w - 1 : x];
+			const Error& right = row[x + 1 < w ? x + 1 : wrap ? 0 : x];
+			uint8_t* p = dst + 2 * y * stride + size_t(x) * 8;
+			// A resolved edge inside this footprint (e.g. a curved letter) needs less
+			// correction. Share the gain across RGB so coloured outlines stay aligned.
+			int contrast = 0;
+			for (int c = 0; c < 3; ++c) {
+				const auto a = std::minmax(p[c], p[4 + c]);
+				const auto b = std::minmax(p[stride + c], p[stride + 4 + c]);
+				contrast = std::max(contrast, std::max(a.second, b.second) - std::min(a.first, b.first));
+			}
+			const int error = luma(row[x]);
+			const int weave = contrast <= 8 || std::abs(error) < 6 ? 0
+				: std::max(repeat(s, x, w, 4, error, luma(left), luma(right)),
+				           repeat(s, y, h, std::ptrdiff_t(w) * 4, error, luma(up[x]), luma(down[x])));
+			const int gain = std::max(weave, std::clamp(80 - contrast, 20, 64));
+			const int curvature = std::min((64 - weave) / 4, std::clamp(contrast - 8, 0, 16));
+			const auto add = [gain, weave](uint8_t& v, int delta, int original) {
+				int value = v + ((delta * gain + 2048) >> 12);
+				// Attenuate the spurious stripe, keeping at least half the
+				// subpixel variation even in an exact repeat.
+				if (weave) value += (weave * (original - value) + 64) >> 7;
+				v = uint8_t(std::clamp(value, 0, 255));
+			};
+			for (int c = 0; c < 3; ++c) {
+				const int laplacian = left[c] + right[c] + up[x][c] + down[x][c] - 4 * row[x][c];
+				const int centre = 16 * row[x][c] + ((curvature * laplacian + 8) >> 4);
+				const int dx = 2 * (right[c] - left[c]), dy = 2 * (down[x][c] - up[x][c]);
+				add(p[c], centre - dx - dy, s[c]);
+				add(p[4 + c], centre + dx - dy, s[c]);
+				add(p[stride + c], centre - dx + dy, s[c]);
+				add(p[stride + 4 + c], centre + dx + dy, s[c]);
+			}
+		}
+		std::swap(previous, row);
+		std::swap(row, next);
+	}
+}
+
+void authoredMips2x(Image& enlarged, Image authored, bool alphaIsCoverage) {
+	if (!enlarged.valid() || !authored.valid() || enlarged.width != int64_t(authored.width) * 2
+		|| enlarged.height != int64_t(authored.height) * 2
+		|| authored.rgba().size() != size_t(authored.width) * authored.height * 4
+		|| enlarged.rgba().size() != authored.rgba().size() * 4) return;
+	// Trilinear sampling can see RGB under a cutout. Carry the prediction's edge fill
+	// into the authored chain too. Terrain stores material height in alpha instead.
+	bool filled = false;
+	if (alphaIsCoverage) {
+		const size_t stride = size_t(enlarged.width) * 4;
+		auto& pixels = authored.mips.front();
+		for (size_t i = 0; i < pixels.size() / 4; ++i) {
+			if (pixels[i * 4 + 3]) continue;
+			const uint8_t* p = enlarged.rgba().data() + (i / authored.width) * 2 * stride + (i % authored.width) * 8;
+			for (int c = 0; c < 3; ++c)
+				pixels[i * 4 + c] = uint8_t((p[c] + p[4 + c] + p[stride + c] + p[stride + 4 + c] + 2) / 4);
+			filled = true;
+		}
+	}
+	if (filled || authored.mips.size() == 1) mmp::generateMips(authored);
+	enlarged.mips.resize(1);
+	enlarged.mips.reserve(1 + authored.mips.size());
+	for (auto& level : authored.mips) enlarged.mips.push_back(std::move(level));
 }
 
 // ---------------------------------------------------- gfx_sharp_units -------

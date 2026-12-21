@@ -3,8 +3,8 @@
 #include "EIMods.h"
 #include "EIFieldLogWrap.h"
 #include "EIUnitView.h"
-#include "EIEquipmentView.h"
 #include "EICoopMenuDriver.h"
+#include "EICoopGuest.h"
 #include "EITipPaint.h"
 #include "EIMessageBox.h"
 #include "EICoopSessionPlayerController.h"
@@ -17,7 +17,6 @@
 #include "EIFigureComponent.h"
 #include "EIFormats_controls.h"
 #include "EILever.h"
-#include "EIBriefings.h"
 #include "EIWiki.h"
 #include "EIMovieSubsystem.h"
 #include "EIFsr.h"
@@ -759,20 +758,8 @@ void AEIHUD::MinimapNorth()
 {
 	ei::hud::northMinimap(MapPanel);
 	UEIAudioSubsystem::Ui(this, TEXT("buttons\\battle\\click.wav"));
-	if (AEICameraPawn* Cam = ViewCamera())
-	{
-		Cam->TurnNorth();
-	}
-}
-
-AEICameraPawn* AEIHUD::ViewCamera() const
-{
-	if (AEICameraPawn* Cam = PlayerOwner ? Cast<AEICameraPawn>(PlayerOwner->GetPawn()) : nullptr)
-	{
-		return Cam;
-	}
-	const auto* Coop = Cast<AEICoopPlayerController>(PlayerOwner);
-	return Coop ? Coop->HUDCameraPawn() : nullptr;
+	const auto* Seat = Cast<AEICampaignViewController>(PlayerOwner);
+	if (auto* Cam = Seat ? Seat->SeatCamera() : nullptr) Cam->TurnNorth();
 }
 
 FVector AEIHUD::MinimapCentre(const AEICameraPawn* Cam)
@@ -815,22 +802,14 @@ bool AEIHUD::ClickMinimap(float X, float Y, float W, float H)
 	default:
 	{
 		// _goto: the camera's look-at jumps there and stops following; no sound.
-		AEICameraPawn* Cam = ViewCamera();
+		auto* Seat = Cast<AEICampaignViewController>(PlayerOwner);
+		AEICameraPawn* Cam = Seat ? Seat->SeatCamera() : nullptr;
 		const FVector At = MinimapCentre(Cam);
 		ei::Vec2 World;
 		if (Cam && ei::hud::minimapTarget(MapPanel, PX, PY, {float(At.X / 100.0), float(-At.Y / 100.0)}, MapSize, World))
 		{
 			const FVector Goal(World.x * 100.0f, -World.y * 100.0f, At.Z);
-			// A guest's selection holds who the camera follows: the pan stops that too.
-			if (auto* Guest = Cast<AEICoopSessionPlayerController>(PlayerOwner))
-			{
-				Guest->GuestLookAt(Goal);
-			}
-			else
-			{
-				Cam->Follow(nullptr);
-				Cam->Focus(Goal);
-			}
+			Seat->FieldLookAt(Goal);
 			++MapGotos;
 		}
 		break;
@@ -839,39 +818,34 @@ bool AEIHUD::ClickMinimap(float X, float Y, float W, float H)
 	return true;
 }
 
-void AEIHUD::DrawMinimap(AEIPlayerController* PC, float Scale)
+void AEIHUD::ReadMapUnits(AEIPlayerController* PC, const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)
 {
-	float MX = 0.0f, MY = 0.0f;
-	const bool bCursor = PC->CursorPosition(MX, MY);
-	PaintMinimap(PC, Cast<AEICameraPawn>(PC->GetPawn()), [this, PC](const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)
-	{
-		// The markers: units on the player's list, the shown quest lights, the exits.
-		const UEIUnitFogSubsystem* Fog = UEIUnitFogSubsystem::Get(this);
-		const bool bFog = Fog && Fog->IsActive();
-		const auto* Day = UEIDaylightSubsystem::Get(this);
-		const FString Zone = Day ? Day->ZoneId : FString();
-		// Minimap._draw_marks: red is world.is_enemy(u, mine[0]): the unit's peace, its hate, else the diplomacy
-		// between the two sides. The hate alone left every enemy by diplomacy yellow (issue 179). mine[0] and red are
-		// the authority's one rule for every seat (CL-362): MinimapObserver over the host's party, as PublishGuest asks
-		// it over a guest's.
-		TArray<const AEIUnit*> Roster;
-		for (const TWeakObjectPtr<AEIUnit>& U : PC->PartyUnits()) Roster.Add(U.Get());
-		const AEIUnit* Mine = MinimapObserver(Roster, 0);
-		// Seat primitives: the host's party, its pending fog pass and is_enemy towards its first hero.
-		const int64 Player = PC->MinimapPlayer();
-		MinimapFeed(*GetWorld(), At, bFog,
-			[Fog](const AActor& A) { return Fog && Fog->Unsettled(Cast<AEIUnit>(&A)); },
-			[Player](const AActor& A) { return MinimapPartyMember(Cast<AEIUnit>(&A), Player); },
-			[Mine, &Zone](const AActor& A) { const AEIUnit* U = Cast<AEIUnit>(&A); return U && U->IsRedOnMinimap(Mine, Zone); },
-			PC->MinimapPlayer(), Units, Quest, Bodies);
-	}, bCursor, MX, MY, Scale);
+	// The markers: units on the player's list, the shown quest lights, the exits.
+	const UEIUnitFogSubsystem* Fog = UEIUnitFogSubsystem::Get(this);
+	const bool bFog = Fog && Fog->IsActive();
+	const auto* Day = UEIDaylightSubsystem::Get(this);
+	const FString Zone = Day ? Day->ZoneId : FString();
+	// Minimap._draw_marks: red is world.is_enemy(u, mine[0]): the unit's peace, its hate, else the diplomacy
+	// between the two sides. The hate alone left every enemy by diplomacy yellow (issue 179). mine[0] and red are
+	// the authority's one rule for every seat (CL-362): MinimapObserver over the host's party, as PublishGuest asks
+	// it over a guest's.
+	TArray<const AEIUnit*> Roster;
+	for (const TWeakObjectPtr<AEIUnit>& U : PC->PartyUnits()) Roster.Add(U.Get());
+	const AEIUnit* Mine = MinimapObserver(Roster, 0);
+	// Seat primitives: the host's party, its pending fog pass and is_enemy towards its first hero.
+	const int64 Player = PC->MinimapPlayer();
+	MinimapFeed(*GetWorld(), At, bFog,
+		[Fog](const AActor& A) { return Fog && Fog->Unsettled(Cast<AEIUnit>(&A)); },
+		[Player](const AActor& A) { return MinimapPartyMember(Cast<AEIUnit>(&A), Player); },
+		[Mine, &Zone](const AActor& A) { const AEIUnit* U = Cast<AEIUnit>(&A); return U && U->IsRedOnMinimap(Mine, Zone); },
+		PC->MinimapPlayer(), Units, Quest, Bodies);
 }
 
 bool AEIHUD::MinimapPartyMember(const AEIUnit* Unit, int64 Player)
 {
 	// The seat's party list (643d80): every unit this seat's player commands, selected or not (the host's
 	// Commander, as the guest's view record's party flag and owner).
-	return Unit && EICoopCommand::Commander(Unit) == Player;
+	return EICoopCommand::Commands(Player, Unit);
 }
 
 const AEIUnit* AEIHUD::MinimapObserver(const TArray<const AEIUnit*>& Roster, int64 Player)
@@ -880,7 +854,7 @@ const AEIUnit* AEIHUD::MinimapObserver(const TArray<const AEIUnit*>& Roster, int
 	// and pets, then the units it took under control). One rule for the host's minimap and each guest's red list
 	// (CL-362); the roster is the seat's, Player its commander (0 the host, a guest's owner).
 	for (const AEIUnit* U : Roster)
-		if (U && U->IsAlive() && EICoopCommand::Commander(U) == Player) return U;
+		if (U && U->IsAlive() && MinimapPartyMember(U, Player)) return U;
 	return nullptr;
 }
 
@@ -916,6 +890,18 @@ void AEIHUD::MinimapFeed(UWorld& World, const FVector& At, bool bFog, TFunctionR
 void AEIHUD::PaintMinimap(APlayerController* PC, const AEICameraPawn* Cam, TFunctionRef<void(const FVector&, std::vector<ei::hud::MapUnit>&, std::vector<ei::Vec2>&, std::vector<ei::Vec2>&)> Feed, bool bCursor, float MX, float MY, float Scale)
 {
 	LoadAtlas();
+	// The HUD can outlive a zone. Invalidate the picture on every seat.
+	const auto* MapDay = UEIDaylightSubsystem::Get(this);
+	const FString ZoneHere = MapDay ? FString(UTF8_TO_TCHAR(MapDay->Zone.id.c_str())) : FString();
+	if (MapZoneShown != ZoneHere)
+	{
+		MapZoneShown = ZoneHere;
+		bMapPictureTried = false;
+		MapPicture = nullptr;
+		MapTexture.Reset();
+		MapSize = {};
+		MapActor = nullptr;
+	}
 	// The zone's picture (map.txt "#maps"), loaded once; none: no minimap.
 	if (!bMapPictureTried)
 	{
@@ -1190,6 +1176,11 @@ void AEIHUD::HideLog()
 	if (LogText.IsValid()) LogText->bShown = false;
 }
 
+bool AEIHUD::CanShowFieldLog(const AEICampaignViewController* PC) const
+{
+	return bShowHUD && PC && PC->SeatPanelsReady() && FieldWidgetsVisible();
+}
+
 bool AEIHUD::IsFieldLogShown() const
 {
 	return LogText.IsValid() && LogText->bShown;
@@ -1215,7 +1206,7 @@ void AEIHUD::ResetGuestLog()
 	}
 }
 
-void AEIHUD::DrawLog(APlayerController* PC, float Scale)
+void AEIHUD::DrawLog(AEICampaignViewController* PC, float Scale)
 {
 	if (LogText.IsValid())
 	{
@@ -1319,8 +1310,7 @@ void AEIHUD::DrawLog(APlayerController* PC, float Scale)
 	Bar.unit = 1.0f / K;
 	// The thumb follows the held mouse; the arrows scroll while held.
 	float MX = 0.0f, MY = 0.0f;
-	const auto* Host = Cast<AEIPlayerController>(PC);
-	const bool bMouse = Host ? Host->CursorPosition(MX, MY) : PC->GetMousePosition(MX, MY);
+	const bool bMouse = PC->FieldPointerAt(MX, MY);
 	if (Bar.held != 0 && !PC->IsInputKeyDown(EKeys::LeftMouseButton))
 	{
 		Bar.held = 0;
@@ -1404,24 +1394,9 @@ void AEIHUD::DrawLog(APlayerController* PC, float Scale)
 	SavedLog.mode = Log.mode;
 }
 
-void AEIHUD::DrawDials(AEIPlayerController* PC, UFont* Font, float Scale)
+void AEIHUD::DrawDials(AEICampaignViewController* PC, bool bCursor, float MX, float MY, float Scale)
 {
-	std::vector<int> Gaits, Aggression;
-	for (const TWeakObjectPtr<AEIUnit>& U : PC->Selection())
-	{
-		if (U.IsValid())
-		{
-			Gaits.push_back(U->Gait());
-			Aggression.push_back(U->bAggressive ? 1 : 0);
-		}
-	}
-	float MX = 0.0f, MY = 0.0f;
-	const bool bCursor = PC->CursorPosition(MX, MY);
-	PaintDials(Gaits, Aggression, PC->ClockDial(), bCursor, MX, MY, Scale);  // as each guest's view shows it (CL-355)
-}
-
-void AEIHUD::PaintDials(const std::vector<int>& Gaits, const std::vector<int>& Aggression, int32 Clock, bool bCursor, float MX, float MY, float Scale)
-{
+	const FEISeatModes Modes = PC->FieldSelectedModes();
 	LoadAtlas();
 	// The phase and the hands run on real time (the paused clock keeps blinking).
 	const double Now = FPlatformTime::Seconds();
@@ -1429,9 +1404,9 @@ void AEIHUD::PaintDials(const std::vector<int>& Gaits, const std::vector<int>& A
 	DialClock = Now;
 	MoveDial.kind = ei::hud::DialKind::Move;
 	ClockDial.kind = ei::hud::DialKind::Clock;
-	MoveDial.selected = ei::hud::common(Gaits);
-	MoveDial.aggression = ei::hud::common(Aggression);
-	ClockDial.selected = Clock;
+	MoveDial.selected = ei::hud::common(Modes.Gaits);
+	MoveDial.aggression = Modes.Aggression;
+	ClockDial.selected = PC->SeatClockDial();
 	const UEIScriptSubsystem* Script = UEIScriptSubsystem::Get(this);
 	ClockDial.ringAngle = ei::hud::ringAngle(Script ? Script->WorldHour : 12.0f);
 	// _quest_note: a shown quest line sets the pulse.
@@ -1476,16 +1451,35 @@ void AEIHUD::PaintDials(const std::vector<int>& Gaits, const std::vector<int>& A
 
 ei::hud::Rect AEIHUD::FaceCellAt(int32 I) const
 {
-	return I >= 0 && size_t(I) < FaceCells.size() ? FaceCells[size_t(I)] : ei::hud::faceCell(I, FacesDrawn);
+	return I >= 0 && size_t(I) < DrawnFaces.Cells.size() ? DrawnFaces.Cells[size_t(I)] : ei::hud::faceCell(I, FacesDrawn);
 }
 
-int32 AEIHUD::HostFaceAt(float W, float H, float X, float Y) const
+int32 AEIHUD::FPartyStrip::At(float W, float H, float X, float Y) const
 {
 	ei::hud::Layout L;
 	L.width = W;
 	L.height = H;
-	const int32 Face = ei::hud::faceStripAt(L, FaceCells, X, Y);
-	return Face < FaceUnits.Num() ? Face : -1;
+	const int32 Face = ei::hud::faceStripAt(L, Cells, X, Y);
+	return Faces.IsValidIndex(Face) ? Face : INDEX_NONE;
+}
+
+int32 AEIHUD::DrawnFaceAt(float W, float H, float X, float Y) const
+{
+	return DrawnFaces.At(W, H, X, Y);
+}
+
+AEIHUD::FPartyFace AEIHUD::FieldFaceAt(AEICampaignViewController& Seat, float X, float Y, float W, float H) const
+{
+	if (!FieldWidgetsVisible(&Seat)) return {};
+	// Until the first paint, use the same rows the renderer will use. Once visible, pick exactly what we drew.
+	if (DrawnFaces.Faces.IsEmpty())
+	{
+		const FPartyStrip Strip = PartyStrip(Seat, W, H);
+		const int32 Index = Strip.At(W, H, X, Y);
+		return Index >= 0 ? Strip.Faces[Index] : FPartyFace{};
+	}
+	const int32 Index = DrawnFaceAt(W, H, X, Y);
+	return Index >= 0 ? DrawnFaces.Faces[Index] : FPartyFace{};
 }
 
 void AEIHUD::DrawPartyFaceCell(const AEICampaignViewController& Seat, AEIPortraits* Stage, AActor* Subject,
@@ -1522,68 +1516,108 @@ void AEIHUD::DrawPartyFaceCell(const AEICampaignViewController& Seat, AEIPortrai
 	++FacesDrawn;
 }
 
-void AEIHUD::DrawFaces(AEIPlayerController* PC)
+AEIHUD::FPartyStrip AEIHUD::PartyStrip(AEICampaignViewController& Seat, float W, float H) const
+{
+	// PartyFaces._units starts with Game.my_units. These are precisely the keys of select1..3,
+	// in party order, even when a hire's network id comes before its player's hero (GH-351).
+	auto* Peer = Cast<AEICoopPlayerController>(&Seat);
+	const auto Player = Peer ? Peer->HUDContext().player : ei::unitview::HumanOwner(Seat.FieldLocalPlayer());
+	TArray<FPartyFace> Rows;
+	std::vector<ei::coophud::StripMember> Members;
+	const auto Add = [&](uint64 Id, AActor* Actor, ei::unitview::HumanOwner FaceOwner, bool bParty, bool bAlive, bool bShown, bool bPresent)
+	{
+		const int32 N = Rows.Num();
+		Rows.Add({Id, Actor, FaceOwner == Player});
+		Members.push_back({uint64(N), FaceOwner, bParty, bAlive, bShown, bPresent, N});
+	};
+	TArray<uint64> Own;
+	Seat.SeatOwnLivingUnits(Own);
+	for (uint64 Id : Own) Add(Id, Seat.SeatOwnBody(Id), Player, true, true, false, true);
+
+	// Read-only faces come from the other players' bodies on the authority, or from the available view rows.
+	if (Peer)
+	{
+		const auto Context = Peer->HUDContext();
+		if (!ei::coophud::valid(Context)) return {};
+		for (const int64 Id : Peer->HUDParty())
+		{
+			const auto* View = Peer->HUDView(Id);
+			if (!View || View->identity.owner == Player || !ei::unitview::valid(*View) || View->identity.epoch != Context.epoch) continue;
+			Add(uint64(Id), Peer->HUDSubject(Id), View->identity.owner, View->party, View->alive, Peer->HUDShownFace(Id), true);
+		}
+	}
+	else if (const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this))
+	{
+		for (AEIUnit* Hero : Session->GuestHeroes())
+			if (Hero) Add(AEIPlayerController::KeyOf(Hero), Hero, ei::unitview::HumanOwner(Session->GuestOwnerOf(Hero)),
+			              true, Hero->IsAlive(), true, !Hero->IsHidden());
+	}
+	FPartyStrip Strip;
+	for (const auto& Face : ei::coophud::layoutFaces(MoveTemp(Members), Player, CoopFaceRoom(W, H)))
+	{
+		Strip.Faces.Add(Rows[int32(Face.entity)]);
+		Strip.Cells.push_back({Face.cell.x, Face.cell.y, Face.cell.w, Face.cell.h});
+	}
+	return Strip;
+}
+
+std::vector<ei::coophud::Face> AEIHUD::DrawnPartyFaces(const APlayerController& Controller)
+{
+	std::vector<ei::coophud::Face> Faces;
+	if (const AEIHUD* HUD = Cast<AEIHUD>(Controller.GetHUD()))
+	{
+		const FPartyStrip& Strip = HUD->DrawnFaces;
+		for (int32 I = 0; I < Strip.Faces.Num(); ++I)
+		{
+			const auto& Cell = Strip.Cells[size_t(I)];
+			const auto& Face = Strip.Faces[I];
+			Faces.push_back({Face.Unit, Face.bOwn, {Cell.x, Cell.y, Cell.w, Cell.h}});
+		}
+	}
+	return Faces;
+}
+
+void AEIHUD::DrawFaces(AEICampaignViewController* PC)
 {
 	ei::hud::Layout L;
 	L.width = Canvas->ClipX;
 	L.height = Canvas->ClipY;
-	// PartyFaces._units: the seats' one choice and order (ei::coophud::stripMembers, CL-515). The host is player 0;
-	// the other players' living heroes, read-only (AUD-99429b5), are in this world while their bodies show.
-	TArray<AEIUnit*> Candidates;
-	std::vector<ei::coophud::StripMember> Members;
-	for (const TWeakObjectPtr<AEIUnit>& U : PC->PartyUnits())
-	{
-		if (U.IsValid())
-		{
-			Members.push_back({uint64(Candidates.Num()), 0, true, U->IsAlive(), false, true, Candidates.Num()});
-			Candidates.Add(U.Get());
-		}
-	}
-	if (const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this))
-	{
-		for (AEIUnit* Hero : Session->GuestHeroes())
-		{
-			if (Hero)
-			{
-				Members.push_back({uint64(Candidates.Num()), ei::unitview::HumanOwner(Session->GuestOwnerOf(Hero)), true,
-					Hero->IsAlive(), true, !Hero->IsHidden(), Candidates.Num()});
-				Candidates.Add(Hero);
-			}
-		}
-	}
-	FaceUnits.Reset();
-	FaceOwn = 0;
-	for (const ei::coophud::StripMember& M : ei::coophud::stripMembers(MoveTemp(Members), 0))
-	{
-		FaceUnits.Add(Candidates[int32(M.entity)]);
-		FaceOwn += M.owner == 0 ? 1 : 0;
-	}
+	DrawnFaces = PartyStrip(*PC, L.width, L.height);
+	CoopTutorialFaceCue = FBox2D(ForceInit);
 	AEIPortraits* Stage = AEIPortraits::Get(GetWorld());
 	const AActor* Followed = PC->CameraFollowed();
-	TSet<const AEIUnit*> Shown;
-	FacesDrawn = FaceTiles = 0;
+	TArray<uint64> Selected;
+	PC->SeatOwnSelectedLiving(Selected);
+	TSet<const AActor*> Shown;
+	FacesDrawn = FaceTiles = FaceOwn = 0;
 	std::vector<ei::hud::Tri> Parts;
-	// PartyFaces' one layout on every seat (ONE-c51fa46): own cells 56 x 90, the other players' 40 x 78 and grey,
-	// the strip fitted between the weapon bar and the belt.
-	std::vector<bool> Own;
-	for (int32 I = 0; I < FaceUnits.Num(); ++I) Own.push_back(I < FaceOwn);
-	FaceCells = ei::hud::faceStrip(Own, CoopFaceRoom(Canvas->ClipX, Canvas->ClipY));
-	for (int32 I = 0; I < FaceUnits.Num(); ++I)
+	auto* Peer = Cast<AEICoopPlayerController>(PC);
+	for (int32 I = 0; I < DrawnFaces.Faces.Num(); ++I)
 	{
-		AEIUnit* U = FaceUnits[I].Get();
-		Shown.Add(U);
-		const ei::hud::Rect Cell = FaceCells[size_t(I)];
-		const bool bOwn = I < FaceOwn;
-		const auto View = EIUnitView::ReadLocalPortrait(*U);
-		DrawPartyFaceCell(*PC, U->Figure ? Stage : nullptr, U, View, L, Cell, bOwn, U->IsSelected(), U == Followed, Parts);
+		const FPartyFace& Face = DrawnFaces.Faces[I];
+		AActor* Actor = Face.Body.Get();
+		if (!Actor) continue;
+		ei::unitview::Record Local;
+		const ei::unitview::Record* View = nullptr;
+		AEIPortraits* Figure = Stage;
+		if (Peer) View = Peer->HUDView(int64(Face.Unit));
+		else if (const AEIUnit* U = Cast<AEIUnit>(Actor))
+		{
+			Local = EIUnitView::ReadLocalPortrait(*U);
+			View = &Local;
+			if (!U->Figure) Figure = nullptr;
+		}
+		if (!View) continue;
+		const ei::hud::Rect Cell = DrawnFaces.Cells[size_t(I)];
+		CoopTutorialFaceCue += FVector2D(L.x(Cell.x), L.y(Cell.y));
+		CoopTutorialFaceCue += FVector2D(L.x(Cell.x + Cell.w), L.y(Cell.y + Cell.h));
+		if (Face.bOwn) ++FaceOwn;
+		DrawPartyFaceCell(*PC, Figure, Actor, *View, L, Cell, Face.bOwn, Selected.Contains(Face.Unit), Actor == Followed, Parts);
+		Shown.Add(Actor);
 	}
 	DrawTris(Parts);
-	if (Stage)
-	{
-		Stage->Retain(Shown);
-	}
+	if (Stage) Stage->RetainViews(Shown);
 }
-
 
 unsigned AEIHUD::BeltMask() const
 {
@@ -1764,34 +1798,22 @@ void AEIHUD::DrawSpells(APlayerController* Controller, float Scale)
 	SpellShortcutLabels.Reset();
 	SpellTiles = SpellGlows = SpellDimmed = SpellRunes = 0;
 	SpellTip.Reset();
-	auto* PC = Cast<AEIPlayerController>(Controller);
-	auto* Peer = Cast<AEICoopPlayerController>(Controller);
-	// spell_slots.gd _process: game.selected[0]'s spells on every seat, the seats' one leader (FieldDirectLeader, CL-450):
-	// the host's SpellCaster resolves it, a guest its view of it.
-	const AEIUnit* U = PC ? PC->SpellCaster() : nullptr;
-	const ei::unitview::Record* View = nullptr;
-	if (const uint64 Caster = Peer ? Peer->FieldDirectLeader() : 0)
-	{
-		View = Peer->HUDView(int64(Caster));
-		const auto Context = Peer->HUDContext();
-		if (View && !ei::unitview::canSelectOwned(*View, Context.player, Context.epoch)) View = nullptr;
-	}
-	auto* Data = UEIGameDataSubsystem::Get(this);
-	if ((!U && !View) || !Data || !Data->IsOpen() || !Data->Game().db) return;
-	const int32 N = FMath::Min(U ? U->Spells.Num() : int32(View->spells.size()), 8);
-	const auto Usable = [&](int32 Index) { return U ? U->CanUseSpell(U->Spells[Index]) : View->spells[Index].usable; };
-	// spell_slots.gd shortcut_label: game.direct.active() on every seat (FieldDirectView, CL-449: the host had asked its
-	// view with a leader, a guest its chosen view).
 	const auto* Seat = Cast<AEICampaignViewController>(Controller);
-	const bool bShowShortcuts = Seat && Seat->FieldDirectView() && FSlateApplication::IsInitialized();
+	auto* Data = UEIGameDataSubsystem::Get(this);
+	if (!Seat || !Data || !Data->IsOpen() || !Data->Game().db) return;
+	// The same leader and slots as a spell key, including on the local co-op seat.
+	const auto Slots = Seat->FieldSpells(Seat->FieldDirectLeader());
+	const int32 N = Slots.Num();
+	if (!N) return;
+	const bool bShowShortcuts = Seat->FieldDirectView() && FSlateApplication::IsInitialized();
 	if (bShowShortcuts)
 	{
 		SpellShortcutLabels.SetNum(N);
 	}
 	for (int32 I = 0; I < N; ++I)
 	{
-		const FString& Spell = SpellCells.Add_GetRef(U ? U->Spells[I] : FString(UTF8_TO_TCHAR(View->spells[I].code.c_str())));
-		const bool bUsable = Usable(I);
+		const FString& Spell = SpellCells.Add_GetRef(Slots.Code(I));
+		const bool bUsable = Slots.Usable(I);
 		const bool bPicked = SpellCellPicked(Seat, Spell);
 		const int32 Texture = SpellTexture(*Data, Spell);
 		const ei::hud::Rect R = ei::hud::spellCell(I, N, Canvas->ClipX, Canvas->ClipY, bPicked);
@@ -1837,7 +1859,7 @@ void AEIHUD::DrawSpells(APlayerController* Controller, float Scale)
 	}
 	// _get_tooltip: the spell's title, and for one the hero cannot use why not.
 	float MX, MY;
-	const bool bPointer = PC ? PC->CursorPosition(MX, MY) : Peer->HUDPointer(MX, MY);
+	const bool bPointer = Seat->FieldPointerAt(MX, MY);
 	const int32 Hover = bPointer ? ei::hud::spellCellAt(MX, MY, N, Canvas->ClipX, Canvas->ClipY) : -1;
 	if (Hover >= 0)
 	{
@@ -1848,7 +1870,7 @@ void AEIHUD::DrawSpells(APlayerController* Controller, float Scale)
 		SpellTip = TipWithKey(UTF8_TO_TCHAR(ei::shops::spellRows(*G.db, Text, ei::spells::title(G, Spell), Spell).c_str()),
 			*FString::Printf(TEXT("spell%d"), Hover + 1));
 		SpellTip.ParseIntoArray(TipLines, TEXT("\n"), false);
-		if (!Usable(Hover))
+		if (!Slots.Usable(Hover))
 		{
 			TipLines.Add(EIText::T(TEXT("Spell requirements are not met.")));
 			SpellTip += TEXT("\n") + TipLines.Last();
@@ -1862,14 +1884,8 @@ void AEIHUD::DrawTip(UFont* Font, float Scale)
 {
 	// GameData.TipLayer: at the pointer, in the interface font, wrapped as on every other screen.
 	float MX = 0.0f, MY = 0.0f;
-	if (const AEIPlayerController* PC = Cast<AEIPlayerController>(PlayerOwner))
-	{
-		PC->CursorPosition(MX, MY);
-	}
-	else if (PlayerOwner)
-	{
-		PlayerOwner->GetMousePosition(MX, MY);
-	}
+	if (const auto* PC = Cast<AEICampaignViewController>(PlayerOwner))
+		PC->FieldPointerAt(MX, MY);
 	ShowPanelTip(FString::Join(TipLines, TEXT("\n")), FVector2f(MX, MY), FVector2f(Canvas->ClipX, Canvas->ClipY));
 }
 
@@ -1929,38 +1945,27 @@ bool AEIHUD::ClickJournal(float X, float Y)
 
 bool AEIHUD::ClickHud(float X, float Y)
 {
-	if (auto Coop = Cast<AEICoopPlayerController>(PlayerOwner)) return ClickCoopHud(Coop, X, Y);
-	AEIPlayerController* PC = Cast<AEIPlayerController>(PlayerOwner);
-	if (!PC)
-	{
-		return false;
-	}
+	auto* PC = Cast<AEICampaignViewController>(PlayerOwner);
+	if (!PC) return false;
 	int32 W = 0, H = 0;
 	PC->GetViewportSize(W, H);
-	// The host seat's primitives: its own face strip (FaceUnits), its selected unit's weapons and its dials.
 	FFieldClickSeat Click;
 	Click.Seat = PC;
-	Click.FaceAt = [this, W, H](float FX, float FY, uint64& Unit, AActor*& Body, bool& bOwn)
+	if (auto* Coop = Cast<AEICoopPlayerController>(PC))
 	{
-		const int32 Face = HostFaceAt(float(W), float(H), FX, FY);
-		if (Face < 0) return false;
-		AEIUnit* U = FaceUnits[Face].Get();
-		Unit = U ? uint64(U->GetUniqueID()) : 0;
-		Body = U;
-		bOwn = Face < FaceOwn;
-		return true;
-	};
-	Click.Gear = [this, PC, W, H](float GX, float GY) { return ClickGearAt(PC, SelectedWeaponUnit(), GX, GY, float(W), float(H)); };
-	Click.Dial = [this, W, H](float DX, float DY) { return ClickFieldDial(DX, DY, float(W), float(H)); };
+		Coop->RefreshHUD();
+		Click.bCampaign = EICoopGuest::IsGuest(Coop);
+	}
+	Click.bPanelDetails = PC->HUDPanelDetailsSupported();
 	return ClickFieldHud(Click, X, Y, float(W), float(H));
 }
 
 bool AEIHUD::ClickFieldHud(const FFieldClickSeat& Click, float X, float Y, float W, float H)
 {
 	if (!Click.Seat || W <= 0 || H <= 0) return false;
-	if (ClickJournal(X, Y)) return true;
+	if (Click.bCampaign && (IsGuideUp() || ClickJournal(X, Y))) return true;
 	// The tutorial card's buttons, under the seat's own usable rule (tutorial_panel.gd _usable, CL-369).
-	if (Click.bTutorial && Click.Seat->FieldTutorialUsable() && ClickTutorial(X, Y)) return true;
+	if (Click.bCampaign && Click.Seat->FieldTutorialUsable() && ClickTutorial(X, Y)) return true;
 	if (!FieldWidgetsVisible()) return false;  // the village screen has no field widgets to press
 	if (ClickActionStrip(X, Y, H / 600.0f)) return true;
 	// The minimap (top right) takes every press on its panel.
@@ -1975,13 +1980,14 @@ bool AEIHUD::ClickFieldHud(const FFieldClickSeat& Click, float X, float Y, float
 	}
 	if (ei::hud::panelHasScreen(Panel, X, Y, W, H)) return true;
 	// MessageLog._has_point: its buttons and scroll bar only; a click on the text reaches the field.
-	if (Click.bLog && ClickLog(X, Y, W, H)) return true;
+	if (Click.bCampaign && CanShowFieldLog(Click.Seat) && ClickLog(X, Y, W, H)) return true;
 	// PartyFaces._gui_input (FieldFaceClick, CL-335): a face that did nothing lets the click go on.
-	uint64 Unit = 0;
-	AActor* Body = nullptr;
-	bool bOwn = false;
-	if (Click.FaceAt && Click.FaceAt(X, Y, Unit, Body, bOwn))
+	const FPartyFace Face = FieldFaceAt(*Click.Seat, X, Y, W, H);
+	if (Face.Unit)
 	{
+		const uint64 Unit = Face.Unit;
+		AActor* Body = Face.Body.Get();
+		const bool bOwn = Face.bOwn;
 		const EIFaceClick Did = Click.Seat->FieldFaceClick(Unit, Body, bOwn, Click.Seat->FieldShiftHeld());
 		if (Did != EIFaceClick::None)
 		{
@@ -1999,8 +2005,9 @@ bool AEIHUD::ClickFieldHud(const FFieldClickSeat& Click, float X, float Y, float
 		return true;
 	}
 	// The weapon bar and the belt (ONE-gear), then the dials.
-	if (Click.Gear && Click.Gear(X, Y)) return true;
-	return Click.Dial && Click.Dial(X, Y);
+	if (!Click.bCampaign) return false;
+	if (ClickGearAt(Click.Seat, X, Y, W, H)) return true;
+	return ClickFieldDial(X, Y, W, H);
 }
 
 bool AEIHUD::ClickFieldDial(float X, float Y, float W, float H)
@@ -2021,7 +2028,7 @@ bool AEIHUD::ClickFieldDial(float X, float Y, float W, float H)
     }
     else if (Clock >= 0)
     {
-        Seat->SeatClock(Clock);
+        Seat->FieldClock(Clock);
     }
     else return false;
     ++DialClicks;
@@ -2070,13 +2077,11 @@ void AEIHUD::DrawTargetingLine(APlayerController* Controller)
 	{
 		return;
 	}
-	auto* PC = Cast<AEIPlayerController>(Controller);
-	auto* Guest = Cast<AEICoopSessionPlayerController>(Controller);
-	if (!PC && !Guest) return;
-	const FString& Belt = PC ? PC->PendingBelt : Guest->GuestBeltPending();
-	const FString Spell = PC ? PC->PendingSpell : FString(UTF8_TO_TCHAR(Guest->HUDSelection().pendingSpell().c_str()));
+	const auto* Field = Cast<AEICampaignViewController>(Controller);
+	if (!Field) return;
+	const FString Belt = Field->SeatBeltChoice().Item;
+	const FString Spell = Field->SeatArmedSpell();
 	FString Title;
-	const auto* Field = CastChecked<AEICampaignViewController>(Controller);
 	if (Field->StripFollowOn())
 	{
 		Title = Data->TipText(TEXT("tip 10510")).TrimStartAndEnd();
@@ -2159,6 +2164,11 @@ void AEIHUD::DrawNotify()
 	++NotifyFrames;
 }
 
+uint64 AEIHUD::FieldFaceKeyAt(AEICampaignViewController& Seat, float X, float Y, float W, float H) const
+{
+	return FieldFaceAt(Seat, X, Y, W, H).Unit;
+}
+
 AEIUnit* AEIHUD::FaceUnitAt(float X, float Y) const
 {
 	const APlayerController* PC = PlayerOwner;
@@ -2172,8 +2182,8 @@ AEIUnit* AEIHUD::FaceUnitAt(float X, float Y) const
 
 AEIUnit* AEIHUD::FaceUnitAt(float X, float Y, float W, float H) const
 {
-	const int32 Face = HostFaceAt(W, H, X, Y);
-	return Face >= 0 ? FaceUnits[Face].Get() : nullptr;
+	auto* Seat = Cast<AEICampaignViewController>(PlayerOwner);
+	return Seat ? Cast<AEIUnit>(FieldFaceAt(*Seat, X, Y, W, H).Body.Get()) : nullptr;
 }
 
 void AEIHUD::WheelJournal(int32 Clicks)
@@ -2186,9 +2196,13 @@ void AEIHUD::ScrollJournal(int32 Lines)
 	JournalFirst = ei::play::journalScroll(JournalFirst + Lines, JournalTotal, JournalVisible);
 }
 
-bool AEIHUD::FieldWidgetsVisible() const
+bool AEIHUD::FieldWidgetsVisible(const AEICampaignViewController* Requester) const
 {
-	return !UEIBriefingSubsystem::IsVillage(this);
+	// Before the first paint, the caller already knows the party whose faces
+	// it needs. Never reuse a strip attached to another local player.
+	if (Requester && PlayerOwner && PlayerOwner != Requester) return false;
+	const auto* Seat = Requester ? Requester : Cast<AEICampaignViewController>(PlayerOwner);
+	return Seat && !Seat->SeatVillage();
 }
 
 void AEIHUD::DrawHUD()
@@ -2200,44 +2214,39 @@ void AEIHUD::DrawHUD()
 	{
 		return;
 	}
-	const float Scale = FMath::Max(1.0f, Canvas->ClipY / 1080.0f);
-	UFont* Font = GEngine ? GEngine->GetMediumFont() : nullptr;
 	FFieldFrameSeat Frame;
 	Frame.Seat = PC;
-	Frame.bBox = PC->SelectionBox(Frame.BoxA, Frame.BoxB);
-	Frame.bPointer = PC->CursorPosition(Frame.MX, Frame.MY);
-	// An order's marks are the original's particles (AEIOrderMarks, option show_path).
 	Frame.Numbers = [this, PC] { DrawFlyingNumbers(PC); };
-	Frame.Panel = [this, PC] { DrawUnitPanel(PC); };
-	Frame.Faces = [this, PC] { DrawFaces(PC); };
-	Frame.Dials = [this, PC, Font, Scale] { DrawDials(PC, Font, Scale); DrawLog(PC, Scale); DrawMinimap(PC, Scale); };
-	Frame.Gear = [this, PC, &Frame, Scale] { DrawGear(EIEquipmentView::Read(PC), Frame.bPointer, Frame.MX, Frame.MY, Scale); };
-	Frame.LeverTip = [PC](TArray<FString>& Lines) { return PC->LeverTip(Lines); };
+	Frame.MapFeed = [this, PC](const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)
+	{
+		ReadMapUnits(PC, At, Units, Quest, Bodies);
+	};
 	DrawFieldFrame(Frame);
 }
 
 void AEIHUD::DrawFieldFrame(const FFieldFrameSeat& Frame)
 {
 	AEICampaignViewController* PC = Frame.Seat;
+	LoadAtlas();
+	float MX = 0.0f, MY = 0.0f;
+	const bool bPointer = PC->FieldPointerAt(MX, MY);
 	const float Scale = FMath::Max(1.0f, Canvas->ClipY / 1080.0f);
 	UFont* Font = GEngine ? GEngine->GetMediumFont() : nullptr;
 	// Reticle._draw: a direct view, usable, no pointer, by the seats' one guide frame (CL-430).
 	const FEIControlGuideFrame& GuideFrame = PC->FieldControlGuide();
-	bControlReticleDrawn = ei::controlguide::presentation(GuideFrame.Context).reticle;  // drawn after the panel text begins
+	bControlReticleDrawn = Frame.bCampaign && ei::controlguide::presentation(GuideFrame.Context).reticle;  // drawn after the panel text begins
 	TipLines.Reset();
 	bTipBelow = false;
-	if (Frame.bBox)
-	{
-		DrawSelectionFrame(Frame.BoxA, Frame.BoxB);
-	}
-	DrawEnemyBars(PC);
+	FVector2D BoxA, BoxB;
+	if (PC->SelectionBox(BoxA, BoxB)) DrawSelectionFrame(BoxA, BoxB);
+	if (Frame.bCampaign) DrawEnemyBars(PC);
 	if (Frame.Numbers) Frame.Numbers();
 	// GameHUD._field: the village ("brief" zone) screen builds none of the field screen's widgets. The unit panel
 	// (top left) replaces the selection's text line; its tab tip is its own (DrawPanel, CL-514).
 	const bool bFieldScreen = FieldWidgetsVisible();
-	if (bFieldScreen && Frame.Panel)
+	if (bFieldScreen)
 	{
-		Frame.Panel();
+		DrawUnitPanel(PC);
 	}
 	else
 	{
@@ -2253,9 +2262,15 @@ void AEIHUD::DrawFieldFrame(const FFieldFrameSeat& Frame)
 	}
 	if (bFieldScreen)
 	{
-		if (Frame.Faces) Frame.Faces();
-		if (Frame.Dials) Frame.Dials();
-		if (Frame.Gear) Frame.Gear();  // every seat's bar and belt (CL-518)
+		DrawFaces(PC);
+		if (Frame.bCampaign)
+		{
+			DrawDials(PC, bPointer, MX, MY, Scale);
+			if (CanShowFieldLog(PC)) DrawLog(PC, Scale);
+			else HideLog();
+			if (Frame.MapFeed) PaintMinimap(PC, PC->SeatCamera(), Frame.MapFeed, bPointer, MX, MY, Scale);
+		}
+		DrawGear(*PC, bPointer, MX, MY, Scale);
 		DrawSpells(PC, Scale);
 	}
 	else
@@ -2268,22 +2283,25 @@ void AEIHUD::DrawFieldFrame(const FFieldFrameSeat& Frame)
 			Stage->ReleasePanelFigure();
 		}
 	}
-	if (bJournal)
+	if (Frame.bCampaign)
 	{
-		DrawJournal(Font, Scale);
+		if (bJournal)
+		{
+			DrawJournal(Font, Scale);
+		}
+		// Paused shows no text line: the clock dial's pause pointer blinks (Game.set_speed, HudDial).
+		DrawControlGuide(GuideFrame);
+		// The strip, the village name, the targeting line and the strip's tip: the menus' one rule (CL-368).
+		DrawUnderMenus(PC, bFieldScreen, Scale);
+		// The tutorial card: tutorial_panel.gd _usable, the one rule of every seat (ONE-d00bcce, CL-369): own living
+		// units, not a village, no aim wheel, nothing over the field and none of the seat's covering screens.
+		TickTutorial(UEIGameEngine::ShownFrameSeconds(), PC->FieldTutorialUsable());
+		DrawTutorial(Scale, Frame.TutorialFaceCue);
+		DrawNotify();
 	}
-	// Paused shows no text line: the clock dial's pause pointer blinks (Game.set_speed, HudDial).
-	DrawControlGuide(GuideFrame);
-	// The strip, the village name, the targeting line and the strip's tip: the menus' one rule (CL-368).
-	DrawUnderMenus(PC, bFieldScreen, Scale);
-	// The tutorial card: tutorial_panel.gd _usable, the one rule of every seat (ONE-d00bcce, CL-369): own living
-	// units, not a village, no aim wheel, nothing over the field and none of the seat's covering screens.
-	TickTutorial(UEIGameEngine::ShownFrameSeconds(), PC->FieldTutorialUsable());
-	DrawTutorial(Scale, Frame.TutorialFaceCue);
-	DrawNotify();
 	// Every tip waits for the delay; the lever's sits below the pointer.
-	DrawFieldTip(Font, Scale, Frame.MX, Frame.MY, [&Frame](TArray<FString>& Lines)
-		{ return Frame.bPointer && Frame.LeverTip && Frame.LeverTip(Lines); });
+	DrawFieldTip(Font, Scale, MX, MY, [&](TArray<FString>& Lines)
+		{ return Frame.bCampaign && bPointer && PC->FieldLeverTip(MX, MY, Lines); });
 }
 
 void AEIHUD::DrawUnderMenus(AEICampaignViewController* PC, bool bField, float Scale)
@@ -2324,8 +2342,17 @@ void AEIHUD::DrawFieldTip(UFont* Font, float Scale, float MX, float MY, TFunctio
 
 void AEIHUD::ExamineUnit(AEIUnit* Unit)
 {
-	Examined = Unit;
-	PanelPickLeft = 0.0f;
+	if (auto* Seat = Cast<AEICampaignViewController>(PlayerOwner))
+	{
+		if (Unit) Seat->InspectHUD(int64(AEIPlayerController::KeyOf(Unit)));
+		else Seat->ClearInspectHUD();
+	}
+}
+
+AEIUnit* AEIHUD::ExaminedUnit() const
+{
+	auto* Seat = Cast<AEICampaignViewController>(PlayerOwner);
+	return Seat && Seat->FieldExaminingUnit() ? Cast<AEIUnit>(Seat->ExaminedBody.Get()) : nullptr;
 }
 
 void AEIHUD::DrawSelectionFrame(const FVector2D& A,const FVector2D& B)

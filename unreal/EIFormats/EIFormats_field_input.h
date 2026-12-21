@@ -40,6 +40,14 @@ struct FieldGesture {
         lastClick=twice?-1:now;lastX=x;lastY=y;return twice;
     }
 };
+// ToggleMember: Shift on a key, portrait or unit toggles just that member. Only an added member speaks.
+template<class T> bool chooseMember(std::vector<T>& selected,T id,bool add) {
+    if(!add)selected.clear();
+    const auto found=std::find(selected.begin(),selected.end(),id);
+    if(found!=selected.end()){selected.erase(found);return false;}
+    selected.push_back(id);
+    return true;
+}
 // An empty frame keeps selection. Shift adds without toggling members out.
 template<class T> std::vector<T> frameSelection(const std::vector<T>& selected,const std::vector<T>& inside,bool add) {
     if(inside.empty())return selected;

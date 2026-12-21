@@ -10,6 +10,7 @@
 #include "EIGraphicsSettings.h"
 #include "EIRenderLighting.h"
 #include "EIFormats_gfx.h"
+#include "EIFormats_surface.h"
 #include "EIFormats_gameimport.h"
 #include "Misc/ConfigCacheIni.h"
 #include "EIFormats_campaignprofile.h"
@@ -130,8 +131,10 @@ const ei::ResArchive* AnmArchive(FEIGameDataCache& Cache, const std::string& Key
 	return It->second.second.get();
 }
 
-ei::Image ComposeGear(const ei::GameData& Game, const std::string& Mask, const std::vector<std::string>& Names)
+ei::Image ComposeGear(const ei::GameData& Game, const std::string& Mask, const std::vector<std::string>& Names,
+	bool* bHasAuthoredLevel = nullptr)
 {
+	if (bHasAuthoredLevel) *bHasAuthoredLevel = false;
 	auto Layers = ei::gear::loadLayers(Game, Mask, Names);
 	if (EIArtUpscale::Enabled() && !Layers.empty())
 	{
@@ -146,7 +149,10 @@ ei::Image ComposeGear(const ei::GameData& Game, const std::string& Mask, const s
 			if (!Ready.valid()) return ei::gear::composeImages(MoveTemp(Layers));
 			Prepared.push_back(MoveTemp(Ready));
 		}
-		return ei::gear::composeImages(MoveTemp(Prepared));
+		ei::Image CloseUp = ei::gear::composeImages(MoveTemp(Prepared), false);
+		ei::surface::authoredMips2x(CloseUp, ei::gear::composeImages(MoveTemp(Layers), false));
+		if (bHasAuthoredLevel) *bHasAuthoredLevel = CloseUp.mips.size() > 1;
+		return CloseUp;
 	}
 	return ei::gear::composeImages(MoveTemp(Layers));
 }
@@ -1208,13 +1214,14 @@ UTexture2D* UEIGameDataSubsystem::MouthTexture(UTexture2D* Base, const FString& 
 	if (Bytes.empty() && Game.textures) Bytes = Game.textures->read(Name);
 	const ei::Image MouthImage = Bytes.empty() ? ei::Image() : ei::mmp::decode(Bytes);
 	ei::Image BaseImage;
+	bool bHasAuthoredLevel = false;
 	if (MouthImage.valid())
 	{
 		if (Source->bLayered)
 		{
 			std::vector<std::string> Names;
 			for (const FString& L : Source->Layers) Names.push_back(Utf8Lower(L));
-			BaseImage = ComposeGear(AssetGame(Source->Mask), Utf8Lower(AssetName(Source->Mask)), Names);
+			BaseImage = ComposeGear(AssetGame(Source->Mask), Utf8Lower(AssetName(Source->Mask)), Names, &bHasAuthoredLevel);
 		}
 		else
 		{
@@ -1222,11 +1229,16 @@ UTexture2D* UEIGameDataSubsystem::MouthTexture(UTexture2D* Base, const FString& 
 			if (EIArtUpscale::Enabled())
 			{
 				ei::Image Prepared = EIArtUpscale::Resolve(BaseImage, true, EIArtUpscale::TextureLimit());
-				if (Prepared.valid()) BaseImage = MoveTemp(Prepared);
+				if (Prepared.valid())
+				{
+					ei::surface::authoredMips2x(Prepared, MoveTemp(BaseImage));
+					BaseImage = MoveTemp(Prepared);
+					bHasAuthoredLevel = true;
+				}
 			}
 		}
 	}
-	const ei::Image Composite = ei::talk::composeMouth(BaseImage, MouthImage, Spec, bDetailedHead, bOpen);
+	const ei::Image Composite = ei::talk::composeMouth(BaseImage, MouthImage, Spec, bDetailedHead, bOpen, bHasAuthoredLevel);
 	UTexture2D* T = Composite.valid() ? EIUnreal::MakeTexture(Composite, true, false, Source->bAnisotropic, false) : nullptr;
 	MouthTextures += T ? 1 : 0;
 	Mouths.Add(Key, T);

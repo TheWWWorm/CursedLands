@@ -79,6 +79,8 @@ EI_TEST_CASE(testVideoMemoryStepDown,"video memory: shadows a level at a time, t
  // The warning: memory past 80 % and a row asking more; a lower or equal row, or memory to spare, asks nothing.
  const std::map<std::string,int> now{{"q_shadows",1},{"gfx_hd_textures",0},{"render_scale",4}};
  CHECK(vramWarn(now,{{"q_shadows",2},{"gfx_hd_textures",0},{"render_scale",4}},8500,10000));
+ CHECK(!vramWarn(now,{{"q_shadows",2},{"gfx_hd_textures",1},{"auto_vram",0}},9500,10000));
+ CHECK(vramWarn(now,{{"q_shadows",2},{"gfx_hd_textures",1},{"auto_vram",1}},9500,10000));
  CHECK(vramWarn(now,{{"q_shadows",1},{"gfx_hd_textures",1},{"render_scale",4}},8500,10000));
  CHECK(!vramWarn(now,{{"q_shadows",0},{"gfx_hd_textures",0},{"render_scale",3}},8500,10000));
  CHECK(!vramWarn(now,{{"q_shadows",3},{"gfx_hd_textures",1},{"render_scale",8}},7000,10000));

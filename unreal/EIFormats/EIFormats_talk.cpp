@@ -623,7 +623,7 @@ bool mouthStrip(int imageW, int imageH, float rectW, float rectH, bool open, Mou
 	return out.w > 0 && out.h > 0 && out.y >= 0;
 }
 
-Image composeMouth(const Image& base, const Image& mouth, const MouthSpec& spec, bool detailedHead, bool open) {
+Image composeMouth(const Image& base, const Image& mouth, const MouthSpec& spec, bool detailedHead, bool open, bool authoredLevel) {
 	const float extent = detailedHead ? 128.0f : 256.0f;
 	const float rect[4] = {spec.x / extent, (spec.y - (detailedHead ? 28.0f : 0.0f)) / extent, spec.w / extent, spec.h / extent};
 	MouthStrip st;
@@ -662,7 +662,16 @@ Image composeMouth(const Image& base, const Image& mouth, const MouthSpec& spec,
 			}
 		}
 	}
-	mmp::generateMips(out);
+	if (authoredLevel && base.mips.size() > 1 && base.mips[1].size() == size_t(base.width / 2) * (base.height / 2) * 4) {
+		Image authored;
+		authored.width = base.width / 2;
+		authored.height = base.height / 2;
+		authored.mips.push_back(base.mips[1]);
+		Image lower = composeMouth(authored, mouth, spec, detailedHead, open);
+		for (auto& level : lower.mips) out.mips.push_back(std::move(level));
+	} else {
+		mmp::generateMips(out);
+	}
 	return out;
 }
 

@@ -788,19 +788,9 @@ bool AEIPlayGameMode::RedeployParty()
 		}
 		const bool bHero = P.Merc < 0 && !P.bRoster;
 		FEIUnitSpawn M;
-		M.Prototype = P.Prototype.IsEmpty() ? FString(TEXT("Human Hero")) : P.Prototype;
-		M.Name = bHero ? FString(TEXT("Zak")) : P.MobName;
-		M.Template = P.LookTemplate;
-		M.Texture = P.LookTexture;
-		M.Parts = P.LookParts;
-		M.Complexion = P.LookComplexion;
-		// unit.gd figure_info: every party record but a hire or an animal keeps its authored face, Zak's
-		// roster records (the Hadagan disguise and back, CL-50) included.
-		M.bUsePrototypeFace = P.Merc < 0 && !P.bPetRecord && !EILmp::Active(this);
-		M.bHasArmors = !P.bPending || P.bGear;
-		M.Armors = P.Armors;
-		M.bHasWeapons = !P.bPending || P.bGear;
-		M.Weapons = P.Weapons;
+		EIUnitView::RestorePartyLook(P, M, EILmp::Active(this));
+		if (M.Prototype.IsEmpty()) M.Prototype = TEXT("Human Hero");
+		if (bHero) M.Name = TEXT("Zak");
 		if (M.Template.IsEmpty() || (P.bPending && !P.bPresent))
 		{
 			// add_party_unit / the hero: the prototype's figure and complexion.
@@ -978,7 +968,7 @@ void AEIPlayGameMode::RecalcMercBriefings()
 	MercBriefingLast = FString::Join(Open, TEXT(","));
 	++MercBriefingRecalcs;
 	// Each connected guest: its own companions counted, its own variables (vm.gd set_pvar per player).
-	for (const int64 Guest : Session ? Session->PresentGuestOwners() : TArray<int64>())
+	for (const int64 Guest : Session ? Session->ConnectedGuestOwners() : TArray<int64>())
 	{
 		std::array<ei::training::MercRoster, 11> Own{};
 		for (int32 I = 1; I <= 10; ++I)

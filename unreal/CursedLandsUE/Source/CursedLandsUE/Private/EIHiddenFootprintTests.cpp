@@ -19,6 +19,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -192,8 +193,17 @@ bool FEIOneFootprintEyesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("a fog-hidden walker is hidden only by the fog"), EIUnitView::ReadPresentation(Walker, Shown) && Shown.FogHidden && !Shown.Visible);
 	TestEqual(TEXT("its visibility is the unit's"), Shown.Conspicuity, Walker->VisFactor());
 	Walker->Figure->Play(Walker->StandingWalkClip(), 1.0f, 0.0f);
+	// A turning body can play this clip at rest. Fog must not make those steps plant.
+	for (int32 I = 0; I < 60; ++I)
+	{
+		Walker->Figure->TickComponent(1.0f / 30.0f, LEVELTICK_All, nullptr);
+		Marks->ScanSteps();
+	}
+	TestTrue(TEXT("a walk clip in place leaves no trail"), Marks->Foot.IsEmpty() && Marks->HiddenPrintsMade == 0);
+	Walker->GetCharacterMovement()->Velocity = FVector(100.0, 0.0, 0.0);
 	for (int32 I = 0; I < 120 && Marks->HiddenPrintsMade == 0; ++I)
 	{
+		Walker->SetActorLocation(At((I + 1) / 30.0f));
 		Walker->Figure->TickComponent(1.0f / 30.0f, LEVELTICK_All, nullptr);
 		Marks->ScanSteps();
 	}

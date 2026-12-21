@@ -16,6 +16,7 @@
 #include "EIFormats_playerswap.h"
 #include "EICoopSessionSubsystem.generated.h"
 struct FEIQuickFacts;
+enum class EEIAckDelivery : uint8;
 
 namespace ei::daylight { struct Zone; }
 class AEICoopSessionPlayerController;
@@ -94,12 +95,14 @@ public:
     void KickPlayer(int64 Owner,bool bBan);
     void TogglePermission(int64 Owner,int32 Permission);
     int32 PermissionMask(int64 Owner) const;
+    bool RetryServerCampaign(AEIPlayGameMode& Mode, struct FEISaveReply* Reply = nullptr);
     // The authority's facts for AEICampaignViewController::FieldQuickRefusal: a player's (Owner, 0 the host), also
     // outside a session, where the one player may save and load.
     static FEIQuickFacts QuickFacts(const UObject* Context, int64 Owner);
     int32 PeerPing(int64 Owner) const;
     bool IsBanned(const FString& Address) const;
     TArray<FEICoopHeroTag> HeroTags(APlayerController* Local) const;
+    static bool IssueQuick(AEIPlayGameMode& Mode, uint8 Command, AEICoopSessionPlayerController* Sender = nullptr);
     bool RunGuestCommand(AEICoopSessionPlayerController* Controller,uint8 Command);
     // The guests' heroes in the session's world, or with a zone in that LMP zone held beside it (AUD-039769e).
     TArray<AEIUnit*> GuestHeroes(const FString& HeldZone = FString()) const;
@@ -107,6 +110,7 @@ public:
     TArray<AEIUnit*> ConnectedGuestHeroes() const;
     // The owners of those guests (admitted, not closing), hero or not.
     TArray<int64> ConnectedGuestOwners() const;
+    int32 PlayingCount() const;
     void AwardNetworkExperience(const AEIPlayGameMode& Mode, float Amount, bool bSharedReward, int64 Recipient = 0, const char* Source = "kill");
     // LMP: a network character's money and finds are its own (Godot keeps them per player), so the
     // purse scope of its orders, loot and death resolves to them, never to the host's.
@@ -187,6 +191,12 @@ public:
     // Followers (session.gd _merc_owner, spells.gd tame): a companion or pet is the player's who hired or tamed it,
     // -1 for the host's. Its commander is that player while it is connected; else the host commands it (lent).
     int64 FollowerOwnerOf(const AEIUnit* Unit) const;
+    // The persistent owner of a registered hero or follower. An absent guest keeps its hire
+    // while the host gives orders. For the active controller use EICoopCommand::Commander.
+    int64 PartyOwnerOf(const AEIUnit* Unit) const;
+    // On a headless campaign the first connected player still in the shared
+    // world gives the story party its orders. Its save belongs to the world.
+    int64 CampaignLeader() const;
     int64 FollowerCommanderOf(const AEIUnit* Unit) const;
     int64 MercOwner(int32 N) const;
     bool OwnerPresent(int64 Owner) const;
@@ -196,7 +206,6 @@ public:
     void ReleaseMerc(int32 N);
     void ReleaseScriptControl(AEIUnit& Unit);
     TArray<AEIUnit*> FollowersOf(int64 Owner) const;
-    TArray<int64> PresentGuestOwners() const;
     // vm.gd recalc_merc_briefings per player: a guest's own merc variables over the shared ones.
     float MercVar(int64 Owner, const std::string& Key, float Shared) const;
     void SetMercVar(int64 Owner, const std::string& Key, float Value);
@@ -218,6 +227,12 @@ public:
     // GitHub #314 stage 2 (owner, Q-86, Q-93): outside LMP a guest's own round trip to the allod's base village and
     // back (ei::coopguest::soloTrip), the rule GuestLeaveExit and both exit ticks ask. ExitTarget is where the exit
     // leads; bExitOpen is the host's ExitOpen for it.
+    struct FGuestExit
+    {
+        bool bLeads = false;
+        ei::coopguest::SoloTrip Trip = ei::coopguest::SoloTrip::None;
+    };
+    FGuestExit GuestExit(const AEIPlayGameMode& Mode, int64 Owner, const AEIUnit* Hero, const FString& ExitTarget, bool bExitOpen) const;
     ei::coopguest::SoloTrip SoloTripAt(const AEIPlayGameMode& Mode,int64 Owner,const AEIUnit* Hero,const FString& ExitTarget,bool bExitOpen) const;
     // Whether a guest's own hero leads out of an exit of the zone it is in (Mode): in a multiplayer map an open exit,
     // in the campaign only its own trip (SoloTripAt). The one answer for its exit ticks, its click and its stars.
@@ -238,8 +253,12 @@ public:
     static constexpr double FallenReturnDelay = 2.0;
     // A session notice on the host's screen and every admitted guest's (NetStatus notices: joined, gone, a held trip).
     // Traveller: a guest whose own trip the line tells (GitHub #314 stage 2); its copy waits for its next baseline,
-    // whose start clears its field log, so the line is the first of the new zone's log instead of lost while it loads.
+    // whose start clears its field log. Any restored history must precede the new notice.
     void NoticeAll(const FString& Line, int64 Traveller = 0);
+    // INDEX_NONE addresses everyone. A trade targets just the owner named by its result.
+    void NoticePlayers(const FString& Line, int64 Recipient, int64 Traveller = 0);
+    void DeliverNotice(AEICoopSessionPlayerController& Peer, const FString& Line) const;
+    void NoticeBlockedExit(int64 Recipient);
     // SmileFaces.unit / party (remake option smile_faces, PAR-b83b28f): the host's seat in World and every guest show
     // Unit's smile, or with no unit the party of Player (-1 every player's), through the shared FieldSeatSmile*.
     void SmileAll(UWorld* World, const AEIUnit* Unit, int64 Player = -1);
@@ -253,25 +272,27 @@ public:
     void DismissGameOverForGuests();
     void GuestTravelOpened(const FString& Edge,const TArray<struct FEITravelOption>& Options,const TArray<FString>& StartZones);
     void GuestTravelClosed();
-    // A line of the running guest order goes to that guest; bOwnerOnly keeps it off the host's log (true returned).
-    bool RouteGuestMessage(const FString& Text, bool bOwnerOnly = false);
+    // True when the current order belongs to a guest. AddOwnerMessage then leaves the line off the host's log.
+    bool RouteGuestMessage(const FString& Text, const FLinearColor& Color);
     void GuestQuestNote(const FString& Label,const FString& Quest,int32 Objective,int32 SoundPriority=0,bool bBird=false);
     // vm.gd "say": a field line spoken on every peer (AUD-3ff485e).
     void GuestSay(const class AEIUnit& Who,const FString& Id,bool bBlock);
-    // unit.gd ack: a unit a present guest commands (its hero, its companions and pets) answers on that guest's
-    // machine only. True: sent there (the host says nothing).
+    void GuestRemark(const class AEIUnit& Speaker, int32 Code, const TSet<int64>& Audience);
     void SendGuestOrderMarks(int64 Owner, AEIUnit* Unit, const FVector& At, int32 MarkMode, float Reach, const FString& Spell = FString(),
         bool bSpellOnUnit = false);
-    // Context: a Bored line's context mask (ei::acks::boredContext), sent so the guest picks the same kind of line.
-    bool RouteGuestAck(const class AEIUnit& Unit,int32 Code,int64 Context=-1);
+    // A guest's party speaks only on its owner's machine. A missing recipient cannot redirect it to the host.
+    EEIAckDelivery RouteGuestAck(const class AEIUnit& Unit, int32 Code, int32 Said, int64 Context);
     int32 GuestAcksSent=0;
-    bool RouteGuestReceived(const TArray<FString>& Ids,const TArray<int32>& Counts,int32 Money);
+    // Deliver the find to the seats using its purse. Leave the local receipt (possibly empty) for the host.
+    void RouteGuestReceived(FEICoopGuestEvent& Receipt);
     bool TakeQuestItemToCampaign(const FString& Id,int32 Count);
     // Briefings._rewards take_items: from the campaign's quest list while a guest's purse stands in the game state.
     bool TakeQuestItemFromCampaign(const FString& Id,int32 Count);
     // CL-393: CampaignState's bag (its quest items, the lever keys): the game state's, or the campaign's store while
     // a guest's purse stands in it (SwapPurse). Null with no hosted session.
     const TMap<FString,int32>* CampaignBagNow() const;
+    // The bag containing this player's quest items. Only story campaigns share their keys.
+    const TMap<FString,int32>* QuestBagNow(int64 Owner);
     // Session._recharge_items: each present player's own bag, as the game state's (Steps of 55 ms).
     void RechargeGuestBags(int32 Steps);
     // CampaignState.fix_items for the players: their live heroes, records and own bags. The items repaired.
@@ -364,6 +385,7 @@ private:
     void ReplayStoryEvents(struct FEICoopSessionPeerRef& Peer);
     // Returns true when it sent a delta (at most 256 keys a call).
     bool SendGuestVars(struct FEICoopSessionPeerRef& Peer);
+    void SendTravelMap(struct FEICoopSessionPeerRef& Peer, FEICoopGuestEvent& Event);
     void SendGuestProgress(struct FEICoopSessionPeerRef& Peer,bool bForce=false);
     // A guest's unit click: the host's own ApplyClickOrder for that player (CL-346).
     void GuestClick(AEIPlayGameMode& Mode,int64 Owner,AEIUnit& Hero,AEIUnit* Clicked,bool bDouble, const TArray<TWeakObjectPtr<AEIUnit>>& Selection, bool bAdd=false,

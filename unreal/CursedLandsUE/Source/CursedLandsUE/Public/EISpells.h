@@ -255,6 +255,7 @@ public:
 	// The health the last damaging hit took (after the parts' worn layers).
 	float LastHpLoss = -1.0f;
 	int32 PendingCount() const { return Pending.Num(); }
+	bool HasPendingCast(const AEIUnit* Caster) const;
 	TArray<FString> ProgressStruck;  // -EIPlayProgress: who the area strikes reached
 	// Spells.damage_target_allowed: the filter runes against a unit, with a caster's
 	// hostility test (a dead caster keeps its filter while its body exists).

@@ -4,10 +4,12 @@
 // would have (the start statement once, on its first pass).
 #include "EICampaignSubsystem.h"
 #include "EICoopInternal.h"
+#include "EICoopCommandFacade.h"
 #include "EICoopSessionGameplayState.h"
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionState.h"
 #include "EICoopSessionSubsystem.h"
+#include "EIDaylightSubsystem.h"
 #include "EILmp.h"
 #include "EIGameEngine.h"
 #include "Misc/App.h"
@@ -16,6 +18,7 @@
 #include "EILmpWorlds.h"
 #include "EIPlayGameMode.h"
 #include "EIUnit.h"
+#include "EIUnitAI.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "EIMapActor.h"
@@ -396,7 +399,9 @@ bool FEICoopSplitGuestBaseTripTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("not split yet"), Session->AwayAtBase().IsEmpty() && !EILmp::TripHeld(*WorldMode, false));
 	// Owner Q-97: the guest's leave box for the base says that its companions stay with the party; without one, nothing.
 	TestTrue(TEXT("no companion, no note"), Session->SoloTripNote(*WorldMode, 2, Hero, Base, true).IsEmpty());
-	if (AEIUnit* Companion = WorldMode->SpawnUnit(WorldMode->Map->UnitSpawns[0], false); TestNotNull(TEXT("a companion"), Companion))
+	AEIUnit* Companion = WorldMode->SpawnUnit(WorldMode->Map->UnitSpawns[0], false);
+	if (!TestNotNull(TEXT("a companion"), Companion)) return false;
+	ON_SCOPE_EXIT { if (IsValid(Companion) && !Companion->IsActorBeingDestroyed()) Companion->Destroy(); };
 	{
 		Companion->MercNumber = 7;
 		State->MercOwners.Add(7, 2);
@@ -406,8 +411,39 @@ bool FEICoopSplitGuestBaseTripTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("not for the party's other exits"), Session->SoloTripNote(*WorldMode, 2, Hero, HostZone, true).IsEmpty());
 	}
 
-	// To the base.
-	if (!TestTrue(TEXT("the guest's party leaves for the base"), Session->DepartIndependent(*WorldMode, 2, *Hero, Base, 1))) return false;
+	// GH-314 deliberately leaves companions behind. Enter by the actual exit confirmation
+	// with a living hire outside the rectangle, not by calling the travel backend directly.
+	{
+		auto* Day = UEIDaylightSubsystem::Get(WorldMode);
+		auto* HostScript = UEIScriptSubsystem::Get(WorldMode);
+		if (!TestTrue(TEXT("the host's exit rules"), Day && HostScript)) return false;
+		ei::daylight::ZoneExit E;
+		E.to = TCHAR_TO_UTF8(*Base);
+		E.toExit = 1;
+		E.hasRemove = true;
+		const float X = float(Hero->GetActorLocation().X) / 100.f, Y = -float(Hero->GetActorLocation().Y) / 100.f;
+		E.removeRect[0] = X - 5; E.removeRect[1] = Y - 5; E.removeRect[2] = X + 5; E.removeRect[3] = Y + 5;
+		auto Field = Day->Zone;
+		Field.exits = {E};
+		TGuardValue<ei::daylight::Zone> OneExit(Day->Zone, Field);
+		const auto Lock = EILmp::ExitVar(WorldMode, E.to);
+		const bool bWasLocked = HostScript->Var(Lock) == 1.f;
+		if (bWasLocked) HostScript->SetVar(Lock, 0.f);
+		ON_SCOPE_EXIT { if (bWasLocked) HostScript->SetVar(Lock, 1.f); };
+		Hero->bPlayerUnit = true;
+		Companion->bPlayerUnit = true;
+		Companion->SetActorLocation(Hero->GetActorLocation() + FVector(1500, 0, 0));
+		if (!TestEqual(TEXT("the hire is outside the party exit"),
+			EILmp::PartyExit(WorldMode, Day->Zone, {Hero, Companion}), -1)) return false;
+		auto& Exit = State->Guests.FindOrAdd(2).LmpExit;
+		Exit.armed = 0;
+		Exit.autoExit = -1;
+		Session->CheckAloneExits(*WorldMode);
+		if (!TestTrue(TEXT("the guest may accept the private base trip"), ei::lmp::answerExit(Exit, 0, true))) return false;
+		Session->GuestLeaveExit(*WorldMode, 2, *Hero, 0);
+		TestTrue(TEXT("the hire stays with the host"), IsValid(Companion) && !Companion->IsActorBeingDestroyed()
+			&& Companion->GetWorld() == World);
+	}
 	UWorld* Held = Lmp->HeldWorld(Base);
 	AEIPlayGameMode* HeldMode = EILmpWorlds::ModeOf(Held);
 	const auto Context = State->HeldGameplay.FindRef(Base);
@@ -456,6 +492,39 @@ bool FEICoopSplitGuestBaseTripTest::RunTest(const FString& Parameters)
 	Context->Entities.Add(Context->NextEntity, Back);
 	Context->EntityForUnit.Add(Back, Context->NextEntity);
 	Context->OwnerEntity.Add(2, Context->NextEntity++);
+	// Held worlds have no local player controller. The real, commanded hero must still be able to
+	// start, renew and release the same stick route as a hero beside the host.
+	{
+		FEICoopGameplayScope Scope(*State, Context);
+		TGuardValue<bool> Playable(Back->bPlayerUnit, true);
+		auto* AI = Cast<AEIUnitAI>(Back->GetController());
+		if (!TestTrue(TEXT("a living, commanded hero in the held world"),
+			AI && Back->IsAlive() && Session->GuestOwnerOf(Back) == 2 && !HeldMode->GetWorld()->GetFirstPlayerController())) return false;
+		const FVector From = Back->GetActorLocation();
+		ON_SCOPE_EXIT { AI->ScriptStop(); Back->SetActorLocation(From); };
+		ei::coop::Command Stick;
+		Stick.action = ei::coop::Action::PadWalk;
+		Stick.actor = Context->OwnerEntity.FindRef(2);
+		Stick.x = 1;
+		TestTrue(TEXT("the authority accepts steering while away from the host"),
+			EICoopCommand::CanExecute(*HeldMode, Back, nullptr, Stick));
+		ei::coop::Command Effective = Stick;
+		EICoopCommand::Execute(*HeldMode, *Back, nullptr, Stick, false, &Effective, 2);
+		TestTrue(TEXT("the route starts on the held unit's grid"),
+			Effective.action == ei::coop::Action::Move && AI->StickWalking());
+		if (AI->StickWalking())
+		{
+			const uint32 WalkSerial = AI->PadWalkSerial;
+			Back->SetActorLocation(AI->PadWalkGoal - AI->PadWalkDirection * 120.);
+			AI->PadWalkTick(Back);
+			TestTrue(TEXT("the held walk renews near its goal"), AI->StickWalking() && AI->PadWalkSerial != WalkSerial);
+		}
+		Stick.action = ei::coop::Action::PadRelease;
+		TGuardValue<bool> Hidden(Back->bScriptHidden, true);
+		TestTrue(TEXT("the held hero can release even while covered"), EICoopCommand::CanExecute(*HeldMode, Back, nullptr, Stick));
+		EICoopCommand::Execute(*HeldMode, *Back, nullptr, Stick, false, nullptr, 2);
+		TestFalse(TEXT("the held walk stopped"), AI->StickWalking());
+	}
 	// PAR-994eeb8 (owner Q-171 / Q-176): everyone in the host's zone fallen, the guest alive at the base keeps the
 	// party from a game over (before: 0 living heroes, the wipe); with no hero of its own there it does not.
 	{
@@ -526,8 +595,87 @@ bool FEICoopSplitGuestBaseTripTest::RunTest(const FString& Parameters)
 			TestEqual(TEXT("and opening it tells the guest so"), Talk->FrozenTalkNotices, Before + 1);
 		}
 	}
+	// Direct steering in a held village must enforce its own circle without a local controller.
+	{
+		FEICoopGameplayScope Scope(*State, Context);
+		TGuardValue<bool> Playable(Back->bPlayerUnit, true);
+		auto* Day = UEIDaylightSubsystem::Get(HeldMode);
+		if (!TestNotNull(TEXT("a held village for direct steering"), Day)) return false;
+		auto Village = Day->Zone;
+		Village.type = "brief";
+		Village.hasRestrict = true;
+		const FVector Feet = Back->GetNavAgentLocation();
+		Village.restrict[0] = float(Feet.X / 100.) - 4.99f;
+		Village.restrict[1] = float(-Feet.Y / 100.);
+		Village.restrict[2] = 5;
+		Village.exits.clear();
+		TGuardValue<ei::daylight::Zone> Boundary(Day->Zone, Village);
+		ei::coop::Command Move;
+		Move.actor = Context->OwnerEntity.FindRef(2);
+		Move.action = ei::coop::Action::DirectMove;
+		Move.x = -1;
+		EICoopCommand::Execute(*HeldMode, *Back, nullptr, Move, false, nullptr, 2);
+		TestTrue(TEXT("the held hero can step back into the circle"), Back->DirectSteer.X < -.99);
+		Move.x = 1;
+		EICoopCommand::Execute(*HeldMode, *Back, nullptr, Move, false, nullptr, 2);
+		TestTrue(TEXT("a direct step cannot escape the held village away from a gate"), Back->DirectSteer.IsNearlyZero());
+		Move.action = ei::coop::Action::DirectRelease;
+		EICoopCommand::Execute(*HeldMode, *Back, nullptr, Move, false, nullptr, 2);
+		TestFalse(TEXT("direct steering releases in the held village"), Back->IsDirectSteering());
+	}
+
 	TestEqual(TEXT("any exit of the base leads back"), int32(Session->SoloTripAt(*HeldMode, 2, Back, TEXT("zz"), false)), int32(SoloTrip::BackToHost));
 	TestTrue(TEXT("and the guest leads out of it, locked or not"), Session->GuestLeadsExit(*HeldMode, 2, Back, TEXT("zz"), false));
+	// GH-314: the guest's published star in the frozen base must accept the same tagged move over
+	// the command channel. A story lock remains closed for everybody else, including a different actor.
+	{
+		FEICoopGameplayScope Scope(*State, Context);
+		auto* Day = UEIDaylightSubsystem::Get(HeldMode);
+		if (!TestTrue(TEXT("a real guest in the held base"), Day && Script && Session->GuestOwnerOf(Back) == 2)) return false;
+		TGuardValue<bool> Playable(Back->bPlayerUnit, true);
+		auto Village = Day->Zone;
+		Village.type = "brief";
+		Village.hasRestrict = true;
+		Village.restrict[0] = 15;
+		Village.restrict[1] = 15;
+		Village.restrict[2] = 5;
+		ei::daylight::ZoneExit Return;
+		Return.to = "zz";
+		Return.hasRemove = true;
+		Return.removeRect[0] = 4;
+		Return.removeRect[1] = 4;
+		Return.removeRect[2] = 8;
+		Return.removeRect[3] = 8;
+		Village.exits = {Return};
+		TGuardValue<ei::daylight::Zone> OnlyReturn(Day->Zone, Village);
+		const std::string Gate = EILmp::ExitVar(HeldMode, Return.to);
+		const float OldLock = Script->Var(Gate);
+		ON_SCOPE_EXIT { Script->SetVar(Gate, OldLock); };
+		ei::coop::Command Click;
+		Click.actor = Context->OwnerEntity.FindRef(2);
+		Click.action = ei::coop::Action::Move;
+		Click.x = Click.y = 6;
+		Click.aim = 0;
+		Script->SetVar(Gate, 0.f);
+		if (!TestTrue(TEXT("a tagged open return is accepted"), EICoopCommand::CanExecute(*HeldMode, Back, nullptr, Click))) return false;
+		Script->SetVar(Gate, 1.f);
+		if (!TestTrue(TEXT("the locked exit is offered only for the private return"),
+			!EILmp::ExitOpen(HeldMode, Day->Zone, 0) && Session->GuestLeadsExit(*HeldMode, Day->Zone, 2, Back, 0))) return false;
+		TestTrue(TEXT("the offered private return also accepts its tagged move"),
+			EICoopCommand::CanExecute(*HeldMode, Back, nullptr, Click));
+		const FVector GateAt(600, -600, 0);
+		TestTrue(TEXT("its private return can cross the village limit"), EICoopCommand::MoveOrderLimit(Back, GateAt, true).r <= 0);
+		TestTrue(TEXT("a plain order stays within the village limit"), EICoopCommand::MoveOrderLimit(Back, GateAt, false).r > 0);
+		Click.aim = 1;
+		TestFalse(TEXT("another exit number cannot use the return gate"), EICoopCommand::CanExecute(*HeldMode, Back, nullptr, Click));
+		Click.aim = 0;
+		const int64 Entity = Context->OwnerEntity.FindRef(2);
+		Context->OwnerEntity.Remove(2);
+		TestFalse(TEXT("a different actor cannot use the private return"), EICoopCommand::CanExecute(*HeldMode, Back, nullptr, Click));
+		TestTrue(TEXT("a different actor stays inside the village limit"), EICoopCommand::MoveOrderLimit(Back, GateAt, true).r > 0);
+		Context->OwnerEntity.Add(2, Entity);
+	}
+
 	// The trip's line for the travelling guest waits for its next baseline start, which clears its log (before: sent
 	// at once, so its own log lost it while it loaded).
 	Session->NoticeAll(TEXT("gh314 comes back"), 2);

@@ -18,7 +18,8 @@ constexpr int GamePort=27015,LanPort=27016,MaxPlayers=6,NameMax=24,BookMax=12,Ad
 constexpr int LanEveryMs=500,LanForgetMs=3000,NoPing=9999;
 // NetStatus.PROTOCOL's role. Unreal's wire differs from Godot's ENet RPCs, so a
 // listed game of the other engine must show "another protocol" and not connect.
-constexpr int Protocol=1045;  // a pose says whether a stick may walk its unit (CL-976). 1044: a guest's character data carries the host unit's current values (CL-971). 1043, 2.2.1: complete effect ledgers through each seat's fog and early effects kept, shared arrivals wait for every player. 1042, 2.2.0: matching gameplay mods and their transfer, and a guest's own trip to the base. 1041, 2.1.0: a guest's hero choice when joining a loaded game and each network-game player's own fog. 1040, 2.0.0: the stable release keeps the previews apart. 1039, experimental.14: one shared path for the panel, strips, trades, copies and talk names (CL-494 to CL-524), chat lines of 200 characters (AUD-49e999b)
+// Co-op 1046 carries the cast stage, typed log receipts and self-cast feedback.
+constexpr int Protocol=1046;  // 1045: a pose says whether a stick may walk its unit (CL-976). 1044: a guest's character data carries the host unit's current values (CL-971). 1043, 2.2.1: complete effect ledgers through each seat's fog and early effects kept, shared arrivals wait for every player. 1042, 2.2.0: matching gameplay mods and their transfer, and a guest's own trip to the base. 1041, 2.1.0: a guest's hero choice when joining a loaded game and each network-game player's own fog. 1040, 2.0.0: the stable release keeps the previews apart. 1039, experimental.14: one shared path for the panel, strips, trades, copies and talk names (CL-494 to CL-524), chat lines of 200 characters (AUD-49e999b)
 enum class Page:uint8_t {Modes,HostCoop,JoinCoop,HostLmp,JoinLmp,HostChess,JoinChess};
 inline bool hostPage(Page p){return p==Page::HostCoop||p==Page::HostLmp||p==Page::HostChess;}
 inline bool joinPage(Page p){return p==Page::JoinCoop||p==Page::JoinLmp||p==Page::JoinChess;}
@@ -297,11 +298,33 @@ enum Permission:int {PermPause=1,PermSpeed=2,PermSave=4,PermLoad=8,PermAll=15};
 // A guest's session commands are its permission bits; LoadLatest is the death notice's and the Esc menu's Load
 // (the newest of the quick save and the autosave), under PermLoad (owner decision 2026-11-21, CL-172).
 enum GuestCommand:int {GuestLoadLatest=16};
-inline int commandPermission(int command) {return command==GuestLoadLatest?PermLoad:command;}
+inline int quickCommand(bool save, bool latest) {
+    if (save) return PermSave;
+    return latest ? int(GuestLoadLatest) : int(PermLoad);
+}
+inline int commandPermission(int command) {
+    switch (command) {
+    case PermSave: return PermSave;
+    case PermLoad: case GuestLoadLatest: return PermLoad;
+    default: return 0;
+    }
+}
 struct Permissions {
     int defaultMask=0;std::map<std::string,int> players;
+    bool dedicated=false;
     static Permissions defaults(int guestClock,int guestSaves){Permissions p;p.defaultMask=std::clamp(guestClock,0,3)|(std::clamp(guestSaves,0,3)<<2);return p;}
-    int mask(int64_t owner,const std::string& key) const {
+    static Permissions server(bool pause,bool saves) {
+        Permissions p=defaults(pause?1:0,saves?1:0);
+        p.dedicated=true;
+        return p;
+    }
+    int mask(int64_t owner,const std::string& key,bool defeated=false) const {
+        // A server has no human host with unrestricted saves. After defeat
+        // everyone may restore the last good world, nobody may overwrite it.
+        if(dedicated) {
+            if(owner<0 || (owner!=0 && key.empty()))return 0;
+            return defeated?(defaultMask & ~PermSave) | PermLoad:defaultMask;
+        }
         if(owner==0)return PermAll;if(key.empty())return 0;
         const auto it=players.find(key);return (it==players.end()?defaultMask:it->second)&PermAll;
     }

@@ -4,6 +4,7 @@
 #include "EIUnit.h"
 #include "EICoopReplica.h"
 #include "EIFormats_audio.h"
+#include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/AutomationTest.h"
@@ -75,7 +76,14 @@ bool FEICoopVoiceIdentityTest::RunTest(const FString& Parameters)
     const auto Init=UWorld::InitializationValues().AllowAudioPlayback(false).CreateNavigation(false).CreateAISystem(false);
     auto* World=UWorld::CreateWorld(EWorldType::Game,false,NAME_None,nullptr,true,ERHIFeatureLevel::Num,&Init);
     if(!TestNotNull(TEXT("world"),World))return false;
-    ON_SCOPE_EXIT { World->DestroyWorld(false); };
+    // DestroyActor notifies the world's net drivers when the replica is retired.
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    ON_SCOPE_EXIT
+    {
+        World->DestroyWorld(false);
+        if (GEngine->GetWorldContextFromWorld(World)) GEngine->DestroyWorldContext(World);
+        TestNull(TEXT("voice world is released"), GEngine->GetWorldContextFromWorld(World));
+    };
     auto* Audio=UEIAudioSubsystem::Get(World);
     auto* Native=World->SpawnActor<AEIUnit>();
     auto* Remote=World->SpawnActor<AEICoopReplica>();
@@ -103,8 +111,10 @@ bool FEICoopVoiceIdentityTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("real scenario hold releases normally"),Native->bScriptBlocked);
     TestEqual(TEXT("remote actor expires without a simulation unit"),Audio->Voices.FindChecked(Remote).BlockUntil,-1.0);
     TestEqual(TEXT("independent voice identities"),Audio->Voices.Num(),2);
-    Remote->Destroy();Audio->TickVoices(2);
+    TestNotNull(TEXT("the retiring replica has a world context"), GEngine->GetWorldContextFromWorld(Remote->GetWorld()));
+    TestTrue(TEXT("retire the remote actor"), Remote->Destroy());
+    Audio->TickVoices(2);
     TestEqual(TEXT("retired presentation drops voice queue"),Audio->Voices.Num(),1);
-    return true;
+    return !HasAnyErrors();
 }
 #endif

@@ -1,4 +1,5 @@
 #include "EIGameMode.h"
+#include "EIServerLaunch.h"
 #include "EIGroundMarks.h"
 #include "EIWorldPresentation.h"
 #include "EIGraphicsSettings.h"
@@ -505,7 +506,10 @@ bool EIWorldPresentation::CampaignMapReady(const AEIMapActor& Map, FString& Erro
 {
 	// Like world.gd load_map, require the map data, not a particular set of
 	// objects. Showcase has only units, presented separately on both seats.
-	if (Map.TerrainData() && Map.GetTerrainMaterial() && Map.Stats.FindRef(TEXT("quantized_height_cells")) > 0
+	const bool bSurface = EIServer::Requested()
+		? Map.Stats.FindRef(TEXT("terrain_build_cooked_meshes")) > 0 && Map.Stats.FindRef(TEXT("terrain_build_cook_failures")) == 0
+		: Map.GetTerrainMaterial() != nullptr;
+	if (Map.TerrainData() && bSurface && Map.Stats.FindRef(TEXT("quantized_height_cells")) > 0
 		&& Map.MobData() && Map.Stats.FindRef(TEXT("mob_loaded")) > 0 && Map.Stats.Contains(TEXT("placed_parts")))
 		return true;
 	Error = TEXT("campaign terrain or MOB data missing");
@@ -521,8 +525,8 @@ AEIMapActor* EIWorldPresentation::SpawnCampaignMap(UWorld& World, bool BuildNavi
 	{
 		Map->bCollision = true;
 		Map->bBuildNavigation = BuildNavigation;
-		Map->bWind = !FParse::Param(FCommandLine::Get(), TEXT("EINoWind")) && EIGraphicsSettings::On("gfx_wind");
-		Map->bVertexWaves = !FParse::Param(FCommandLine::Get(), TEXT("EINoWind"));  // the original's: no option
+		Map->bWind = !EIServer::Requested() && !FParse::Param(FCommandLine::Get(), TEXT("EINoWind")) && EIGraphicsSettings::On("gfx_wind");
+		Map->bVertexWaves = !EIServer::Requested() && !FParse::Param(FCommandLine::Get(), TEXT("EINoWind"));  // the original's: no option
 	}
 	return Map;
 }

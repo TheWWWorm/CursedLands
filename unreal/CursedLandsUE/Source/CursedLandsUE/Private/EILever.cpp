@@ -384,10 +384,13 @@ void AEILever::Capture(FEISavedLever& Out) const
 	Out.Science = TArray<int32>(Rules.science.data(), int32(Rules.science.size()));
 }
 
-void AEILever::Apply(const FEISavedLever& Saved)
+void AEILever::Apply(const FEISavedLever& Saved, bool bRestoreMotion)
 {
-	Restore(Saved);
-	if (Saved.Science.Num() == 3)
+	// A repeated pose can change permission or the lock without restarting a moving lever.
+	if (bRestoreMotion) Restore(Saved);
+	else Rules.enabled = Saved.bEnabled;
+	// LeverSystem.restore_science rejects the entire change for an invalid four-bit mask.
+	if (Saved.Science.Num() == 3 && Saved.Science[0] >= 0 && Saved.Science[0] <= 15)
 	{
 		Rules.science.assign(Saved.Science.GetData(), Saved.Science.GetData() + 3);
 	}

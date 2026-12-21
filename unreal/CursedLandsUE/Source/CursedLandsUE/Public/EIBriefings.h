@@ -66,7 +66,7 @@ public:
 	bool CanTalkTo(const AEIUnit* Unit, int64 Owner = 0) const;
 	static bool VillageTalkReady(const AEIUnit* Unit);
 	// VillageName._process's unit on the authority (CL-363): a foreign unit shown on the field, ready to talk, with a
-	// "pers" title. The host's hover (SeatHoverPersona) and every guest's published personas (PublishGuest) ask it.
+	// "pers" title. The host's hover (SeatPersona) and every guest's published personas (PublishGuest) ask it.
 	static bool VillagePersonaReady(const AEIUnit* Unit, class UEIGameDataSubsystem* Data);
 	// CBriefingScreen::Update (game.exe 0x604130): a village unit with a pending topic other than a trader's
 	// constr* entry, whatever it is doing (no stillness gate, unlike the talk cursor). GitHub #182.

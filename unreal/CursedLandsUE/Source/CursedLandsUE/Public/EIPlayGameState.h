@@ -10,17 +10,6 @@ namespace ei { class Database; }
 
 class AEIUnit;
 
-// A line of the field's message log, at real time. PAR-d88fda5: unless coloured, in the text window's colour
-// 0xE4D7A7 (ei-rebuild ui.h:346 kUiTextColour, the UiScrollText default; EIUIFont::TextColor), as the Collected
-// Items tab; before, white (game_hud.gd log_msg).
-inline FLinearColor EIFieldLogColor() { return FLinearColor(FColor(0xe4, 0xd7, 0xa7)); }
-struct FEIMessage
-{
-	FString Text;
-	double Time = 0.0;
-	FLinearColor Color = EIFieldLogColor();
-};
-
 // The party's shared campaign state in the playable slice: the purse, the
 // bag (item id -> count) and the message window. Session.take_loot moves a
 // corpse's items and money here and takes the body off the world.
@@ -54,7 +43,8 @@ public:
 	int32 TrophyRevision = 0;
 	void AddTrophy(const FString& Id, int32 Count);
 	// A save's log and trophies (RestoreSnapshot), the lines as messages added now.
-	void RestoreLog(const TArray<FString>& Lines, const TArray<FLinearColor>& Colors, const TArray<FString>& Ids, const TArray<int32>& Counts);
+	void RestoreLog(const TArray<FEIMessage>& Lines, const TArray<FString>& Ids, const TArray<int32>& Counts);
+	void RestoreLog(const UEISaveGame& Save);
 	int32 MessagesAdded = 0;
 	static constexpr int32 MaxMessages = 512;
 
@@ -68,11 +58,11 @@ public:
 	void AddOwnerMessage(const FString& Text, const FLinearColor& Color = EIFieldLogColor());
 	// AddMessage on this seat only: a line every peer shows for itself (a "say" text), never routed to the
 	// player whose order is running.
-	void AddSeatMessage(const FString& Text, const FLinearColor& Color = EIFieldLogColor());
+	void AddSeatMessage(const FString& Text, const FLinearColor& Color = EIFieldLogColor(), const FEIFieldSource& Source = {});
 	// vm.gd "say": "<speaker>:" and texts.res "say <line>" on this seat's log and running conversation, when the
 	// line has text (CL-353: the host's script and a guest's Speech event both show it here). Returns the line.
 	static FString ShowSaid(const UObject* Context, const FString& Speaker, const FString& Said);
-	void AddFieldMessage(const FString& Text, const FLinearColor& Color = EIFieldLogColor());
+	void AddFieldMessage(const FString& Text, const FLinearColor& Color = EIFieldLogColor(), const FEIFieldSource& Source = {});
 	// Session.steal at the steal clip's hit frame: with the thief's value above
 	// the target's, one theft from its pockets (ei::play::stealFrom: one item, carried then belt, else all) goes to the
 	// party with the pickup lines; otherwise the target hates the thief's side.
@@ -101,8 +91,8 @@ public:
 
 	int32 CorpsesLooted = 0;
 	// Item specs and money into the bag and purse with Items.log_stacks lines; returns the items.
-	// Only explicit LMP player grants keep quest items in the selected personal bag.
-	int32 Receive(const TArray<FString>& Specs, int32* OutMoney = nullptr, bool bPrivateQuest = false);
+	// In LMP all quest items stay in the selected personal bag.
+	int32 Receive(const TArray<FString>& Specs, int32* OutMoney = nullptr);
 	bool RemoveBagItems(const FString& Id, int32 Quantity);
 	int32 ItemsLooted = 0;
 };

@@ -1,12 +1,13 @@
 #if WITH_DEV_AUTOMATION_TESTS
 // CL-545 (the EID3D renderer's video memory fallback): past 90 % of the system's video memory budget the session's
-// shadow quality goes down a level a check, 10 s apart, then the HD textures; the saved rows stay and saving them
-// again starts over. The two rows' help shows the reading, and Options' check mark asks first when memory is past
+// shadow quality goes down a level a check, 10 s apart, then the HD textures. Only a change to the affected rows
+// or the opt-out releases the caps. The help shows the reading, and Options' check mark asks first when memory is past
 // 80 % and the new rows ask more of it. The reading here is EIVideoMemory::SetTestReading's.
 #include "EIGraphicsSettings.h"
 #include "EIMessageBox.h"
 #include "EIOptions.h"
 #include "EIOptionsScreen.h"
+#include "EIText.h"
 #include "EIVideoMemory.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -14,6 +15,8 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
+
+namespace EIOptions { extern bool GWriteFailsForTest; }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIVideoMemoryTest, "CursedLands.Graphics.VideoMemoryStepDown",
 	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -43,6 +46,7 @@ bool FEIVideoMemoryTest::RunTest(const FString& Parameters)
 	Start["q_shadows"] = 2;
 	Start["gfx_hd_textures"] = 1;
 	Start["auto_graphics"] = 0;
+	Start["auto_vram"] = 1;
 	EIOptions::Commit(Start);
 	EIVideoMemory::ResetCaps();
 	const int32 Steps = EIVideoMemory::Steps();
@@ -62,7 +66,9 @@ bool FEIVideoMemoryTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("the shadow row says it was lowered"), EIVideoMemory::HelpLine(TEXT("q_shadows")).Contains(TEXT("\n")));
 	TestEqual(TEXT("5 s later: still waiting"), EIVideoMemory::Check(World, 205.0), 0);
 	TestEqual(TEXT("10 s later: lowered again"), EIVideoMemory::Check(World, 211.0), 1);
-	TestEqual(TEXT("to Off"), EIVideoMemory::ShadowCap(), 0);
+	TestEqual(TEXT("to Low"), EIVideoMemory::ShadowCap(), 0);
+	TestEqual(TEXT("the live label reports Low"), EIVideoMemory::LimitValue(TEXT("q_shadows")), EIText::T(TEXT("Low")));
+	TestTrue(TEXT("the tip includes the actual limit"), EIVideoMemory::HelpLine(TEXT("q_shadows")).Contains(EIText::T(TEXT("Low"))));
 	TestEqual(TEXT("then the HD textures"), EIVideoMemory::Check(World, 222.0), bHd ? 2 : 0);
 	if (bHd)
 	{
@@ -72,6 +78,31 @@ bool FEIVideoMemoryTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("nothing left to lower"), EIVideoMemory::Check(World, 240.0), 0);
 	TestEqual(TEXT("steps counted"), EIVideoMemory::Steps() - Steps, bHd ? 3 : 2);
 	TestEqual(TEXT("the saved rows stay"), EIOptions::Get("q_shadows"), 2);
+
+	// GH-345. Spending time in Options must not restart the cycle of warnings.
+	auto Other = EIOptions::Values();
+	Other["show_fps"] = !Other["show_fps"];
+	TestTrue(TEXT("save an unrelated setting"), EIOptions::Commit(Other));
+	TestEqual(TEXT("the cap remains"), EIVideoMemory::ShadowCap(), 0);
+	auto OptOut = Other;
+	OptOut["auto_vram"] = 0;
+	{
+		TGuardValue<bool> WriteFails(EIOptions::GWriteFailsForTest, true);
+		TestFalse(TEXT("the write failed"), EIOptions::Commit(OptOut));
+		TestEqual(TEXT("a failed save keeps the cap"), EIVideoMemory::ShadowCap(), 0);
+	}
+	TestTrue(TEXT("turn off automatic limits"), EIOptions::Commit(OptOut));
+	TestEqual(TEXT("uncapped"), EIVideoMemory::ShadowCap(), 3);
+	TestTrue(TEXT("no stale limit"), EIVideoMemory::LimitValue(TEXT("q_shadows")).IsEmpty());
+	TestTrue(TEXT("HD textures allowed"), EIVideoMemory::HdTexturesAllowed());
+	TestEqual(TEXT("over budget with limits off"), EIVideoMemory::Check(World, 260.0), 0);
+	OptOut["q_shadows"] = 3;
+	FString Warning;
+	TestFalse(TEXT("no save warning either"), EIVideoMemory::WarnBeforeSaving(Other, OptOut, Warning));
+	TestTrue(TEXT("turn automatic limits back on"), EIOptions::Commit(Start));
+	TestEqual(TEXT("the next check can lower shadows"), EIVideoMemory::Check(World, 280.0), 1);
+	TestEqual(TEXT("the next level"), EIVideoMemory::Check(World, 292.0), 1);
+	TestEqual(TEXT("HD textures next"), EIVideoMemory::Check(World, 304.0), bHd ? 2 : 0);
 
 	// The Options check mark: a higher shadow level on a memory past 80 % asks first; the cross keeps the screen and
 	// saves nothing, the check saves and starts the caps over.

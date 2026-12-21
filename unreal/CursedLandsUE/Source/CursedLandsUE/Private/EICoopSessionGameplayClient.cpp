@@ -13,8 +13,8 @@
 #include "EICoopState.h"
 #include "EICoopReplica.h"
 #include "EIDaylightSubsystem.h"
+#include "EIBriefings.h"
 #include "EIHUD.h"
-#include "EITouchActions.h"
 #include "EIPlayGameState.h"
 #include "EIMapActor.h"
 #include "EIGameData.h"
@@ -41,6 +41,13 @@ bool AEICoopSessionPlayerController::HasGameplayBaseline() const {
     return Session && Session->GameplayReady() && Session->ReadOwner(this,CommandOwner) && CommandOwner==0;
 }
 int64 AEICoopSessionPlayerController::BaselinesInstalled() const {return CoopClient?int64(CoopClient->Baselines):0;}
+bool AEICoopSessionPlayerController::WaitingForParty() const
+{
+    // Do not install another role's purse, bag or character sheet over this one's body.
+    const int64 Current = GuestOwnEntity();
+    return bPendingView && PendingView.bHero && Current > 0 && !PendingView.ForParty(ReplicaEpoch(), Current);
+}
+
 bool AEICoopSessionPlayerController::HasGameplayPresentation() const {
     // The replicas drawn before a same-world re-baseline stay on screen until its rows are in.
     return HasGameplayBaseline() || (bHeldPresentation && !Failed && GetNetMode()==NM_Client && ReplicaMap && !Replicas.IsEmpty());
@@ -48,18 +55,9 @@ bool AEICoopSessionPlayerController::HasGameplayPresentation() const {
 void AEICoopSessionPlayerController::EnableGameplayPresentation() {
     if(!IsLocalController() || !HasGameplayBaseline())return;
     ResetIgnoreMoveInput();ResetIgnoreLookInput();
-    if (!GuestDirect.Entity && (bBaselineNewWorld || !HUDFieldBlocked()))
-    {
-        // The host's field input mode with its confine_mouse lock (CL-386); a same-world re-baseline under a
-        // covering screen keeps that screen's input.
-        bShowMouseCursor=true;
-        FieldInputMode();
-    }
+    FieldActivateInput(bBaselineNewWorld);
     if(!GetHUD())ClientSetHUD(AEIHUD::StaticClass());RefreshHUD();
     FlushGuestTutorials();
-    // TouchActions for a guest (touch_actions.gd): the host's install (FieldTouchActions, CL-386) with the guest's bar;
-    // a host's own seat has its AEIPlayerController's bar.
-    if(GetNetMode()==NM_Client)FieldTouchActions(GuestTouch,[this]{return SNew(SEITouchActions).Guest(this);});
 }
 void AEICoopSessionPlayerController::ActivateLocalGameplay() {
     if(!HasAuthority() || !IsLocalController() || GetNetConnection())return;
@@ -99,11 +97,11 @@ int64 AEICoopSessionPlayerController::HUDQuickCastTarget(const ei::unitview::Rec
 {
     if (GetNetMode() != NM_Client || !EICoopSessionIdentity::MenuSession()) return INDEX_NONE;
     if (!HasGameplayBaseline()
-        || GuestState.TutorialEpoch != CoopClient->Epoch || GuestState.TutorialHero != CoopClient->Owned
+        || !GuestParty()
         || Caster.identity.epoch != uint64(CoopClient->Epoch)
         // The hero or its own companions, alive or not the hero (PAR-23c899b): the host's NearestEnemy finds for
         // whichever party member uses the item or spell, from that member's own enemies.
-        || !GuestOwnsView(Caster))
+        || !FieldOwnsView(Caster))
     {
         return 0;
     }
@@ -172,8 +170,9 @@ void AEICoopSessionPlayerController::ServerSessionGameplayAck_Implementation(int
 }
 void AEICoopSessionPlayerController::ClientSessionGameplayBegin_Implementation(const FEICoopManifest& Manifest,const FEICoopSessionBaseline& Header) {
     if(GetNetMode()!=NM_Client || !IsLocalController() || Failed)return;
-    // Before the header check: its IncomingGameplay.begin already ends the old baseline's readiness.
-    const bool bWasPresenting=HasGameplayBaseline();
+    // A previous refresh can still be showing the party while its activation is outstanding.
+    // Sample it before begin() takes away the receiver's readiness.
+    const bool bWasPresenting=HasGameplayPresentation();
     if(!ManifestReady || !EICoopSessionIdentity::SameEdition(LocalManifest,Manifest) || !ClientRoster.ready() ||
         uint64(Header.Epoch)!=ClientRoster.epoch() || uint64(Header.Roster)!=ClientRoster.revision() || Header.LocalOwner!=ClientRoster.localOwner().value ||
         !IncomingGameplay.begin(EICoopSessionWire::Header(Header))) {CloseGameplay(TEXT("invalid session baseline header"));return;}
@@ -183,15 +182,23 @@ void AEICoopSessionPlayerController::ClientSessionGameplayBegin_Implementation(c
     const bool bNewWorld=PendingGameplay.Baseline==0 || PendingGameplay.Epoch!=Header.Epoch || bOtherZone;
     // A same-world baseline refresh keeps the guest's visible field and HUD through reactivation.
     bHeldPresentation=!bNewWorld && EICoopSessionIdentity::MenuSession() && bWasPresenting;
-    bBaselineNewWorld=bNewWorld;
     // A held re-baseline keeps the read views (ReadView needs Baseline): the HUD's faces, panel
     // and selection read them. Incoming motion still waits for GameplayActive.
     GameplayActive=false;if(!bHeldPresentation)CoopClient->Baseline=false;PendingGameplay=Header;PendingRows.Reset(Header.Count);
     ResetGuestPanelDetails();
-    if(bNewWorld)ResetProjectileVisuals();
+    // A replacement header can arrive before commit or activation. Keep the map and entrance
+    // camera due until activation, but only clear the log and start loading on the first header.
+    if(bNewWorld) {
+        bBaselineNewWorld=true;
+        ResetProjectileVisuals();
+    }
     LastHitFeedback=0;
     ResetHitFeedbackPresentation(bHeldPresentation);
     if(EICoopSessionIdentity::MenuSession() && bNewWorld) {
+        // Retire both character projections, even if the destination reuses the same entities.
+        // The connection's serials and in-flight durable packets survive independent travel.
+        GuestState={};
+        PendingView={};
         bGuestInventoryReady=false;bPendingView=false;
         PendingTutorials.RemoveAll([Epoch=Header.Epoch](const auto& Request){return Request.Epoch < Epoch;});
         if(auto Hud=Cast<AEIHUD>(GetHUD())) {
@@ -199,6 +206,9 @@ void AEICoopSessionPlayerController::ClientSessionGameplayBegin_Implementation(c
             Hud->ResetGuestTutorialContext();
         }
         if(auto GS=GetWorld()->GetGameState<AEIPlayGameState>()) {
+            GS->Money=0;
+            GS->Bag.Reset();
+            GS->Shops.Reset();
             GS->Messages.Reset();
             ++GS->MessagesAdded;
             GS->TrophyIds.Reset();GS->TrophyCounts.Reset();++GS->TrophyRevision;  // a new zone's finds
@@ -264,6 +274,9 @@ bool AEICoopSessionPlayerController::InstallGameplayActors() {
         if (auto* Day = UEIDaylightSubsystem::Get(this))
         {
             Day->StartReplica(PendingGameplay.Zone, PendingGameplay.Map, ReplicaMap->SizeEI());
+            // The camera and input activate before the first published HUD document.
+            // A held refresh of the current world keeps the server's visible screen.
+            if (bBaselineNewWorld) GuestState.bVillage = UEIBriefingSubsystem::IsVillage(this);
             // CL-160: the host's hour from the baseline, through the same sync as every later guest view; the
             // replica showed the guest's own clock until the first view arrived.
             if (PendingGameplay.WorldHour >= 0.0f)
@@ -304,16 +317,19 @@ void AEICoopSessionPlayerController::ClientSessionGameplayActive_Implementation(
     GameplayActive=true;bHeldPresentation=false;EnableGameplayPresentation();
     // Load audit LDP: the guest's zone-change timing (travel start to this line) in its log.
     UE_LOG(LogTemp,Display,TEXT("Native session gameplay active: zone %s epoch %lld"),*PendingGameplay.Zone,Epoch);
-    // LoadingScreen (CLIENT): the cover ClientSessionGameplayBegin raised ends with the activation
-    // (Godot frames 9 and 10); only the local-authority path ended it, so a guest played under it.
-    if(EICoopSessionIdentity::MenuSession())EICoopBroadcast::GuestLoadEnd(*this);
-    if(auto Frontend=UEICoopFrontend::Get(this))Frontend->GameplayActive(this);
-    // Game.attach_world (the seats' shared flow, CL-177): select the hero, and the camera goes to it and follows it.
-    // The guest only followed with cam_follow on and never moved there, so a load left its old view.
-    if(EICoopSessionIdentity::MenuSession() && CoopClient->Owned>0 && bBaselineNewWorld) {
-        FieldAttachWorld();
-        FieldZoneView(PendingGameplay.Zone,PendingGameplay.Entrance);  // PAR-8b08698: the host's rule, this seat's camera
+    // Acquire the camera while the cover is still up, including when the player's hero was saved dead.
+    // A same-world baseline keeps the player's existing camera, selection and pan.
+    if (EICoopSessionIdentity::MenuSession()) {
+        if (CoopClient->Owned > 0 && bBaselineNewWorld) {
+            if (!PrepareHUDCamera()) { CloseGameplay(TEXT("session field camera unavailable")); return; }
+            FieldAttachWorld();
+            FieldZoneView(PendingGameplay.Zone, PendingGameplay.Entrance);
+            FieldVillageStartView(PendingGameplay.Zone);
+        }
+        EICoopBroadcast::GuestLoadEnd(*this);
     }
+    bBaselineNewWorld=false;
+    if (auto* Frontend = UEICoopFrontend::Get(this)) Frontend->GameplayActive(this);
 }
 void AEICoopSessionPlayerController::ClientSessionGameplayMetadata_Implementation(int64 Epoch,const TArray<FEICoopSessionView>& Rows) {
     if(GetNetMode()!=NM_Client || !HasGameplayBaseline() || Epoch!=CoopClient->Epoch || Rows.Num()>8)return;

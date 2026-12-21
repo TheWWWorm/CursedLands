@@ -110,6 +110,72 @@ EI_TEST_CASE(coopTravelSequence,"Coop consumes old world inputs before fencing s
     host.disconnect(8);fresh.sequence=4;CHECK(!host.receive(8,fresh,allowed,apply).authenticated);
 }
 
+EI_TEST_CASE(coopIndependentInput,"Coop independent travel keeps a guest input stream without its old grants") {
+    using namespace ei::coop;
+    const Manifest manifest{1,"cursed_lands","content","rules"};
+    Authority base(manifest), quest(manifest);
+    CHECK(base.begin_world(7,"base",{0,0,100,100}));
+    CHECK(quest.begin_world(7,"quest",{0,0,100,100}));
+    base.allow_world_commands();
+    quest.allow_world_commands();
+    CHECK(base.admit(8,1,manifest));
+    CHECK(base.baseline_ready(8,7));
+    base.grant(3,1);
+    quest.grant(4,1);
+    std::vector<uint64_t> actors;
+    auto send=[&](Authority& world,uint64_t serial,const char* zone,Entity actor) {
+        return world.receive(8,{serial,7,zone,{Action::Move,actor,12,10,true}},
+            [](Player,const Command&){return true;},
+            [&](Player owner,const Command& order){CHECK(owner==1);actors.push_back(order.actor);});
+    };
+    CHECK(send(base,1,"base",3).applied==1);
+    Authority::TravelInput travel;
+    base.disconnect(8,&travel);
+    CHECK(!base.currentPeer(8,1));
+    CHECK(!quest.admit(9,1,manifest,&travel));
+    CHECK(!quest.admit(8,2,manifest,&travel));
+    CHECK(quest.admit(8,1,manifest,&travel));
+    auto loading=send(quest,2,"base",3);
+    CHECK(loading.acknowledged==2 && loading.applied==0 && loading.rejected.size()==1 && loading.rejected[0]==Reject::Loading);
+    CHECK(quest.baseline_ready(8,7));
+    auto stale=send(quest,3,"base",3);
+    CHECK(stale.acknowledged==3 && stale.rejected.size()==1 && stale.rejected[0]==Reject::World);
+    CHECK(send(quest,4,"quest",4).applied==1);
+    CHECK(send(quest,4,"quest",4).applied==0);
+    CHECK(quest.baseline_wait(8) && quest.baseline_ready(8,7));
+    CHECK(send(quest,5,"quest",4).applied==1);
+    quest.disconnect(8,&travel);
+    CHECK(base.admit(8,1,manifest,&travel));
+    CHECK(base.baseline_ready(8,7));
+    CHECK(send(base,1,"base",3).applied==0);
+    CHECK(send(base,6,"base",3).applied==1);
+    CHECK(actors==std::vector<uint64_t>({3,4,4,3}));
+    // A fast copy waits behind a gap. Two orders are still queued when the guest leaves.
+    CHECK(send(base,10,"base",3).applied==0 && base.pending(8)==1);
+    base.disconnect(8,&travel);
+    travel.retire(7);
+    travel.retire(8);
+    CHECK(quest.admit(8,1,manifest,&travel) && quest.baseline_ready(8,7));
+    quest.disconnect(8,&travel);
+    CHECK(base.admit(8,1,manifest,&travel) && base.baseline_ready(8,7));
+    auto returned=send(base,9,"base",3);
+    CHECK(returned.acknowledged==10 && returned.applied==1 && returned.rejected.size()==1);
+    CHECK(send(base,11,"base",3).applied==1);
+    CHECK(actors.size()==6);
+    // A long session can leave the destination's initial receive window far behind.
+    for (uint64_t i=12;i<=InputWindow+20;++i) CHECK(send(base,i,"base",3).applied==1);
+    base.disconnect(8,&travel);
+    CHECK(quest.admit(8,1,manifest,&travel) && quest.baseline_ready(8,7));
+    quest.grant(3,2);
+    auto other=send(quest,InputWindow+21,"quest",3);
+    CHECK(other.applied==0 && other.rejected.size()==1 && other.rejected[0]==Reject::Ownership);
+    CHECK(send(quest,InputWindow+22,"quest",4).applied==1);
+    // A real disconnect ends the stream, even if a slot is reused.
+    quest.disconnect(8);
+    CHECK(quest.admit(8,1,manifest) && quest.baseline_ready(8,7));
+    CHECK(send(quest,1,"quest",4).applied==1);
+}
+
 EI_TEST_CASE(coopAcceptedExitEffects,"Exit state follows accepted command order, never packet arrival") {
     using namespace ei::coop;
     Manifest manifest{1,"campaign","content","rules"};Authority host(manifest);

@@ -81,7 +81,7 @@ FEISaveEntry Read(const FString& Slot);
 bool WriteSave(const FString& Slot, USaveGame* Save);
 // Session.load_game's check before the world changes: the slot decodes to a current-version
 // UEISaveGame for the active campaign that names its map.
-bool Readable(const FString& Slot, FString* Error = nullptr);
+bool Readable(const FString& Slot, FString* Error = nullptr, bool bKeyed = false);
 // The slot's world as UGameplayStatics::LoadGameFromSlot decodes it, only when the file starts with the engine's save tag
 // ("GVAS"): without it the engine takes a file as a very old save and reads a class name from whatever bytes follow, so a
 // damaged or foreign file asserted (a crash) instead of being refused. Null when refused or not decoded.

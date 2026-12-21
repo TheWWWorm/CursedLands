@@ -52,6 +52,8 @@ template<class T> class OrderedInput {
 public:
     uint64_t last() const { return last_; }
     std::size_t pending() const { return waiting_.size(); }
+    // A transfer keeps the occupied sequence numbers. No delayed payload may run on a later visit.
+    void retirePending() { for (auto& row:waiting_) row.second=T{}; }
     std::vector<T> receive(uint64_t seq, const T& command) {
         std::vector<T> ready;
         if (!seq || seq <= last_ || seq-last_ > InputWindow) return ready;
@@ -139,11 +141,39 @@ public:
         for (const auto& row:peers_) if (row.second.player==assignedPlayer) return Admission::DuplicatePlayer;
         return Admission::Accepted;
     }
-    bool admit(Connection connection, Player assignedPlayer, const Manifest& manifest) {
+    // Independent travel changes world authorities while the same connection keeps sending.
+    // Carry only the input window, never a grant or readiness for the destination.
+    class TravelInput {
+        friend class Authority;
+        Connection connection_ = 0;
+        Player player_ = -1;
+        OrderedInput<Envelope> input_;
+    public:
+        // Commands still in the source world's tick queue are consumed without executing there or here.
+        void retire(uint64_t sequence) { input_.receive(sequence,{}); }
+    };
+    bool admit(Connection connection, Player assignedPlayer, const Manifest& manifest, TravelInput* travel=nullptr) {
         if (admission_status(connection,assignedPlayer,manifest)!=Admission::Accepted) return false;
-        peers_.emplace(connection,Peer{assignedPlayer,{}}); return true;
+        if (travel && travel->connection_ && (travel->connection_!=connection || travel->player_!=assignedPlayer)) return false;
+        auto& peer=peers_.emplace(connection,Peer{assignedPlayer,{}}).first->second;
+        if (travel && travel->connection_) {
+            peer.input=std::move(travel->input_);
+            *travel={};
+        }
+        return true;
     }
-    void disconnect(Connection connection) { if (connection) peers_.erase(connection); }
+    void disconnect(Connection connection, TravelInput* travel=nullptr) {
+        if (!connection) return;
+        auto peer=peers_.find(connection);
+        if (peer==peers_.end()) return;
+        if (travel) {
+            travel->connection_=connection;
+            travel->player_=peer->second.player;
+            travel->input_=std::move(peer->second.input);
+            travel->input_.retirePending();
+        }
+        peers_.erase(peer);
+    }
     bool begin_world(uint64_t epoch, std::string zone, Bounds bounds) {
         if (!epoch || epoch<=epoch_ || zone.empty() || zone.size()>128
             || !std::isfinite(bounds.minX) || !std::isfinite(bounds.maxX)

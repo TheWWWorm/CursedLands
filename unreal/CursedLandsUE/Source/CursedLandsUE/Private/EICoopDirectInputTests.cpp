@@ -2,6 +2,7 @@
 #include "EIUnitAI.h"
 #include "EIUnit.h"
 #include "EIPlayGameMode.h"
+#include "EIPlayerController.h"
 #include "EICoopCommandFacade.h"
 #include "EIMapActor.h"
 #include "EIDaylightSubsystem.h"
@@ -39,15 +40,51 @@ bool FEICoopDirectInputTest::RunTest(const FString& Parameters)
         U->AutoPossessAI=EAutoPossessAI::Disabled;U->bPlayerUnit=true;U->Stats.MaxHP=U->HP=100;U->FinishSpawning(Pose);
         auto* AI=World->SpawnActor<AEIUnitAI>();if(!TestNotNull(TEXT("unit action owner"),AI))return false;
         AI->Possess(U);AI->SetDirectControlled(true);
+        // The guest sends a world-space movement as EI axes and a quantized heading. The host keeps its
+        // precision, but both reach the same actuator, including while the wheel owns the pointer.
+        FEIDirectOrder Walk(ei::coop::Action::DirectMove, 41);
+        Walk.Direction = FVector(.6, -.8, 0.);
+        Walk.Heading = -31.473f;
+        Walk.bRun = true;
+        const auto Deliver = [&](const FEIDirectOrder& Order)
+        {
+            if (Remote) EICoopCommand::Execute(*Mode, *U, nullptr, Order.Encode(), false);
+            else EICoopCommand::IssueDirect(U, Order, .03f, false);
+        };
+        Deliver(Walk);
+        TestTrue(TEXT("steering retains both world axes"), U->IsDirectSteering() && U->DirectSteer.Equals(FVector2D(.6, -.8), .001));
+        TestTrue(TEXT("a timeout belongs only to a move packet"), (U->DirectSteerUntil >= 0.) == Remote);
+        TestTrue(TEXT("only the packet rounds a negative heading"), FMath::IsNearlyEqual(
+            FRotator::NormalizeAxis(U->GetActorRotation().Yaw), Remote ? -31.5 : -31.473, .001));
+        U->SetActorRotation(FRotator(0, 17., 0));
+        Walk.Heading.Reset();
+        Deliver(Walk);
+        TestTrue(TEXT("a walk without a look preserves the heading"), FMath::IsNearlyEqual(U->GetActorRotation().Yaw, 17., .001));
+        U->bScriptBlocked = true;
+        const FEIDirectOrder Stop(ei::coop::Action::DirectMove, 41);
+        TestTrue(TEXT("a block still lets the player release movement"), EICoopCommand::CanExecute(*Mode, U, nullptr, Stop.Encode()));
+        TestFalse(TEXT("a block rejects renewed movement"), EICoopCommand::CanExecute(*Mode, U, nullptr, Walk.Encode()));
+        auto WithLook = Stop;
+        WithLook.Heading = 90.f;
+        TestFalse(TEXT("a turn cannot pose as a stop under a block"), EICoopCommand::CanExecute(*Mode, U, nullptr, WithLook.Encode()));
+        Deliver(Stop);
+        TestTrue(TEXT("zero input clears steering and the timeout"), !U->IsDirectSteering() && U->DirectSteerUntil < 0.);
+        Deliver(Walk);
+        TestFalse(TEXT("neither seat walks while blocked"), U->IsDirectSteering());
+        U->bScriptBlocked = false;
+        Deliver(Stop);
         const FVector ViewOffset(-300,20,100),ViewDirection(.6,0,-.8);
-        if(Remote){ei::coop::Command C;C.action=ei::coop::Action::DirectMove;C.hasView=true;C.viewOffset={-3,.2f,1};C.viewDirection={.6f,0,-.8f};EICoopCommand::Execute(*Mode,*U,nullptr,C,false);}
-        else AI->UpdateDirectAim(ViewOffset,ViewDirection);
+        FEIDirectOrder LookAt(ei::coop::Action::DirectLook, 41);
+        LookAt.Heading = 0.f;
+        LookAt.View = EIDirectAim::CameraView{FVector::ZeroVector, ViewOffset, ViewDirection};
+        Deliver(LookAt);
         U->HoldActionAtLeast(1);
         const auto Submit=[&](float X,float Y,int Aim)
         {
-            if(!Remote){AI->SubmitDirectAttack(FVector(X,Y,0),Aim,false);return;}
-            ei::coop::Command C;C.action=ei::coop::Action::DirectAttack;C.x=X;C.y=-Y;C.aim=Aim;
-            EICoopCommand::Execute(*Mode,*U,nullptr,C,false);
+            FEIDirectOrder Strike(ei::coop::Action::DirectAttack, 41);
+            Strike.Direction = FVector(X, Y, 0.);
+            Strike.Aim = Aim;
+            Deliver(Strike);
         };
         Submit(1,0,1);Submit(0,1,4);
         if (Remote)
@@ -87,7 +124,7 @@ bool FEICoopDirectInputTest::RunTest(const FString& Parameters)
         TestFalse(TEXT("pointer/overlay cancellation removes trailing input"),AI->DirectInputPending());
         TestTrue(TEXT("cancellation preserves committed strike"),AI->DirectStrikeDue());
         AI->DirectImpactIn=.25f;
-        Submit(1,0,2);AI->SetDirectControlled(false);
+        Submit(1,0,2);Deliver({ei::coop::Action::DirectRelease, 41});
         TestFalse(TEXT("control release clears queue"),AI->DirectInputPending());
         // AUD-3a5232a: before, the accepted unstarted strike stayed due and committed with control off.
         TestFalse(TEXT("control release discards the unstarted strike"),AI->DirectStrikeDue());
@@ -139,7 +176,7 @@ bool FEICoopDirectInputTest::RunTest(const FString& Parameters)
                 const float Heading = Turn ? 135.f : 0.f;
                 Move.aim = FMath::RoundToInt(Heading * 10);
                 if (Remote) EICoopCommand::Execute(*Mode, *Fighter, nullptr, Move, false);
-                else Fighter->ApplyDirectSteering(*Combat, nullptr, FVector::RightVector, false, Heading, ei::play::LogicTick);
+                else Fighter->ApplyDirectSteering(*Combat, FVector::RightVector, false, Heading, ei::play::LogicTick);
                 Combat->DirectStrikeTick(ei::play::LogicTick);
                 ++Ticks;
             }
@@ -190,6 +227,23 @@ bool FEICoopDirectInputTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("outside exit still approaches through normal movement"),AI->MoveOrderSerial()>Ordinary);
     Day->Zone.exits[0].to="none";
     TestFalse(TEXT("one-way entrance cannot be used as an exit"),EICoopCommand::CanExecute(*Mode,Unit,nullptr,Move));
+    // The camera can retain a body for a frame after selection changes. Aim feedback belongs to the current
+    // leader in enemy_bars.gd, even when the previous body is still playing its attack.
+    auto* Seat = World->SpawnActor<AEIPlayerController>();
+    if (!TestNotNull(TEXT("host input"), Seat)) return false;
+    Seat->SetParty({Unit});
+    Seat->SelectOnly(Unit);
+    Seat->SeatDirectHold(uint64(Unit->GetUniqueID()), Unit, 0.f, 0.f);
+    Unit->HoldActionAtLeast(1);
+    AI->NoteUICombatAction(1);
+    if (!TestTrue(TEXT("the controlled actor is in its combat clip"), AI->UICombatAction())) return false;
+    AActor* Leader = nullptr;
+    TestTrue(TEXT("the leader's attack can light its target"), Seat->SeatDirectCombatAction(Leader));
+    Unit->bPlayerUnit = false;
+    TestFalse(TEXT("a released unit's attack cannot light the new player's target"), Seat->SeatDirectCombatAction(Leader));
+    TestNull(TEXT("the former leader is also absent from the aim ray"), Leader);
+    Unit->bPlayerUnit = true;
+    TestTrue(TEXT("the current leader supplies its combat clip again"), Seat->SeatDirectCombatAction(Leader) && Leader == Unit);
     return !HasAnyErrors();
 }
 #endif

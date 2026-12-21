@@ -1,7 +1,10 @@
 #include "EICoopSessionSubsystem.h"
 #include "EISavedEffects.h"
 #include "EICoopZoneAhead.h"
+#include "EISaveScreens.h"
+#include "Kismet/GameplayStatics.h"
 #include "EILmp.h"
+#include "EIServer.h"
 #include "EICoopSessionState.h"
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionPlayGameMode.h"
@@ -26,6 +29,26 @@
 namespace {
 uint64 CoopWorldId(const UWorld* World){return EICoopWorldKey(World);}
 uint64 NextCoopWorldTransaction=1;
+
+FString CoopWorldURL(const FString& Package, const FString& Token, const FString& Options)
+{
+    // The outgoing controller needs only a picture hint. Never let a custom
+    // zone ID add URL options. With no hint the generic progress movie plays.
+    FString Zone;
+    if (const auto* Ahead = EICoopZoneAhead::Announced()) Zone = Ahead->Zone;
+    else
+    {
+        const FString Slot = UGameplayStatics::ParseOption(TEXT("?") + Options, TEXT("EILoad"));
+        if (!Slot.IsEmpty()) Zone = EISaves::Read(Slot).Zone;
+    }
+    FString Picture;
+    bool bSafe = !Zone.IsEmpty() && Zone.Len() <= 128;
+    for (TCHAR C : Zone)
+        if (!FChar::IsAlnum(C) && C != TEXT('_') && C != TEXT('-')) { bSafe = false; break; }
+    if (bSafe) Picture = TEXT("?EILoadZone=") + Zone;
+    return FString::Printf(TEXT("%s?game=%s?EICoopWorldLease=%s?%s%s?SeamlessTravel"),
+        *Package, *AEICoopSessionPlayGameMode::StaticClass()->GetPathName(), *Token, *Options, *Picture);
+}
 }
 EEICoopSessionWorldPhase UEICoopSessionSubsystem::WorldPhase() const
 {
@@ -114,8 +137,7 @@ bool UEICoopSessionSubsystem::CanBeginWorldChange(UWorld* World,const FString& O
     {Error=TEXT("session source world lease refused travel");return false;}
     // The token contains only hexadecimal digits. A fixed token lets the
     // read-only gate validate the same URL shape without advancing any state.
-    const FString URL=FString::Printf(TEXT("%s?game=%s?EICoopWorldLease=00000000000000000000000000000000?%s?SeamlessTravel"),
-        *Package,*AEICoopSessionPlayGameMode::StaticClass()->GetPathName(),*Options);
+    const FString URL=CoopWorldURL(Package,TEXT("00000000000000000000000000000000"),Options);
     auto Mode=World->GetAuthGameMode();
     if(!Mode || !Mode->CanServerTravel(URL,true))
     {Error=TEXT("new campaign ServerTravel was not permitted");return false;}
@@ -184,6 +206,7 @@ bool UEICoopSessionSubsystem::TravelWorld(AEIPlayGameMode* Mode,const FString& O
     // LmpTravel: everyone goes to the one destination; the held zones and the placements end (AUD-039769e).
     if(auto* Lmp=UEILmpSubsystem::Get(Mode))Lmp->ReleaseHeldWorlds();
     State->LmpOwners=ei::lmp::Owners();
+    for (auto& Peer : State->Peers) Peer->TravelInput = {};
     SendAllProgress();
     for(auto& Pair:State->Guests)Pair.Value.OpenShop=0;
     State->Respawns.Reset();
@@ -204,8 +227,7 @@ bool UEICoopSessionSubsystem::BeginWorldChange(UWorld* Source,const FString& Opt
     const bool PreviousNewCampaign=State->bNewCampaignWorld,PreviousSourceSeamless=State->SourceSeamlessTravel;
     const uint64 Transaction=NextCoopWorldTransaction++;
     const FString Token=FGuid::NewGuid().ToString(EGuidFormats::Digits);
-    const FString URL=FString::Printf(TEXT("%s?game=%s?EICoopWorldLease=%s?%s?SeamlessTravel"),
-        *Package,*AEICoopSessionPlayGameMode::StaticClass()->GetPathName(),*Token,*Options);
+    const FString URL=CoopWorldURL(Package,Token,Options);
     auto Mode=Source->GetAuthGameMode();
     const bool PreviousModeSeamless=Mode && Mode->bUseSeamlessTravel;
     const bool bFromLobby=State->WorldLease.phase()==ei::coopworld::Phase::Lobby;
@@ -271,7 +293,14 @@ bool UEICoopSessionSubsystem::CompleteNewCampaignWorld(AEIPlayGameMode* Mode,FSt
     if(!Authority || !Mode || Mode->GetWorld()!=Authority->World.Get() || !Mode->Map || Mode->Units.IsEmpty())
     {Error=TEXT("new campaign has no loaded authoritative geometry and units");return false;}
     const auto Hero=AEIPlayGameMode::MainHero(Mode);int64 Owner=-1;
-    if(!Hero || !Hero->IsAlive() || Hero->GetWorld()!=Mode->GetWorld() || !(Cast<AEIPlayerController>(Authority->Host.Get()) || (EICoopSessionIdentity::GameplayRequested() && Cast<AEICoopSessionPlayerController>(Authority->Host.Get()))) ||
+    const bool bNoLocalParty=EIServer::Requested() && EILmp::Active(Mode);
+    // CampaignState restores a fallen primary hero before the other players attach.
+    // A new campaign and regular multiplayer still need their live starting character.
+    const bool bFallenCheckpoint = !Authority->bNewCampaignWorld && Mode->IsLoadedFromSave()
+        && EICoopSessionIdentity::MenuSession() && EICoopSessionIdentity::GameplayRequested() && !EILmp::Active(Mode)
+        && IsValid(Hero) && !Hero->IsAlive() && Hero->IsPartyHero() && Hero->MercNumber < 0;
+    if((bNoLocalParty ? Hero!=nullptr : !IsValid(Hero) || Hero->GetWorld()!=Mode->GetWorld() || (!Hero->IsAlive() && !bFallenCheckpoint)) ||
+        !(Cast<AEIPlayerController>(Authority->Host.Get()) || (EICoopSessionIdentity::GameplayRequested() && Cast<AEICoopSessionPlayerController>(Authority->Host.Get()))) ||
         !ReadOwner(Authority->Host.Get(),Owner) || Owner!=0)
     {Error=TEXT("new campaign host controller and actual primary hero are not ready");return false;}
     auto Data=UEIGameDataSubsystem::Get(this);
@@ -287,6 +316,9 @@ bool UEICoopSessionSubsystem::CompleteNewCampaignWorld(AEIPlayGameMode* Mode,FSt
         for(const auto& Peer:Authority->Peers)if(auto PC=Peer->Controller.Get()){PC->CloseGameplay(Error);if(auto Connection=Peer->Transport.Get())Connection->Close();}
         return false;
     }
+    // InitializeGameplay has registered the host and opened the guest hold. The same
+    // death rule as a restored guest now sees pending survivors and arms at most one toll.
+    if (bFallenCheckpoint) HeroFell(*Mode, Hero);
     Authority->WorldToken.Reset();
     for(const auto& Peer:Authority->Peers)if(Peer->Admitted)if(auto Controller=Peer->Controller.Get())
         Controller->ClientSessionWorldStatus(int64(Authority->Epoch),uint8(EEICoopSessionWorldPhase::Loaded));
@@ -295,6 +327,7 @@ bool UEICoopSessionSubsystem::CompleteNewCampaignWorld(AEIPlayGameMode* Mode,FSt
 }
 void UEICoopSessionSubsystem::AbortWorldStart(UWorld* FailingWorld,const FString& Error)
 {
+    if(EIServer::Requested())EIServer::Fail(Error);
     if(!Authority || Authority->WorldLease.phase()!=ei::coopworld::Phase::Loading)return;
     auto& S=*Authority;
     if(FailingWorld!=S.World.Get() && FailingWorld!=S.SourceWorld.Get() &&

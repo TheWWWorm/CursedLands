@@ -54,9 +54,9 @@ public:
 	void Setup(UWorld* InWorld, UTexture2D* Saveload, UTexture2D* Scrollbar, TSharedPtr<SEIMessageBox> InBox);
 	// OptionsPanel.open: the frame behind; bSlide: from the Esc menu.
 	void Open(TSharedPtr<FEIFrozenFrame> InFrame, bool bSlide);
-	void Close();
+	void Close(bool bDiscarded = false);
 	bool IsUp() const { return bUp; }
-	TFunction<void()> OnClosed;
+	TFunction<void(bool bDiscarded)> OnClosed;
 
 	// The page and the values (smoke checks and the input below).
 	int32 Group = 0, Sel = -1;

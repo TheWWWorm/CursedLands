@@ -41,9 +41,6 @@ struct FEICoopSessionGuest
     int32 OpenShop=0,ToldExit=-1;
     bool bTrading=false;  // NetStatus._trading: the guest's trader screen is open
     ei::lmp::PlayerExit LmpExit;
-    // Session.walking_to_exit: the player steers its hero (a direct walk, a pad walk) until a click move, a stop or
-    // a release (ONE-b2e11a9).
-    bool bWalkingToExit = false;
     // GitHub #314 stage 2: the entrance (exit number) of the host's zone this guest left by for the base, where it
     // comes back.
     int32 SoloTripEntrance = 0;
@@ -93,8 +90,12 @@ struct FEICoopSessionPeerRef
     TWeakObjectPtr<AEICoopSessionPlayerController> Controller;
     TWeakObjectPtr<UNetConnection> Transport;
     ei::cooprost::Connection Handle;
+    int64 TravelOffer=0;
+    bool bTravelLeader=false;
     ei::cooprost::Owner Owner;
     TUniquePtr<ei::coopv4::PeerFence> Delivery;
+    // NetInput belongs to this connection. The peer holds it only between independent zones.
+    ei::coop::Authority::TravelInput TravelInput;
     uint64 LastSent=0;
     double PendingSince=0;
     double LastRosterAt=0;
@@ -137,6 +138,18 @@ struct FEICoopSessionAuthority
     ei::coopv4::State HostProjection;
     TArray<TUniquePtr<FPeer>> Peers;
     std::map<int64,std::string> KnownLabels;
+    // The durable roster label backs permissions and survives a controller replacement.
+    // The host's current display name is read separately by OwnerLabelOf.
+    TOptional<FString> FindLabel(int64 Owner) const
+    {
+        const auto It = KnownLabels.find(Owner);
+        if (It == KnownLabels.end()) return {};
+        return FString(UTF8_TO_TCHAR(It->second.c_str()));
+    }
+    FString KnownLabel(int64 Owner) const
+    {
+        return FindLabel(Owner).Get(FString());
+    }
     TFunction<bool(UWorld*,const ei::cooprost::Document&,FString&)> GameplayStart;
     uint64 NextConnection=1,Epoch=1,Revision=1;
     int32 Capacity=0;
@@ -176,6 +189,8 @@ struct FEICoopSessionAuthority
     // Session._track: the running movie and conversation as broadcast, for a peer activated later.
     FEICoopGuestEvent TrackedMovie,TrackedDialog;
     bool bTrackedMovie=false,bTrackedDialog=false;
+    int64 NextTravelOffer=0;
+    FEICoopGuestEvent OpenRoute;
     int32 StoryReplays=0;
     int32 CampaignMoney=0;
     TMap<FString,int32> CampaignBag;
@@ -234,7 +249,9 @@ struct FEICoopGameplayScope
     FEICoopSessionAuthority& A;
     TSharedPtr<FEICoopSessionGameplayState> Saved;
     FEICoopGameplayScope(FEICoopSessionAuthority& In,const TSharedPtr<FEICoopSessionGameplayState>& Context):A(In),Saved(In.Gameplay){A.Gameplay=Context;}
-    ~FEICoopGameplayScope(){A.Gameplay=Saved;}
+    // A guest can commit travel for the entire party. TravelWorld retires
+    // this context on acceptance. Never reinstall it on return from the RPC.
+    ~FEICoopGameplayScope(){if(A.Gameplay)A.Gameplay=Saved;}
     FEICoopGameplayScope(const FEICoopGameplayScope&)=delete;
     FEICoopGameplayScope& operator=(const FEICoopGameplayScope&)=delete;
 };

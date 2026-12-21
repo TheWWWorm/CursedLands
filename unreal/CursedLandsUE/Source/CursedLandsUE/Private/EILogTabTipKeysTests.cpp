@@ -6,6 +6,7 @@
 #include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "EnhancedActionKeyMapping.h"
@@ -189,7 +190,12 @@ bool FEIPanelTabTipKeysTest::RunTest(const FString& Parameters)
 		Host->SelectOnly(Hero);
 		// Option control_mode's shoulder view: the spell tiles carry their keys there.
 		EIOptions::Set("control_mode", 2);
+		// An isolated controller has no net driver. Give it a local player so
+		// BeginPlay initializes this seat's view as it does in a running game.
+		Host->Player = NewObject<ULocalPlayer>(GEngine);
+		if (!TestTrue(TEXT("the drawn HUD belongs to a local player"), Host->IsLocalController())) return false;
 		Host->DispatchBeginPlay();
+		TestEqual(TEXT("the seat takes the shoulder setting"), Host->DirectViewMode(), 2);
 		if (!TestTrue(TEXT("the hero's spells in a direct view"), Host->SpellCaster() == Hero && Host->FieldDirectView())) return false;
 		const ei::hud::Rect Cell = ei::hud::spellCell(0, 2, Width, Height);
 		Host->PlaceCursor(int32(Cell.x + Cell.w * 0.5f), int32(Cell.y + Cell.h * 0.5f));

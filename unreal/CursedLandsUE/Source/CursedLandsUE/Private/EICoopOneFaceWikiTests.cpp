@@ -111,9 +111,9 @@ bool FEICoopOneFaceWikiTest::RunTest(const FString& Parameters)
                 if (Hit(float(PX), float(PY))) {At = FVector2D(PX, PY); return true;}
         return false;
     };
-    FVector2D CoopAt, HostAt;
+    FVector2D CoopAt = FVector2D::ZeroVector, HostAt = FVector2D::ZeroVector;
     if (TestTrue(TEXT("the co-op seat's own face on screen"),
-        Find(4, [&](float PX, float PY) { return CoopHud->CoopFaceAt(Coop, PX, PY, W, H) == 10; }, CoopAt)))
+        Find(4, [&](float PX, float PY) { return CoopHud->FieldFaceKeyAt(*Coop, PX, PY, W, H) == 10; }, CoopAt)))
     {
         FString Page, Item;
         TestTrue(TEXT("co-op seat: its own face is a subject (before: only the host's strip was asked)"),
@@ -122,12 +122,11 @@ bool FEICoopOneFaceWikiTest::RunTest(const FString& Parameters)
         TestEqual(TEXT("co-op seat: no item"), Item, FString());
     }
     // The host's strip as DrawPartyFaces leaves it: one cell and its unit.
-    HostHud->FaceCells.assign(1, ei::hud::faceCell(0, 1));
-    HostHud->FaceUnits.Reset();
-    HostHud->FaceUnits.Add(Own);
+    HostHud->DrawnFaces.Cells.assign(1, ei::hud::faceCell(0, 1));
+    HostHud->DrawnFaces.Faces.Add({AEIPlayerController::KeyOf(Own), Own, true});
     HostHud->FacesDrawn = 1;
     if (TestTrue(TEXT("the host's face on screen"),
-        Find(2, [&](float PX, float PY) { return HostHud->HostFaceAt(float(W), float(H), PX, PY) == 0; }, HostAt)))
+        Find(2, [&](float PX, float PY) { return HostHud->DrawnFaceAt(float(W), float(H), PX, PY) == 0; }, HostAt)))
     {
         TestTrue(TEXT("host: the face's unit at the seat's viewport size"), HostHud->FaceUnitAt(float(HostAt.X), float(HostAt.Y), float(W), float(H)) == Own);
         FString Page, Item;

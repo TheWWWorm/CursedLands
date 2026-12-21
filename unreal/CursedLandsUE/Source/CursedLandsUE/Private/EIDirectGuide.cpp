@@ -14,48 +14,13 @@
 #include "EIText.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
-#include "EngineUtils.h"
 #include "Engine/World.h"
 
 const TCHAR* EILeverKindOf(const FString& Template);
 
-namespace
+uint64 AEIPlayerController::SeatUnitKey(const AActor* Body) const
 {
-bool DirectShown(const AEIUnit* T)
-{
-	return T && !T->IsHidden() && !T->bScriptHidden;
-}
-}
-
-void AEIPlayerController::UpdateDirectFeedback(float DeltaTime)
-{
-	// _update_feedback is the seats' one guide frame (CL-430, EIControlGuide.cpp), a guest's too; the tick keeps it
-	// current without the HUD (the smokes read it).
-	FieldControlGuide();
-}
-
-bool AEIPlayerController::SeatGuideFollowMarker()
-{
-	return CameraFollowed() != nullptr;  // the camera pawn's followed unit
-}
-
-bool AEIPlayerController::SeatPendingAimOk(AActor* Body, const FVector* Ground)
-{
-	return CastOn(Cast<AEIUnit>(Body), Ground, true, true);
-}
-
-bool AEIPlayerController::SeatDirectHostile(AActor* Body)
-{
-	// The controlled unit's FieldEnemyOf, which a guest reads from the authority's view for its own (CL-423).
-	return FieldEnemyOf(DirectUnit.Get(),Cast<AEIUnit>(Body));
-}
-
-AActor* AEIPlayerController::SeatDirectMelee(const EIUnitView::Presentation& Source, const FVector& Direction)
-{
-	// CL-655: the one reticle preview, over the bodies this seat shows, as a guest's (EIDirectAim::ShownMelee); the
-	// strike itself is the authority's DirectMeleeTarget, the same MeleePick. Before: the host previewed with its AI's
-	// own copy (another trace and origin).
-	return EIDirectAim::ShownMelee(GetWorld(), Source, Direction);
+	return KeyOf(Cast<AEIUnit>(Body));
 }
 
 bool AEICampaignViewController::FieldCrosshairUnit(FEISeatInteractUnit& Out) const
@@ -86,7 +51,7 @@ FEIDirectInteraction AEICampaignViewController::FieldDirectInteractionTarget(boo
 	TArray<FEISeatInteractUnit> Loot;
 	const EIDirectAim::Interaction Pick = EIDirectAim::InteractionTarget(*this, Source, Heading, SeatVillage(), bNearby,
 		bCross ? &Cross.Feet : nullptr, bUsable, [&](TArray<FVector>& Feet) {
-			SeatShownLoot(Loot);
+			FieldShownLoot(Loot);
 			for (const FEISeatInteractUnit& Body : Loot) Feet.Add(Body.Feet);
 		});
 	const FEISeatInteractUnit* Unit = Pick.Unit == 0 && bCross ? &Cross
@@ -112,12 +77,12 @@ void AEICampaignViewController::FieldDirectInteract()
 	const FEIDirectInteraction Action = FieldDirectInteractionTarget(true);
 	if (Action.IsEmpty()) return;
 	// stop_move; a held stick must be released before it can cancel the approach or the use (_neutral).
-	if (!SeatDirectInteractStop()) return;
+	if (!SeatStopDirectMove(true)) return;
+	bDirectWaitNeutral = true;
 	bool bOrdered = false;
-	// Talking, looting and reviving keep their ordinary approach orders (game.order_on), marks and acknowledgements.
-	if (Action.Unit) bOrdered = SeatInteractUnit(Action.Unit, Action.Body.Get());
-	// order_on(null, false, null, lever): use_lever for the selection; a village's order_on gives none.
-	else if (AEILever* Lever = Action.Lever.Get()) bOrdered = !SeatVillage() && SeatInteractLever(*Lever);
+	// Direct view supplies a target to the same order as the pointer and pad. It never picks behind it.
+	if (Action.Unit || Action.Lever.IsValid())
+		bOrdered = FieldOrderOn(Action.Unit, Action.Body.Get(), false, false, false, Action.Lever.Get());
 	// A move to the exit with its id: the authority arms it from inside, approaches it, or refuses a closed one.
 	else if (Action.Exit >= 0) bOrdered = SeatInteractExit(Action.Exit, Action.ExitAt);
 	FieldDirectInteracts += bOrdered ? 1 : 0;
@@ -132,55 +97,35 @@ void AEICampaignViewController::FieldDirectInteractKey()
 		FieldDirectInteract();
 		return;
 	}
-	if (FieldDirectControlAllowed() && !SeatDirectWaitNeutral() && SeatSelfCastOk()) SeatDirectCastSelf();
+	if (FieldDirectControlAllowed() && !SeatDirectWaitNeutral() && SeatSelfCastOk()) FieldAimPending(SeatDirectHeld(), nullptr);
 }
 
-bool AEIPlayerController::SeatDirectSource(EIUnitView::Presentation& Out, float& Heading) const
+bool AEICampaignViewController::SeatDirectSource(EIUnitView::Presentation& Out, float& Heading) const
 {
 	Heading = DirectHeading;
-	return EIUnitView::ReadPresentation(DirectUnit.Get(), Out);
+	return EIUnitView::ReadPresentation(SeatDirectHeldBody(), Out);
 }
 
-uint64 AEIPlayerController::SeatUnitAtScreen(const FVector2D& At, uint64 Skip) const
+void AEICampaignViewController::FieldShownLoot(TArray<FEISeatInteractUnit>& Out) const
 {
-	// FieldCrosshairUnit's host primitive (CL-460): the unit drawn at the point (UnitAtScreen), Skip never picked.
-	return KeyOf(UnitAtScreen(At, UnitByKey(Skip)));
-}
-
-
-void AEIPlayerController::SeatShownLoot(TArray<FEISeatInteractUnit>& Out) const
-{
-	const AEIUnit* U = DirectUnit.Get();
-	for (TActorIterator<AEIUnit> It(GetWorld()); It; ++It)
-		if (*It != U && It->IsLootable() && FieldMayLoot(It->LmpBodyOwner) && DirectShown(*It))
-		{
-			FEISeatInteractUnit& Body = Out.AddDefaulted_GetRef();
-			Body.Unit = uint64(It->GetUniqueID());
-			Body.Body = *It;
-			Body.Feet = It->FeetLocation();
-			Body.bLootable = true;
-		}
-}
-
-bool AEIPlayerController::SeatDirectInteractStop()
-{
-	StopDirectMove();
-	bDirectWaitNeutral = true;
-	return true;
-}
-
-bool AEIPlayerController::SeatInteractUnit(uint64 Unit, AActor* Body)
-{
-	AEIUnit* Target = Cast<AEIUnit>(Body);
-	if (!Target) return false;
-	OrderOn(Target, false, false, false);
-	return true;
-}
-
-bool AEIPlayerController::SeatInteractLever(AEILever& Lever)
-{
-	OrderLeverUse(&Lever, false, false);
-	return true;
+	// _nearby_loot uses the same visibility and loot rights as a pad or crosshair. The prompt follows the
+	// drawn body's feet, including interpolation, and disappears as soon as the body goes into fog.
+	TArray<FEISeatUnitRef> Units;
+	SeatUnits(Units);
+	for (const FEISeatUnitRef& Ref : Units)
+	{
+		if (Ref.bAlive) continue;
+		const uint64 Key = Ref.Key;
+		FEISeatUnit U;
+		if (!SeatUnit(Key, U) || !U.bShown || !FieldUnitLootable(U)) continue;
+		EIUnitView::Presentation Seen;
+		if (!EIUnitView::ReadPresentation(U.Body, Seen) || !Seen.Visible) continue;
+		FEISeatInteractUnit& Loot = Out.AddDefaulted_GetRef();
+		Loot.Unit = Key;
+		Loot.Body = U.Body;
+		Loot.Feet = Seen.Feet;
+		Loot.bLootable = true;
+	}
 }
 
 FString FEIDirectHint::WithKey(const FString& Key) const
@@ -207,32 +152,11 @@ FEIDirectHint AEIPlayerController::DirectHint() const
 	return FieldDirectHint();  // the shared hint (EIFieldSeat.cpp), also the guest's
 }
 
-bool AEIPlayerController::SeatPendingFriendly() const
-{
-	return PadPendingFriendly();
-}
-
-bool AEIPlayerController::SeatSelfCastOk() const
-{
-	AEIUnit* Me = DirectUnit.Get();
-	return Me && const_cast<AEIPlayerController*>(this)->CastOn(Me, nullptr, true);
-}
-
 bool AEIPlayerController::DirectInteractionHint(FString& Text, bool& bEnabled) const
 {
 	const auto Hint = DirectHint();
 	Text = Hint.WithKey(DirectKeyLabel(TEXT("direct_interact")));
 	bEnabled = Hint.Enabled;
 	return !Text.IsEmpty();
-}
-
-void AEIPlayerController::DirectCastSelf()
-{
-	// cast_self: the selected friendly spell on the hero itself, when it may take it.
-	AEIUnit* Me = DirectUnit.Get();
-	if (!Me || !MouseLook() || !CastOn(Me, nullptr, true)) return;
-	CastOn(Me, nullptr);
-	PendingSpell.Reset();
-	PendingBelt.Reset();
 }
 

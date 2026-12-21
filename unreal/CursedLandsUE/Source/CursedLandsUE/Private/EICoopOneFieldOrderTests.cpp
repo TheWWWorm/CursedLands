@@ -3,6 +3,8 @@
 // guest seat, as Godot's (GameData.free_mouse_mode / apply_mouse_mode and GameHUD's TouchActions for every peer;
 // Session.apply_command's "move" for every player's command).
 #include "Components/InputComponent.h"
+#include "InputMappingContext.h"
+#include "InputAction.h"
 #include "EICoopSessionIdentity.h"
 #include "EICampaignViewController.h"
 #include "EICoopTestSeat.h"
@@ -17,6 +19,7 @@
 #include "EIUnit.h"
 #include "EIUnitAI.h"
 #include "Engine/Engine.h"
+#include "Engine/LocalPlayer.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Misc/AutomationTest.h"
@@ -60,6 +63,15 @@ bool FEICoopOneFieldInputTest::RunTest(const FString& Parameters)
     auto* Host = World->SpawnActor<AEIPlayerController>();
     auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
     if (!TestTrue(TEXT("host and guest controllers"), Host && Guest)) return false;
+    // A controller left behind without a player or net driver must never take input.
+    for (AEICampaignViewController* Seat : TArray<AEICampaignViewController*>{Host, Guest})
+    {
+        Seat->FieldActivateInput(true);
+        TestEqual(TEXT("a remote controller leaves local input alone"), Seat->FieldInputModes, 0);
+    }
+    Host->Player = NewObject<ULocalPlayer>(GEngine);
+    Guest->Player = NewObject<ULocalPlayer>(GEngine);
+    if (!TestTrue(TEXT("each simulated seat owns a local player"), Host->IsLocalController() && Guest->IsLocalController())) return false;
     for (const int32 Confine : {1, 0})
     {
         EIOptions::Set("confine_mouse", Confine);
@@ -71,13 +83,13 @@ bool FEICoopOneFieldInputTest::RunTest(const FString& Parameters)
             const TCHAR* Name = Seat == Host ? TEXT("host") : TEXT("guest");
             const int32 Before = Seat->FieldInputModes;
             Seat->FieldInputLock = Confine ? EMouseLockMode::DoNotLock : EMouseLockMode::LockAlways;
-            Seat->FieldInputMode();
+            Seat->FieldActivateInput(true);
             TestEqual(FString::Printf(TEXT("the %s sets the field's input mode"), Name), Seat->FieldInputModes, Before + 1);
             TestTrue(FString::Printf(TEXT("the %s's field input mode locks the pointer per confine_mouse=%d"), Name, Confine),
                 Seat->FieldInputLock == Want);
         }
         const int32 GuestApplies = Guest->FieldMouseApplies;
-        Guest->ApplyGuestKeyBindings();
+        Guest->ApplyKeyBindings();
         TestEqual(TEXT("a guest's options refresh applies the confine_mouse lock, as the host's ApplyKeyBindings"),
             Guest->FieldMouseApplies, GuestApplies + 1);
     }
@@ -129,7 +141,7 @@ bool FEICoopOneGroupMoveTest::RunTest(const FString& Parameters)
 
     // The host's own click.
     const int32 Checks = AEIPlayerController::FormationChecks;
-    TestEqual(TEXT("the host orders its two movers"), HostPC->ApplyGroundSelection(Selection, Goal, false, false, {}, 0), 2);
+    TestEqual(TEXT("the host orders its two movers"), HostPC->ApplyGroundSelection(Selection, Goal, false, -1, {}, 0), 2);
     // PAR-db92669: each mover's point is tested from the movers' centre (game.exe FormationOffsets 0x66fd30); this world
     // has no navigation, so no path from the click reaches the shifted points and both go to the click itself
     // (before: the second mover to Godot's ring slot 1.6 m away).
@@ -226,7 +238,7 @@ bool FEIGuestKeyLayoutTest::RunTest(const FString& Parameters)
     if (!TestNotNull(TEXT("isolated world"), World)) return false;
     const ei::options::KeyMap Before = EIOptions::Keys();
     const bool bMenuWas = EICoopSessionIdentity::MenuSession();
-    EICoopSessionIdentity::SetMenuSession(true);  // the session controller binds its field keys in a menu session only
+    EICoopSessionIdentity::SetMenuSession(true);
     ON_SCOPE_EXIT
     {
         EIOptions::Commit(EIOptions::Values(), &Before);
@@ -236,12 +248,13 @@ bool FEIGuestKeyLayoutTest::RunTest(const FString& Parameters)
     };
     auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
     if (!TestNotNull(TEXT("the guest's controller"), Guest)) return false;
-    Guest->SetupInputComponent();  // the engine creates the input component here, then the guest's bindings
+    Guest->SetupInputComponent();  // install the same Enhanced Input context as the host
     if (!TestNotNull(TEXT("its input component"), Guest->InputComponent.Get())) return false;
     const auto Bound = [Guest](const FKey& Key)
     {
-        for (const FInputKeyBinding& B : Guest->InputComponent->KeyBindings)
-            if (B.Chord.Key == Key && B.KeyEvent == IE_Pressed) return true;
+        if (const auto* Context = Guest->MappingContext())
+            for (const auto& Binding : Context->GetMappings())
+                if (Binding.Key == Key) return true;
         return false;
     };
     const bool bClassic = AEIPlayerController::ClassicKeyLayout();
@@ -263,12 +276,12 @@ bool FEIGuestKeyLayoutTest::RunTest(const FString& Parameters)
 
     // The keys the other field actions still own: an old key one of them uses stays bound, whoever moved.
     TSet<FKey> OthersOwn;
-    for (const FString& Name : AEICampaignViewController::FieldKeyNames())
-        if (Name != Names[0] && Name != Names[1] && Name != Names[2])
-            for (const FKey& K : AEIPlayerController::OptionKeysNow(Name)) OthersOwn.Add(K);
-    const int32 Applied = Guest->GuestKeyBindingsApplied;
-    Guest->ApplyGuestKeyBindings();  // what Options does for a connected guest (AUD-4758e0b)
-    TestEqual(TEXT("the refresh ran"), Guest->GuestKeyBindingsApplied, Applied + 1);
+    for (const auto& Entry : AEICampaignViewController::FieldKeyActions())
+        if (Entry.Key != Names[0] && Entry.Key != Names[1] && Entry.Key != Names[2])
+            for (const FKey& K : AEICampaignViewController::FieldKeysFor(Entry.Key)) OthersOwn.Add(K);
+    const int32 Applied = Guest->KeyBindingsApplied;
+    Guest->ApplyKeyBindings();  // what Options does for a connected guest (AUD-4758e0b)
+    TestEqual(TEXT("the refresh ran"), Guest->KeyBindingsApplied, Applied + 1);
     for (int32 I = 0; I < 3; ++I)
     {
         TestTrue(*FString::Printf(TEXT("the guest answers %s on its new key %s (before: the fixed key only)"), Names[I], UTF8_TO_TCHAR(Moved[I])),

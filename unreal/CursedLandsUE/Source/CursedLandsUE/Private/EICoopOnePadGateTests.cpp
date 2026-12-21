@@ -80,7 +80,7 @@ bool FEICoopOnePadFieldGateTest::RunTest(const FString& Parameters)
     Guest->SetViewTarget(GuestCam);
     Host->Selected.Reset();
     Host->DirectMode = 1;
-    Guest->GuestDirect.Mode = 1;
+    Guest->DirectMode = 1;
 
     const bool bLocal = Host->FieldTakesInput();
     if (!bLocal) AddWarning(TEXT("the window is not active: no field takes the pad; only the refusals are checked"));
@@ -187,12 +187,12 @@ bool FEICoopOneDirectCursorTest::RunTest(const FString& Parameters)
         Host->DirectMode = 3;
         Host->DirectUnit = Leader;
         Host->bDirectPointer = bPointer;
-        Guest->GuestDirect.Mode = 3;
+        Guest->DirectMode = 3;
         Guest->GuestDirect.Entity = 41;
-        Guest->GuestDirect.Pointer = bPointer;
-        Coop->GuestDirect.Mode = 3;
+        Guest->bDirectPointer = bPointer;
+        Coop->DirectMode = 3;
         Coop->GuestDirect.Entity = 41;
-        Coop->GuestDirect.Pointer = bPointer;
+        Coop->bDirectPointer = bPointer;
         for (AEICampaignViewController* Seat : {static_cast<AEICampaignViewController*>(Host),
                  static_cast<AEICampaignViewController*>(Guest), static_cast<AEICampaignViewController*>(Coop)})
         {

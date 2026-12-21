@@ -2,7 +2,7 @@
 #include "EIDirectInput.h"
 #include "EIControlGuide.h"
 #include "EITravelMap.h"
-#include "EITouchActions.h"
+#include "EIServerLaunch.h"
 #include "EnhancedInputSubsystems.h"
 #include "InputMappingContext.h"
 #include <utility>
@@ -13,6 +13,7 @@
 #include "EIAudioSubsystem.h"
 #include "EIDirectAim.h"
 #include "EIFormats_direct.h"
+#include "EIFormats_unit_view.h"
 #include "EIFormats_interaction.h"
 #include "EIFormats_input_time.h"
 #include "EIBriefings.h"
@@ -25,6 +26,9 @@
 #include "EIOptions.h"
 #include "EIGridNav.h"
 #include "EIUnit.h"
+#include "EIUnitView.h"
+#include "EICoopReplica.h"
+#include "EICoopCommandFacade.h"
 #include "EIUnitAI.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/LocalPlayer.h"
@@ -37,21 +41,27 @@
 #include "UnrealClient.h"
 #include "Widgets/SViewport.h"
 
-AActor* AEIPlayerController::DirectViewSubject() const
+void AEICampaignViewController::BeginPlay()
 {
-	return HasDirectView() ? DirectUnit.Get() : nullptr;
+	Super::BeginPlay();
+	if (!IsLocalController()) return;
+	DirectMode = FieldViewFor(EIOptions::Get("control_mode"));
+	if (UEICampaignSubsystem* Campaign = UEICampaignSubsystem::Get(this)) Campaign->LocalViewMode = DirectMode;
+	if (!EIServer::Requested() && SeatFieldSession()) FieldActivateInput(true);
 }
 
-AActor* AEICampaignViewController::FieldDirectBody() const
+AActor* AEICampaignViewController::FieldLeaderBody(uint64 Leader) const
 {
-	// direct_control.gd _process on every seat (CL-437): on := active(); u := leader() (direct_control.gd:191-193). A
-	// chosen view holds u while there is one, and usable() refuses only its control (direct_control.gd:254-269: no
-	// capture, _fire off, _neutral, the walk stopped). The host's TickDirectView had given the view up, back to the
-	// tactical camera, under any refusal but the journal, the camp and the objectives (a talk, a film, the loading
-	// cover, the leave box, an Esc load); a guest's kept it while its leader was drawn. The seat's body for the
-	// leader is its primitive (SeatDirectBody: the host's unit, a guest's drawn replica).
-	const uint64 Leader = FieldDirectLeader();
-	return Leader ? SeatDirectBody(Leader) : nullptr;
+	if (!Leader || Leader != FieldDirectLeader()) return nullptr;
+	AActor* Body = SeatMemberBody(Leader);
+	return IsValid(Body) && Body->GetWorld() == GetWorld() ? Body : nullptr;
+}
+
+AActor* AEICampaignViewController::FieldDirectBody(uint64 Leader) const
+{
+	AActor* Body = FieldLeaderBody(Leader);
+	EIUnitView::Presentation Shown;
+	return EIUnitView::ReadPresentation(Body, Shown) && Shown.Figure && Shown.Alive && Shown.Visible ? Body : nullptr;
 }
 
 ei::direct::ControlFrame AEICampaignViewController::FieldDirectStep(ei::direct::ControlInput Input, float& Heading, float& Tilt, bool& bWaitNeutral) const
@@ -69,38 +79,65 @@ bool AEICampaignViewController::FieldDirectAims() const
 	return !FieldDirectCursor();
 }
 
+bool AEICampaignViewController::FieldSubmitDirect(const FEIDirectOrder& Order, float DeltaSeconds)
+{
+	if (!Order.Actor || !SeatSendDirect(Order, DeltaSeconds)) return false;
+	if (Order.Action == ei::coop::Action::DirectMove)
+	{
+		// DirectControl.steer posts follow once at the beginning of a walk, even if a packet or path expires.
+		const bool bWasWalking = std::exchange(bDirectWalking, Order.Moving());
+		if (bDirectWalking && !bWasWalking) FieldSteerStart(Order.Actor);
+	}
+	return true;
+}
+
+bool AEIPlayerController::SeatSendDirect(const FEIDirectOrder& Order, float DeltaSeconds)
+{
+	return EICoopCommand::IssueDirect(DirectUnit.Get(), Order, DeltaSeconds, true);
+}
+
 void AEICampaignViewController::FieldDirectLegs(const ei::direct::ControlFrame& Frame, bool bSprint, float DeltaSeconds)
 {
-	// CL-976: the walk of a direct view on every seat: steer, with one start per walk (FieldSteerStart, CL-502), or
-	// stop and face the view. A stopped clock holds the facing on the authority (FaceDirectHeading, CL-554).
+	using A = ei::coop::Action;
+	if (!Frame.moving)
+	{
+		SeatStopDirectMove();
+		if (!FieldDirectAims()) return;
+	}
+	FEIDirectOrder Order(Frame.moving ? A::DirectMove : A::DirectLook, SeatDirectHeld());
 	if (Frame.moving)
 	{
-		if (SeatDirectSteer(Frame, bSprint, DeltaSeconds)) FieldSteerStart(SeatDirectHeld());
-		return;
+		Order.Direction = FVector(Frame.x, Frame.y, 0.);
+		Order.bRun = bSprint;
 	}
-	SeatStopDirectMove();
-	if (!SeatDirectPointer()) SeatDirectFace();
+	// The wheel can leave walking active while it owns the pointer. Neither the aim nor the facing follows it.
+	if (FieldDirectAims())
+	{
+		Order.Heading = DirectHeading;
+		EIUnitView::Presentation Shown;
+		if (EIUnitView::ReadPresentation(SeatDirectHeldBody(), Shown, EIUnitView::EDetail::Body))
+			Order.View = EIDirectAim::ReadCameraView(*this, EIDirectAim::Muzzle(Shown));
+	}
+	FieldSubmitDirect(Order, DeltaSeconds);
 }
 
-bool AEIPlayerController::SeatDirectSteer(const ei::direct::ControlFrame& Frame, bool bSprint, float DeltaSeconds)
+bool AEICampaignViewController::SeatStopDirectMove(bool bForce)
 {
-	AEIUnit* Leader = DirectUnit.Get();
-	AEIUnitAI* AI = Leader ? Cast<AEIUnitAI>(Leader->GetController()) : nullptr;
-	if (AI) return Leader->ApplyDirectSteering(*AI, this, FVector(Frame.x, Frame.y, 0.0), bSprint, DirectHeading, DeltaSeconds);
-	StopDirectMove();
-	return false;
+	if (!bForce && !bDirectWalking) return true;
+	return FieldSubmitDirect({ei::coop::Action::DirectMove, SeatDirectHeld()});
 }
 
-void AEIPlayerController::SeatDirectFace()
+void AEICampaignViewController::SeatCancelDirectInput()
 {
-	AEIUnitAI* AI = DirectUnit.IsValid() ? Cast<AEIUnitAI>(DirectUnit->GetController()) : nullptr;
-	if (AI) AI->FaceDirectHeading(DirectHeading);
+	if (SeatDirectHeld()) FieldSubmitDirect({ei::coop::Action::DirectCancelAttack, SeatDirectHeld()});
 }
 
-bool AEIPlayerController::SeatDirectSteers() const
+bool AEICampaignViewController::SeatDirectSteers() const
 {
-	const AEIUnit* Leader = DirectUnit.Get();
-	return Leader && Leader->DirectSteeringScale() > 0;
+	const AActor* Subject = SeatDirectHeldBody();
+	if (const auto* Unit = Cast<AEIUnit>(Subject)) return Unit->DirectSteeringScale() > 0;
+	const auto* Replica = Cast<AEICoopReplica>(Subject);
+	return !Replica || Replica->bSteers;
 }
 
 bool AEICampaignViewController::FieldDirectPaused() const
@@ -114,20 +151,15 @@ bool AEICampaignViewController::FieldDirectPaused() const
 	return SeatFieldPaused() && !SeatAimWheelPause();
 }
 
-bool AEICampaignViewController::FieldDirectCovered() const
+bool AEICampaignViewController::FieldDirectCovered(const AActor* Leader) const
 {
-	// direct_control.gd _process's `not can` for a held view on every seat (CL-451; direct_control.gd:191-193, 254,
-	// 264-269): a chosen view with its leader's body (FieldDirectBody) whose control usable(true) refuses: the pad's
-	// field (FieldPadReady: the session's world, the seat's camera as the view, a screen, panel, talk, film or the
-	// loading cover over it, the window's and a text field's focus; the aim wheel let through). The pause is not asked
-	// (Q-56: Godot's usable() keeps the view in a pause). The host's TickDirectView had asked its usable view, the objectives and the topic picker
-	// once the view had taken its leader, and its PlayerTick the pause; a guest's TickHUD asked only its own screens,
-	// so outside the session's world, under the host's map or with its camera not the view it kept looking and walking.
-	return FieldDirectView() && FieldDirectBody() && !FieldPadReady();
+	// DirectControl.usable: the pause alone keeps the view and permits local look (Q-56).
+	return FieldDirectView() && Leader && !FieldPadReady();
 }
 
 void AEICampaignViewController::FieldCoverDirect()
 {
+	SyncDirectContext(false);
 	// `not can` on every seat (CL-451; direct_control.gd:264-269): no capture (_capture(false)), _fire off (the
 	// buffered strike dropped), the walk stopped (field()._stop_moving), _neutral and the posture's hold cancelled
 	// (_advance_posture). The view keeps its leader. A guest's copy had stopped no walk.
@@ -143,29 +175,35 @@ void AEICampaignViewController::FieldDirectTake(AEICameraPawn* Cam, AActor* Body
 	// direct_control.gd _process: `on and _hero != u` stops the old hero's walk (stop_move) and takes u with its facing
 	// and _neutral; the pointer is kept. The view's first leader keeps the tactical pose (_set_active(true)). CL-336:
 	// the host's switch had not waited for neutral, a guest's had dropped the pointer.
-	if (!Body) return;
-	if (SeatDirectHeld()) SeatDirectLetGo();
+	// Resolve the same key used by look, attack and release before any change of leader or pose.
+	if (!Body || SeatUnitRef(Leader).LiveBody() != Body) return;
+	if (SeatDirectHeld()) FieldDropDirectLeader();
 	else if (Cam && !DirectPose.bSaved)
 	{
 		Cam->GetPose(DirectPose.At, DirectPose.Yaw, DirectPose.Distance, DirectPose.Tilt);
 		DirectPose.bSaved = true;
 	}
 	// PAR-0aad55f: only the heading follows the new hero; the player's pitch stays (Godot's tilt member). Before: -7.
-	SeatDirectHold(Leader, Body, Body->GetActorRotation().Yaw, SeatDirectTiltNow());
+	SeatDirectHold(Leader, Body, Body->GetActorRotation().Yaw, DirectTilt);
 	SeatDirectHoldNeutral();
-	if (Cam) Cam->SetPanInput(FVector2D::ZeroVector);
+	if (Cam)
+	{
+		Cam->SetPanInput(FVector2D::ZeroVector);
+		Cam->SetTurnInput(0.0f);
+	}
 }
 
 void AEICampaignViewController::FieldDirectRelease(AEICameraPawn* Cam)
 {
+	SyncDirectContext(false);
 	// _set_active(false): the held unit back to its orders, the tactical camera as it was before, centred on the hero
 	// the view held (is_instance_valid(_hero): center_on). CL-336: the host's had centred on the selected leader.
 	const uint64 Held = SeatDirectHeld();
-	AActor* Hero = SeatDirectHeldBody();
-	if (Held) SeatDirectLetGo();
+	AActor* Hero = Held ? SeatUnitRef(Held).LiveBody() : nullptr;
+	FieldDropDirectLeader();
 	if (Cam)
 	{
-		Cam->SetDirectActor(nullptr, nullptr, 1, 0.0f, 0.0f);
+		Cam->SetDirectActor(nullptr, 1, 0.0f, 0.0f);
 		if (DirectPose.bSaved)
 		{
 			Cam->SetPose(DirectPose.At, DirectPose.Yaw, DirectPose.Distance, DirectPose.Tilt);
@@ -173,7 +211,7 @@ void AEICampaignViewController::FieldDirectRelease(AEICameraPawn* Cam)
 			if (Hero && !FieldDirectView())
 			{
 				Cam->Focus(Hero->GetActorLocation());
-				SeatDirectFollow(Held, Hero);
+				FieldFollowFace(Held, Hero);
 			}
 		}
 	}
@@ -189,15 +227,7 @@ bool AEICampaignViewController::FieldDirectSwitchReady() const
 	return FieldControlReady();
 }
 
-AActor* AEIPlayerController::SeatDirectBody(uint64 Leader) const
-{
-	// FieldDirectBody's host primitive (CL-437): the selected unit with that key.
-	for (const TWeakObjectPtr<AEIUnit>& W : Selected)
-		if (AEIUnit* U = W.Get(); U && uint64(U->GetUniqueID()) == Leader) return U;
-	return nullptr;
-}
-
-void AEIPlayerController::SeatDirectHoldNeutral()
+void AEICampaignViewController::SeatDirectHoldNeutral()
 {
 	// FieldCoverDirect's host primitive (CL-451): the stick waits for neutral, the posture key's hold ends and mouse
 	// look starts from a fresh delta.
@@ -211,33 +241,39 @@ uint64 AEIPlayerController::SeatDirectHeld() const
 	return DirectUnit.IsValid() ? uint64(DirectUnit->GetUniqueID()) : 0;
 }
 
-AActor* AEIPlayerController::SeatDirectHeldBody() const
+AActor* AEICampaignViewController::SeatDirectHeldBody() const
 {
-	return DirectUnit.Get();
+	// A controller retains its own kind of key. The key always resolves to the current
+	// actor in this field, including after a replica was replaced without changing its id.
+	const uint64 Key = SeatDirectHeld();
+	return Key ? SeatUnitRef(Key).Body : nullptr;
 }
 
-void AEIPlayerController::SeatDirectHold(uint64 Leader, AActor* Body, float Heading, float Tilt)
+void AEICampaignViewController::SeatDirectHold(uint64 Leader, AActor* Body, float Heading, float Tilt)
 {
-	// FieldDirectTake's host primitive (CL-336): its unit's AI under direct control.
-	AEIUnit* Unit = Cast<AEIUnit>(Body);
-	DirectUnit = Unit;
-	if (AEIUnitAI* AI = Unit ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr) AI->SetDirectControlled(true);
+	SeatBindDirect(Leader, Body);
+	// Register control on take even if the pointer is already up and there will be no look or walk.
+	SeatStopDirectMove(true);
 	DirectHeading = Heading;
 	DirectTilt = Tilt;
 }
 
-void AEIPlayerController::SeatDirectLetGo()
+void AEICampaignViewController::FieldDropDirectLeader(bool bNotify)
 {
-	// The held unit's walk stopped and its AI back to its orders (CL-336).
-	StopDirectMove();
-	if (AEIUnit* Previous = DirectUnit.Get())
-		if (AEIUnitAI* AI = Cast<AEIUnitAI>(Previous->GetController())) AI->SetDirectControlled(false);
-	DirectUnit.Reset();
+	if (const uint64 Held = SeatDirectHeld())
+	{
+		if (bNotify) FieldSubmitDirect({ei::coop::Action::DirectRelease, Held});
+		SeatBindDirect(0, nullptr);
+	}
+	bDirectWalking = false;
+	DirectRepeat.cancel();
+	FieldDirectWatch.Reset();
+	PostureHeld = -1.0f;
 }
 
-void AEIPlayerController::SeatDirectFollow(uint64 Leader, AActor* Body)
+void AEIPlayerController::SeatBindDirect(uint64 Leader, AActor* Body)
 {
-	if (AEICameraPawn* Cam = CameraPawn()) Cam->Follow(Body);
+	DirectUnit = Cast<AEIUnit>(Body);
 }
 
 bool AEIPlayerController::DirectUsable() const
@@ -309,8 +345,7 @@ int32 AEICampaignViewController::FieldChooseView(int32 Current, int32 Chosen, bo
 	// key cycles from the seat's view, as both seats' copies did (cycle_view reads control_mode).
 	if ((Chosen < 1 && !bKey) || !FieldDirectSwitchReady()) return 0;
 	const int32 View = Chosen >= 1 ? Chosen : Current == 3 ? 1 : Current + 1;
-	EIOptions::Keep("control_mode", View);
-	return View;
+	return EIOptions::Keep("control_mode", View) ? View : 0;
 }
 
 bool AEICampaignViewController::FieldClickRefused() const
@@ -322,7 +357,7 @@ bool AEICampaignViewController::FieldClickRefused() const
 	// The host's OnClickStart had asked DirectAiming and FieldInputBlocked, not the held closing click; a guest's
 	// HUDLeftClick its leader driven without the pointer (HUDMouseLooks: under the cover its shown cursor clicked
 	// nothing), HUDClicksBlocked and HUDClickTaken.
-	return FieldDirectControlAllowed() || FieldAimWheelUp() || bAimWheelClickHeld || SeatClicksCovered();
+	return FieldDirectControlAllowed() || FieldAimWheelUp() || bAimWheelClickHeld || FieldScreenUp();
 }
 
 bool AEICampaignViewController::FieldDirectStrikeAllowed() const
@@ -359,36 +394,13 @@ bool AEICampaignViewController::FieldDirectStrike(AActor& Leader, const EIDirect
 	return FieldDirectStrikeDue(Leader, bHeld, bPressed);
 }
 
-bool AEIPlayerController::SeatDirectLeaderBlocked() const
+bool AEICampaignViewController::SeatDirectLeaderBlocked() const
 {
-	const AEIUnit* U = DirectUnit.Get();
-	return U && U->bScriptBlocked;
-}
-
-void AEIPlayerController::StopDirectMove()
-{
-	if (AEIUnit* U = DirectUnit.Get()) U->StopDirectSteering();
-}
-
-void AEIPlayerController::EndPlay(const EEndPlayReason::Type Reason)
-{
-	CancelDirectInput();
-	RemoveAimWheel();
-	if (TouchActions.IsValid())
-	{
-		if (UGameViewportClient* Viewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr)
-		{
-			Viewport->RemoveViewportWidgetContent(TouchActions.ToSharedRef());
-		}
-		TouchActions.Reset();
-	}
-	ReleaseInputDeviceObserver();
-	if (AEIUnit* U = DirectUnit.Get())
-		if (AEIUnitAI* AI = Cast<AEIUnitAI>(U->GetController())) AI->SetDirectControlled(false);
-	SetDirectMouseLook(false);
-	ReleaseGameCursor();
-	StopDirectMove();
-	Super::EndPlay(Reason);
+	// GameSound.blocked(u). The authority publishes Obeys(attack) in the same action mask that it reads here.
+	FEISeatUnit Unit;
+	const uint64 Leader = SeatDirectHeld();
+	return Leader && SeatUnit(Leader, Unit) && Unit.bAlive
+		&& !(Unit.EnabledActions & ei::unitview::bit(ei::unitview::Action::Attack));
 }
 
 EMouseLockMode EIDirectInput::LookLockMode(bool bLooking, int32 ConfineMouse)
@@ -431,12 +443,12 @@ void EIDirectInput::SetMouseLook(APlayerController& PC, bool bOn, bool& bCapture
 	bCaptured = bWant;
 }
 
-void AEIPlayerController::SetDirectMouseLook(bool bOn)
+void AEICampaignViewController::SetDirectMouseLook(bool bOn)
 {
 	EIDirectInput::SetMouseLook(*this, bOn, bDirectCaptured);
 }
 
-bool AEIPlayerController::DirectHeld(const TCHAR* Action) const
+bool AEICampaignViewController::DirectHeld(const TCHAR* Action) const
 {
     return EIDirectInput::Read(*this, DirectKeys, Action, EIDirectInput::EKeyState::Held);
 }
@@ -448,12 +460,12 @@ FString AEIPlayerController::DirectKeyLabel(const TCHAR* Action) const
 	return Keys && Keys->Num() > 0 ? (*Keys)[0].GetDisplayName(false).ToString() : FString(TEXT("—"));
 }
 
-bool AEIPlayerController::DirectJustPressed(const TCHAR* Action) const
+bool AEICampaignViewController::SeatDirectKeyPressed(const TCHAR* Action) const
 {
     return EIDirectInput::Read(*this, DirectKeys, Action, EIDirectInput::EKeyState::Pressed);
 }
 
-void AEIPlayerController::SyncDirectContext(bool bOn)
+void AEICampaignViewController::SyncDirectContext(bool bOn)
 {
 	// DirectControl.handle_input: while a direct view has the keys, its bindings
 	// hide the tactical actions on the same keys; a released pointer gives them back.
@@ -476,207 +488,165 @@ void AEIPlayerController::StripScience()
 	FieldStripClick(EIFieldTargetMode::Science);  // the strip's click on every seat, with its check (CL-447)
 }
 
-void AEIPlayerController::ApplyControlMode()
+void AEICampaignViewController::ApplyControlMode()
 {
 	// The Options screen's control_mode, at once, with every seat's device rule (FieldViewFor, CL-448).
 	const int32 Want = FieldViewFor(EIOptions::Get("control_mode"));
-	if (Want != DirectMode) PadViewRequest = Want;
-}
-
-void AEIPlayerController::DirectPosture(float DeltaTime, AEIUnit* Leader)
-{
-    const int32 Gait = EIDirectInput::Posture(*this, DirectKeys, PostureHeld, Leader->Gait());
-    if(Gait>=0)SetSelectionGait(Gait);
-}
-
-bool AEIPlayerController::TickDirectView(float DeltaTime)
-{
-	AEICameraPawn* Cam = CameraPawn();
-	if (!Cam) return false;
-	if (EIOptions::Get("control_mode") == 0 && PadViewRequest < 0)
+	if (Want != DirectViewMode())
 	{
-		// DirectControl.wants: Auto follows the input device in use (FieldViewFor, every seat's, CL-448).
-		const int32 Want = FieldViewFor(0);
-		if (Want != DirectMode) PadViewRequest = Want;
+		PadViewRequest = Want;
+		bPadViewChosen = false;
 	}
-	UpdateDirectFeedback(DeltaTime);
-	DirectSmokeInput();
-	DirectMeleeSmoke();
-	DirectEscapeSmoke();
-	DirectMusicSmoke();
-	StanceAttackSmoke();
-    DirectRangedSmoke();
-	DirectMotionSmoke();
-	const int32 PadView=std::exchange(PadViewRequest,-1);
-	const bool bPadViewChosenNow=std::exchange(bPadViewChosen,false) && PadView>=1;
-	const bool bTacticalKey = DirectJustPressed(TEXT("direct_tactical"));
-	const bool bCycle = bTacticalKey || PadView>=1;
-	// Auto's and the option's view (the Auto read above, ApplyControlMode) are active()'s wants, which ask nothing and
-	// save nothing (direct_control.gd:146-148), as a guest's TickGuestDirect; the key and the pad's chosen view are
-	// switch_view's and cycle_view's (FieldChooseView, CL-464).
-	const bool bWantsView = PadView>=1 && !bPadViewChosenNow;
-	if (DirectMode == 1 && !bCycle && !DirectUnit.IsValid()) { CancelDirectInput(); return false; }
-	// direct_control.gd _process's u := leader() with its body: every seat's (FieldDirectBody, CL-437).
-	AEIUnit* Leader = Cast<AEIUnit>(FieldDirectBody());
-	// switch_view / cycle_view, every seat's (FieldChooseView: can_switch, CL-452, and _set_view_mode's save, CL-464);
-	// the wants go through unsaved. Before the cover, as on a guest: a view set in Options over a held one had been lost.
-	const int32 Chosen = bCycle ? FieldChooseView(DirectMode, bPadViewChosenNow ? PadView : -1, bTacticalKey) : 0;
-	if (Chosen || bWantsView)
+}
+
+bool AEICampaignViewController::TickDirectView(float DeltaTime)
+{
+	AEICameraPawn* Cam = SeatCamera();
+	if (!Cam) return false;
+	if (DirectKeys.IsEmpty()) FieldBuildDirectBindings(DirectKeys);
+	FieldControlGuide();
+
+	// Options and Auto apply even under a cover. Only a permitted key or pad choice is saved.
+	const int32 Request = std::exchange(PadViewRequest, -1);
+	const bool bChosen = std::exchange(bPadViewChosen, false) && Request >= 1;
+	const bool bTacticalKey = SeatDirectKeyPressed(TEXT("direct_tactical"));
+	int32 Want = FieldChooseView(DirectMode, bChosen ? Request : -1, bTacticalKey);
+	if (!Want)
+	{
+		// An explicit change from Options takes precedence. A refused switch still
+		// follows the active device when the saved mode is Auto (direct_control.gd:146).
+		if (!bChosen && Request >= 1) Want = Request;
+		else if (EIOptions::Get("control_mode") == 0) Want = FieldViewFor(0);
+	}
+	if (Want && Want != DirectMode)
 	{
 		const int32 From = DirectMode;
-		DirectMode = Chosen ? Chosen : PadView;
+		DirectMode = FMath::Clamp(Want, 1, 3);
 		if (UEICampaignSubsystem* Campaign = UEICampaignSubsystem::Get(this)) Campaign->LocalViewMode = DirectMode;
-		FieldDirectViewChange(From, DirectMode);  // every seat's (CL-498)
+		FieldDirectViewChange(From, DirectMode);
 	}
-	// The topic picker needs the mouse but does not take over the camera; neither does anything else usable() refuses
-	// (a screen or panel over the field, the objectives, a talk, a film, the loading cover, an Esc load): direct_control.gd
-	// keeps the view while it has its leader (on and u) and gives up only the control (CL-437), one rule on every seat
-	// (FieldDirectCovered, FieldCoverDirect, CL-451), before the view has taken its leader too (not can: _neutral).
-	const bool bUsable = Leader && DirectUsable();
-	const bool bCovered = FieldDirectCovered();
-	if (bCovered)
+	if (!FieldDirectView() && !SeatDirectHeld() && !DirectPose.bSaved)
+	{
+		SeatCancelDirectInput();
+		return false;
+	}
+
+	const FEISeatMember SelectedLeader = FieldDirectView() ? FieldLeaderState() : FEISeatMember{};
+	const uint64 Key = SelectedLeader.Unit;
+	AActor* Leader = FieldDirectBody(Key);
+	if (FieldDirectCovered(Leader))
 	{
 		FieldCoverDirect();
-		SyncDirectContext(false);  // the host's Enhanced Input mapping gives the screen its tactical keys (a guest polls)
 		return true;
 	}
-	SyncDirectContext(DirectMode != 1 && bUsable && !bDirectPointer);
-	if (DirectMode == 1 || !bUsable)
+	if (!Leader)
 	{
-		CancelDirectInput();
+		// DirectControl._process: a selection can disappear before its replacement is drawn.
+		// Drop the input hold even when the previous actor has already been retired.
+		SeatCancelDirectInput();
 		SetDirectMouseLook(false);
 		PostureHeld = -1.0f;
-		// _set_active(false) on every seat (FieldDirectRelease, CL-336): the pose back, centred on the hero it held.
-		if (DirectUnit.IsValid()) FieldDirectRelease(Cam);
+		if (SeatDirectHeld() || DirectPose.bSaved) FieldDirectRelease(Cam);
 		bShowMouseCursor = true;
-		return DirectMode != 1;
+		return FieldDirectView();
 	}
-	if (DirectUnit.Get() != Leader)
+	if (SeatDirectHeld() != Key || SeatDirectHeldBody() != Leader)
 	{
-		// The view takes its leader on every seat (FieldDirectTake, CL-336).
-		CancelDirectInput();
-		FieldDirectTake(Cam, Leader, uint64(Leader->GetUniqueID()));
-		Cam->SetTurnInput(0.0f);
+		SeatCancelDirectInput();
+		FieldDirectTake(Cam, Leader, Key);
 	}
 	FieldDirectPointerTick();
-	// DirectControl.usable(true): the aimed-strike wheel frees the pointer; the legs keep walking (every seat's
-	// FieldDirectCursor, CL-433).
 	bShowMouseCursor = FieldDirectCursor();
 	SetDirectMouseLook(!bShowMouseCursor);
-	// The aim follows the view on every seat (FieldDirectAims); FieldDirectStrike drops a buffered strike (CL-359).
-	AEIUnitAI* DirectAI = FieldDirectAims() ? Cast<AEIUnitAI>(Leader->GetController()) : nullptr;
-	if (DirectAI)
+
+	const auto Frame = FieldDirectStep(EIDirectInput::Sample(*this, DirectKeys, PadMoveInput, DirectMode, bDirectPointer, bAimWheelOpen),
+		DirectHeading, DirectTilt, bDirectWaitNeutral);
+	if (FieldDirectControlAllowed())
 	{
-        const auto View = EIDirectAim::ReadCameraView(*this, EIDirectAim::Muzzle(Leader));
-        DirectAI->UpdateDirectAim(View.Offset, View.Direction);
-	}
-    const auto Frame = FieldDirectStep(EIDirectInput::Sample(*this, DirectKeys, PadMoveInput, DirectMode, bDirectPointer, bAimWheelOpen),
-        DirectHeading, DirectTilt, bDirectWaitNeutral);
-	// handle_input's keys under `usable() and not pointer` on every seat (FieldDirectControlAllowed, CL-453;
-	// direct_control.gd:363): the interact key, the quests and the posture; the open aim wheel takes them (CL-436).
-	const bool bDirectKeys = FieldDirectControlAllowed();
-	if (!bDirectKeys) PostureHeld = -1;
-	if (bDirectKeys)
-	{
-		// The interact key: a selected friendly spell on oneself (cast_self), else the interaction, as on every seat
-		// (FieldDirectInteractKey, CL-358).
-		if (DirectJustPressed(TEXT("direct_interact"))) FieldDirectInteractKey();
+		if (SeatDirectKeyPressed(TEXT("direct_interact"))) FieldDirectInteractKey();
 		HandleDirectObjectivesKey(DirectKeys);
-		DirectPosture(DeltaTime, Leader);
+		const int32 Gait = EIDirectInput::Posture(*this, DirectKeys, PostureHeld, SelectedLeader.Gait);
+		if (Gait >= 0) FieldSetGait(Gait);
 	}
-	// DirectControl._fire and _repeat, attack() and _process's direct_cancel: every seat's (FieldDirectStrike, CL-359).
+	else PostureHeld = -1.0f;
 	if (FieldDirectStrike(*Leader, DirectKeys)) DirectAction(false);
-	// view_target: a portrait double-clicked with the pointer up is watched until the pointer goes (focus_portrait).
-	// view_target, every seat's (FieldDirectViewTarget, CL-500).
-	AEIUnit* Viewed = Cast<AEIUnit>(FieldDirectViewTarget(Leader));
-	if (!Viewed) Viewed = Leader;
-	Cam->SetDirectTarget(Viewed, DirectMode, DirectHeading, DirectTilt);
+	Cam->SetDirectActor(FieldDirectViewTarget(Leader), DirectMode, DirectHeading, DirectTilt);
 	FieldDirectLegs(Frame, DirectHeld(TEXT("direct_sprint")), DeltaTime);
 	return true;
 }
 
-FVector2D AEIPlayerController::VillageSteering(AEIUnit& Unit, const FVector& Direction, float DeltaTime) const
+FVector2D AEIPlayerController::VillageSteering(AEIUnit& Unit, const FVector& Direction, float DeltaTime)
 {
 	const FVector Feet = Unit.GetNavAgentLocation();
 	const float Step = FMath::Max(12.0f, Unit.GetCharacterMovement()->GetMaxSpeed() * FMath::Clamp(DeltaTime, 0.0f, 0.1f));
 	// _do_direct_move: never out of a village's circle, only along it; the way to an open
 	// exit stays free. A step that leaves it tries each axis alone, as at a wall.
 	FVector Heading = Direction;
-	if (OutsideVillageStep(Feet, Feet + Direction * Step))
+	if (OutsideVillageStep(Unit, Feet, Feet + Direction * Step))
 	{
 		const FVector X(Direction.X, 0.0, 0.0), Y(0.0, Direction.Y, 0.0);
 		const FVector First = FMath::Abs(Direction.X) >= FMath::Abs(Direction.Y) ? X : Y, Second = FMath::Abs(Direction.X) >= FMath::Abs(Direction.Y) ? Y : X;
-		Heading = !OutsideVillageStep(Feet, Feet + First * Step) ? First : !OutsideVillageStep(Feet, Feet + Second * Step) ? Second : FVector::ZeroVector;
+		Heading = !OutsideVillageStep(Unit, Feet, Feet + First * Step) ? First : !OutsideVillageStep(Unit, Feet, Feet + Second * Step) ? Second : FVector::ZeroVector;
 	}
     return FVector2D(Heading.X, Heading.Y);
 }
 
-void AEIPlayerController::CancelDirectInput()
-{
-    if(auto* U=DirectUnit.Get())if(auto* AI=Cast<AEIUnitAI>(U->GetController()))AI->CancelDirectInput();
-}
 bool AEIPlayerController::DirectInputPending() const
 {
     const auto* U=DirectUnit.Get();const auto* AI=U?Cast<AEIUnitAI>(U->GetController()):nullptr;
     return AI && AI->DirectInputPending();
 }
-void AEIPlayerController::DirectAttackInput(AEIUnitAI* AI, AEIUnit* U, const FVector& Direction, int32 Aim)
+
+bool AEICampaignViewController::SeatSubmitStrike(const EIDirectAim::CameraView& View, int32 Aim)
 {
-    AI->SubmitDirectAttack(Direction,Aim,true);
+	FEIDirectOrder Order(ei::coop::Action::DirectAttack, SeatDirectHeld());
+	Order.Direction = FRotator(0, DirectHeading, 0).Vector();
+	Order.View = View;
+	Order.Aim = Aim;
+	return FieldSubmitDirect(Order);
 }
 
 void AEICampaignViewController::ApplyDirectAttack(AActor& Subject, const EIDirectAim::CameraView& View,
-    bool bTargeting, TFunctionRef<bool()> Strike, TFunctionRef<void(const EIDirectAim::SpellTarget&)> CastAt)
+    TFunctionRef<bool()> Strike)
 {
+    const bool bTargeting = SeatChoiceArmed();
     const bool bVillage = SeatVillage();
     if (bVillage || bTargeting) SeatCancelDirectInput();
     if (!bVillage)
     {
-        if (bTargeting) CastAt(EIDirectAim::PickSpellTarget(Subject, View.Eye, View.Direction));
+        if (bTargeting)
+        {
+            const auto Target = EIDirectAim::PickSpellTarget(Subject, View.Eye, View.Direction);
+            FieldAimPending(SeatUnitKey(Target.Body), Target.Ground.GetPtrOrNull());
+        }
         else if (!Strike()) return;
     }
     DirectRepeat.fired(GetWorld()->GetRealTimeSeconds());
 }
 
-void AEIPlayerController::DirectAction(bool bInteract)
+void AEICampaignViewController::DirectAction(bool bInteract)
 {
-	// direct_control.gd interact(): every seat's (FieldDirectInteract, CL-358).
 	if (bInteract)
 	{
 		FieldDirectInteract();
 		return;
 	}
-	AEIUnit* U = DirectUnit.Get();
-	AEIUnitAI* AI = U ? Cast<AEIUnitAI>(U->GetController()) : nullptr;
-	if (!AI || !DirectAiming() || SeatDirectLeaderBlocked()) { CancelDirectInput(); return; }
-	const auto View = EIDirectAim::ReadCameraView(*this, EIDirectAim::Muzzle(U));
-	ApplyDirectAttack(*U, View, !PendingSpell.IsEmpty(), [&]()
+	EIUnitView::Presentation Shown;
+	if (!FieldDirectControlAllowed() || SeatDirectLeaderBlocked() || !EIUnitView::ReadPresentation(SeatDirectHeldBody(), Shown))
 	{
-		AI->UpdateDirectAim(View.Offset, View.Direction);
-		DirectAttackInput(AI, U, View.Direction, HeldAim());
-		return true;
-	}, [&](const EIDirectAim::SpellTarget& Target)
-	{
-		AEIUnit* T = Cast<AEIUnit>(Target.Body);
-		if (!CastOn(T, Target.Ground.GetPtrOrNull(), true, true)) return;
-		CastOn(T, Target.Ground.GetPtrOrNull(), false, true);
-		PendingSpell.Reset();
-		PendingBelt.Reset();
-	});
+		SeatCancelDirectInput();
+		return;
+	}
+	const auto View = EIDirectAim::ReadCameraView(*this, EIDirectAim::Muzzle(Shown));
+	ApplyDirectAttack(*Shown.Actor, View, [&]() { return SeatSubmitStrike(View, FieldHeldAim()); });
 }
 
-bool AEIPlayerController::SeatInteractExit(int32 Exit, const FVector& At)
+bool AEICampaignViewController::SeatInteractExit(int32 Exit, const FVector& At)
 {
-	AEIUnit* U = DirectUnit.Get();
-	AEIUnitAI* AI = U ? Cast<AEIUnitAI>(U->GetController()) : nullptr;
-	if (!AI) return false;
-	// Authority: the exit rule a guest's move meets on the host too (EICoopCommandFacade ExitPlan). If already inside,
-	// only arm the exit: a centre-point path here can replan against the zone boundary while the player waits.
-	const auto Plan = ei::controls::exitInteraction(Exit, OpenExitAt(At), OpenExitAt(U->FeetLocation()));
-	if (Plan == ei::controls::ExitInteraction::Refuse) return false;
-	if (Plan == ei::controls::ExitInteraction::Approach) AI->OrderMove(At, false);
-	NoteMoveOrder(At, true, true);
-	return true;
+	// DirectControl.interact issues a tagged move for the current leader only. If the published gate
+	// closed or the leader changed, do not turn it into an ordinary order for the selection.
+	const uint64 Leader = SeatDirectHeld();
+	return Leader && Exit >= 0 && OpenExitAt(At) == Exit && OrderMove(At, false, true, {}, Leader);
 }
 
 void AEIPlayerController::DirectSmokeInput()

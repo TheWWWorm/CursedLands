@@ -897,13 +897,26 @@ struct FUpdateState
 	bool bLoaded = false;
 };
 FUpdateState& Update() { static FUpdateState S; return S; }
+using ei::diagnostics::ReleasePlatform;
+#if PLATFORM_WINDOWS && PLATFORM_CPU_X86_FAMILY
+constexpr ReleasePlatform BuildPlatform = ReleasePlatform::Windows;
+#elif PLATFORM_LINUX && PLATFORM_CPU_X86_FAMILY
+constexpr ReleasePlatform BuildPlatform = ReleasePlatform::Linux;
+#elif PLATFORM_MAC && PLATFORM_CPU_ARM_FAMILY
+constexpr ReleasePlatform BuildPlatform = ReleasePlatform::Mac;
+#elif PLATFORM_ANDROID && PLATFORM_CPU_ARM_FAMILY
+constexpr ReleasePlatform BuildPlatform = ReleasePlatform::Android;
+#else
+constexpr ReleasePlatform BuildPlatform = ReleasePlatform::Unknown;
+#endif
 int64 UnixNow() { return FDateTime::UtcNow().ToUnixTimestamp(); }
 // ReleaseCheck.CACHE (user://release-check.cfg): the tag, the attempt, its result and the retry time.
 FString CachePath() { return FPaths::ProjectSavedDir() / TEXT("release-check.json"); }
 void SaveCache()
 {
 	const ei::diagnostics::ReleaseCache& C = Update().Cache;
-	const FString Text = FString::Printf(TEXT("{\"tag\":\"%s\",\"attempt\":%lld,\"ok\":%s,\"retry_at\":%lld}"),
+	const FString Text = FString::Printf(TEXT("{\"package\":\"%s\",\"tag\":\"%s\",\"attempt\":%lld,\"ok\":%s,\"retry_at\":%lld}"),
+		UTF8_TO_TCHAR(ei::diagnostics::packageSuffix(BuildPlatform)),
 		*FString(UTF8_TO_TCHAR(C.tag.c_str())).ReplaceCharWithEscapedChar(), C.attempt, C.ok ? TEXT("true") : TEXT("false"), C.retryAt);
 	FFileHelper::SaveStringToFile(Text, *CachePath());
 }
@@ -920,21 +933,49 @@ void LoadCache()
 	FUpdateState& S = Update();
 	if (S.bLoaded) return;
 	S.bLoaded = true;
-	FString Text;
+	FString Text, Package;
 	TSharedPtr<FJsonObject> Json;
 	if (FFileHelper::LoadFileToString(Text, *CachePath()) && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Json) && Json.IsValid())
 	{
 		FString Tag;
 		double Attempt = 0, Retry = 0;
 		bool bOk = false;
+		Json->TryGetStringField(TEXT("package"), Package);
 		Json->TryGetStringField(TEXT("tag"), Tag);
 		Json->TryGetNumberField(TEXT("attempt"), Attempt);
 		Json->TryGetNumberField(TEXT("retry_at"), Retry);
 		Json->TryGetBoolField(TEXT("ok"), bOk);
 		S.Cache = {TCHAR_TO_UTF8(*Tag), int64(Attempt), bOk, int64(Retry)};
 	}
-	ei::diagnostics::sanitizeRelease(S.Cache, UnixNow());
+	ei::diagnostics::restorePlatformRelease(S.Cache, TCHAR_TO_UTF8(*Package), BuildPlatform, UnixNow());
 	RestoreState();
+}
+
+bool ReadRelease(const FString& Body)
+{
+	TSharedPtr<FJsonObject> Json;
+	const TArray<TSharedPtr<FJsonValue>>* Assets = nullptr;
+	FString Tag;
+	bool bDraft = true, bPre = true;
+	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Body), Json) || !Json.IsValid()
+		|| !Json->TryGetStringField(TEXT("tag_name"), Tag) || !Json->TryGetBoolField(TEXT("draft"), bDraft)
+		|| !Json->TryGetBoolField(TEXT("prerelease"), bPre) || bDraft || bPre
+		|| !Json->TryGetArrayField(TEXT("assets"), Assets)) return false;
+	const auto ReleaseTag = ei::diagnostics::versionParts(TCHAR_TO_UTF8(*Tag));
+	if (!ReleaseTag.valid || !ReleaseTag.preview.empty()) return false;
+	std::vector<std::string> Names;
+	for (const auto& Entry : *Assets)
+	{
+		const TSharedPtr<FJsonObject>* Object = nullptr;
+		FString Name;
+		if (Entry && Entry->TryGetObject(Object) && Object->IsValid() && (*Object)->TryGetStringField(TEXT("name"), Name))
+			Names.emplace_back(TCHAR_TO_UTF8(*Name));
+	}
+	// A release without a game package for this platform offers no update here.
+	auto& Cache = Update().Cache;
+	Cache.tag = ei::diagnostics::platformVersion(Names, BuildPlatform);
+	Cache.ok = true;
+	return true;
 }
 const TCHAR* ReleasesApi = TEXT("https://api.github.com/repos/TheWWWorm/CursedLands/releases/latest");
 const TCHAR* ReleasesPage = TEXT("https://github.com/TheWWWorm/CursedLands/releases");
@@ -970,24 +1011,10 @@ void CheckNow(bool bManual = true)
 			ON_SCOPE_EXIT
 			{
 				SaveCache();
-				if (S.State != FUpdateState::Failed) RestoreState();
-				else if (ei::diagnostics::newerStable(S.Cache.tag, TCHAR_TO_UTF8(*Version()))) S.State = FUpdateState::Available;
+				if (S.State == FUpdateState::Failed && ei::diagnostics::newerStable(S.Cache.tag, TCHAR_TO_UTF8(*Version()))) RestoreState();
 			};
 			if (!bOk || !Response.IsValid() || Code != 200 || Response->GetContentLength() > 524288) return;
-			TSharedPtr<FJsonObject> Json;
-			const TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Response->GetContentAsString());
-			FString Tag;
-			bool bDraft = true, bPre = true;
-			if (FJsonSerializer::Deserialize(Reader, Json) && Json.IsValid() && Json->TryGetStringField(TEXT("tag_name"), Tag) && Json->TryGetBoolField(TEXT("draft"), bDraft) && Json->TryGetBoolField(TEXT("prerelease"), bPre) && !bDraft && !bPre)
-			{
-				S.Latest = Tag;
-				if (ei::diagnostics::versionParts(TCHAR_TO_UTF8(*Tag)).valid && ei::diagnostics::versionParts(TCHAR_TO_UTF8(*Tag)).preview.empty())
-				{
-					S.Cache.tag = TCHAR_TO_UTF8(*Tag);
-					S.Cache.ok = true;
-				}
-				S.State = ei::diagnostics::newerStable(TCHAR_TO_UTF8(*Tag), TCHAR_TO_UTF8(*Version())) ? FUpdateState::Available : FUpdateState::Current;
-			}
+			if (ReadRelease(Response->GetContentAsString())) RestoreState();
 		});
 	Request->ProcessRequest();
 }
@@ -1024,11 +1051,25 @@ void PressUpdate()
 	else if (S.State != FUpdateState::Checking) CheckNow(true);
 }
 
+FString AvailableVersion()
+{
+	return Update().State == FUpdateState::Available ? Update().Latest : FString();
+}
+
 void AutomaticUpdateCheck()
 {
 	// ReleaseCheck.automatic: tools, smoke runs, unattended and editor runs never contact GitHub on their own.
 	LoadCache();
 	const TCHAR* Cmd = FCommandLine::Get();
+	FString Fixture;
+	if (FApp::IsUnattended() && FParse::Value(Cmd, TEXT("EIReleaseFixture="), Fixture))
+	{
+		// Exercise the real footer offline, leaving the on-disk cache alone.
+		FString Body;
+		if (FFileHelper::LoadFileToString(Body, *Fixture) && ReadRelease(Body)) RestoreState();
+		else Update().State = FUpdateState::Failed;
+		return;
+	}
 	if (GIsEditor || IsRunningCommandlet() || FApp::IsUnattended() || FParse::Param(Cmd, TEXT("EINoUpdateCheck")) || FCString::Stristr(Cmd, TEXT("-EIPlay"))
 		|| FCString::Stristr(Cmd, TEXT("-EIMenu")) || FCString::Stristr(Cmd, TEXT("-EISmoke")) || FCString::Stristr(Cmd, TEXT("-EIArena"))
 		|| FCString::Stristr(Cmd, TEXT("-EICoop")) || FParse::Param(Cmd, TEXT("nullrhi")))

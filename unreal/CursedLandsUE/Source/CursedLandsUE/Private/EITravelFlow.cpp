@@ -2,6 +2,7 @@
 // travel options, the global map (AEITravelMap) and the trip it picks.
 #include "Dom/JsonObject.h"
 #include "EIOptions.h"
+#include "EIServer.h"
 #include "EICamp.h"
 #include "EICampaignSubsystem.h"
 #include "EICoopSessionSubsystem.h"
@@ -94,74 +95,8 @@ void AEIPlayGameMode::OpenTravelMap(const FString& Edge)
 		TravelRefusal = TEXT("no route ") + Edge;
 		return;
 	}
-	if (!TravelMap)
-	{
-		FActorSpawnParameters Params;
-		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		TravelMap = GetWorld()->SpawnActor<AEITravelMap>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
-		if (!TravelMap)
-		{
-			return;
-		}
-		TWeakObjectPtr<AEIPlayGameMode> Self(this);
-		TravelMap->OnPicked = [Self](const AEITravelMap::FOption& O)
-		{
-			AEIPlayGameMode* M = Self.Get();
-			if (!M) return;
-			if (O.ReturnAllod.IsEmpty())
-			{
-				// A Suslanger revisit offered when the map opened may have lost its gate since: the map stays open
-				// (session.gd _travel; Port audit AUD-22680a8). The authority's pick serves both seats.
-				if (O.bRevisit && !M->IslandStillOffered(O)) return;
-				M->TravelPicked(O.Zone, O.Entrance, O.Hours);
-				return;
-			}
-			UEICampaignSubsystem* State = UEICampaignSubsystem::Get(M);
-			if (!State) return;
-			const auto PreviousReturns = State->IslandReturns;
-			const FEIIslandReturn PreviousResume = State->PendingResume;
-			const bool bPreviousResume = State->bPendingResume;
-			const int32 PreviousTrips = State->IslandTrips;
-			const FString PreviousLog = State->IslandLog;
-			if (M->IslandPicked(O) && !M->TravelPicked(O.Zone, O.Entrance, O.Hours))
-			{
-				State->IslandReturns = PreviousReturns;
-				State->PendingResume = PreviousResume;
-				State->bPendingResume = bPreviousResume;
-				State->IslandTrips = PreviousTrips;
-				State->IslandLog = PreviousLog;
-			}
-		};
-		TravelMap->OnStay = [Self]
-		{
-			AEIPlayGameMode* M = Self.Get();
-			if (!M || !M->TravelMap)
-			{
-				return;
-			}
-			// Remake: "Stay here" closes the map; the party stays in the zone.
-			++M->TravelMapStays;
-			M->TravelMapResult = TEXT("stay");
-			M->TravelMap->Close();
-			if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(M))
-			{
-				Session->GuestTravelClosed();
-			}
-			if (APlayerController* P = M->GetWorld()->GetFirstPlayerController())
-			{
-				P->SetPause(M->bTravelMapPaused);
-			}
-		};
-		// The camp, Esc and objectives buttons: one binding for every seat's map (CL-367); the host supplies its
-		// objectives page and its game menu.
-		TravelMap->BindSeat([Self](const FString& Zone)
-		{
-			if (AEIPlayGameMode* M = Self.Get()) M->OpenTravelObjectives(Zone);
-		}, [Self]
-		{
-			if (AEIPlayGameMode* M = Self.Get()) M->OpenEscMenu();
-		});
-	}
+	if (!AEITravelMap::OpenForSeat(*PC, TravelMap, Edge, Options, StartZones, true,
+		AEITravelMap::FChoice::CreateUObject(this, &AEIPlayGameMode::ChooseRoute))) return;
 	bTravelMapPaused = PC->IsPaused();
 	SetTickableWhenPaused(true);
 	{
@@ -169,8 +104,6 @@ void AEIPlayGameMode::OpenTravelMap(const FString& Edge)
 		TGuardValue<bool> Hold(bSessionHold, true);
 		PC->SetPause(true);
 	}
-	PC->SetShowMouseCursor(true);
-	TravelMap->Open(Edge, Options, StartZones);
 	if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this))
 	{
 		Session->GuestTravelOpened(Edge, Options, StartZones);
@@ -187,6 +120,52 @@ void AEIPlayGameMode::OpenTravelMap(const FString& Edge)
 	}
 	Campaign->TravelMapLog = FString::Printf(TEXT("opened %s allod %s pieces %d villages %d markers %d states [%s] options [%s] next [%s]"), *Edge.ToLower(),
 		*TravelMap->Allod, TravelMap->Pieces, TravelMap->Briefs, TravelMap->Markers, *TravelMap->PieceStates, *TravelMapOptions, *Passing.TrimStart());
+}
+
+void AEIPlayGameMode::ChooseRoute(int32 Index)
+{
+	if (!TravelMap || !TravelMap->IsOpen()) return;
+	if (Index == INDEX_NONE)
+	{
+		// Remake: "Stay here" closes the map; the party stays in the zone.
+		++TravelMapStays;
+		TravelMapResult = TEXT("stay");
+		TravelMap->Close();
+		if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this))
+		{
+			Session->GuestTravelClosed();
+		}
+		if (APlayerController* P = GetWorld()->GetFirstPlayerController())
+		{
+			P->SetPause(bTravelMapPaused);
+		}
+		return;
+	}
+	if (!TravelMap->Options.IsValidIndex(Index)) return;
+	const FEITravelOption O = TravelMap->Options[Index];
+	if (O.ReturnAllod.IsEmpty())
+	{
+		// A Suslanger revisit offered when the map opened may have lost its gate since: the map stays open
+		// (session.gd _travel; Port audit AUD-22680a8). The authority's pick serves both seats.
+		if (O.bRevisit && !IslandStillOffered(O)) return;
+		TravelPicked(O.Zone, O.Entrance, O.Hours);
+		return;
+	}
+	UEICampaignSubsystem* State = UEICampaignSubsystem::Get(this);
+	if (!State) return;
+	const auto PreviousReturns = State->IslandReturns;
+	const FEIIslandReturn PreviousResume = State->PendingResume;
+	const bool bPreviousResume = State->bPendingResume;
+	const int32 PreviousTrips = State->IslandTrips;
+	const FString PreviousLog = State->IslandLog;
+	if (IslandPicked(O) && !TravelPicked(O.Zone, O.Entrance, O.Hours))
+	{
+		State->IslandReturns = PreviousReturns;
+		State->PendingResume = PreviousResume;
+		State->bPendingResume = bPreviousResume;
+		State->IslandTrips = PreviousTrips;
+		State->IslandLog = PreviousLog;
+	}
 }
 
 bool AEIPlayGameMode::TravelPicked(const FString& Zone, int32 Entrance, float Hours)
@@ -281,6 +260,9 @@ void AEIPlayGameMode::TravelMapSmoke()
 		}
 		return;
 	}
+	// With no local player the test drives the guest's real map. Do not
+	// make the screen smoke choose "Stay here" after six seconds.
+	if (EIServer::Requested()) return;
 	if (TravelMapSmokeStep == 1)
 	{
 		if (TravelMap && TravelMap->IsOpen())

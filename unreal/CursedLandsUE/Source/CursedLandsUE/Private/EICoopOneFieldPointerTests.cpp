@@ -1,6 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICoopSessionPlayerController.h"
 #include "EIPlayerController.h"
+#include "EIGamepadSubsystem.h"
 #include "EIFormats_enemybars.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -37,45 +38,39 @@ bool FEICoopOneFieldPointerTest::RunTest(const FString& Parameters)
     auto* Host = World->SpawnActor<AEIPlayerController>(FVector::ZeroVector, FRotator::ZeroRotator, Spawn);
     auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>(FVector::ZeroVector, FRotator::ZeroRotator, Spawn);
     if (!TestTrue(TEXT("host and guest seats"), Host && Guest)) return false;
+    auto* Pad = UEIGamepadSubsystem::Get(Host);
+    if (!TestNotNull(TEXT("gamepad adapter"), Pad)) return false;
+    const auto SavedPad = Pad->State;
+    ON_SCOPE_EXIT {Pad->State = SavedPad;};
+    Pad->State.config.enabled = true;
     ON_SCOPE_EXIT {Host->PlacedCursor.Reset(); Guest->PlacedCursor.Reset(); Guest->GuestDirect.Entity = 0;};
     Host->PlacedCursor.Reset();
     Guest->PlacedCursor.Reset();
     float X = 0.0f, Y = 0.0f;
-    TestFalse(TEXT("host: nothing placed and no mouse here: no pointer"), Host->CursorPosition(X, Y));
-    TestFalse(TEXT("guest: nothing placed and no mouse here: no pointer"), Guest->HUDPointer(X, Y));
+    TestFalse(TEXT("host: nothing placed and no mouse here: no pointer"), Host->FieldPointerAt(X, Y));
+    TestFalse(TEXT("guest: nothing placed and no mouse here: no pointer"), Guest->FieldPointerAt(X, Y));
 
-    const auto Check = [this, &X, &Y](const TCHAR* Seat, AEICampaignViewController& PC, ei::enemybars::InputUse& Use,
-        TFunctionRef<bool(float&, float&)> Field, TFunctionRef<bool(float&, float&)> Wheel)
+    const auto Check = [this, Pad, &X, &Y](const TCHAR* Seat, AEICampaignViewController& PC)
     {
         const auto Say = [Seat](const TCHAR* What) { return FString::Printf(TEXT("%s: %s"), Seat, What); };
         const auto At = [&X, &Y] { return X == 321.0f && Y == 123.0f; };
-        Use = ei::enemybars::InputUse{};
+        Pad->State.ignoreMouseUntil = 0;
         PC.PlaceCursor(321, 123);
         TestTrue(*Say(TEXT("the shared PlaceCursor keeps the point")),
             PC.PlacedCursor.IsSet() && PC.PlacedCursor->Equals(FVector2D(321.0, 123.0)));
-        TestTrue(*Say(TEXT("the warp is no mouse use (pad_ui.gd ignore_mouse_until)")), Use.ignoreMouseUntil > FPlatformTime::Seconds());
+        TestTrue(*Say(TEXT("the warp is no mouse use (pad_ui.gd ignore_mouse_until)")), Pad->IgnoreMouse());
         X = Y = 0.0f;
         TestTrue(*Say(TEXT("the shared read gives the placed pointer")), PC.FieldPointerAt(X, Y) && At());
-        X = Y = 0.0f;
-        TestTrue(*Say(TEXT("the seat's field pointer is the placed one (before: the guest's read only its mouse)")), Field(X, Y) && At());
-        X = Y = 0.0f;
-        TestTrue(*Say(TEXT("the aim wheel's hover reads it")), Wheel(X, Y) && At());
     };
-    Check(TEXT("host"), *Host, Host->DeviceInput,
-        [Host](float& PX, float& PY) { return Host->CursorPosition(PX, PY); },
-        [Host](float& PX, float& PY) { return Host->SeatAimWheelPointer(PX, PY); });
-    Check(TEXT("guest"), *Guest, Guest->GuestEnemyBarInput,
-        [Guest](float& PX, float& PY) { return Guest->HUDPointer(PX, PY); },
-        [Guest](float& PX, float& PY) { return Guest->SeatAimWheelPointer(PX, PY); });
+    Check(TEXT("host"), *Host);
+    Check(TEXT("guest"), *Guest);
 
-    // A guest's direct view without its pointer: a placed pointer still comes first (as the host's mouse look); with
-    // nothing placed and no screen here there is none.
     Guest->GuestDirect.Entity = 7;
-    Guest->GuestDirect.Pointer = false;
+    Guest->bDirectPointer = false;
     X = Y = 0.0f;
-    TestTrue(TEXT("guest direct view: the placed pointer is read"), Guest->HUDPointer(X, Y) && X == 321.0f && Y == 123.0f);
+    TestTrue(TEXT("guest direct view: the placed pointer is read"), Guest->FieldPointerAt(X, Y) && X == 321.0f && Y == 123.0f);
     Guest->PlacedCursor.Reset();
-    TestFalse(TEXT("guest direct view, nothing placed, no screen: no pointer"), Guest->HUDPointer(X, Y));
+    TestFalse(TEXT("guest direct view, nothing placed, no screen: no pointer"), Guest->FieldPointerAt(X, Y));
     Guest->GuestDirect.Entity = 0;
     return !HasAnyErrors();
 }

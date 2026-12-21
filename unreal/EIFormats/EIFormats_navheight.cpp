@@ -232,15 +232,21 @@ float Grid::walkableHeight(float x, float y, float terrainHeight) const {
 float Grid::walkableHeightForStep(const Vec3& from, float x, float y, float terrainHeight) const {
  // Preserve the movement probe's reach and use the same contact band as an idle rider.
  constexpr float MaxRise = 1.5f, MaxDrop = 8.0f, ContactBand = 0.2f;
+ // At a joint the padded BASE faces can overlap by up to a cell. On the lowered zone7 bridges
+ // the next section is up to 0.49 m above the departing one at the previous sample (GH-366).
+ constexpr float MaxLip = 0.5f;
  float height = terrainHeight;
- std::optional<float> continuous;
+ std::optional<float> continuous, joint;
  float contactDistance = ContactBand;
  for (const auto& entry : floorFaces_) for (const FloorFace& face : entry.second) {
   const auto next = face.heightAt(x, y);
   if (!next || *next < terrainHeight || *next > from.z + MaxRise || *next < from.z - MaxDrop) continue;
   const auto previous = face.heightAt(from.x, from.y);
   if (previous) {
-   if (*previous > from.z + ContactBand) continue;
+   if (*previous > from.z + ContactBand) {
+    if (*previous <= from.z + MaxLip && (!joint || *next < *joint)) joint = *next;
+    continue;
+   }
    const float distance = std::abs(*previous - from.z);
    if (distance <= contactDistance) {
     continuous = *next;
@@ -250,7 +256,21 @@ float Grid::walkableHeightForStep(const Vec3& from, float x, float y, float terr
   height = std::max(height, *next);
  }
  // Keep a continuing support when a separate higher deck starts over it.
- return continuous && height > *continuous + ContactBand ? *continuous : height;
+ if (continuous) return height > *continuous + ContactBand ? *continuous : height;
+ // Transfer only from a contacted floor that ended. Approaching underneath a deck on the
+ // terrain must not pull the walker up to it, even where it just grazes the contact band.
+ if (joint && *joint > height && nearestFloor(from.x, from.y, from.z, ContactBand)) return *joint;
+ // Near the sides two rounded BASE extents can miss each other by a few centimetres. Keep
+ // the departing height across that seam only if both banks of the gap have matching floors.
+ if (height < from.z - MaxLip) {
+  const float dx = x - from.x, dy = y - from.y, distance = std::sqrt(dx*dx + dy*dy);
+  if (distance > 0) {
+   const float ax = ContactBand * dx / distance, ay = ContactBand * dy / distance;
+   if (nearestFloor(x - ax, y - ay, from.z, ContactBand) &&
+       nearestFloor(x + ax, y + ay, from.z, MaxLip)) return from.z;
+  }
+ }
+ return height;
 }
 
 std::optional<double> Grid::floorRayFraction(const Vec3& start, const Vec3& end) const {

@@ -2,6 +2,8 @@
 #include "EILmp.h"
 #include "EICoopSessionSubsystem.h"
 #include "EICoopSessionPlayerController.h"
+#include "EIServer.h"
+#include "EITravelMap.h"
 #include "EIPlayerController.h"
 #include "EICampaignSubsystem.h"
 #include "EIGameData.h"
@@ -126,6 +128,7 @@ void AEICoopSessionPlayGameMode::HandleSeamlessTravelPlayer(AController*& Contro
 }
 void AEICoopSessionPlayGameMode::InitializeHUDForPlayer_Implementation(APlayerController* Controller)
 {
+    if(EIServer::Requested())return;
     auto Session=UEICoopSessionSubsystem::Get(this);int64 HumanOwner=-1;
     if(Session && Session->ReadOwner(Controller,HumanOwner) && HumanOwner==0 && Cast<AEIPlayerController>(Controller))
         Super::InitializeHUDForPlayer_Implementation(Controller);
@@ -139,6 +142,10 @@ void AEICoopSessionPlayGameMode::HandleStartingNewPlayer_Implementation(APlayerC
 void AEICoopSessionPlayGameMode::PreLogin(const FString& Options,const FString& Address,const FUniqueNetIdRepl& Id,FString& Error)
 {
     Super::PreLogin(Options,Address,Id,Error);if(!Error.IsEmpty())return;
+    if(EIServer::Requested() && bEnding) {
+        Error=EICoopSessionIdentity::RefusalError(uint8(EEICoopSessionReply::NotReady));
+        return;
+    }
     auto Session=UEICoopSessionSubsystem::Get(this);
     if(!Session || !Session->HasPendingCapacity())Error=EICoopSessionIdentity::RefusalError(uint8(EEICoopSessionReply::Capacity));
     if(Error.IsEmpty())EICoopSessionIdentity::CheckLogin(this,Options,Address,Error);
@@ -157,6 +164,39 @@ void AEICoopSessionPlayGameMode::Logout(AController* Controller)
 bool AEICoopSessionPlayGameMode::ServiceWhilePaused(float DeltaSeconds)
 {
     UWorld* World=GetWorld();
+    // Nothing should kill an absent party. Pause the simulation (including
+    // held quest zones), never the net driver or the admission timeout.
+    if(EIServer::Requested() && World && Completed && !World->IsInSeamlessTravel() && !CampaignStartupRejected()) {
+        auto* Session=UEICoopSessionSubsystem::Get(this);
+        auto* Local=GetGameInstance()->GetFirstLocalPlayerController(World);
+        if(Session && Local && Session->GameplayReady() && !Session->HoldingWorld()) {
+            const bool bEmpty=Session->Connected()==0;
+            if(bEmpty && bEnding && EndingStage==TEXT("credits")) {
+                EIServer::Log(TEXT("campaign complete"));
+                FPlatformMisc::RequestExit(false);
+                return false;
+            }
+            bHadPlayers |= !bEmpty;
+            if(bServerIdle!=bEmpty && !PresentationHoldsWorld()) {
+                if(bEmpty && bHadPlayers && Session->RetryServerCampaign(*this))return true;
+                TGuardValue<bool> Permit(bSessionHold,true);
+                // Rejoining an open map transfers the choice to the new
+                // leader. The simulation remains paused until they choose.
+                const bool bPause=bEmpty || (TravelMap && TravelMap->IsOpen());
+                if(World->IsPaused()==bPause || Local->SetPause(bPause)) {
+                    bServerIdle=bEmpty;
+                    if(bEmpty && bHadPlayers && AllowsCampaignPersistence() && !HasPendingTravel())
+                        EIServer::Log(QuickSave()?TEXT("saved on idle"):TEXT("could not save on idle"));
+                    EIServer::Log(bEmpty?TEXT("idle"):TEXT("resumed"));
+                }
+            }
+            if(World->IsPaused()) {
+                const double Now=World->GetRealTimeSeconds();
+                if(Now>=NextService){NextService=Now+1;Session->ServiceLobby(World);}
+                if(bServerIdle)return true;
+            }
+        }
+    }
     if(!World || !World->IsPaused() || CampaignStartupRejected())return true;
     ++PausedServiceTicks;
     if(auto Session=UEICoopSessionSubsystem::Get(this))Session->TickGameplay(this,DeltaSeconds);
@@ -186,7 +226,8 @@ bool AEICoopSessionPlayGameMode::AllowsCampaignTravel() const {
     return !EICoopSessionIdentity::GameplayRequested() || EICoopSessionIdentity::MenuSession();
 }
 bool AEICoopSessionPlayGameMode::ClockOn(const UObject* WorldContext) {
-    return ei::coopguest::sharedClock(EICoopSessionIdentity::MenuSession(), EIOptions::Get("coop_clock")==1,
+    const bool bClock=EIServer::Requested()?EIServer::Settings().bAllowPause:EIOptions::Get("coop_clock")==1;
+    return ei::coopguest::sharedClock(EICoopSessionIdentity::MenuSession(), bClock,
         UEIBriefingSubsystem::IsVillage(WorldContext));
 }
 bool AEICoopSessionPlayGameMode::SetPause(APlayerController* Controller,FCanUnpause CanUnpauseDelegate) {

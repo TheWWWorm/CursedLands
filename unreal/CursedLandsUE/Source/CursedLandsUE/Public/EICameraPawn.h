@@ -57,8 +57,7 @@ public:
 	void SetMap(AEIMapActor* InMap) { Map = InMap; }
 	// Option camera_style: 1 the modern camera, 0 the 2000 game's orbit camera.
 	static bool ModernStyle();
-	void ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis, float TurnAxis,
-        const TArray<FKey>& ZoomInKeys, const TArray<FKey>& ZoomOutKeys, bool bSelecting,
+	void ApplyTacticalInput(APlayerController& PC, FVector2D PanAxis, float TurnAxis, float ZoomAxis, bool bSelecting,
         FVector2D& LastMouse, bool& bHaveLastMouse);
 	void SetOriginalInput(const FEIOriginalCameraInput& In) { Original = In; }
 	// CameraRig.edge != ZERO: the pointer at a screen edge scrolls the original-style camera this frame.
@@ -99,8 +98,10 @@ public:
 	void Follow(AActor* Target);
 	// Jumps to a distance (cm), clamped to the zoom range.
 	void SetDistance(float Cm) { Distance = TargetDistance = FMath::Clamp(Cm, MinDistance, MaxDistance); }
-	bool IsFollowing() const { return Followed != nullptr; }
-	AActor* FollowedActor() const { return Followed; }
+	bool IsFollowing() const { return FollowTarget.IsValid(); }
+	AActor* FollowedActor() const { return FollowTarget.Get(); }
+	// An expired actor can be replaced by its next replica. An explicit pan cannot.
+	bool Detached() const { return FollowTarget.IsExplicitlyNull(); }
 	// cam_follow off: a Follow centres once instead (Godot center_on).
 	bool IsCentring() const { return bCentring; }
 	FVector CentringGoal() const { return CentreGoal; }
@@ -201,10 +202,8 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void CalcCamera(float DeltaTime, FMinimalViewInfo& OutResult) override;
-	void SetDirectTarget(AEIUnit* Unit, int32 Mode, float Heading, float Pitch);
-	// A co-op guest's direct view: its replica (an actor standing on its feet) and that actor's figure.
-	void SetDirectActor(AActor* Actor, class UEIFigureComponent* Figure, int32 Mode, float Heading, float Pitch);
-	bool HasDirectSubject() const { return (DirectTarget.IsValid() || DirectActor.IsValid()) && DirectMode >= 2; }
+	void SetDirectActor(AActor* Actor, int32 Mode, float Heading, float Pitch);
+	bool HasDirectSubject() const { return DirectActor.IsValid() && DirectMode >= 2; }
 	// CL-415: a direct view's subject (the host's unit or a guest's replica; null outside a direct view) and the view's
 	// aim. direct_control.gd keeps the rig on the subject, so the listener hears from it and faces the view.
 	const AActor* DirectSubject() const;
@@ -224,9 +223,7 @@ public:
 private:
 
 private:
-	TWeakObjectPtr<AEIUnit> DirectTarget;
 	TWeakObjectPtr<AActor> DirectActor;
-	TWeakObjectPtr<class UEIFigureComponent> DirectFigure;
 	int32 DirectMode = 1;
 	float DirectYaw = 0.0f, DirectPitch = -7.0f, ShoulderDistance = 360.0f;
 	TOptional<FVector> DirectEyeOffset;
@@ -263,7 +260,7 @@ private:
 	TObjectPtr<AEIMapActor> Map;
 
 	UPROPERTY(Transient)
-	TObjectPtr<AActor> Followed;
+	TWeakObjectPtr<AActor> FollowTarget;
 	// The followed actor this view ticks after, so it reads where that actor stands this frame.
 	TWeakObjectPtr<AActor> TicksAfter;
 

@@ -1,12 +1,16 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICamp.h"
+#include "EICoopBroadcast.h"
 #include "EIPlayerSwap.h"
 #include "EICoopSessionSubsystem.h"
 #include "EICoopSessionCharacter.h"
+#include "EICoopViewWire.h"
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionPlayGameMode.h"
 #include "EICoopSessionState.h"
 #include "EICoopSessionGameplayState.h"
+#include "EICoopSessionGameplayWire.h"
+#include "EICoopTestSeat.h"
 #include "EICoopInternal.h"
 #include "EICoopGuest.h"
 #include "EIDaylightSubsystem.h"
@@ -38,6 +42,39 @@
 #include "Misc/PackageName.h"
 #include "Misc/ScopeExit.h"
 #include "UObject/Package.h"
+
+bool EICoopTestSeat::ActivateGuest(UEICoopSessionSubsystem& Session, FEICoopSessionAuthority& A,
+    AEICoopSessionPlayerController* Guest)
+{
+    auto& Game = *A.Gameplay;
+    const auto* Mode = Game.Mode.Get();
+    for (auto& Peer : A.Peers)
+    {
+        if (Peer->Controller.Get() != Guest) continue;
+        if (!Session.IsRosterAcknowledged(Guest) &&
+            (!Peer->Delivery->target(A.Epoch, A.Revision) || !Session.Acknowledge(Guest, A.Epoch, A.Revision))) return false;
+        const uint64 Handle = Peer->Handle.value;
+        auto& Delivery = Game.Peers.FindChecked(Handle);
+        auto& H = Delivery.Header;
+        H.Epoch = int64(A.Epoch);
+        H.Roster = int64(A.Revision);
+        H.Baseline = A.NextBaseline++;
+        H.Serial = Game.Serial;
+        H.LocalOwner = Peer->Owner.value;
+        H.Owned = Game.OwnerEntity.FindRef(H.LocalOwner);
+        H.Host = Game.Host;
+        H.Count = Game.EntityIds.Num();
+        H.Zone = H.Map = H.Mob = Mode->CurrentZone;
+        Delivery.Stage = 3;
+        if (!Delivery.Permit.target(EICoopSessionWire::Header(H))
+            || !Session.GameplayAcknowledge(Guest, H.Epoch, H.Baseline, H.Roster, H.Serial)
+            || !Delivery.Activation.flush([] { return true; }, [] {})
+            || !Game.Core->baseline_ready(Handle, A.Epoch)) return false;
+        Delivery.Ready = true;
+        return true;
+    }
+    return false;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopTravelRefusalTest, "CursedLands.Coop.Session.TravelRefusal",
     EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -1063,7 +1100,15 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
                     Peer.Delivery->target(A.Epoch, A.Revision) && Session->Acknowledge(Endpoint, A.Epoch, A.Revision))) return false;
             }
             TMap<int64, AEIUnit*> Deployed;
-            ON_SCOPE_EXIT { for (const auto& Pair : Deployed) Pair.Value->Destroy(); };
+            ON_SCOPE_EXIT
+            {
+                // This fixture never ticks the grid between worlds. Give the next deployment its cells back.
+                for (const auto& Pair : Deployed)
+                {
+                    Grid->SetAbsent(Pair.Value, true);
+                    Pair.Value->Destroy();
+                }
+            };
             const TArray<int64> Order = bPending ? TArray<int64>{2, 1} : TArray<int64>{1, 2};
             for (const int64 Owner : Order)
             {
@@ -1159,6 +1204,94 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
                 TestEqual(Tag + TEXT(" one private purse pays the scheduled toll"), A.Guests[2].Money, 1002 - Toll.money);
                 TestEqual(Tag + TEXT(" the due timer applies only the ordinary debt"), Deployed[2]->ExperienceDebt, Fallen.ExperienceDebt + Toll.debt);
             }
+            if (Case == ECheckpointCase::Connected)
+            {
+                // In camp CharacterForOrder sends zero for the player's own hero. A second press is in
+                // flight when the story changes the party, before this client can acknowledge its new body.
+                TGuardValue<std::string> InVillage(Day->Zone.type, "brief");
+                auto* Player = Endpoints.FindChecked(1);
+                auto& Delivery = Game.Peers.FindChecked(101);
+                const FString Potion = TEXT("tiny potion 1");
+                auto& Personal = A.Guests.FindChecked(1);
+                if (!TestTrue(TEXT("the guest is active at camp with its own purse"),
+                    Personal.bOwnPurse && Personal.RoleParty.IsEmpty() && EICoopTestSeat::ActivateGuest(*Session, A, Player))) return false;
+                const int64 OldEntity = Delivery.Header.Owned;
+                const int32 HostCount = GS->Bag.FindRef(Potion);
+                const int32 OldCount = Personal.Bag.FindRef(Potion);
+                Deployed[1]->QuickItems = {Potion, Potion};
+                FEICoopGuestOrder Press;
+                Press.Kind = uint8(ei::coopguest::Order::Press);
+                Press.Character = 0;
+                Press.A = Potion;
+                Press.B = TEXT("belt");
+                Press.Sequence = Personal.LastOrder + 1;
+                Session->GuestOrder(Player, Press);
+                if (!TestTrue(TEXT("the active camp press moves exactly one potion to the guest bag"),
+                    Deployed[1]->QuickItems.Num() == 1 && Deployed[1]->QuickItems[0] == Potion
+                    && Personal.Bag.FindRef(Potion) == OldCount + 1)) return false;
+
+                ++Press.Sequence;
+                const FString RoleName = Data->CampaignId() == TEXT("lost_in_astral") ? TEXT("Shaina") : TEXT("HeroAlone");
+                TGuardValue<FString> NewParty(Mode->CurrentParty, RoleName);
+                // The returning role has the same item. Its own bag is distinct from the original hero's.
+                Personal.RoleRecords.Add(RoleName, Fresh).QuickItems = {Potion, Potion};
+                Personal.RoleBags.FindOrAdd(RoleName).Add(Potion, 3);
+                TGuardValue<FString> OtherAlreadyHere(A.Guests.FindChecked(2).RoleParty, RoleName);
+                Session->SyncGuestRoles(*Mode);
+                const int64 NewEntity = Game.OwnerEntity.FindRef(1);
+                auto* Replacement = Game.Entities.FindRef(NewEntity).Get();
+                if (Replacement) Deployed[1] = Replacement; // the fixture destroys the current body on exit
+                if (!TestTrue(TEXT("the role replaced the hero before its next baseline was acknowledged"),
+                    Session->GameplayReady() && !Delivery.Ready && NewEntity != OldEntity && Replacement
+                    && Personal.RoleParty == RoleName && Personal.NormalBag.FindRef(Potion) == OldCount + 1
+                    && Replacement->QuickItems.Num() == 2 && Replacement->FindQuick(Potion) == 0
+                    && Personal.Bag.FindRef(Potion) == 3)) return false;
+                const auto Refused = A.OrdersRefused;
+                Session->GuestOrder(Player, Press);
+                TestEqual(TEXT("the old role press is refused"), A.OrdersRefused, Refused + 1);
+                TestEqual(TEXT("the refused press still advances the inventory acknowledgement"), Personal.LastOrder, Press.Sequence);
+                TestEqual(TEXT("the old press leaves the new belt alone"), Replacement->QuickItems.Num(), 2);
+                TestEqual(TEXT("the old press leaves the new bag alone"), Personal.Bag.FindRef(Potion), 3);
+
+                // The player can finish a movie or dialogue and close a shop without an active character.
+                const auto BeforeClose = A.OrdersRefused;
+                const auto Seen = A.OrdersSeen;
+                FEICoopGuestOrder Close;
+                Close.Sequence = Press.Sequence + 1;
+                {
+                    TGuardValue<int64> Movie(Session->MovieActive, 4321);
+                    TGuardValue<TSet<int64>> Waiting(Session->MovieWait, {0, 1});
+                    TGuardValue<int32> Acks(EICoopBroadcast::Counts().Acks, 0);
+                    Close.Kind = uint8(ei::coopguest::Order::MovieDone);
+                    Close.Entity = Session->MovieActive;
+                    Session->GuestOrder(Player, Close);
+                    TestTrue(TEXT("the guest's movie ends while the host's continues"),
+                        Session->MovieWait.Num() == 1 && Session->MovieWait.Contains(0) && EICoopBroadcast::Counts().Acks == 1);
+                }
+                ++Close.Sequence;
+                Close.Entity = 0;
+                Close.Kind = uint8(ei::coopguest::Order::DialogDone);
+                Close.A = TEXT("b.role.closed");
+                Session->GuestOrder(Player, Close);
+                ++Close.Sequence;
+                Personal.OpenShop = 88;
+                Close.Kind = uint8(ei::coopguest::Order::Trading);
+                Session->GuestOrder(Player, Close);
+                TestTrue(TEXT("the pending role can send a dialogue close and leave the old shop"),
+                    !Personal.OpenShop && Personal.LastOrder == Close.Sequence
+                    && A.OrdersSeen == Seen + 3 && A.OrdersRefused == BeforeClose);
+
+                if (!TestTrue(TEXT("the replacement can acknowledge and activate its own field"), EICoopTestSeat::ActivateGuest(*Session, A, Player))) return false;
+                Session->GuestOrder(Player, Press);
+                TestEqual(TEXT("a duplicate stays consumed after activation"), Personal.LastOrder, Close.Sequence);
+                Press.Sequence = Close.Sequence + 1;
+                Session->GuestOrder(Player, Press);
+                TestTrue(TEXT("a fresh press on the active role moves exactly one potion"),
+                    Replacement->QuickItems.Num() == 1 && Replacement->QuickItems[0] == Potion
+                    && Personal.Bag.FindRef(Potion) == 4 && Personal.LastOrder == Press.Sequence);
+                TestEqual(TEXT("the parked hero keeps its own bag"), Personal.NormalBag.FindRef(Potion), OldCount + 1);
+                TestEqual(TEXT("the host's potions never move"), GS->Bag.FindRef(Potion), HostCount);
+            }
             TestEqual(Tag + TEXT(" does not charge the host purse"), GS->Money, 5000);
         }
 
@@ -1206,6 +1339,58 @@ bool FEICoopTravelRefusalTest::RunTest(const FString& Parameters)
             auto* Lmp = Instance->GetSubsystem<UEILmpSubsystem>();
             if (!TestNotNull(TEXT("LMP subsystem"), Lmp)) return false;
             TGuardValue<bool> LmpOn(Lmp->bActive, true);
+            // The same multiplayer character as the host and arriving at a held zone's entrance.
+            // Campaign heroes keep their prototype's face. A network character has its chosen build.
+            {
+                ei::lmp::Character Choice;
+                if (!TestTrue(TEXT("the LMP editor builds a character"), Lmp->NewCharacter(TEXT("Human Hero"), Choice))) return false;
+                Choice.name = "Dara";
+                Choice.str = 15;
+                Choice.dex = 35;
+                Choice.intel = 25;
+                Choice.height = .9f;
+                ei::lmp::reshape(Choice);
+                FEISavedUnit Chosen, Arrived;
+                if (!TestTrue(TEXT("the chosen build reaches the LMP record"), Lmp->MakeRecord(Choice, Chosen, Error))) return false;
+                const auto* ChosenModel = Data->Model(Chosen.LookTemplate);
+                if (!TestNotNull(TEXT("the chosen model"), ChosenModel)) return false;
+                for (const auto& Part : ChosenModel->parts)
+                    if (ei::unitBodyPart(Part.name, Part.hasFig)) Chosen.LookParts.Add(UTF8_TO_TCHAR(Part.name.c_str()));
+                if (!TestFalse(TEXT("authored body parts"), Chosen.LookParts.IsEmpty())) return false;
+                Chosen.LookTexture = TEXT("default0");
+                FEIUnitSpawn HostSpawn;
+                if (!TestTrue(TEXT("the host shapes its saved character"), Lmp->ShapeHero(HostSpawn, &Chosen))) return false;
+                HostSpawn.Location = Leader->FeetLocation() + FVector(-500, -500, 0);
+                auto* Native = AEIPlayGameMode::SpawnUnitIn(World, HostSpawn, true);
+                if (!TestNotNull(TEXT("host's multiplayer figure"), Native)) return false;
+                ON_SCOPE_EXIT { Native->Destroy(); };
+                Mode->ApplyRecord(Native, Chosen);
+                const FVector Entrance = Leader->FeetLocation() + FVector(800, -800, 0);
+                auto* Traveller = EICoopSessionCharacter::DeployArrival(*Mode, 1, Chosen, Arrived, Error, &Entrance);
+                if (!TestNotNull(FString(TEXT("arriving multiplayer figure: ")) + Error, Traveller)) return false;
+                ON_SCOPE_EXIT { Traveller->Destroy(); };
+                const auto Local = EICoopViewWire::Capture(*Native, 1, 0).Look;
+                const auto Published = EICoopViewWire::Capture(*Traveller, 2, 1);
+                const auto& Remote = Published.Look;
+                const auto ReplicaLook = EICoopViewWire::FromAppearance(EICoopViewWire::Decode(Published, 1).appearance);
+                TestTrue(TEXT("the replica receives the complete arriving look"), EICoopViewWire::SameLook(ReplicaLook, Remote));
+                TestTrue(TEXT("the custom build differs from the campaign face"),
+                    !Chosen.LookComplexion.Equals(Native->Stats.Complexion, 1.e-4));
+                TestTrue(TEXT("the host publishes its chosen face"),
+                    !Local.PortraitTemplate.IsEmpty() && Local.PortraitComplexion.Equals(Chosen.LookComplexion, 1.e-4));
+                TestTrue(TEXT("the travelling body and the next save keep the build"),
+                    Remote.Complexion.Equals(Chosen.LookComplexion, 1.e-4) && Arrived.LookComplexion.Equals(Chosen.LookComplexion, 1.e-4));
+                TestTrue(TEXT("host restores the chosen texture and parts"),
+                    Local.Texture == Chosen.LookTexture && Local.Parts == Chosen.LookParts);
+                TestTrue(TEXT("guest restores the chosen texture and parts"),
+                    Remote.Texture == Chosen.LookTexture && Remote.Parts == Chosen.LookParts);
+                TestTrue(TEXT("the next deployment keeps the saved texture and parts"),
+                    Arrived.LookTexture == Chosen.LookTexture && Arrived.LookParts == Chosen.LookParts);
+                TestTrue(TEXT("the arriving character carries the same outfit"),
+                    Remote.Weapons == Local.Weapons && Remote.Armors == Local.Armors && Remote.Voice == Local.Voice);
+                TestEqual(TEXT("the guest publishes the same portrait model"), Remote.PortraitTemplate, Local.PortraitTemplate);
+                TestTrue(TEXT("the guest publishes the same face shape"), Remote.PortraitComplexion.Equals(Local.PortraitComplexion, 1.e-4));
+            }
             TGuardValue<TArray<TObjectPtr<AEIUnit>>> LmpParty(Mode->Party, {});
             Mode->Party.Add(Leader);
             if (!TestTrue(TEXT("LMP return fixture starts a session"), StartSession())) return false;

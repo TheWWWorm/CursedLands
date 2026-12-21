@@ -36,7 +36,8 @@ void EIViewportSmoke::Tick(AEIPlayGameMode& Mode, float Elapsed, float PlaySecon
 		if (OverLoadStep == 0 && Elapsed >= PlaySeconds * 0.3f)
 		{
 			bOverLoadSaved = Mode.SaveToSlot(OverLoadSlot, TEXT("Over load"));
-			Mode.GameOver(TEXT("game_over"), TEXT("game_over_msg"), false);
+			// A scripted failure persists even if a hero is still alive.
+			Mode.GameOver(TEXT("game_over"), TEXT("game_over_msg"), FParse::Param(FCommandLine::Get(), TEXT("EIPlayScriptFailure")));
 			OverLoadStep = 1;
 			OverLoadAt = Now;
 		}

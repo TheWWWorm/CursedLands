@@ -25,7 +25,7 @@
 #include "Misc/ScopeExit.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIHoverOutlineTest, "CursedLands.Campaign.Selection.HoverOutline",
-	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
 
 bool FEIHoverOutlineTest::RunTest(const FString& Parameters)
 {
@@ -119,6 +119,7 @@ bool FEIHoverOutlineTest::RunTest(const FString& Parameters)
 	FSceneViewProjectionData Facing = ViewAt(0.0);
 	Marks->UpdateOutlineAreas(&Facing);
 	const TArray<FVector4f> Areas = Marks->OutlineAreas();
+	if (!TestEqual(TEXT("the outline supplies four areas"), Areas.Num(), 4)) return false;
 	AddInfo(FString::Printf(TEXT("facing: area0 %s, %.3f of the view"), *Areas[0].ToString(), Covered()));
 	FVector2D Centre;
 	FSceneView::ProjectWorldToScreen(Unit->GetActorLocation(), Facing.GetConstrainedViewRect(), Facing.ComputeViewProjectionMatrix(), Centre);
@@ -199,7 +200,7 @@ bool FEIHoverOutlineTest::RunTest(const FString& Parameters)
 // the outline's place, and the unbound volume spread that grid over the whole view on every hover and loot. An
 // outline without shaders for the renderer is not drawn at all, and the scene shows.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIOutlineNeedsShadersTest, "CursedLands.Campaign.Selection.OutlineNeedsShaders",
-	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
 
 bool FEIOutlineNeedsShadersTest::RunTest(const FString& Parameters)
 {

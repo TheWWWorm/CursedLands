@@ -3,6 +3,7 @@
 // hiring a companion whose unit is not in the zone (session.gd merc_changed,
 // _find_merc_record), on AEIPlayGameMode.
 #include "Dom/JsonObject.h"
+#include "EIUnitView.h"
 #include "EIGameData.h"
 #include "EIGameplaySettings.h"
 #include "EIGridNav.h"
@@ -218,12 +219,7 @@ void AEIPlayGameMode::RestoreDetached(const UEISaveGame& Save,TFunction<void(AEI
 		// restore_zone: the record where it stood, its id by its name (scripts
 		// and a rehire find "merc<N>" by name) unless a unit here has it.
 		FEIUnitSpawn M;
-		M.Template = P.LookTemplate;
-		M.Texture = P.LookTexture;
-		M.Prototype = P.Prototype;
-		M.Name = P.MobName;
-		M.Parts = P.LookParts;
-		M.Complexion = P.LookComplexion;
+		EIUnitView::RestoreLook(P, M);
 		M.Side = P.Side;
 		M.ImportStats = P.ImportStats;
 		M.bImportSpells = P.bImportSpells;
@@ -261,12 +257,7 @@ void AEIPlayGameMode::RestoreLmpBodies(const UEISaveGame& Save)
 AEIUnit* AEIPlayGameMode::SpawnLmpBody(const FEISavedUnit& P)
 {
 	FEIUnitSpawn M;
-	M.Template = P.LookTemplate;
-	M.Texture = P.LookTexture;
-	M.Prototype = P.Prototype;
-	M.Name = P.MobName;
-	M.Parts = P.LookParts;
-	M.Complexion = P.LookComplexion;
+	EIUnitView::RestoreLook(P, M);
 	M.bHasArmors = M.bHasWeapons = true;
 	M.Armors = P.Armors;
 	M.Weapons = P.Weapons;

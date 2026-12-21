@@ -20,8 +20,6 @@
 #include "EIDaylightSubsystem.h"
 #include "EIDeathNotice.h"
 #include "EIFormats_campaignprofile.h"
-#include "EIFormats_progression.h"
-#include "EIFormats_revive.h"
 #include "EIFormats_netmenu.h"
 #include "EIFormats_script_identity.h"
 #include "EIGameData.h"
@@ -109,11 +107,6 @@ AEICoopSessionPlayerController* Guest(const UObject* Context)
 	if (!World || World->GetNetMode() != NM_Client || !EICoopSessionIdentity::MenuSession()) return nullptr;
 	const UGameInstance* Instance = World->GetGameInstance();
 	return Instance ? Cast<AEICoopSessionPlayerController>(Instance->GetFirstLocalPlayerController(const_cast<UWorld*>(World))) : nullptr;
-}
-bool CampAvailable(const UObject* Context)
-{
-	const auto* PC = Guest(Context);
-	return PC && PC->GuestCampAvailable();
 }
 FEICoopGuestScenery CaptureScenery(const AEIMapActor& Map, int64 Epoch, int64 Baseline, int64 LeverRevision, int64 ObjectRevision)
 {
@@ -230,17 +223,8 @@ bool ApplyScenery(AEIMapActor& Map, const FEICoopGuestScenery& S, bool bFresh, b
 				// CL-517: LeverSystem._sound on every peer, for the switches the host sounded (its row's count).
 				if (ei::coopguest::leverSounds(L->SwitchSounds, Row.SwitchSounds, bFresh)) L->PlaySwitchSound();
 				L->SwitchSounds = Row.SwitchSounds;
-				switch (ei::coopguest::leverApply(L->State(), L->IsMoving(), Row.State, Row.MotionKind != 0, bFresh))
-				{
-				case ei::coopguest::LeverApply::Resume:
-				case ei::coopguest::LeverApply::Settle:
-					L->Apply(Row);  // resumes the host's motion where it is, or settles at its pose
-					break;
-				default:
-					L->Rules.enabled = Row.bEnabled;
-					if (Row.Science.Num() == 3) L->Rules.science.assign(Row.Science.GetData(), Row.Science.GetData() + 3);
-					break;
-				}
+				const auto Motion = ei::coopguest::leverApply(L->State(), L->IsMoving(), Row.State, Row.MotionKind != 0, bFresh);
+				L->Apply(Row, Motion != ei::coopguest::LeverApply::Permission);
 			}
 	return bOk;
 }
@@ -259,8 +243,7 @@ bool Send(const UObject* Context, ei::coopguest::Order Kind, const FString& A, c
 	Order.Entity = Entity;
 	const auto* Camp = UEICampSubsystem::Get(Context);
 	Order.Shop = Camp ? Camp->ShopId : 0;
-	PC->SendGuestOrder(Order);
-	return true;
+	return PC->SendGuestOrder(Order);
 }
 bool PackBytes(const UScriptStruct* Type, const void* Value, TArray<uint8>& Out)
 {
@@ -907,54 +890,34 @@ bool ReadBring(const UObject* Context, const FString& Slot, const FString& Playe
 }
 }  // namespace EICoopGuest
 
-bool AEICoopSessionPlayerController::GuestCampAvailable() const
+static bool IsLocalMenuGuest(const AEICoopSessionPlayerController& Guest)
 {
-	// Session.camp_available: a village or the open route map, the same rule as the host's (no living-party
-	// condition; Godot has none, ONE-swap).
-	return ei::progression::campAvailable(GuestState.bVillage, GuestState.bMapOpen);
+	return Guest.GetNetMode() == NM_Client && Guest.IsLocalController() && EICoopSessionIdentity::MenuSession();
 }
+
 const FEICoopGuestView* AEICoopSessionPlayerController::GuestEnemyBarView() const
 {
-	const int64 Own = GuestOwnEntity();
-	if (Own <= 0 || GetNetMode() != NM_Client || !IsLocalController() || !EICoopSessionIdentity::MenuSession()
-		|| GuestState.TutorialHero != Own || GuestState.TutorialEpoch != PendingGameplay.Epoch
-		|| GuestState.EnemyBarBaseline != PendingGameplay.Baseline
+	if (!IsLocalMenuGuest(*this) || !GuestState.MatchesField(ReplicaEpoch(), GuestOwnEntity(), PendingGameplay.Baseline)
 		|| GuestState.EnemyBarEngaged.Num() > int32(ei::coopgame::MaxRows)
 		|| GuestState.EnemyBarOutgoing.Num() > int32(ei::coopgame::MaxRows) || GuestState.EnemyBarIncoming.Num() > int32(ei::coopgame::MaxRows)
 		|| GuestState.EnemyBarPartyHostile.Num() > int32(ei::coopgame::MaxRows) || GuestState.EnemyBarActing.Num() > int32(ei::coopgame::MaxRows)) return nullptr;
 	return &GuestState;
 }
 
-void AEICoopPlayerController::SeatRefreshInputUse()
-{
-	// FieldInputUse's guest feed (CL-440). Transport: this seat has no input observer of the host's kind, so the pad's
-	// drive (PadInput.active) is read in here; the pointer and touches come in through RecordGuestEnemyBarPointer.
-	const auto* Pad = UEIGamepadSubsystem::Get(this);
-	if (Pad && Pad->Driving()) GuestEnemyBarInput.gamepad();
-	else GuestEnemyBarInput.pad = false;
-}
-
-void AEICoopSessionPlayerController::RecordGuestEnemyBarPointer(const FVector2D& Delta, bool bTouch)
-{
-	if (UEIGamepadSubsystem::KeyBridge()) return;
-	const double Now = FPlatformTime::Seconds();
-	if (bTouch) GuestEnemyBarInput.touching(Now);
-	else
-	{
-		const auto* Pad = UEIGamepadSubsystem::Get(this);
-		GuestEnemyBarInput.mouse(Delta.X, Delta.Y, Now, Pad && Pad->IgnoreMouse());
-	}
-}
-
 bool AEICoopSessionPlayerController::HUDPanelDetailsSupported() const
 {
-	return GetNetMode() == NM_Client && IsLocalController() && EICoopSessionIdentity::MenuSession()
-		&& HasGameplayBaseline() && GuestState.bPanelDetailsSupported;
+	return IsLocalMenuGuest(*this) && HasGameplayPresentation() && GuestState.bPanelDetailsSupported;
+}
+
+// The tab belongs to the displayed field. Requests and replies belong to an activated baseline.
+static bool CanQueryPanel(const AEICoopSessionPlayerController& Guest)
+{
+	return Guest.HasGameplayBaseline() && Guest.HUDPanelDetailsSupported();
 }
 
 void AEICoopSessionPlayerController::HUDRequestPanelDetails(int64 Entity)
 {
-	if (!HUDPanelDetailsSupported()) return;
+	if (!CanQueryPanel(*this)) return;
 
 	const auto* View = Entity > 0 ? ReadView(Entity) : nullptr;
 	WantedPanelEntity = View && View->alive && ei::unitview::canInspect(*View, uint64(PendingGameplay.Epoch)) ? Entity : 0;
@@ -964,7 +927,7 @@ void AEICoopSessionPlayerController::HUDRequestPanelDetails(int64 Entity)
 
 const FEICoopPanelDetails* AEICoopSessionPlayerController::HUDPanelDetails(int64 Entity) const
 {
-	if (!HUDPanelDetailsSupported() || Entity <= 0 || Entity != WantedPanelEntity || Entity != SentPanelRequest.entity)
+	if (!CanQueryPanel(*this) || Entity <= 0 || Entity != WantedPanelEntity || Entity != SentPanelRequest.entity)
 	{
 		return nullptr;
 	}
@@ -980,7 +943,7 @@ const FEICoopPanelDetails* AEICoopSessionPlayerController::HUDPanelDetails(int64
 
 void AEICoopSessionPlayerController::FlushGuestPanelDetails()
 {
-	if (!HUDPanelDetailsSupported()) return;
+	if (!CanQueryPanel(*this)) return;
 	const double Now = FPlatformTime::Seconds();
 	// A covered or suppressed HUD can stop drawing without an explicit tab change.
 	if (Now - LastPanelDraw > 2.0) WantedPanelEntity = 0;
@@ -1007,91 +970,31 @@ void AEICoopSessionPlayerController::ResetGuestPanelDetails()
 	PendingView.PanelDetails = {};
 }
 
-int64 AEICoopSessionPlayerController::GuestFieldActor() const
+bool AEICoopSessionPlayerController::SendGuestOrder(FEICoopGuestOrder& Order)
 {
-	const auto& Selected = HUDSelection().selected();
-	return GuestDirect.Entity ? GuestDirect.Entity : Selected.empty() ? 0 : int64(Selected.front());
-}
-
-bool AEICoopSessionPlayerController::GuestHasLivingActor()
-{
-	if (!HasGameplayBaseline()) return false;
-	const auto* Actor = HUDView(GuestFieldActor());
-	const auto Context = HUDContext();
-	return Actor && ei::unitview::canSelectOwned(*Actor, Context.player, Context.epoch);
-}
-
-bool AEICoopSessionPlayerController::GuestCanRevive(const ei::unitview::Record& Body)
-{
-	// CL-330: Game.revive_target through the rule every seat runs (ei::revive::helper: the host's ReviveTarget and the
-	// authority's ReviverFor, EIRevive.cpp); the guest supplies the facts of the host's rows. A party unit is one the
-	// row marks so (the host's companion has no owner) or a player's own; a helper this player may order is its own
-	// with the move order enabled (canRequest: the host's Obeys, a script block refuses loot and move alike).
-	using namespace ei::unitview;
-	const auto Facts = [](const Record& View)
-	{
-		ei::revive::Unit Fact;
-		Fact.id = View.identity.entity;
-		Fact.alive = View.alive;
-		Fact.visible = View.visible;
-		Fact.heroRecord = (View.targetTraits & trait(TargetTrait::PartyHero)) != 0;
-		Fact.party = View.party || View.identity.owner >= 0;
-		Fact.x = View.feet[0];
-		Fact.y = View.feet[1];
-		return Fact;
-	};
-	const auto Context = HUDContext();
-	std::vector<ei::revive::Unit> Helpers;
-	// Game.revive_target: any selected helper, in a direct view too (the host's SelectedReviver).
-	for (const uint64 Id : HUDSelection().selected())
-		if (const auto* Helper = HUDView(Id))
-		{
-			auto Fact = Facts(*Helper);
-			Fact.obeys = canRequest(*Helper, Context.player, Context.epoch, Action::Move);
-			Helpers.push_back(Fact);
-		}
-	return ei::revive::helper(Facts(Body), GuestState.bRevive, Helpers) >= 0;
-}
-
-void AEICoopSessionPlayerController::AddClickSelection(FEICoopGuestOrder& Order) const
-{
-	// Game.order_on issues a unit click to the whole selection and judges it against selected[0] (game.gd:1149-1158),
-	// from a direct view's interact too (direct_control.gd:738): the authority's GuestClick orders this list and judges
-	// against its first, as the host's OrderOn does with its Selected (CL-428). A direct view used to send none, so the
-	// authority ordered, and looked for a reviver among, the leader alone.
-	if (ei::coopguest::Order(Order.Kind) != ei::coopguest::Order::Click) return;
-	for (uint64 Id : HUDSelection().selected()) Order.Selection.Add(int64(Id));
-}
-
-void AEICoopSessionPlayerController::SendGuestOrder(FEICoopGuestOrder& Order)
-{
-	if (EICoopMenuDriver::HoldWeaponOrder(Order)) return;
+	if (EICoopMenuDriver::HoldWeaponOrder(Order)) return false;
+	if (ei::coopguest::characterOrder(ei::coopguest::Order(Order.Kind)) && !SeatWorldLoaded()) return false;
 	// The camp acting for one of the player's companions names it (Camp.party_units(player)).
 	if (const UEICampSubsystem* Camp = UEICampSubsystem::Get(this); Camp && Camp->IsOpen() && ei::coopguest::characterOrder(ei::coopguest::Order(Order.Kind)))
 		Order.Character = Camp->CharacterForOrder();
-    else if(ei::coopguest::fieldActorOrder(ei::coopguest::Order(Order.Kind))) {
-        const int64 Acting=Order.Character ? Order.Character : GuestFieldActor();
-        const auto* View=Acting?HUDView(Acting):nullptr;
-        const auto Context=HUDContext();
-        if(!View || !ei::unitview::canSelectOwned(*View,Context.player,Context.epoch))return;
-        Order.Character=Acting;
-        AddClickSelection(Order);
-    }
+	else if (ei::coopguest::fieldActorOrder(ei::coopguest::Order(Order.Kind)))
+	{
+		const auto* View = HUDView(Order.Character);
+		const auto Context = HUDContext();
+		if (!View || !ei::unitview::canSelectOwned(*View, Context.player, Context.epoch)) return false;
+	}
 	Order.Sequence = ++GuestSequence;
 	ServerGuestOrder(Order);
+	return true;
 }
-AEILever* AEICoopSessionPlayerController::SeatPointerLever()
-{
-    float X = 0.0f, Y = 0.0f;
-    return HUDPointer(X, Y) ? EIPickLever(*this, X, Y) : nullptr;
-}
-bool AEICoopSessionPlayerController::SeatClickOrder(uint64 Unit, AActor* Body, bool bAdd, bool bDouble, const FVector* Ground, AEILever* Lever)
+bool AEICoopSessionPlayerController::SeatClickOrder(uint64 Unit, const TArray<uint64>& Units, bool bAdd, bool bDouble, const FVector* Ground, AEILever* Lever)
 {
 	// The authority's ApplyClickOrder for this player (GuestClick): the unit, Shift (add), the double click, the pointer's
 	// ground and the usable lever under it, so its move goal and lever are the host's own click's (CL-338/346).
 	if (!EICoopSessionIdentity::MenuSession() || GetNetMode() != NM_Client || !Unit) return false;
 	FEICoopGuestOrder Order;
 	Order.Kind = uint8(ei::coopguest::Order::Click);
+	Order.SetActors(Units);
 	Order.Entity = int64(Unit);
 	Order.bFlag = bDouble;
 	Order.Number = bAdd ? 1 : 0;
@@ -1100,90 +1003,50 @@ bool AEICoopSessionPlayerController::SeatClickOrder(uint64 Unit, AActor* Body, b
 	Order.Lever = Lever ? Lever->Nid : 0;
 	const auto* Camp = UEICampSubsystem::Get(this);
 	Order.Shop = Camp ? Camp->ShopId : 0;
-	SendGuestOrder(Order);
-	return true;
+	return SendGuestOrder(Order);
 }
-bool AEICoopSessionPlayerController::SeatUseLever(AEILever& Lever, bool bRun)
-{
-	if (!EICoopGuest::IsGuest(this) || !GuestFieldInteractionAllowed()) return false;
-	GuestUseLever(Lever, bRun, false);
-	++GuestLeverOrders;
-	return true;
-}
-void AEICoopSessionPlayerController::GuestUseLever(const AEILever& Lever, bool bRun, bool bFirstOnly)
+
+bool AEICoopSessionPlayerController::SeatUseLever(AEILever& Lever, bool bRun, const TArray<uint64>& Units)
 {
 	FEICoopGuestOrder Order;
 	Order.Kind = uint8(ei::coopguest::Order::Lever);
 	Order.Entity = Lever.Nid;
 	Order.bFlag = bRun;
-	// Game.order_on's use_lever names the selection, in a direct view too, as the host's OrderLeverUse (CL-358).
-	if (!bFirstOnly)
-		for (uint64 Id : HUDSelection().selected()) Order.Selection.Add(int64(Id));
-	SendGuestOrder(Order);
+	Order.SetActors(Units);
+	return SendGuestOrder(Order);
 }
 
-
-bool AEICoopSessionPlayerController::GuestLeverTip(float X, float Y, TArray<FString>& Lines) const
-{
-	return FieldLeverTip(X, Y, Lines);
-}
-
-bool AEICoopSessionPlayerController::SeatLeverTipReady() const { return HasGameplayBaseline() && GuestInventoryReady(); }
-bool AEICoopSessionPlayerController::SeatChoiceArmed() const { return !HUDSelection().pendingSpell().empty() || !GuestBelt.IsEmpty(); }
-bool AEICoopSessionPlayerController::SeatPointerOnUnit() const { return HUDUnderCursor() != 0; }
 bool AEICoopSessionPlayerController::SeatFieldSession() const
 {
 	// FieldControlReady's guest primitive (CL-426): this machine's own guest seat with the host's baseline in hand
 	// (transport: a guest's field is the session's world only once the authority's world has reached it).
 	return IsLocalController() && GetNetMode() == NM_Client && HasGameplayBaseline();
 }
-bool AEICoopSessionPlayerController::SeatHoverPersona(int64& ScriptId) const
+const int64* AEICoopSessionPlayerController::SeatPersona(uint64 Unit) const
 {
-	// The host's decided persona (PublishGuest: UEIBriefingSubsystem::VillagePersonaReady) for the unit under the
-	// pointer, while its row shows it living and visible.
-	const int64 Target = HUDUnderCursor();
-	const auto* View = const_cast<AEICoopSessionPlayerController*>(this)->HUDView(Target);
-	const int64* Found = GuestState.VillagePersonas.Find(Target);
-	if (!View || !View->alive || !View->visible || !Found) return false;
-	ScriptId = *Found;
-	return true;
+	return GuestState.VillagePersonas.Find(int64(Unit));
 }
 
-bool AEICoopSessionPlayerController::SeatLeverSkill(uint64 Unit, float& Out) const
+std::vector<int> AEICoopSessionPlayerController::SeatLeverQuestIds() const
 {
-	// The host's StealValue for each of this player's units (PublishGuest's LeverSkills).
-	const float* Skill = GuestState.LeverSkills.Find(int64(Unit));
-	if (Skill) Out = *Skill;
-	return Skill != nullptr;
+	std::vector<int> Ids;
+	Ids.reserve(GuestState.LeverQuestIds.Num());
+	for (const int32 Id : GuestState.LeverQuestIds) Ids.push_back(Id);
+	return Ids;
 }
 
-void AEICoopSessionPlayerController::SeatLeverQuestIds(TArray<int32>& Out) const
+void AEICoopSessionPlayerController::SeatStealOn(uint64 Thief, uint64 Unit, AActor* Body, bool bDouble)
 {
-	for (const auto Id : GuestState.LeverQuestIds) Out.Add(int32(Id));
-}
-
-bool AEICoopSessionPlayerController::SeatScienceVictim(uint64 Unit, const AActor* Body) const
-{
-	// The host's record of it: living and not of the players (its party flag is the unit's bPlayerUnit).
-	const auto* V = const_cast<AEICoopSessionPlayerController*>(this)->HUDView(int64(Unit));
-	return V && V->alive && !V->party;
-}
-void AEICoopSessionPlayerController::SeatStealOn(uint64 Unit, AActor* Body, bool bDouble)
-{
-	// The order names its thief, the first selected unit (SendGuestOrder's field actor); the authority steals.
-	if (!GuestFieldInteractionAllowed()) return;
-	EICoopGuest::Send(this, ei::coopguest::Order::Steal, FString(), FString(), FString(), TArray<FString>(), TArray<FString>(), bDouble, int64(Unit));
-	++GuestStealOrders;
-}
-void AEICoopSessionPlayerController::SeatScienceLever(AEILever& Lever, bool bDouble)
-{
-	if (!GuestFieldInteractionAllowed()) return;
-	GuestUseLever(Lever, bDouble, true);
-	++GuestLeverOrders;
+	FEICoopGuestOrder Order;
+	Order.Kind = uint8(ei::coopguest::Order::Steal);
+	Order.Character = int64(Thief);
+	Order.Entity = int64(Unit);
+	Order.bFlag = bDouble;
+	if (SendGuestOrder(Order)) ++GuestStealOrders;
 }
 void AEICoopSessionPlayerController::ApplyGuestScenery(const TArray<uint8>& Payload)
 {
-	if (GetNetMode() != NM_Client || !IsLocalController() || !EICoopSessionIdentity::MenuSession() || !HasGameplayBaseline() || !ReplicaMap) return;
+	if (!IsLocalMenuGuest(*this) || !HasGameplayBaseline() || !ReplicaMap) return;
 	FEICoopGuestScenery S;
 	if (!EICoopGuest::Unpack(S, Payload) || !ei::coopguest::acceptScenerySnapshot(S.Epoch, S.Baseline, PendingGameplay.Epoch, PendingGameplay.Baseline,
 		S.LeverRevision, S.ObjectRevision, SceneryLeverRevision, SceneryObjectRevision, size_t(S.Levers.Num()), size_t(S.Objects.Num()), size_t(S.AddedMobs.Num())))
@@ -1209,10 +1072,6 @@ void AEICoopSessionPlayerController::ApplyGuestScenery(const TArray<uint8>& Payl
 	if (S.LeverRevision >= 0) SceneryLeverRevision = S.LeverRevision;
 	if (S.ObjectRevision >= 0) SceneryObjectRevision = S.ObjectRevision;
 	++GuestSceneries;
-}
-bool AEICoopSessionPlayerController::HUDAcceptsDead() const
-{
-	return EICoopSessionIdentity::MenuSession() && GetNetMode() == NM_Client;
 }
 int64 AEICoopSessionPlayerController::GuestOwnEntity() const
 {
@@ -1263,13 +1122,19 @@ void AEICoopSessionPlayerController::ClientGuestView_Implementation(int64 Epoch,
 		UE_LOG(LogTemp, Warning, TEXT("Session guest view refused: %d bytes"), Payload.Num());
 		return;
 	}
-	if (!View.bPanelDetailsSupported || !View.PanelDetails.IsValid()) View.PanelDetails = {};
-	PendingView = MoveTemp(View);
-	bPendingView = true;
-	GuestViewEpoch=Epoch;GuestViewSerial=Serial;
-	ApplyGuestView();
-	// Accepted into the bounded latest-state slot, even if a newer local order
-	// temporarily prevents its application. No queue of obsolete views is kept.
+	GuestViewEpoch = Epoch;
+	GuestViewSerial = Serial;
+	// Independent travel can reuse both the epoch and the hero number. Lane zero is ordered:
+	// the first view of this field drains all older views. Later story changes can precede
+	// their actors and wait in the pending slot without a new field stamp.
+	if (bGuestInventoryReady || View.MatchesField(ReplicaEpoch(), GuestOwnEntity(), PendingGameplay.Baseline))
+	{
+		if (!View.bPanelDetailsSupported || !View.PanelDetails.IsValid()) View.PanelDetails = {};
+		PendingView = MoveTemp(View);
+		bPendingView = true;
+		ApplyGuestView();
+	}
+	// A consumed view frees the sender's latest-state window even when the party changed.
 	ServerGuestViewAck(Epoch,Serial);
 }
 void AEICoopSessionPlayerController::ServerGuestViewAck_Implementation(int64 Epoch,int64 Serial)
@@ -1280,7 +1145,7 @@ void AEICoopSessionPlayerController::ApplyGuestView()
 {
 	if (!bPendingView) return;
 	// An answer older than the player's last order would undo what it just did.
-	if (PendingView.Acknowledged < GuestSequence) return;
+	if (PendingView.Acknowledged < GuestSequence || WaitingForParty()) return;
 	auto* GS = GetWorld()->GetGameState<AEIPlayGameState>();
 	if (!GS) return;
 	bPendingView = false;
@@ -1324,22 +1189,16 @@ void AEICoopSessionPlayerController::EndPlay(const EEndPlayReason::Type Reason)
 {
 	ResetProjectileVisuals();
 	GuestRemoveMenus();
-	// The notice's texture goes with this controller; the viewport outlives both.
-	if (GuestNotice.IsValid())
-	{
-		if (UGameViewportClient* Viewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr) Viewport->RemoveViewportWidgetContent(GuestNotice.ToSharedRef());
-		GuestNotice.Reset();
-	}
 	Super::EndPlay(Reason);
 }
 void AEICoopSessionPlayerController::GuestCloseScreens()
 {
 	if (auto* Camp = UEICampSubsystem::Get(this)) Camp->Close();
 	if (GuestMap) GuestMap->Close();
-	GuestCloseMenu();
+	FieldCloseEscMenu();
 	// The menu's close leaves the leave box and the objectives screen (CL-379, as the host's); the sweep closes them.
-	if (GuestLeaveBoxUp()) GuestBox->Answer(false);
-	if (GuestObjectiveScreen.IsValid() && GuestObjectiveScreen->IsUp()) GuestObjectiveScreen->Close();
+	AnswerLeaveBox(false);
+	if (const auto Page = FieldObjectives()) Page->Close(true);
 	GuestBelt.Reset();
 	if (auto* Hud = Cast<AEIHUD>(GetHUD())) Hud->SetJournal(false);
 	if (GuestNotice.IsValid())
@@ -1356,7 +1215,7 @@ void AEICoopSessionPlayerController::ShowGuestGameOver(const FEICoopGuestEvent& 
 	TWeakObjectPtr<AEICoopSessionPlayerController> Self(this);
 	EIDeathNotices::ShowCoopGameOver(*this, GuestNotice, GuestNoticeTexture, Event.A, Event.B, Event.bFlag, [Self]
 	{
-		if (auto* PC = Self.Get()) PC->ServerSessionCommand(ei::netmenu::GuestLoadLatest);
+		if (auto* PC = Self.Get()) PC->FieldSubmitQuick(false, true);
 	});
 }
 void AEICoopSessionPlayerController::ApplyCorpsePools(const FEICoopGuestEvent& Event)
@@ -1455,7 +1314,6 @@ void AEICoopSessionPlayerController::ClientGuestEvent_Implementation(const FEICo
 	auto* Talk = UEIBriefingSubsystem::Get(this);
 	auto* Camp = UEICampSubsystem::Get(this);
 	auto* Frontend = UEICoopFrontend::Get(this);
-	const auto FieldMessage = [this](const FString& Text) {FieldSeatMessage(Text);};  // the host's lines too (CL-217)
 	++GuestEvents;
 	switch (Event.Kind)
 	{
@@ -1489,6 +1347,7 @@ void AEICoopSessionPlayerController::ClientGuestEvent_Implementation(const FEICo
 	case EEICoopGuestEvent::ScriptSound:
 		ApplyGuestScriptSound(Event);
 		break;
+	case EEICoopGuestEvent::Remark:
 	case EEICoopGuestEvent::Ack:
 		ApplyGuestAck(Event);
 		break;
@@ -1509,31 +1368,16 @@ void AEICoopSessionPlayerController::ClientGuestEvent_Implementation(const FEICo
 	case EEICoopGuestEvent::Shop: if (Camp) Camp->PresentShop(Event.Number);break;
 	case EEICoopGuestEvent::Travel:
 	{
-		// Session "travel": the map shows for everyone, the leader picks. GameHUD._show_travel.
-		if (!GuestMap)
+		auto Reply = AEITravelMap::FChoice::CreateWeakLambda(this, [this, Offer = Event.Entity](int32 Index)
 		{
-			FActorSpawnParameters Params;
-			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			GuestMap = GetWorld()->SpawnActor<AEITravelMap>(FVector::ZeroVector, FRotator::ZeroRotator, Params);
-			if (GuestMap)
-			{
-				GuestMap->bReadOnly = true;
-				TWeakObjectPtr<AEICoopSessionPlayerController> Self(this);
-				// The camp, Esc and objectives buttons: the host's binding (CL-367; GameHUD connects map.camp and
-				// map.menu on every seat); the guest supplies its objectives page and its Esc menu.
-				GuestMap->BindSeat([Self](const FString& Zone)
-				{
-					if (auto* PC = Self.Get()) PC->GuestTravelObjectives(Zone);
-				}, [Self]
-				{
-					if (auto* PC = Self.Get()) PC->GuestOpenMenu();
-				});
-			}
-		}
-		if (!GuestMap) break;
-		GuestMap->Open(Event.A, EICoopGuest::UnpackTravelOptions(Event), Event.Names2);
-		bShowMouseCursor = true;
-		GuestState.bMapOpen = true;
+			FEICoopGuestOrder Choice;
+			Choice.Kind = uint8(ei::coopguest::Order::Travel);
+			Choice.Entity = Offer;
+			Choice.Number = Index;
+			SendGuestOrder(Choice);
+		});
+		GuestState.bMapOpen = AEITravelMap::OpenForSeat(*this, GuestMap, Event.A, EICoopGuest::UnpackTravelOptions(Event),
+			Event.Names2, Event.bFlag, MoveTemp(Reply), Event.Entity);
 		break;
 	}
 	case EEICoopGuestEvent::TravelClose:
@@ -1541,13 +1385,12 @@ void AEICoopSessionPlayerController::ClientGuestEvent_Implementation(const FEICo
 		if (GuestMap) GuestMap->Close();
 		GuestState.bMapOpen = false;
 		break;
-	case EEICoopGuestEvent::Message: FieldMessage(EIText::Shown(Event.A));break;  // PAR-1f92ad9: in this seat's language
+	case EEICoopGuestEvent::Message: FieldSeatMessage(EIText::Shown(Event.A));break;  // PAR-1f92ad9: in this seat's language
 	case EEICoopGuestEvent::Swap: case EEICoopGuestEvent::States: EIPlayerSwap::ReadEvent(*this, Event);break;
 	case EEICoopGuestEvent::Movie: case EEICoopGuestEvent::MovieRelease: case EEICoopGuestEvent::Music: case EEICoopGuestEvent::Tutorial:
 	case EEICoopGuestEvent::EndOfGame: case EEICoopGuestEvent::Ending: case EEICoopGuestEvent::FormulaStop: EICoopBroadcast::ReadEvent(*this, Event);break;
 	case EEICoopGuestEvent::LootCopy:
-		FieldMessage(UEICoopSessionSubsystem::CopyText(this, Event));
-		FieldSeatSmileCopy();  // SmileFaces.copy, as the host's seat (PAR-b83b28f)
+		FieldSeatLootCopy(Event);
 		++GuestLootCopies;
 		break;
 	case EEICoopGuestEvent::Received:
@@ -1556,6 +1399,20 @@ void AEICoopSessionPlayerController::ClientGuestEvent_Implementation(const FEICo
 		FieldSeatPickedUp(Event.Names, Event.Numbers, Event.Number);
 		break;
 	}
+	case EEICoopGuestEvent::CastWait:
+		if (Event.Entity == PendingGameplay.Epoch && Event.Entities.Num() == 1)
+			FieldHoldSelfCast(uint64(Event.Entities[0]));
+		break;
+	case EEICoopGuestEvent::FieldLine:
+		if (Event.FieldLines.Num() == 1)
+			UEICoopFrontend::FieldNotice(GetWorld(), Event.FieldLines[0].Text, Event.FieldLines[0].Color);
+		break;
+	case EEICoopGuestEvent::FieldLog:
+		if (Event.Entity == PendingGameplay.Epoch && Event.A == PendingGameplay.Zone
+			&& Event.FieldLines.Num() <= AEIPlayGameState::MaxMessages && Event.Names.Num() == Event.Numbers.Num())
+			if (auto* GS = GetWorld()->GetGameState<AEIPlayGameState>())
+				GS->RestoreLog(Event.FieldLines, Event.Names, Event.Numbers);
+		break;
 	case EEICoopGuestEvent::GameOver: ShowGuestGameOver(Event);break;
 	case EEICoopGuestEvent::Dismiss: if (GuestNotice.IsValid() && GuestNotice->IsUp()) GuestNotice->Close();break;  // CL-143: a revive ended it
 	case EEICoopGuestEvent::LeaveBox: FieldAskLeave(Event.Number, EIText::Shown(Event.A));break;
@@ -1569,10 +1426,9 @@ void AEICoopSessionPlayerController::ClientGuestEvent_Implementation(const FEICo
 	default: break;
 	}
 }
-AActor* AEICoopSessionPlayerController::SeatBirdHero() const
+uint64 AEICoopSessionPlayerController::SeatHeroKey() const
 {
-	// This player's own hero, once its field is in (AEIQuestBird::HeroTakesBird: a living one, CL-523).
-	return HasGameplayBaseline() && CoopClient.IsValid() ? Replicas.FindRef(CoopClient->Owned).Get() : nullptr;
+	return uint64(GuestOwnEntity());
 }
 
 void AEICoopSessionPlayerController::ClientGuestProgressPart_Implementation(int32 Index, int32 Count, const TArray<uint8>& Part)

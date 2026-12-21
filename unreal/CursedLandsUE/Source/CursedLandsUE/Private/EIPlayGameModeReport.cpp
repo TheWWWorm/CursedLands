@@ -888,6 +888,8 @@ void AEIPlayGameMode::WriteSmokeReport(UNavigationSystemV1* Nav)
 					}
 					J->SetStringField(TEXT("impact_last"), Audio->LastImpact);
 					J->SetNumberField(TEXT("bored_said"), Audio->BoredSaid);
+					J->SetNumberField(TEXT("bored_played"), Audio->BoredPlayed);
+					J->SetNumberField(TEXT("bored_over_speech"), Audio->BoredOverSpeech);
 					J->SetNumberField(TEXT("bored_gated"), Audio->BoredGated);
 					J->SetStringField(TEXT("bored_last_clip"), Audio->BoredLastClip);
 					J->SetNumberField(TEXT("bored_last_clip_code"), double(Audio->BoredLastClipCode));

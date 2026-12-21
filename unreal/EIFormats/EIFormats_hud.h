@@ -406,9 +406,12 @@ struct MessageLog {
 	ScrollBar bars[2] = {{LogText, 20.0f}, {LogText, 20.0f}};
 };
 // GameHUD.log_msg puts a message line in the field log's messages, whichever tab shows (GitHub #286: with the
-// collected items tab open a co-op seat also put it in the chat overlay). Only a seat with no field log shown
-// (none ready, or hidden) shows it on the overlay's notice line instead.
-inline bool messageNoticeToo(bool logReady, bool logShown, int mode) { (void)mode; return !logReady || !logShown; }
+// collected items tab open a co-op seat also put it in the chat overlay). GH-362: collapsing the log hides
+// pickups and loot copies too. Other notices still have their fallback when the log cannot show them.
+inline bool messageNoticeToo(bool logReady, bool logShown, int mode, bool loot = false) {
+    (void)mode;
+    return !loot && (!logReady || !logShown);
+}
 // The slide's vertical offset in points: -trunc(95 e), e = 2p^2 below 0.5,
 // else 1 - 2(1 - p)^2.
 float logOffset(float slide);

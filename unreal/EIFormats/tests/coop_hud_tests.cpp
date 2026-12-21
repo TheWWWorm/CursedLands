@@ -26,10 +26,11 @@ EI_TEST_CASE(coopHudFrameSelection,"Coop frame selection filters ownership and w
     dead.alive=false;old.identity.epoch=1;
     const auto read=[&](uint64_t id)->const ei::unitview::Record* {for(const auto* v:{&a,&b,&foreign,&dead,&old})if(v->identity.entity==id)return v;return nullptr;};
     ei::coophud::Selection s;s.prepare({2,1,true});s.select(a);
-    s.selectFrame({22,23,24},false,read);CHECK(s.selected()==std::vector<uint64_t>({20}));
-    s.selectFrame({20,21,21,22},true,read);CHECK(s.selected()==std::vector<uint64_t>({20,21}));
-    s.selectFrame({21},false,read);CHECK(s.selected()==std::vector<uint64_t>({21}));
-    s.prepare({3,1,true});s.selectFrame({20,21},false,read);CHECK(s.selected().empty());
+    s.assign(std::vector<uint64_t>{20,22,23,24},read);CHECK(s.selected()==std::vector<uint64_t>({20}));
+    s.assign(ei::controls::frameSelection(s.selected(),{20,21,21,22},true),read);CHECK(s.selected()==std::vector<uint64_t>({20,21}));
+    s.assign(ei::controls::frameSelection(s.selected(),{21},false),read);CHECK(s.selected()==std::vector<uint64_t>({21}));
+    s.assign(ei::controls::frameSelection(s.selected(),{},false),read);CHECK(s.selected()==std::vector<uint64_t>({21}));
+    s.prepare({3,1,true});s.assign(std::vector<uint64_t>{20,21},read);CHECK(s.selected().empty());
 }
 EI_TEST_CASE(coopHudHostCompanionFaces,"Coop guest strip shows the host's companions after the host's hero, for quick heals") {
     // Owner report 2026-11-15: a guest saw the host's hero (Kir) but not its companions (Kel).
@@ -69,6 +70,62 @@ EI_TEST_CASE(coopHudOwnership,"Coop normal HUD foreign inspection never grants c
     CHECK(!ui.request(own,ei::coop::Action::Move,nullptr,1,2));CHECK(ui.request(own,ei::coop::Action::Stop));
     own.alive=false;CHECK(!ui.request(own,ei::coop::Action::Stop));
 }
+EI_TEST_CASE(coopHudInspectionLoss,"Coop panel, inspection and follow agree after losing sight") {
+    for (int player : {0, 1}) {
+        const ei::coophud::Context ctx{2, player, true};
+        auto unit=coopHudRecord(10,1-player);
+        ei::coophud::Selection ui;
+        ui.prepare(ctx);
+        CHECK(ui.inspect(unit)); CHECK(ui.follow(unit)); CHECK(ei::coophud::panel(&unit,ctx).present);
+        unit.visible=false;
+        ui.refresh([&](uint64_t id){return id==10 ? &unit : nullptr;});
+        CHECK(!ui.inspected()); CHECK(!ui.followed()); CHECK(!ei::coophud::panel(&unit,ctx).present);
+        CHECK(!ui.inspect(unit)); CHECK(!ui.follow(unit));
+        unit.visible=true;
+        ui.refresh([&](uint64_t id){return id==10 ? &unit : nullptr;});
+        CHECK(!ui.inspected()); CHECK(!ui.followed());
+        unit.alive=false;
+        CHECK(!ui.inspect(unit)); CHECK(!ui.follow(unit)); CHECK(!ei::coophud::panel(&unit,ctx).present);
+    }
+}
+EI_TEST_CASE(coopHudKeepSelection,"A hidden companion stays selected until command, life or world changes") {
+    for (int player : {0, 1}) {
+        auto hero=coopHudRecord(20,player),hire=coopHudRecord(21,player);
+        ei::coophud::Selection ui;
+        ui.prepare({2,player,true});
+        const auto read=[&](uint64_t id){return id==20?&hero:id==21?&hire:nullptr;};
+        CHECK(ui.select(hero));CHECK(ui.select(hire,true));
+        hero.visible=false;
+        ui.refresh(read);
+        const std::vector<uint64_t> both{20,21};
+        CHECK(ui.selected()==both);
+        CHECK(!ui.select(hero));CHECK(!ui.request(hero,ei::coop::Action::Stop));
+        CHECK(ui.request(hire,ei::coop::Action::Stop));
+        hero.visible=true;
+        ui.refresh(read);
+        CHECK(ui.selected()==both);CHECK(ui.request(hero,ei::coop::Action::Stop));
+        hire.visible=false;hire.identity.owner=1-player;
+        ui.refresh(read);
+        hire.visible=true;hire.identity.owner=player;
+        ui.refresh(read);
+        CHECK(ui.selected()==std::vector<uint64_t>{20});
+        hero.alive=false;ui.refresh(read);
+        hero.alive=true;ui.refresh(read);CHECK(ui.selected().empty());
+        CHECK(ui.select(hero));hero.identity.epoch=3;ui.refresh(read);CHECK(ui.selected().empty());
+    }
+}
+EI_TEST_CASE(coopHudSelectedCast,"Coop uses the current living selection for a learned cast") {
+    auto first=coopHudRecord(20,1),second=coopHudRecord(21,1),target=coopHudRecord(10,0);
+    ei::coophud::Selection ui;ui.prepare({2,1,true});
+    CHECK(ui.select(first));CHECK(ui.arm(first,"heal"));CHECK(ui.select(second));
+    CHECK(!ui.request(first,ei::coop::Action::Cast,&target));
+    const auto cast=ui.request(second,ei::coop::Action::Cast,&target);
+    CHECK(cast && cast->actor==21 && cast->target==10 && cast->spell=="heal");
+    second.enabledActions=0;
+    CHECK(!ui.request(second,ei::coop::Action::Cast,&target));
+    CHECK(!ui.arm(target,"heal"));
+    second.identity.epoch=1;CHECK(!ui.arm(second,"heal"));
+}
 EI_TEST_CASE(coopHudPortraitCast,"Coop normal HUD portrait cast preserves actor selection and rejects unknown spell") {
     auto own=coopHudRecord(20,1),other=coopHudRecord(10,0);ei::coophud::Selection ui;ui.prepare({2,1,true});ui.select(own);
     CHECK(!ui.arm(own,"unknown"));CHECK(!ui.arm(own,"unusable"));CHECK(ui.arm(own,"heal"));
@@ -79,7 +136,9 @@ EI_TEST_CASE(coopHudPortraitCast,"Coop normal HUD portrait cast preserves actor 
     ui.arm(own,"heal");ui.prepare({3,1,true});CHECK(ui.selected().empty() && ui.pendingSpell().empty() && ui.inspected()==0);
     ui.prepare({2,1,true});ui.select(own);ui.arm(own,"heal");own.identity.owner=0;
     ui.refresh([&](uint64_t id)->const ei::unitview::Record* {return id==20?&own:id==10?&other:nullptr;});
-    CHECK(ui.selected().empty() && ui.pendingSpell().empty());
+    CHECK(ui.selected().empty() && !ui.request(own,ei::coop::Action::Cast,&other));
+    // Losing the selection does not consume Game.pending_spell. A world or player change does.
+    CHECK(ui.pendingSpell()=="heal");ui.prepare({2,0,true});CHECK(ui.pendingSpell().empty());
 }
 EI_TEST_CASE(coopHudBody,"Coop normal HUD uses actual maximum pools and signed body values without mutation") {
     auto own=coopHudRecord(20,1);own.hasBody=true;own.body[0].current=-4;own.body[0].maximum=10;own.body[0].state=1;

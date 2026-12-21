@@ -1,4 +1,5 @@
 #include "EIMovieSubsystem.h"
+#include "EIServer.h"
 #include "EICoopBroadcast.h"
 #include "EIAudioRetain.h"
 
@@ -375,6 +376,18 @@ bool UEIMovieSubsystem::Start(const FString& Name)
 	if (!Data || !Data->IsOpen() || !World)
 	{
 		return false;
+	}
+	if (EIServer::Requested())
+	{
+		// The server has no screen. Give the serial to the viewers and
+		// release the local seat immediately, without opening a Bink file.
+		if (bLocalList || bLoop) return false;
+		EICoopBroadcast::HostMovie(this, Name);
+		if (!EICoopBroadcast::HoldMovie(this)) return false;
+		PauseWorld(true);
+		bHeld = true;
+		++Holds;
+		return true;
 	}
 	ei::Bytes File = ReadMovie(*Data, Name);
 	if (File.empty())
@@ -871,7 +884,7 @@ void UEIMovieSubsystem::PlayList(const TArray<FString>& InNames, TFunction<void(
 
 void UEIMovieSubsystem::MaybeListDone()
 {
-	if (!bPlaying && Queue.IsEmpty() && ListDone)
+	if (!bPlaying && !bHeld && Queue.IsEmpty() && ListDone)
 	{
 		TFunction<void()> Done = MoveTemp(ListDone);
 		ListDone = nullptr;

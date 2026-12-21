@@ -8,6 +8,7 @@
 #include "EIGroundMarks.h"
 #include "EIGridNav.h"
 #include "EIFormats_spells.h"
+#include "EISpells.h"
 #include "EIOptions.h"
 #include "EIDirectInput.h"
 #include "EINavAreas.h"
@@ -29,6 +30,9 @@
 #include "RenderCommandFence.h"
 #include "RenderingThread.h"
 #include "Serialization/BufferArchive.h"
+#if WITH_DEV_AUTOMATION_TESTS
+#include "Misc/AutomationTest.h"
+#endif
 
 struct FEIDirectMotionProbe
 {
@@ -36,16 +40,22 @@ struct FEIDirectMotionProbe
     FVector Home=FVector::ZeroVector,NavFeet=FVector::ZeroVector,NavEnd=FVector::ZeroVector;
     int32 NavAttempts=0,NavCandidates=0,NavProjected=0,NavRays=0,NavClear=0;
     float PathYaw=0,CorridorLength=550;
-    int32 NavDryRejected=0,RecoveryRepositions=0;
+    int32 NavDryRejected=0,NavRateRejected=0,RecoveryRepositions=0;
     int32 Step=0,Direction=0,Orders=0,Started=0,Swings=0;
     // CL-130: the held steering, fed to the direct-control axes every frame (GamepadStep clears them), as the
     // footprints case does. A simulated InputKey press left IsInputKeyDown false (raw value 1, never held), so the
     // legs never moved.
     FVector2D Held=FVector2D::ZeroVector;
     double Start=0,Next=0,ActionAt=0;
-    float Mana=0,Cost=0,LockTravel=0,RecoveryRatio=0,Spent0=0,LastSpent=0,ManaAdded=0,BeforeCastMana=0,BeforeCastSpent=0;
+    float Mana=0,Cost=0,LockTravel=0,RecoveryRatio=0,Spent0=0,LastSpent=0,ManaAdded=0,BeforeFireMana=0,BeforeFireSpent=0;
     int32 RecoverySamples=0;
-    bool bActionSeen=false,bLockSeen=false;
+    struct FResult
+    {
+        int32 Casts, Swings;
+        float Health, ManaDelta, RunSpent;
+    };
+    TOptional<FResult> Result;
+    bool bActionSeen=false,bLockSeen=false,bCastPending=false;
     struct FootprintRow
     {
         int32 Frames=0, Prints=0, SteeredFrames=0, StepEvents=0;
@@ -72,6 +82,48 @@ namespace
 const FKey MotionKeys[]={EKeys::W,EKeys::D,EKeys::S,EKeys::A};
 const float MotionAngleOffsets[]={0,90,180,-90};
 const FVector2D MotionAxes[]={{0,1},{1,0},{0,-1},{-1,0}};
+
+// The probe compares actual velocity to the imported gait. A dry, traversable ray can still change
+// speed at a cell boundary (483/512 on zone1's uphill run). Ask the same grid as direct steering
+// before placing the actor. A five-centimetre sample is a tenth of a navigation cell.
+bool MotionKeepsGaitRate(const ei::nav::Grid& Grid, const FVector& Start, const FVector& End, int32 MoveClass)
+{
+    const auto Metres=[](const FVector& At) { return ei::Vec2{float(At.X/100.0),float(-At.Y/100.0)}; };
+    const int32 Steps=FMath::CeilToInt32(FVector::Dist2D(Start,End)/5.0);
+    ei::Vec2 From=Metres(Start);
+    for(int32 I=1;I<=Steps;++I)
+    {
+        const ei::Vec2 To=Metres(FMath::Lerp(Start,End,double(I)/Steps));
+        if(Grid.stepFactor(From,To,MoveClass)!=1.0) return false;
+        From=To;
+    }
+    return true;
+}
+
+#if WITH_DEV_AUTOMATION_TESTS
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIMotionGaitRateTest, "CursedLands.Direct.MotionGaitRate",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEIMotionGaitRateTest::RunTest(const FString& Parameters)
+{
+    // Both ends are dry and walkable. A 30 cm rise in the middle changes the rate in either direction.
+    ei::nav::CellSource Cells;
+    Cells.quadsX=Cells.quadsY=32;
+    Cells.vertexWidth=33;
+    Cells.maxAltitude=51.1;
+    Cells.ground.assign(32*32,0);
+    Cells.costOf.fill(2);
+    Cells.heights.assign(33*33,0.f);
+    for(int32 Y=0;Y<33;++Y)
+        for(int32 X=16;X<33;++X) Cells.heights[Y*33+X]=.3f;
+    const auto Grid=MakeUnique<ei::nav::Grid>();
+    if(!TestTrue(TEXT("built terrain"),Grid->build(Cells,{}))) return false;
+    const FVector Low(600,-1000,0),High(2200,-1000,30);
+    TestTrue(TEXT("level ground"),MotionKeepsGaitRate(*Grid,Low,FVector(1300,-1000,0),ei::nav::WalkClass));
+    TestFalse(TEXT("uphill"),MotionKeepsGaitRate(*Grid,Low,High,ei::nav::WalkClass));
+    TestFalse(TEXT("downhill"),MotionKeepsGaitRate(*Grid,High,Low,ei::nav::WalkClass));
+    return true;
+}
+#endif
 
 // Separate observer pass: render the EXISTING actual rigid parts, including the
 // detailed head/held weapon descendants. No player-camera, input, pose, clock,
@@ -162,6 +214,9 @@ void AEIPlayerController::DirectMotionSmoke()
         {
             if(auto* Other=Cast<AEIUnitAI>(It->GetController())) { Other->ScriptStop();Other->SetActorTickEnabled(false); }
             It->GetCharacterMovement()->DisableMovement();It->SetActorTickEnabled(false);It->SetScriptHidden(true);
+            // WakePass can reactivate an actor whose ticks the fixture stopped. Use the same absence flag
+            // as an undeployed party so nothing attacks the walker between two measured directions.
+            It->bAbsent=true;
             // CL-203: a frozen, hidden unit leaves the grid too; its stamp refused the hero's steps beside it (a
             // zone1 wolf 1.3 m from the cast cases' corridor: "grid dirs ++++u{Wolf}uuu").
             if (auto* Grid=UEIGridNav::Get(this)) Grid->SetAbsent(*It,true);
@@ -169,7 +224,7 @@ void AEIPlayerController::DirectMotionSmoke()
         // Keep the actual imported rates. A run corridor scales the proven
         // walk budget; a dry-only auxiliary ray removes water speed changes.
         P.CorridorLength=bRun?550*FMath::Max(1.f,U->RunSpeed/FMath::Max(1.f,U->WalkSpeed))+100:550;
-        P.NavDryRejected=0;
+        P.NavDryRejected=P.NavRateRejected=0;
         UNavigationSystemV1* Nav=FNavigationSystem::GetCurrent<UNavigationSystemV1>(GetWorld());
         const FVector Feet=U->GetNavAgentLocation();bool Found=false;
         P.NavFeet=Feet;++P.NavAttempts;P.NavCandidates=P.NavProjected=P.NavRays=P.NavClear=0;
@@ -179,7 +234,8 @@ void AEIPlayerController::DirectMotionSmoke()
         P.NavFilter=FilterClass?FilterClass->GetName():TEXT("default");
         // One real corridor is sufficient: rotate the camera for each relative
         // gait so every case uses the same ground, without requiring a plaza.
-        for(int32 Radius=0;Radius<=(bRun?32:8) && !Found;++Radius)
+        // A short walk can also need the next patch of level ground.
+        for(int32 Radius=0;Radius<=32 && !Found;++Radius)
             for(int32 X=-Radius;X<=Radius && !Found;++X)
                 for(int32 Y=-Radius;Y<=Radius && !Found;++Y)
                 {
@@ -206,6 +262,15 @@ void AEIPlayerController::DirectMotionSmoke()
                             if (!EINavQuery::FindPath(this,U,At.Location,End,Options,Path) ||
                                 FVector::Dist2D(Path.End,End)>25.f || Path.LengthM>P.CorridorLength*.0105)
                                 continue;
+                            if (!bFootprints)
+                            {
+                                const ei::nav::Grid* Grid=UEIGridNav::Get(this)->View();
+                                if (!Grid || !MotionKeepsGaitRate(*Grid,At.Location,End,U->MoveClass()))
+                                {
+                                    ++P.NavRateRejected;
+                                    continue;
+                                }
+                            }
                         }
                         ++P.NavClear;P.PathYaw=Facing.Yaw;P.NavEnd=End;
                         P.Home=At.Location+FVector(0,0,U->GetSimpleCollisionHalfHeight()+2);Found=true;
@@ -287,7 +352,7 @@ void AEIPlayerController::DirectMotionSmoke()
         {
             if (auto* Grid=UEIGridNav::Get(this)) Row.GridStats=Grid->DirectStats(U);
             PadMoveInput=FVector2D::ZeroVector;
-            StopDirectMove();
+            SeatStopDirectMove();
             P.Step=++P.Direction<4?1:99;
             P.Next=Now+.3;
         }
@@ -321,7 +386,7 @@ void AEIPlayerController::DirectMotionSmoke()
         { Release();P.Error=TEXT("imported running rate does not cross the ordinary stamina threshold");return; }
         if(bRun && FMath::Abs(P.Rows[P.Direction].BaselineSpeed-U->RunSpeed)>FMath::Max(.5f,U->RunSpeed*.005f))
         { Release();P.Error=TEXT("prepared running gait did not reach its imported rate");return; }
-        P.BeforeCastMana=U->Mana;P.BeforeCastSpent=U->StaminaSpent;
+        P.bCastPending=false;
         if(bHit)
         {
             // CL-223: a blow from nobody (no hate, no answer) on the steered hero; 0x550a80 picks its moving hit.
@@ -344,7 +409,7 @@ void AEIPlayerController::DirectMotionSmoke()
             P.HitTravel=FVector::Dist2D(P.HitFrom,U->GetActorLocation());
             if(Now-P.ActionAt<2) return;
         }
-        Release();StopDirectMove();P.Step=99;return;
+        Release();SeatStopDirectMove();P.Step=99;return;
     }
     if(P.Step==3)
     {
@@ -353,7 +418,23 @@ void AEIPlayerController::DirectMotionSmoke()
         if(!P.bActionSeen)
         {
             P.bActionSeen=true;P.ActionAt=Now;P.LockClip=U->Figure->CurrentClip();
-            if(bCast) P.Rows[P.Direction].ObservedPayment=P.BeforeCastMana-U->Mana-(U->StaminaSpent-P.BeforeCastSpent);
+        }
+        if(bCast)
+        {
+            // PAR-5f4ba87: the original charges a learned spell at release. Measure across that
+            // frame alone, subtracting what the held run spent over exactly the same interval.
+            const auto* Spells=UEISpellSubsystem::Get(this);
+            const bool bPending=Spells && Spells->HasPendingCast(U);
+            if(bPending)
+            {
+                P.BeforeFireMana=U->Mana;
+                P.BeforeFireSpent=U->StaminaSpent;
+            }
+            else if(P.bCastPending)
+            {
+                P.Rows[P.Direction].ObservedPayment=P.BeforeFireMana-U->Mana-(U->StaminaSpent-P.BeforeFireSpent);
+            }
+            P.bCastPending=bPending;
         }
         if(U->InAction())
         {
@@ -396,7 +477,7 @@ void AEIPlayerController::DirectMotionSmoke()
     if(P.Step==4)
     {
         P.RecoveryRatio+=U->GetVelocity().Size2D()/P.Rows[P.Direction].BaselineSpeed;++P.RecoverySamples;
-        Release();StopDirectMove();
+        Release();SeatStopDirectMove();
         if(++P.Direction<4) { P.Step=1;P.Next=Now+.2;return; }
         // An explicitly scripted clip retains its ordinary movement lock.
         AI->ScriptStop();U->GetCharacterMovement()->StopMovementImmediately();
@@ -410,7 +491,14 @@ void AEIPlayerController::DirectMotionSmoke()
     }
     if(P.Step==5)
     {
-        P.LockTravel=FVector::Dist2D(P.Home,U->GetActorLocation());Release();StopDirectMove();P.Step=99;
+        P.LockTravel=FVector::Dist2D(P.Home,U->GetActorLocation());
+        Release();
+        SeatStopDirectMove();
+        // The map stays live for the rest of the capture. Take the actor's actual totals at the same
+        // instant as the final lock measurement, independently of the selection at report time.
+        P.Result = FEIDirectMotionProbe::FResult{AI->CastsStarted - P.Started, AI->DirectSwings - P.Swings,
+            U->HP, U->Mana - P.Mana, U->StaminaSpent - P.Spent0};
+        P.Step=99;
     }
 }
 
@@ -424,6 +512,7 @@ void AEIPlayerController::DirectMotionFields(FJsonObject& J) const
     J.SetNumberField(TEXT("direct_motion_nav_attempts"),P.NavAttempts);J.SetNumberField(TEXT("direct_motion_nav_candidates"),P.NavCandidates);
     J.SetNumberField(TEXT("direct_motion_nav_projected"),P.NavProjected);J.SetNumberField(TEXT("direct_motion_nav_rays"),P.NavRays);
     J.SetNumberField(TEXT("direct_motion_nav_clear"),P.NavClear);J.SetNumberField(TEXT("direct_motion_path_yaw"),P.PathYaw);
+    J.SetNumberField(TEXT("direct_motion_nav_rate_rejected"),P.NavRateRejected);
     J.SetStringField(TEXT("direct_motion_nav_filter"),P.NavFilter);J.SetStringField(TEXT("direct_motion_nav_feet"),P.NavFeet.ToString());
     J.SetStringField(TEXT("direct_motion_nav_home"),P.Home.ToString());J.SetStringField(TEXT("direct_motion_nav_end"),P.NavEnd.ToString());
     J.SetStringField(TEXT("direct_motion_error"),P.Error);J.SetNumberField(TEXT("direct_motion_step"),P.Step);
@@ -479,13 +568,14 @@ void AEIPlayerController::DirectMotionFields(FJsonObject& J) const
         Observers.Add(MakeShared<FJsonValueObject>(Row));
     }
     J.SetArrayField(TEXT("direct_motion_observers"),Observers);
-    if(Selected.Num() && Selected[0].IsValid())
+    if (P.Result.IsSet())
     {
-        AEIUnit* U=Selected[0].Get();J.SetNumberField(TEXT("direct_motion_mana_delta"),U->Mana-P.Mana);
-        const float Spent=U->StaminaSpent-P.Spent0;
-        J.SetNumberField(TEXT("direct_motion_run_spent"),Spent);
-        J.SetNumberField(TEXT("direct_motion_expected_mana_delta"),(P.Case==TEXT("attack")?0:-4*P.Cost)-Spent+P.ManaAdded);
-        if(auto* AI=Cast<AEIUnitAI>(U->GetController()))
-        { J.SetNumberField(TEXT("direct_motion_casts"),AI->CastsStarted-P.Started);J.SetNumberField(TEXT("direct_motion_swings"),AI->DirectSwings-P.Swings); }
+        const auto& End = P.Result.GetValue();
+        J.SetNumberField(TEXT("direct_motion_end_hp"), End.Health);
+        J.SetNumberField(TEXT("direct_motion_mana_delta"), End.ManaDelta);
+        J.SetNumberField(TEXT("direct_motion_run_spent"), End.RunSpent);
+        J.SetNumberField(TEXT("direct_motion_expected_mana_delta"), (P.Case==TEXT("attack")?0:-4*P.Cost)-End.RunSpent+P.ManaAdded);
+        J.SetNumberField(TEXT("direct_motion_casts"), End.Casts);
+        J.SetNumberField(TEXT("direct_motion_swings"), End.Swings);
     }
 }

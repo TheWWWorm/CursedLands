@@ -135,6 +135,8 @@ bool FEISpellLackTest::RunTest(const FString& Parameters)
 	PC->FieldSpellRefused(Spell, Hero->SpellNeeds(Spell));
 	TestTrue(TEXT("the refusal's message names what is missing"),
 		GS->Messages.Num() == 1 && GS->Messages[0].Text.EndsWith(EIText::T(TEXT("Spell requirements are not met.")) + TEXT(" ") + Stamina));
+	TestTrue(TEXT("a refused spell stays with the player who pressed it after a reload"),
+		GS->Messages.Num() == 1 && !GS->Messages[0].Source.IsShared());
 	Hero->Stats.MaxMana = float(NeedMana);
 	TestTrue(TEXT("nothing is missing once both are met"), Hero->CanUseSpell(Spell) && Hero->SpellLack(Spell).IsEmpty());
 	return !HasAnyErrors();

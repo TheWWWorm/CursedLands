@@ -1278,6 +1278,127 @@ EI_TEST_CASE(testLegacyDamageReplay, "Old effect damage results survive stricter
 	CHECK(vm.restore(vm.checkpoint()) && hits==1 && caught==1 && errors==0);
 }
 
+EI_TEST_CASE(testSpellStoredReference, "Another spell addresses a live cast on its own clock across separate checkpoints") {
+	using namespace ei::missionlua;
+	auto n=Value::number;
+	auto t=Value::string;
+	for (int save : {-1, 0, 3, 7, 8, 9}) {
+		std::vector<std::string> events, errors;
+		auto report=[&](const std::string& msg) { errors.push_back(msg); };
+		Runtime waiter([&](const std::string& key,const std::vector<Value>& args) {
+			if (key=="~spell.End") events.push_back("end "+args.at(1).str);
+			else if (key=="GSSetVar") events.push_back(args.at(1).str+" "+std::to_string(int(args.at(2).num)));
+			else CHECK(false);
+			return Value{};
+		},report);
+		int signals=0;
+		Runtime poker([&](const std::string& key,const std::vector<Value>& args) {
+			if (key=="~spell.CastRef") return waiter.exportsCast(1,args.at(0).str) ? n(1) : Value{};
+			if (key=="~spell.CastSignal") {
+				++signals;
+				CHECK(args.at(0).num==1);
+				return n(waiter.spell("signal",args) ? 1.f : 0.f);
+			}
+			CHECK(key=="~spell.End" && args.at(1).str=="finished");
+			return Value{};
+		},report);
+		CHECK(waiter.spell("link",{}) && waiter.loadSpell("waiter",R"(
+			return {
+				OnCast=function(c)
+					_G.waiter=c
+					_G.privateKey={id=c.id}
+					_G.privateFn=function() end
+					c:After(10,"Late")
+				end,
+				Late=function() error("a cancelled timer ran") end,
+				Ping=function(c,p)
+					assert(c==waiter and p.amount==3.25 and p.nested[1]==false and p.nested.x=="ok")
+					SetGameVar(0,"ping",c.tick)
+				end,
+				OnEnd=function(c,reason)
+					assert(reason=="finished")
+					SetGameVar(0,"finished",c.tick)
+				end
+			}
+		)"));
+		CHECK(poker.spell("link",{}) && poker.loadSpell("poker",R"(
+			return {
+				OnCast=function(c)
+					assert(privateKey==nil and privateFn==nil)
+					c:After(3,"Poke")
+				end,
+				Poke=function(c)
+					local p={amount=3.25,nested={false,x="ok"}}
+					assert(waiter==_G.waiter and waiter.data==nil and waiter.Damage==nil)
+					waiter:After(5,"Ping",p)
+					p.amount=0
+					c:After(6,"Stop",waiter)
+				end,
+				Stop=function(c,other)
+					assert(other==waiter)
+					other:Finish()
+					c:Finish()
+				end
+			}
+		)"));
+		CHECK(waiter.spell("cast",{t("waiter"),n(1),n(0),n(0),n(1),n(0)}));
+		CHECK(poker.spell("cast",{t("poker"),n(2),n(0),n(0),n(1),n(0)}));
+		CHECK(waiter.exportsCast(1,"waiter") && !waiter.exportsCast(2,"waiter") && !waiter.exportsCast(1,"privateKey"));
+		for (int round=1; round<=11; ++round) {
+			if (save==round-1) {
+				const auto a=waiter.checkpoint(), b=poker.checkpoint();
+				const auto before=events;
+				const int posted=signals;
+				CHECK(poker.restore(b) && waiter.restore(a));
+				CHECK(events==before && signals==posted);
+			}
+			CHECK(waiter.spell("step",{n(1)}));
+			CHECK(poker.spell("step",{n(2)}));
+		}
+		CHECK(!waiter.exportsCast(1,"waiter"));
+		const auto ended=waiter.checkpoint();
+		CHECK(!waiter.spell("signal",{n(1)}) && waiter.checkpoint()==ended);
+		CHECK(errors.empty() && signals==2);
+		CHECK((events==std::vector<std::string>{"ping 8","finished 10","end finished"}));
+	}
+}
+
+EI_TEST_CASE(testSpellSignalLimit, "A foreign timer cannot displace the recipient's own timers or break replay") {
+	using namespace ei::missionlua;
+	auto n=Value::number;
+	auto t=Value::string;
+	int ends=0, callbacks=0;
+	Runtime target([&](const std::string& key,const std::vector<Value>& args) {
+		if (key=="~spell.End") {
+			CHECK(args.at(1).str=="finished");
+			++ends;
+		} else if (key=="GSSetVar") ++callbacks;
+		else CHECK(false);
+		return Value{};
+	},[](const std::string&){ CHECK(false); });
+	CHECK(target.spell("link",{}) && target.loadSpell("full",R"(
+		return {
+			OnCast=function(c)
+				waiter=c
+				for i=1,1024 do c:After(1,"First") end
+			end,
+			First=function(c)
+				waiter=nil
+				SetGameVar(0,"first",c.tick)
+				c:Finish()
+			end
+		}
+	)"));
+	CHECK(target.spell("cast",{t("full"),n(4),n(0),n(0),n(1),n(0)}));
+	CHECK(target.exportsCast(4,"waiter"));
+	const auto before=target.checkpoint();
+	CHECK(!target.spell("signal",{n(4),t("1"),t("Overflow")}));
+	CHECK(target.checkpoint()==before && target.restore(before));
+	CHECK(target.spell("step",{n(4)}) && ends==1 && callbacks==1);
+	CHECK(!target.exportsCast(4,"waiter") && target.restore(target.checkpoint()));
+	CHECK(ends==1 && callbacks==1);
+}
+
 EI_TEST_CASE(testSpellTimerOrder, "Spell timers fire by registration order and validate the callback when due") {
 	using namespace ei::missionlua;
 	auto n=Value::number;

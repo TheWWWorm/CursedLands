@@ -294,53 +294,78 @@ void AEIHUD::DrawPanelTabMark(ei::hud::PanelTab Hover, float Off, float K)
 	DrawRect(PanelTextColor, (R.x + 1.0f - Slide) * K, (R.y + 2.0f) * K, 1.5f * K, (R.h - 4.0f) * K);
 }
 
-void AEIHUD::DrawCoopPanel(AEICoopPlayerController* PC)
+const FEICoopPanelDetails* AEICoopPlayerController::SeatPanelDetails(uint64 Unit, FEICoopPanelDetails& Local)
 {
-    // UnitPanel on this seat (CL-514): its pick over its entities, the facts its views and the host's details give,
-    // every seat's drawing (DrawPanel).
-    const auto& Selection=PC->HUDSelection();
-    if(PanelTick())
-    {
-        // _pick, every seat's (ei::hud::panelPick, CL-514) over this seat's entities.
-        const auto Living=[PC](int64 Id){const auto* V=Id?PC->HUDView(Id):nullptr;return V && V->alive;};
-        const int64 Inspected=int64(Selection.inspected()),Under=PanelReadsHover(PC)?PC->HUDUnderCursor():0;  // AUD-d83bb06
-        CoopPanelEntity=int64(ei::hud::panelPick(uint64(Inspected),Living(Inspected),uint64(Under),Living(Under),
-            Selection.selected().empty()?0:uint64(Selection.selected()[0])));
-    }
-    FPanelSeat Seat;
-    Seat.bDetailsSupported=PC->HUDPanelDetailsSupported();
-    if(!Seat.bDetailsSupported && IsDetailTab(Panel.view))Panel.view=ei::hud::PanelTab::General;
-    const int64 Pick=CoopPanelEntity;
-    const auto* View=PC->HUDView(Pick);const auto Model=ei::coophud::panel(View,PC->HUDContext());
-    AActor* Subject=Model.present?PC->HUDSubject(Pick):nullptr;
-    const bool bWantsDetails=Seat.bDetailsSupported && PanelWantsDetails() && Subject;
-    PC->HUDRequestPanelDetails(bWantsDetails?Pick:0);
-    const FEICoopPanelDetails* Details=bWantsDetails?PC->HUDPanelDetails(Pick):nullptr;
-    FEICoopPanelDetails Shown;
-    if(Details)
-    {
-        // The pools are the unit's own facts: its view on every seat, not the requested details' copy (CL-36).
-        Shown=*Details;
-        Shown.Attributes.Health = ei::play::shownHp(View->health);Shown.Attributes.MaxHealth = ei::play::shownHp(View->maxHealth);
-        Shown.Attributes.Stamina=int32(View->stamina);Shown.Attributes.MaxStamina=int32(View->maxStamina);
-        Seat.Details=&Shown;
-    }
-    Seat.bPresent=Model.present && Subject;
-    Seat.bCompare=PC->FieldHasOwnUnits();  // my_units, every seat (CL-514)
-    Seat.bPointer=PC->GetMousePosition(Seat.MX,Seat.MY);
-    auto& Unit=Seat.Unit;Unit.present=Model.present;Unit.party=Model.party;Unit.health=Model.health;Unit.stamina=Model.stamina;
-    Unit.ruler=View && View->hasPanelScale?View->infoScale:0;
-    for(size_t I=0;I<6;++I){Unit.partState[I]=Model.state[I];Unit.partLost[I]=Model.lost[I];Unit.partFraction[I]=Model.fraction[I];}
-    if(Model.present && View)
-    {
-        auto& Lines=Seat.Lines;Lines.Name=EIUnitView::LocalizedName(*View,this);Lines.bParts=View->hasBody;
-        Lines.Health=View->health;Lines.Stamina=View->stamina;Lines.bParty=Model.party;
-        for(int32 I=0;I<6;++I){Lines.PartState[I]=Model.state[I];Lines.PartLost[I]=Model.lost[I];Lines.PartType[I]=View->body[size_t(I)].type;}
-    }
-    if(Subject && View)
-        Seat.Figure=[Subject,View](AEIPortraits& Stage,float K,float Shade)
-            {return Stage.PanelFigureView(Subject,*View,Subject->FindComponentByClass<UEIFigureComponent>(),K,Shade);};
-    DrawPanel(Seat);
+	HUDRequestPanelDetails(int64(Unit));
+	return HUDPanelDetails(int64(Unit));
+}
+
+const FEICoopPanelDetails* AEIPlayerController::SeatPanelDetails(uint64 Unit, FEICoopPanelDetails& Local)
+{
+	const AEIUnit* U = UnitByKey(Unit);
+	if (!U) return nullptr;
+	const auto& Members = PartyUnits();
+	const AEIUnit* Viewer = Members.IsEmpty() ? nullptr : Members[0].Get();
+	Local = EIBuildPanelDetails(*U, U->bPlayerUnit, Viewer);
+	return &Local;
+}
+
+AEIUnit* AEIHUD::PanelUnitForDiagnostics() const
+{
+	return Cast<AEIUnit>(PanelSubject.Get());
+}
+
+// UnitPanel: one read of the unit for the panel, including the name, pools, injuries and shown outfit.
+// The native seat builds the requested details locally. A replica's seat requests them from the authority.
+void AEIHUD::DrawPanelView(AEICampaignViewController& PC, const ei::unitview::Record* View, AActor* Subject,
+	const ei::coophud::Context& Context, bool bSupportsDetails, TFunctionRef<const FEICoopPanelDetails*(bool)> QueryDetails)
+{
+	FPanelSeat Seat;
+	Seat.bDetailsSupported = bSupportsDetails;
+	if (!Seat.bDetailsSupported && IsDetailTab(Panel.view)) Panel.view = ei::hud::PanelTab::General;
+	const auto Model = ei::coophud::panel(View, Context);
+	Seat.bPresent = Model.present && Subject;
+	Seat.bCompare = PC.FieldHasOwnUnits();
+	Seat.bPointer = PC.FieldPointerAt(Seat.MX, Seat.MY);
+	const auto* Details = QueryDetails(Seat.bPresent && Seat.bDetailsSupported && PanelWantsDetails());
+	FEICoopPanelDetails Shown;
+	if (Seat.bPresent)
+	{
+		if (Details)
+		{
+			// A details reply can lag behind the displayed pools (CL-36).
+			Shown = *Details;
+			Shown.Attributes.Health = ei::play::shownHp(View->health);
+			Shown.Attributes.MaxHealth = ei::play::shownHp(View->maxHealth);
+			Shown.Attributes.Stamina = int32(View->stamina);
+			Shown.Attributes.MaxStamina = int32(View->maxStamina);
+			Seat.Details = &Shown;
+		}
+		auto& Unit = Seat.Unit;
+		Unit.present = true;
+		Unit.party = Model.party;
+		Unit.health = Model.health;
+		Unit.stamina = Model.stamina;
+		Unit.ruler = View->hasPanelScale ? View->infoScale : 0;
+		auto& Lines = Seat.Lines;
+		Lines.Name = EIUnitView::LocalizedName(*View, this);
+		Lines.bParts = View->hasBody;
+		Lines.Health = View->health;
+		Lines.Stamina = View->stamina;
+		Lines.bParty = Model.party;
+		for (size_t I = 0; I < View->body.size(); ++I)
+		{
+			Lines.PartState[I] = Unit.partState[I] = Model.state[I];
+			Lines.PartLost[I] = Unit.partLost[I] = Model.lost[I];
+			Lines.PartType[I] = View->body[I].type;
+			Unit.partFraction[I] = Model.fraction[I];
+		}
+		Seat.Figure = [Subject, View](AEIPortraits& Stage, float K, float Shade)
+		{
+			return Stage.PanelFigureView(Subject, *View, Subject->FindComponentByClass<UEIFigureComponent>(), K, Shade);
+		};
+	}
+	DrawPanel(Seat);
 }
 
 void AEIHUD::DrawPanelLines(const FPanelLines& L, UEIGameDataSubsystem* Data, const FPanelLinePainter& Text)
@@ -418,8 +443,8 @@ void AEIHUD::ShowPanelTip(const FString& Text, const FVector2f& Pointer, const F
 
 void AEIHUD::KeyPanel(int32 View)
 {
-	if (const auto* Guest = Cast<AEICoopPlayerController>(PlayerOwner);
-		Guest && View > 1 && !Guest->HUDPanelDetailsSupported())
+	if (const auto* Seat = Cast<AEICampaignViewController>(PlayerOwner);
+		Seat && View > 1 && !Seat->HUDPanelDetailsSupported())
 	{
 		return;
 	}
@@ -544,13 +569,35 @@ void AEIHUD::DrawPanelDetails(const FEICoopPanelDetails& Details, bool bParty, b
 	}
 }
 
-bool AEIHUD::PanelTick()
+bool AEIHUD::PanelTick(AEICampaignViewController* Seat, uint64& Pick)
 {
-	// Real time, paused or not (UnitPanel._process); _pick every 0.1 s.
+	// Face enter, switch and leave refresh the preview immediately, even when paused (GH-351).
+	// Other controls still block picking through to the world (unit_panel.gd _pick, AUD-d83bb06).
 	ei::hud::advancePanel(Panel, float(FApp::GetDeltaTime()));
 	PanelPickLeft -= float(FApp::GetDeltaTime());
-	if (PanelPickLeft > 0.0f) return false;
+	float X = 0.0f, Y = 0.0f;
+	int32 W = 0, H = 0;
+	const bool Pointer = !bJournal && !UEIGamepadSubsystem::IgnoresHover(Seat) && Seat->FieldPointerAt(X, Y);
+	if (Pointer) Seat->GetViewportSize(W, H);
+	const bool InView = W > 0 && H > 0;
+	const ei::hud::Layout L{float(W), float(H)};
+	const uint64 Face = InView && Y >= L.y(ei::hud::faceCell(0, 1).y) && FieldWidgetsVisible()
+		? FieldFaceKeyAt(*Seat, X, Y, float(W), float(H)) : 0;
+	// An explicit examination or a retired body must be reflected even between hover polls.
+	const uint64 Inspected = Seat->SeatExaminedUnit();
+	if (PanelPickLeft > 0.0f && Face == LastPanelFace && Inspected == LastPanelExamined
+		&& (!PanelEntity || (PanelSubject.IsValid() && PanelSubject.Get() == Seat->SeatMemberBody(PanelEntity)))) return false;
+	LastPanelExamined = Inspected;
+	LastPanelFace = Face;
 	PanelPickLeft = 0.1f;
+	uint64 Under = Face;
+	if (!Face && Pointer && (!InView || !CursorOverHud(X, Y, float(W), float(H)))) Under = Seat->FieldPointerUnit();
+	const auto Living = [Seat](uint64 Key)
+	{
+		FEISeatUnit U;
+		return Key && Seat->SeatUnit(Key, U) && U.bAlive;
+	};
+	Pick = ei::hud::panelPick(Inspected, Living(Inspected), Under, Living(Under), Seat->SeatFirstSelected());
 	return true;
 }
 
@@ -659,72 +706,17 @@ void AEIHUD::DrawPanel(const FPanelSeat& Seat)
 	}
 }
 
-bool AEIHUD::PanelReadsHover(const AEICampaignViewController* Seat) const
+void AEIHUD::DrawUnitPanel(AEICampaignViewController* PC)
 {
-	float X = 0.0f, Y = 0.0f;
-	if (!Seat || UEIGamepadSubsystem::IgnoresHover(Seat) || !Seat->FieldPointerAt(X, Y)) return false;
-	int32 W = 0, H = 0;
-	Seat->GetViewportSize(W, H);
-	return W <= 0 || H <= 0 || !CursorOverHud(X, Y, float(W), float(H));
-}
-
-void AEIHUD::DrawUnitPanel(AEIPlayerController* PC)
-{
-	// UnitPanel on the host (CL-514): its pick over its units, the picked unit's facts and the details it builds for
-	// a guest (EIBuildPanelDetails), every seat's drawing (DrawPanel).
-	if (PanelTick())
+	uint64 Pick = 0;
+	if (PanelTick(PC, Pick))
 	{
-		// Every seat's rule (ei::hud::panelPick, CL-514) over this seat's units.
-		AEIUnit* Ex = Examined.Get();
-		AEIUnit* Hovered = PanelReadsHover(PC) ? PC->HoveredUnit() : nullptr;  // AUD-d83bb06
-		AEIUnit* First = nullptr;
-		for (const TWeakObjectPtr<AEIUnit>& S : PC->Selection())
-		{
-			if ((First = S.Get())) break;
-		}
-		const uint64 Pick = ei::hud::panelPick(reinterpret_cast<uint64>(Ex), Ex && Ex->IsAlive(), reinterpret_cast<uint64>(Hovered),
-			Hovered && Hovered->IsAlive(), reinterpret_cast<uint64>(First));
-		PanelUnit = reinterpret_cast<AEIUnit*>(Pick);
+		PanelEntity = Pick;
+		PanelSubject = Pick ? PC->SeatMemberBody(Pick) : nullptr;
 	}
-	AEIUnit* U = PanelUnit.Get();
-	FPanelSeat Seat;
-	Seat.bPresent = U != nullptr;
-	Seat.bCompare = PC->FieldHasOwnUnits();  // my_units, every seat (CL-514)
-	Seat.bPointer = PC->CursorPosition(Seat.MX, Seat.MY);
+	ei::unitview::Record Local;
+	const auto* View = PanelSubject.IsValid() ? PC->SeatMemberView(PanelEntity, Local, EEISeatView::Panel) : nullptr;
 	FEICoopPanelDetails Details;
-	if (U)
-	{
-		ei::hud::PanelUnit& PU = Seat.Unit;
-		PU.present = true;
-		PU.party = U->bPlayerUnit;
-		PU.health = U->Stats.MaxHP > 0.0f ? U->HP / FMath::Max(U->Stats.MaxHP, 0.01f) : 0.0f;
-		PU.stamina = U->Stats.MaxMana > 0.0f ? U->Mana / FMath::Max(U->Stats.MaxMana, 0.01f) : 0.0f;
-		PU.ruler = U->Stats.InfoScale;
-		FPanelLines& Lines = Seat.Lines;
-		Lines.Name = U->DisplayName;
-		Lines.bParts = true;
-		Lines.Health = U->HP;
-		Lines.Stamina = U->Mana;
-		Lines.bParty = PU.party;
-		for (int32 I = 0; I < 6; ++I)
-		{
-			const bool bHas = I < int32(U->Body.parts.size());
-			const ei::play::BodyPart* P = bHas ? &U->Body.parts[size_t(I)] : nullptr;
-			PU.partState[I] = P ? P->state : 0;
-			PU.partLost[I] = P && P->state == 1;  // severed
-			PU.partFraction[I] = P && P->max > 0.0f ? P->cur / P->max : 0.0f;
-			Lines.PartState[I] = PU.partState[I];
-			Lines.PartLost[I] = PU.partLost[I];
-			Lines.PartType[I] = P ? P->type : 0;
-		}
-		if (PanelWantsDetails())
-		{
-			// The host seat's first own unit (its party list's first, 0x647000).
-			const AEIUnit* Viewer = PC->PartyUnits().IsEmpty() ? nullptr : PC->PartyUnits()[0].Get();
-			Details = EIBuildPanelDetails(*U, PU.party, Viewer);
-			Seat.Details = &Details;
-		}
-		Seat.Figure = [U](AEIPortraits& Stage, float K, float Shade) { return Stage.PanelFigure(U, K, Shade); };
-	}
-	DrawPanel(Seat);
+	DrawPanelView(*PC, View, PanelSubject.Get(), PC->HUDContext(), PC->HUDPanelDetailsSupported(),
+		[this, PC, &Details](bool bWanted) { return PC->SeatPanelDetails(bWanted ? PanelEntity : 0, Details); });
 }

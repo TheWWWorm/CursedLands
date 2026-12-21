@@ -52,16 +52,18 @@ public:
 		TSharedPtr<SEIZoneObjectives>& Screen, TSharedPtr<FEIFrozenFrame>& Backdrop, bool& bPending);
 	// TravelMap.open_objectives (travel_map.gd:907, every peer; CL-366): an explored piece's page over the frozen,
 	// greyed route map with the zone's offered entrances; the map is covered while it is up and shown again on the
-	// cross. Only the leader travels (zone_objectives.gd leader): Confirm is the authority's pick, a guest passes none
-	// and its page has no check. The page opens only for the pick still waiting while its map is open (AUD-e7a3ebb).
+	// cross. Only the leader travels (zone_objectives.gd leader). The page opens only for the pick still waiting
+	// while its map is open (AUD-e7a3ebb). RecordChoice is optional diagnostic logging.
 	static void OpenTravelForSeat(APlayerController* PC, class AEITravelMap* Map, const FString& Zone,
-		TFunction<void(const FString& Zone, int32 Entrance, float Hours)> Confirm,
+		TFunction<void(const FString& Zone, int32 Entrance, float Hours)> RecordChoice,
 		TSharedPtr<SEIZoneObjectives>& Screen, TSharedPtr<FEIFrozenFrame>& Backdrop, bool& bPending);
 	static bool TravelPageWanted(const FEIFrozenFrame* Captured, const TSharedPtr<FEIFrozenFrame>& Backdrop, bool bPending,
 		const class AEITravelMap* Map);
 	// Travel: Options are the zone's offered entrances. Village: Zones to browse.
 	void Open(EMode InMode, const FString& InZone, const TArray<FOption>& InOptions, const TArray<FString>& InZones, TSharedPtr<FEIFrozenFrame> InFrame);
-	void Close();
+	// A map or world being removed also owns a page whose capture is still pending.
+	void Close(bool bCancelPending = false);
+	void TakeFrame(UObject* Owner, TSharedPtr<FEIFrozenFrame>& Backdrop, bool& bPending);
 	bool IsUp() const { return bUp; }
 	FString WikiContext() const;
 	TFunction<void(const FString& Zone, int32 Entrance, float Hours)> OnConfirm;

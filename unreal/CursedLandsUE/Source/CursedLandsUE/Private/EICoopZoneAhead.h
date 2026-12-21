@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 
 class AEIMapActor;
+class APlayerController;
 class UWorld;
 
 // Session._rpc_zone_ahead / _take_ahead_world: the host names the zone it is about to build, and a guest builds the
@@ -28,6 +29,9 @@ private:
 	TOptional<FNames> Previous;
 };
 const FNames* Announced();
+
+// Read the destination hint while the outgoing world can still present a frame.
+void BeforeTravel(APlayerController& PC, const FString& PendingURL, bool bSeamless);
 
 // Guest: the host's notice, received in the world being left. The first client world of the same package loaded
 // after it builds the map.

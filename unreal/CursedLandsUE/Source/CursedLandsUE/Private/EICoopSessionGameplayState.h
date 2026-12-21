@@ -8,7 +8,9 @@
 #include "EISaveGame.h"
 #include "EICoopProjectileVisuals.h"
 class AEIPlayGameMode;class AEIUnit;class AEICoopSessionPlayerController;
+struct FEICoopSessionAuthority;
 struct FEICoopSessionGameplayState {
+    FEICoopSessionBaseline BaselineFor(const FEICoopSessionAuthority& Session, int64 Owner, int64 Baseline) const;
     // unit.gd _buff_snapshot: the units' running effects, as the guests are sent them (UnitEffects).
     struct FEffectRow {int64 Entity=0;FString Effect,Shown;int32 Ticks=0;float Strength=0;bool bNamed=false;};
     struct FPeer {
@@ -16,6 +18,7 @@ struct FEICoopSessionGameplayState {
         int64 EffectRevision=0;
         uint64 EffectSample=MAX_uint64;
         FEICoopSessionBaseline Header;
+        int64 FieldLogEpoch=0;
         TArray<FEICoopSessionSpawn> Rows;
         TMap<int64,int64> SentMetadata;
         ei::coopgame::Permit Permit;

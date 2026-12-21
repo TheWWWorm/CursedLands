@@ -17,12 +17,16 @@
 #include "EICoopHudState.h"
 #include "EICamp.h"
 #include "EITravelMap.h"
-#include "EIWiki.h"
 
 AEICoopSessionPlayerController::AEICoopSessionPlayerController()
 {
     bReplicates=true;PrimaryActorTick.bCanEverTick=true;
     CreateDefaultSubobject<UEILmpLink>(TEXT("EILmpLink"));
+}
+void AEICoopSessionPlayerController::PreClientTravel(const FString& PendingURL, ETravelType TravelType, bool bIsSeamlessTravel)
+{
+    Super::PreClientTravel(PendingURL, TravelType, bIsSeamlessTravel);
+    EICoopZoneAhead::BeforeTravel(*this, PendingURL, bIsSeamlessTravel);
 }
 void AEICoopSessionPlayerController::BeginPlay()
 {
@@ -58,14 +62,9 @@ void AEICoopSessionPlayerController::Tick(float DeltaSeconds)
     // Do not allocate/copy the whole subsystem/actor inventory every frame.
     if(GetNetMode()==NM_Client && IsLocalController())FEICoopSessionGameplayProbe::Client(*this,DeltaSeconds);
     if(GetNetMode()==NM_Client && IsLocalController() && EICoopSessionIdentity::MenuSession()){
-        // The wiki's panel and its F7 key live on this world as on the host's (AEIPlayerController::PlayerTick):
-        // a guest's play world has neither that controller nor a game mode, so its F7 never opened the wiki (CL-420).
-        EIWiki::Tick(GetWorld());
         ApplyGuestView();
         FlushGuestPanelDetails();
         TickGuestPresentation(DeltaSeconds);
-        TickGuestAim();
-        TickGuestKeys(DeltaSeconds);
         // The route map's cover ends in AEITravelMap::Tick, as the host's (CL-367).
     }
     // CoopDb: an admitted joiner's digests; the host's rows in parts.
@@ -160,12 +159,6 @@ void AEICoopSessionPlayerController::ClientSessionZoneAhead_Implementation(int64
     if(GetNetMode()!=NM_Client || !IsLocalController() || Failed || Epoch<=0 || Epoch<ObservedWorldEpoch ||
         !EICoopSessionIdentity::MenuSession() || Zone.Len()>128 || Map.Len()>128 || Mob.Len()>128)return;
     EICoopZoneAhead::Expect(*GetWorld(),{Zone,Map,Mob});
-}
-void AEICoopSessionPlayerController::GuestLookAt(const FVector& Location)
-{
-    // A camera pan, as an arrow key does (TickHUD): the click after it is the player's.
-    CoopHUD->Selection.stopFollowing();
-    if(HUDCamera){HUDCamera->Follow(nullptr);HUDCamera->Focus(Location);}
 }
 void AEICoopSessionPlayerController::StartSessionCampaign()
 {

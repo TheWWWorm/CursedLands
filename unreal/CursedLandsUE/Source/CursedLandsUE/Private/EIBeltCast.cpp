@@ -1,26 +1,32 @@
 #include "EIBeltCast.h"
 #include "EIEquipmentView.h"
 #include "EIFormats_coopguest.h"
+#include "EIFormats_marks.h"
 #include "EIFormats_unit_view.h"
 #include "EIFormats_shops.h"
 #include "EIFormats_spells.h"
 #include "EIGameData.h"
 #include "EIPlayerController.h"
+#include "EISpells.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
 
-bool EIBeltCast::UseNow(AEIUnit& Holder, const FString& Item, int32 Slot)
+void EIBeltCast::FCast::ShowMarks(AEIUnit& Caster, int64 CommandOwner) const
+{
+	if (bOk) AEIPlayerController::ShowOrderMarks(&Caster, At, ei::marks::Attack, Reach, CommandOwner, Spell, bUnit);
+}
+
+bool EIBeltCast::UseNow(AEIUnit& Holder, const FString& Item, int32 Slot, bool bInPlace)
 {
 	auto* Data = UEIGameDataSubsystem::Get(&Holder);
 	if (!Holder.IsAlive() || !AEIPlayerController::Obeys(&Holder, "use") || !Data || !Data->IsOpen() || !Data->Game().db) return false;
 	const ei::Database& Db = *Data->Game().db;
-	// PAR-d6e6748: a wand is a cast (game.exe 554f50 / 554d00: a cast order, refused for a NoCasting unit; ei-rebuild
-	// MayCast), so Feeblemind refuses it here as the aimed use does (ei::coopguest::beltCastTarget). Before, the use-now
-	// key spent the charge and cast it. A potion is no cast and stays usable.
-	if (ei::shops::isWand(Db, TCHAR_TO_UTF8(*Item)) && Holder.CannotCast()) return false;
+	// GH-369. The shortcut chooses a target. The same order as an aimed click
+	// checks the belt slot, charge, range and Feeblemind, then starts the cast.
 	const std::string Spell = ei::shops::beltSpell(Db, TCHAR_TO_UTF8(*Item));
-	AEIUnit* Target = !Spell.empty() && ei::spells::offensive(Db, Spell) ? AEIPlayerController::NearestEnemy(&Holder) : &Holder;
-	return Target && Holder.UseQuick(Item, Target, Slot);
+	AEIUnit* Target = QuickTarget(Db, Spell, &Holder, &AEIPlayerController::NearestEnemy);
+	if (!Target) return false;
+	return OrderBelt(Holder, Item, Target, nullptr, bInPlace, false, Slot).bOk;
 }
 
 EIBeltCast::FHolder EIBeltCast::FromUnit(const AEIUnit& Holder)
@@ -79,13 +85,14 @@ EIBeltCast::FAim EIBeltCast::Aim(const UObject* Context, const FHolder& Holder, 
 	Out.At = At;
 	Out.Reach = float(P.range) * 100.0f;
 	Out.Item = Item;
+	Out.bPotion = B.potion;
 	Out.Slot = Index;
 	Out.Spell = UTF8_TO_TCHAR(Spell.c_str());
 	Out.bUnit = Kind == ei::controls::CastTarget::Unit;
 	return Out;
 }
 
-EIBeltCast::FCast EIBeltCast::Order(AEIUnit& Holder, const FString& Requested, AEIUnit* Clicked, const FVector* Ground, bool bInPlace,
+EIBeltCast::FCast EIBeltCast::OrderBelt(AEIUnit& Holder, const FString& Requested, AEIUnit* Clicked, const FVector* Ground, bool bInPlace,
 	bool bPreviewOnly, int32 Slot)
 {
 	auto* AI = Holder.IsAlive() ? Cast<AEIUnitAI>(Holder.GetController()) : nullptr;
@@ -94,17 +101,19 @@ EIBeltCast::FCast EIBeltCast::Order(AEIUnit& Holder, const FString& Requested, A
 	const bool bLiving = Clicked && Clicked->IsAlive();
 	const FAim A = Aim(&Holder, FromUnit(Holder), Requested, bLiving, bLiving ? Clicked->GetActorLocation() : FVector::ZeroVector,
 		Clicked == &Holder, Ground, bInPlace, Slot);
-	if (A.bOk && !bPreviewOnly)
+	if (!A.bOk || bPreviewOnly) return A;
+	if (A.bPotion)
 	{
-		auto* Data = UEIGameDataSubsystem::Get(&Holder);
-		if (Data && Data->IsOpen() && Data->Game().db && ei::shops::quickKind(*Data->Game().db, TCHAR_TO_UTF8(*A.Item)) == 8)
-		{
-			// PAR-391c819: a potion is no cast. game.exe's OrderCast (554f50, and 554d00 at a point) casts a category-8
-			// item's spell and uses it up at once and returns before the unit's action is touched: no clip, no wait, no
-			// noise, and the current attack or walk goes on. Before, the potion became a full cast order.
-			Holder.UseQuick(A.Item, A.bUnit ? Clicked : &Holder, A.Slot, &A.At);
-		}
-		else AI->OrderCast(A.Spell, A.bUnit ? Clicked : nullptr, A.At, A.Item, bInPlace, false, A.Slot);
+		// PAR-391c819. Only a potion resolves immediately (554f50 / 554d00).
+		// It leaves the current order alone and makes no casting noise.
+		auto* Spells = UEISpellSubsystem::Get(&Holder);
+		if (!Spells || !Holder.ConsumeQuick(A.Item, A.Slot)) return FCast();
+		Holder.LastQuickSpell = A.Spell;
+		Spells->CastUnit(&Holder, A.Spell, A.bUnit ? Clicked : &Holder, A.At);
+	}
+	else
+	{
+		AI->OrderCast(A.Spell, A.bUnit ? Clicked : nullptr, A.At, A.Item, bInPlace, false, A.Slot);
 	}
 	return A;
 }
@@ -118,21 +127,31 @@ EIBeltCast::FCast EIBeltCast::OrderSpell(AEIUnit& Caster, const FString& Spell, 
 	auto* AI = Caster.IsAlive() ? Cast<AEIUnitAI>(Caster.GetController()) : nullptr;
 	if (!AI || Spell.IsEmpty() || !Caster.CanUseSpell(Spell) || !AEIPlayerController::Obeys(&Caster, "cast") || !Data || !Data->IsOpen()
 		|| !Data->Game().db) return Out;
-	const ei::spells::Spell P = ei::spells::parse(*Data->Game().db, TCHAR_TO_UTF8(*Spell));
 	const bool bLiving = Clicked && Clicked->IsAlive();
+	const FVector TargetAt = bLiving ? Clicked->GetActorLocation() : FVector::ZeroVector;
+	Out = SpellAim(*Data->Game().db, Spell, Caster.GetActorLocation(), bLiving ? &TargetAt : nullptr, Ground, bInPlace);
+	if (Out.bOk && !bPreviewOnly)
+		AI->OrderCast(Spell, Out.bUnit ? Clicked : nullptr, Out.At, FString(), bInPlace, true);
+	return Out;
+}
+
+EIBeltCast::FCast EIBeltCast::SpellAim(const ei::Database& Db, const FString& Spell, const FVector& From,
+	const FVector* LivingAt, const FVector* Ground, bool bInPlace)
+{
+	FCast Out;
+	const ei::spells::Spell P = ei::spells::parse(Db, TCHAR_TO_UTF8(*Spell));
+	if (!P.proto) return Out;
 	// Game.pending_in_range refuses a direct confirmation before posting it; the AI repeats it for a moving target.
 	// pending_target: a unit spell (target flag 0x10000000) needs a living unit; a point spell takes the unit's place
 	// or the ground; Session "cast" refuses the rest.
-	const FVector At = bLiving ? Clicked->GetActorLocation() : Ground ? *Ground : Caster.GetActorLocation();
-	const auto Kind = ei::controls::castTarget((P.flags & 0x10000000u) != 0, P.point, bLiving, Ground != nullptr, bInPlace,
-		FVector::Dist2D(Caster.GetActorLocation(), At) / 100.0, P.range);
+	const FVector At = LivingAt ? *LivingAt : Ground ? *Ground : From;
+	const auto Kind = ei::controls::castTarget((P.flags & 0x10000000u) != 0, P.point, LivingAt != nullptr, Ground != nullptr,
+		bInPlace, FVector::Dist2D(From, At) / 100.0, P.range);
 	if (Kind == ei::controls::CastTarget::None) return Out;
 	Out.bOk = true;
 	Out.At = At;
 	Out.Reach = float(P.range) * 100.0f;
 	Out.Spell = Spell;
 	Out.bUnit = Kind == ei::controls::CastTarget::Unit;
-	if (!bPreviewOnly)
-		AI->OrderCast(Spell, Out.bUnit ? Clicked : nullptr, At, FString(), bInPlace, true);
 	return Out;
 }

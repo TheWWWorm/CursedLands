@@ -5,6 +5,7 @@
 // orders are validated by the host and acknowledged into that projection.
 #include "CoreMinimal.h"
 #include "EICoopGuestTypes.h"
+#include "EIFieldLog.h"
 #include "EIFormats_coopguest.h"
 
 class AEICoopSessionPlayerController;
@@ -19,6 +20,14 @@ struct FEITravelOption;
 
 namespace EICoopGuest
 {
+inline FEICoopGuestEvent FieldLine(const FString& Text, const FLinearColor& Color = EIFieldLogColor())
+{
+	FEICoopGuestEvent Event;
+	Event.Kind = EEICoopGuestEvent::FieldLine;
+	Event.FieldLines.Add({Text, 0.0, Color, {}});
+	return Event;
+}
+
 struct FViewProducer {
     TSharedPtr<FEICoopGuestView> Last;
     uint64 Samples=0,Encodes=0,Unchanged=0;
@@ -42,9 +51,6 @@ bool UnframeView(const TArray<uint8>& Frame,int64& Serial,TArray<uint8>& Payload
 // This process plays a guest's side of a Multiplayer screen session; else null.
 AEICoopSessionPlayerController* Guest(const UObject* Context);
 inline bool IsGuest(const UObject* Context) {return Guest(Context) != nullptr;}
-// The local copy of the guest's hero (null away from a guest's world).
-// Session.camp_available as the host last said it.
-bool CampAvailable(const UObject* Context);
 // Sends the order when this is a guest's world: true when it was sent.
 bool Send(const UObject* Context, ei::coopguest::Order Kind, const FString& A = FString(), const FString& B = FString(), const FString& C = FString(),
 	const TArray<FString>& List1 = TArray<FString>(), const TArray<FString>& List2 = TArray<FString>(), bool bFlag = false, int64 Entity = 0);
@@ -90,17 +96,14 @@ bool IsQuestItem(const UObject* Context, const FString& Id);
 // CL-422: AEICampaignViewController::FieldEnemyOf for each of a player's units (Party: unit and entity) towards U:
 // U's entity Id joins that unit's list in the view's PartyHostile. A guest's cursor reads its first selected unit's.
 void AddPartyHostile(const TArray<TPair<const AEIUnit*, int64>>& Party, const AEIUnit* U, int64 Id, TMap<int64, FEICoopEntityList>& Out);
-// PAR-23c899b: the host's NearestEnemy(Caster) candidates (AEIPlayerController::IsVisibleEnemy(U, caster)) for each
+// PAR-23c899b: the host's NearestEnemy(Caster) candidates (AEIPlayerController::IsVisibleEnemy(U, caster, player)) for each
 // living unit of a player: U's entity Id joins that caster's list in the view's QuickCastEnemies.
-// PAR-d4bc273: the host's EnemyBarFighting for a guest's bars: U engages one of the player's living units (Party).
-bool EnemyBarEngaged(const AEIUnit& U, const TArray<AEIUnit*>& Party, int64 Owner);
-bool EnemyBarAimable(const AEIUnit& U, const TArray<AEIUnit*>& Party, int64 Owner);
+void AddQuickCastEnemy(int64 Player, const TArray<TPair<const AEIUnit*, int64>>& Party, const AEIUnit* U, int64 Id, TMap<int64, FEICoopEntityList>& Out);
 // Session.leave_zone's "travel" options as a guest event and back (PAR-8b25809: the cross-island and return-trip
 // fields went missing, so a guest's map drew neither): Names zones, Values the titles then the return allods,
 // Numbers entrances, Hours, Slots 1 a revisit + 2 a cross-island route.
 void PackTravelOptions(const TArray<FEITravelOption>& Options, FEICoopGuestEvent& Event);
 TArray<FEITravelOption> UnpackTravelOptions(const FEICoopGuestEvent& Event);
-void AddQuickCastEnemy(const TArray<TPair<const AEIUnit*, int64>>& Party, const AEIUnit* U, int64 Id, TMap<int64, FEICoopEntityList>& Out);
 TOptional<FString> DesiredRole(const AEIPlayGameMode& Mode);
 // A hidden, idle unit with a record's look, far under the map: a screen's figure, never a body.
 }
@@ -108,15 +111,13 @@ TOptional<FString> DesiredRole(const AEIPlayGameMode& Mode);
 // CoopProgress.with_purse: a guest who brought its hero trades, loots and is
 // rewarded with its own gold and bag, which stand in for the campaign's while
 // this lives. A class hero uses the campaign's. `bFound`: what comes into the
-// purse is a find, copied to the others with coop_share_loot on.
+// purse is a find, copied to the others in campaign co-op with coop_share_loot on.
 class FEICoopPurseScope
 {
 public:
-	FEICoopPurseScope(const UObject* Context, const AEIUnit* Who, bool bFound = false);
 	FEICoopPurseScope(UEICoopSessionSubsystem* InSession, int64 Owner, bool bFound = false);
 	~FEICoopPurseScope();
 private:
-	void Enter(int64 Owner, bool bFound);
 	TWeakObjectPtr<UEICoopSessionSubsystem> Session;
 	int64 Previous = -1, OwnerNow = 0, PreviousMessages = -1;
 	int32 MoneyBefore = 0;

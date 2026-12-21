@@ -1,4 +1,5 @@
 #include "EIMods.h"
+#include "EIServer.h"
 #include "EINativePath.h"
 #include "EICoopBroadcast.h"
 #include "EILmp.h"
@@ -103,6 +104,22 @@ ModsNs::SettingsFile& Settings()
 FString ToF(const std::string& Utf8) { return UTF8_TO_TCHAR(Utf8.c_str()); }
 std::string ToUtf8(const FString& Text) { return TCHAR_TO_UTF8(*Text); }
 
+namespace
+{
+// Override only this process's active selection. The same catalog, package
+// validation and multiplayer compatibility checks still run on both sides.
+ModsNs::ProfileMods MountProfile(const FString& Profile)
+{
+	auto Choice = Settings().of(ToUtf8(Profile));
+	if (EIServer::Requested() && EIServer::Settings().Mods.IsSet())
+	{
+		Choice.packages.clear();
+		for (const FString& Key : EIServer::Settings().Mods.GetValue()) Choice.packages.push_back(ToUtf8(Key));
+	}
+	return Choice;
+}
+}
+
 std::string Language() { return ToUtf8(EIText::Language()); }
 
 FString Text(const ModsNs::Msg& Message)
@@ -198,7 +215,7 @@ void Mount(const FString& Campaign, ei::GameData& Game)
 	S.Campaign = Campaign;
 	S.MountedProfile = ModsActiveProfile(Campaign);
 	S.StartupError.Reset();
-	const ModsNs::ProfileMods& Profile = Settings().of(ToUtf8(S.MountedProfile));
+	const auto Profile = MountProfile(S.MountedProfile);
 	ModsNs::Mounted Mounted = ModsNs::mount(Store().catalog(), Profile, ToUtf8(Campaign));
 	if (Mounted.error)
 	{
@@ -259,7 +276,7 @@ void Overlay(const char* Archive, ei::ResArchive& Target)
 
 bool MountCopy(const FString& Campaign, ei::GameData& Game)
 {
-	const ModsNs::ProfileMods& Profile = Settings().of(ToUtf8(ModsActiveProfile(Campaign)));
+	const auto Profile = MountProfile(ModsActiveProfile(Campaign));
 	const ModsNs::Mounted Mounted = ModsNs::mount(Store().catalog(), Profile, ToUtf8(Campaign));
 	if (Mounted.error) return false;
 	MountDatabase(Mounted, Game);
@@ -308,7 +325,7 @@ bool NeedsRestart()
 {
 	const FModsState& S = ModsState();
 	if (S.Campaign.IsEmpty()) return false;
-	const ModsNs::ProfileMods& Now = Settings().of(ToUtf8(ModsActiveProfile(S.Campaign)));
+	const auto Now = MountProfile(ModsActiveProfile(S.Campaign));
 	std::vector<std::string> Wanted = Now.packages, Have = S.Current.order;
 	std::sort(Wanted.begin(), Wanted.end());
 	std::sort(Have.begin(), Have.end());
@@ -573,7 +590,7 @@ void HostTransferKeys(const FString& HostConfig, TArray<FString>& Keys, TArray<F
 	Keys.Reset();
 	Digests.Reset();
 	const ModsNs::JoinPlan Plan = ModsNs::planJoin(ToUtf8(HostConfig), Store().catalog(), CatalogEntries());
-	if (Plan.error || !Plan.differ.empty() || !Plan.catalog.empty()) return;
+	if (!Plan.obtainable() || !Plan.catalog.empty()) return;
 	for (const std::string& Key : Plan.missing)
 	{
 		Keys.Add(ToF(Key));

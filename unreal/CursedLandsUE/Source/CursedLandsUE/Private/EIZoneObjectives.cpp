@@ -156,7 +156,7 @@ void SEIZoneObjectives::Open(EMode InMode, const FString& InZone, const TArray<F
 	}
 }
 
-void SEIZoneObjectives::Close()
+void SEIZoneObjectives::Close(bool bCancelPending)
 {
 	const bool bWasUp = bUp;
 	bUp = false;
@@ -167,8 +167,8 @@ void SEIZoneObjectives::Close()
 	PicBrush.SetResourceObject(nullptr);
 	Frame.Reset();
 	GreyBrush.SetResourceObject(nullptr);
-	// Only a screen that was up: a pick still waiting for its frame keeps it (its capture clears the wait).
-	if (TFunction<void()> Released = bWasUp ? MoveTemp(OnReleased) : TFunction<void()>())
+	// A plain close leaves a pending pick alone. Removing its parent cancels that pick too.
+	if (TFunction<void()> Released = (bWasUp || bCancelPending) ? MoveTemp(OnReleased) : TFunction<void()>())
 	{
 		OnReleased = nullptr;
 		Released();

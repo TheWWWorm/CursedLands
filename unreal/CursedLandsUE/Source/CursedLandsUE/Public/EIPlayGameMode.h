@@ -14,6 +14,14 @@ class AEIMapActor;
 class AEIUnit;
 class UEICoopSessionSubsystem;
 class UEISaveGame;
+
+// A quick command can be requested by either player. Return one localized warning to that
+// player, leaving normal save-screen messages with their caller and queued movie saves pending.
+struct FEISaveReply
+{
+	FString Line;
+	bool bDeferred = false;
+};
 class UEIScriptSubsystem;
 class FJsonObject;
 class FJsonValue;
@@ -121,11 +129,14 @@ public:
 	bool bClockKey = false;
 	// A co-op session holds the new world while its guests load theirs.
 	bool bSessionHold = false;
-	bool QuickSave();
+	bool QuickSave(FEISaveReply* Reply = nullptr);
 	// Writes a save slot; every slot but the autosave shows the notice. Beside
 	// it the Load screen's info (SaveInfo.write: gtime, allod, zone, Name) and
 	// shot (Frame's, else the frame shown now).
-	bool SaveToSlot(const TCHAR* Slot, const FString& Name = FString(), const struct FEIFrozenFrame* Frame = nullptr);
+	bool SaveToSlot(const TCHAR* Slot, const FString& Name = FString(), const struct FEIFrozenFrame* Frame = nullptr,
+		FEISaveReply* Reply = nullptr);
+	void SaveWarning(const FString& Line, FEISaveReply* Reply);
+	bool CheckLoadSlot(const FString& Slot, FEISaveReply* Reply);
 	// The Esc menu and the Load / Save screen (EISaveMenus.cpp; GameHUD
 	// _open_menu / _on_esc_board): Esc with nothing else open captures the
 	// frame, pauses and shows the signpost; Save / Load open the screen (the
@@ -136,6 +147,7 @@ public:
 	// advances the clocks by its hours and travels (TravelTo), Stay here
 	// closes it.
 	void OpenTravelMap(const FString& Edge);
+	void ChooseRoute(int32 Index);
 	bool TravelPicked(const FString& Zone, int32 Entrance, float Hours);
 	bool TravelTo(const FString& To, int32 Entrance, float Hours = 0.0f);
 	void TravelMapSmoke();
@@ -168,7 +180,6 @@ public:
 	// game zone (battle\click.wav), else in a village the browse mode when a
 	// quest of its allod is open. Over the frozen frame, the game paused.
 	void OpenQuests();
-	void OpenTravelObjectives(const FString& Zone);
 	bool IsObjectivesOpen() const;
 	void ObjectivesSmoke();
 	void ObjectivesFields(FJsonObject& J) const;
@@ -201,7 +212,7 @@ public:
 	void EscQuitConfirmed();
 	// bFromGameOver: closing without a load goes to the main menu.
 	void OpenSaveLoad(bool bSave, bool bSlide, bool bFromGameOver = false);
-	bool LoadSlot(const FString& Slot);
+	bool LoadSlot(const FString& Slot, FEISaveReply* Reply = nullptr);
 	// The allod of the zone in play (map.txt), lower case.
 	FString CurrentAllod() const;
 	// The bytes the save would write (Session.save_bytes_needed).
@@ -227,9 +238,9 @@ public:
 	int32 PlayFrames = 0, Autosaves = 0;
 	bool bAutosave = true;
 	// Reopens the level from the quick save; "No quick save." when there is none.
-	bool QuickLoad();
+	bool QuickLoad(FEISaveReply* Reply = nullptr);
 	// The newer of the quick save and the zone autosave (EISaves::Latest); with neither, QuickLoad's message.
-	bool LoadLatest();
+	bool LoadLatest(FEISaveReply* Reply = nullptr);
 
 	// Takes a unit out of the world with its controller (a looted body,
 	// RemoveUnitFromServer), keeping its combat counters for the smoke log.
@@ -259,7 +270,7 @@ public:
 	// map record merc<N> here) a dismissed companion leaves the world too,
 	// unless a script removed it (RemoveUnitFromParty: a detached NPC).
 	bool DismissMerc(int32 N, bool bLeaveNpc = true);
-	bool MercHomeHere(int32 N) const;
+	int32 MercHomeIndex(int32 N) const;
 	bool bScriptMercRemoval = false;
 	bool HireUnit(AEIUnit* U, int32 N, int64 ByPlayer = 0);
 	bool StoryCompanion(int32 N) const;  // session.gd _story_companion: LiA's Kel outside a quest map
@@ -737,7 +748,7 @@ public:
 	// -EIPadWheelShots: the notice stays up over a living hero while the pad smoke drives it.
 	bool bHoldDeathNotice = false;
 	// The notice shown over the field (FieldScreenUp's SeatNoticeUp, CL-329).
-	bool DeathNoticeUp() const;
+	TSharedPtr<class SEIDeathNotice> DeathNoticeWidget() const { return DeathNotice; }
 private:
 	void DeathNoticeTick();
 	void DeathNoticeSmoke();

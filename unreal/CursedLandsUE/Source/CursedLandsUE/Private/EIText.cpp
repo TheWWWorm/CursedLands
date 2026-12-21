@@ -280,6 +280,7 @@ const FEntry Entries[] = {
 	{TEXT("This save needs mods this version does not have."), TEXT("Этому сохранению нужны моды, которых нет в этой версии."), TEXT("Dieser Spielstand braucht Mods, die diese Version nicht hat.")},
 	{TEXT("Sandbox saves cannot be imported."), TEXT("Сохранения песочницы импортировать нельзя."), TEXT("Sandbox-Spielstände können nicht importiert werden.")},
 	{TEXT("This save file is damaged."), TEXT("Файл этого сохранения повреждён."), TEXT("Diese Spielstanddatei ist beschädigt.")},
+	{TEXT("Could not load the game."), TEXT("Не удалось загрузить игру."), TEXT("Das Spiel konnte nicht geladen werden.")},
 	{TEXT("Could not save the game."), TEXT("Не удалось сохранить игру."), TEXT("Das Spiel konnte nicht gespeichert werden.")},
 	{TEXT("No quick save."), TEXT("Нет быстрой записи."), TEXT("Kein Schnellspeicherstand.")},
 	{TEXT("The save cannot be read."), TEXT("Сохранение не удаётся прочитать."), TEXT("Der Spielstand kann nicht gelesen werden.")},

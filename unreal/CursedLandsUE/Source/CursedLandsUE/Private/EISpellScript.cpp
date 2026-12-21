@@ -742,6 +742,25 @@ struct FEIScriptCast
 			if (auto* Scripts = UEIScriptSubsystem::Get(&Owner)) return Scripts->CallLuaWorld(Name, A);
 			return {};
 		}
+		// Only casts in this authority's active world can be addressed. Resolve by the
+		// original table, then keep the cast id even when its global is reassigned.
+		if (Name == "~spell.CastRef" && A.size() == 1)
+		{
+			for (int32 I = Owner.ScriptCasts.Num() - 1; I >= 0; --I)
+			{
+				const auto& Other = Owner.ScriptCasts[I];
+				if (Other.Get() != this && !Other->bEnded && Other->VM.exportsCast(Other->Id, A[0].str))
+					return N(float(Other->Id));
+			}
+			return {};
+		}
+		if (Name == "~spell.CastSignal" && !A.empty())
+		{
+			for (const auto& Other : Owner.ScriptCasts)
+				if (Other.Get() != this && !Other->bEnded && float(Other->Id) == A[0].num)
+					return N(Other->VM.spell("signal", A) ? 1.f : 0.f);
+			return {};
+		}
 		if (Name == "~spell.End") { End(); return {}; }
 		if (Name == "~spell.Unblock") return N(Unblock());
 		if (Name == "~spell.Block" && A.size() == 8)
@@ -1349,7 +1368,7 @@ void UEISpellSubsystem::StartScriptCast(const ei::spells::Spell& P, AEIUnit* Cas
 	State->Caster = Caster;
 	State->Target = Target;
 	State->MapTarget = Target ? 0 : MapTarget;
-	if (!State->VM.loadSpell(P.code,Found->second)) return;
+	if (!State->VM.spell("link", {}) || !State->VM.loadSpell(P.code,Found->second)) return;
 	ScriptCasts.Add(State);
 	if (!ei::spells::startScript(State->VM,P,State->Id,FEIScriptCast::Ref(Caster),State->TargetRef(),
 		FEIScriptCast::Metres(From),Aim)) State->End();

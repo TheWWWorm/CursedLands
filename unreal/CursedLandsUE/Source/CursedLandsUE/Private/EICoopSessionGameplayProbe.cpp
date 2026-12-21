@@ -326,16 +326,19 @@ void FEICoopSessionGameplayProbe::Client(AEICoopSessionPlayerController& PC,floa
             PC.ServerSessionGameplayIntent(++S.Outbound,S.Epoch,PC.PendingGameplay.Zone,uint8(ei::coop::Action::Stop),S.Host,0,FString(),FVector2D::ZeroVector,-1,false,false, false, FVector::ZeroVector, FVector::ZeroVector);
             PC.ServerSessionGameplayIntent(++S.Outbound,S.Epoch-1,PC.PendingGameplay.Zone,uint8(ei::coop::Action::Stop),S.Owned,0,FString(),FVector2D::ZeroVector,-1,false,false, false, FVector::ZeroVector, FVector::ZeroVector);
         } else if(P.Phase==5) {
-            Success&=PC.ArmHUDSpell(P.Spell);Command.action=ei::coop::Action::Cast;Command.target=uint64(P.Target);Command.spell=TCHAR_TO_UTF8(*P.Spell);Command.x=P.Goal.X;Command.y=P.Goal.Y;Success&=PC.SubmitHUD(Command);
+            PC.RefreshHUD();
+            PC.HUDSpell(PC.FieldSpells(PC.FieldDirectLeader()).Find(P.Spell));
+            Success &= PC.SeatArmedSpell() == P.Spell;
+            Command.action=ei::coop::Action::Cast;Command.target=uint64(P.Target);Command.spell=TCHAR_TO_UTF8(*P.Spell);Command.x=P.Goal.X;Command.y=P.Goal.Y;Success&=PC.SubmitHUD(Command);
         } else if(P.Phase==6) {
             P.CapturedHUD=MakeShared<FJsonObject>();const auto View=PC.ReadView(S.Owned);SessionGameplayProbeHUD(PC,*P.CapturedHUD,View?EIUnitView::LocalizedName(*View,&PC):FString());
             if(!GUsingNullRHI){FScreenshotRequest::RequestScreenshot(Output+TEXT(".hud.png"),true,false);P.Capture=true;}
         } else if(P.Phase==7) {
             // Enter with neutral input, as a player changing control context.
             // Hold the stick only after the controller has applied the view.
-            Success&=PC.SelectHUD(S.Owned);PC.SetGuestDirectMode(2);PC.GuestDirectProbeAxis=FVector2D::ZeroVector;
+            Success&=PC.SelectHUD(S.Owned);PC.SeatPadView(2);PC.PadMoveInput=FVector2D::ZeroVector;
         } else if(P.Phase==8) {
-            PC.GuestDirectProbeAxis=FVector2D::ZeroVector;PC.SetGuestDirectMode(1);
+            PC.PadMoveInput=FVector2D::ZeroVector;PC.SeatPadView(1);
         } else if(P.Phase==9) {
             PC.ServerSessionGameplayIntent(++S.Outbound,S.Epoch,PC.PendingGameplay.Zone,uint8(ei::coop::Action::Stop),S.Owned,0,FString(),FVector2D::ZeroVector,-1,false,false, false, FVector::ZeroVector, FVector::ZeroVector);
         }
@@ -343,11 +346,11 @@ void FEICoopSessionGameplayProbe::Client(AEICoopSessionPlayerController& PC,floa
         P.Sent=P.Phase;
         }
     }
-    if(P.Phase==7 && P.Sent==7 && PC.GuestDirectMode()==2) {
+    if(P.Phase==7 && P.Sent==7 && PC.DirectViewMode()==2) {
         // The probe supplies camera-relative stick input through the ordinary direct control path.
-        const FVector Forward=FRotator(0,PC.GuestDirect.Heading,0).Vector();
+        const FVector Forward=FRotator(0,PC.DirectHeading,0).Vector();
         const FVector2D Ahead(Forward.X,Forward.Y),Right(-Forward.Y,Forward.X);
-        PC.GuestDirectProbeAxis=FVector2D(FVector2D::DotProduct(P.Goal,Right),FVector2D::DotProduct(P.Goal,Ahead));
+        PC.PadMoveInput=FVector2D(FVector2D::DotProduct(P.Goal,Right),FVector2D::DotProduct(P.Goal,Ahead));
         Json->SetNumberField(TEXT("direct_steers_sent"),PC.GuestDirectSent[0]);
     }
     auto Simulation=MakeShared<FJsonObject>();

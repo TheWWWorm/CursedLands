@@ -1,5 +1,8 @@
 #include "EILocalPlayer.h"
 
+#include "EICoopFrontend.h"
+#include "Engine/GameInstance.h"
+#include "GenericPlatform/GenericPlatformHttp.h"
 #include "EIFormats_gfx.h"
 #include "EIGraphicsSettings.h"
 #include "Misc/CommandLine.h"
@@ -10,6 +13,17 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "UnrealClient.h"
+
+FString UEILocalPlayer::GetGameLoginOptions() const
+{
+	// UE sends these only on the login control channel. The travel address
+	// itself goes to the browsing and level loading logs.
+	const auto* Instance = GetGameInstance();
+	const auto* Frontend = Instance ? Instance->GetSubsystem<UEICoopFrontend>() : nullptr;
+	if (Frontend && Frontend->IsJoining() && !Frontend->InGame() && !Frontend->JoinPassword.IsEmpty())
+		return TEXT("EIPassword=") + FGenericPlatformHttp::UrlEncode(Frontend->JoinPassword);
+	return Super::GetGameLoginOptions();
+}
 
 float UEILocalPlayer::FarPlaneCm()
 {

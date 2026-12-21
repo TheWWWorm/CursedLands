@@ -9,6 +9,8 @@
 #include "Misc/Parse.h"
 #include "UObject/UObjectGlobals.h"
 #include "EICoopBroadcast.h"
+#include "EICoopSessionIdentity.h"
+#include "GameFramework/PlayerController.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogEICoopZoneAhead, Log, All);
 
@@ -93,6 +95,16 @@ void WorldLoaded(UWorld* World)
 	UE_LOG(LogEICoopZoneAhead, Log, TEXT("zone ahead %s (%s/%s) built in %.0f ms"), *Names.Zone, *Names.Map, *Names.Mob,
 		S.Counts.LastBuildMs);
 }
+}
+
+void BeforeTravel(APlayerController& PC, const FString& PendingURL, bool bSeamless)
+{
+	// A save load may lack an ahead notice, and the baseline arrives after
+	// teardown. The world lease carries the zone hint for both paths.
+	if (!bSeamless || PC.GetNetMode() != NM_Client || !PC.IsLocalController() || !EICoopSessionIdentity::MenuSession()) return;
+	const FURL Destination(nullptr, *PendingURL, TRAVEL_Absolute);
+	if (Destination.HasOption(TEXT("EICoopWorldLease=")))
+		EICoopBroadcast::ClientLoadCover(PC, Destination.GetOption(TEXT("EILoadZone="), TEXT("")));
 }
 
 FAnnounce::FAnnounce(const FNames& Names)

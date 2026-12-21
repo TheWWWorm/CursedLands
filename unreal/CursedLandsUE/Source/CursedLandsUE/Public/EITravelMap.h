@@ -54,6 +54,10 @@ public:
 	AEITravelMap();
 
 	using FOption = FEITravelOption;
+	using FChoice = TDelegate<void(int32)>;
+	void BindChoices(bool bLeader, FChoice Respond);
+	static bool OpenForSeat(APlayerController& Player, TObjectPtr<AEITravelMap>& Slot, const FString& Edge,
+		const TArray<FOption>& Routes, const TArray<FString>& Starts, bool bLeader, FChoice Respond, int64 Offer = 0);
 	// TravelMap.setup: the edge left by, the offered routes, the starting areas
 	// shown as their own piece.
 	void Open(const FString& Edge, const TArray<FOption>& InOptions, const TArray<FString>& InStartZones);
@@ -167,6 +171,7 @@ private:
 	TArray<FFigure> PieceFigs, BriefFigs, Others;
 	int32 ArrowIndex = -1;
 	ei::Vec3 HerePos{};
+	int64 OpenOffer = 0;
 	bool bOpen = false, bLink = false, bCovered = false;
 	float Clock = 0.0f, Fade = 0.0f;
 	UPROPERTY(Transient)

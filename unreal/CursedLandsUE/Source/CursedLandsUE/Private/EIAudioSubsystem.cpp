@@ -31,6 +31,7 @@
 #include "EIUnitAI.h"
 #include "EICoopSessionSubsystem.h"
 #include "EICoopCommandFacade.h"
+#include "EILmp.h"
 #include "Engine/Engine.h"
 #include "EngineUtils.h"
 #include "Kismet/GameplayStatics.h"
@@ -304,22 +305,25 @@ USoundWaveProcedural* UEIAudioSubsystem::MakeWave(const ei::audio::Pcm& Pcm, boo
 	return Wave;
 }
 
-void UEIAudioSubsystem::Ack(AEIUnit* Unit, int32 Code)
+EEIAckDelivery UEIAudioSubsystem::Ack(AActor* Body, int32 Code, int32 Said, int64 Context)
 {
-	// unit.gd ack: a hero another player commands answers on that player's machine (Session.broadcast "ack"
-	// to its controller; the original's net message 0xb to the unit's player): its face and its line there,
-	// neither on the host's.
-	if (!Unit || !Unit->bPlayerUnit || !Unit->IsAlive())
+	EIUnitView::Presentation Pose;
+	if (!EIUnitView::ReadPresentation(Body, Pose, EIUnitView::EDetail::Body) || !Pose.Alive || !Pose.Party)
+		return EEIAckDelivery::Refused;
+
+	// unit.gd ack: a party unit is named. The issuing stance determines the quiet line (CL-373).
+	// A later pose on the receiving seat must never change a line the authority already picked.
+	if (Said < 0) Said = ei::acks::ackSaid(Code, 0, true, Pose.Stance == uint8(ei::play::StanceStand));
+	if (const auto* Unit = Cast<AEIUnit>(Body))
 	{
-		return;
+		if (auto* Session = UEICoopSessionSubsystem::Get(Unit))
+		{
+			const auto Delivery = Session->RouteGuestAck(*Unit, Code, Said, Context);
+			if (Delivery != EEIAckDelivery::Local) return Delivery;
+		}
 	}
-	if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(Unit); Session && Session->RouteGuestAck(*Unit, Code))
-	{
-		return;
-	}
-	// Every seat's face and line (AckShown, CL-519).
-	AckShown(Unit, Unit, Unit->VoicePrototype(), Code,
-		ei::acks::ackSaid(Code, Unit->ScriptId, Unit->bPlayerUnit, Unit->Stance == ei::play::StanceStand));
+	AckShown(Body, Body, Pose.VoicePrototype(), Code, Said, Context);
+	return EEIAckDelivery::Local;
 }
 
 void UEIAudioSubsystem::AckShown(const UObject* WorldContext, AActor* Body, const FString& Prototype, int32 Code, int32 Said, int64 Context)
@@ -353,30 +357,42 @@ void UEIAudioSubsystem::React(AEIUnit* Unit, int32 Code)
 
 void UEIAudioSubsystem::SayRemark(AEIUnit* Unit, int32 Code)
 {
-	UEIAudioSubsystem* Self = Unit && !Unit->bPlayerUnit && Unit->IsAlive() && Code ? Get(Unit) : nullptr;
-	if (!Self)
-	{
-		return;
-	}
+	auto* Self = Unit && !Unit->bPlayerUnit && Unit->IsAlive() && ei::acks::remarkLevel(Code) ? Get(Unit) : nullptr;
+	if (!Self) return;
+
+	// ai.gd _react and unit_fog.gd noticed_for: one notice reaches the whole campaign.
+	// In LMP it reaches only the player who commands that witness. A hire is another
+	// pair of eyes, never a second copy of the same line.
+	const bool bShared = !EILmp::Active(Unit);
 	bool bNoticed = false;
-	for (TActorIterator<AEIUnitAI> It(Unit->GetWorld()); It && !bNoticed; ++It)
+	TSet<int64> Audience;
+	for (TActorIterator<AEIUnitAI> It(Unit->GetWorld()); It; ++It)
 	{
-		const AEIUnit* P = Cast<AEIUnit>(It->GetPawn());
-		bNoticed = P && P->bPlayerUnit && P->IsAlive() && It->Sees(Unit);
+		const auto* Member = Cast<AEIUnit>(It->GetPawn());
+		if (!Member || !Member->bPlayerUnit) continue;
+		const bool bWitness = !(bShared && bNoticed) && Member->IsAlive() && !Member->bScriptHidden
+			&& !Unit->bScriptHidden && (It->HasNoticed(Unit) || It->Sees(Unit));
+		if (bShared || bWitness) Audience.Add(EICoopCommand::Commander(Member));
+		bNoticed |= bWitness;
 	}
 	if (!bNoticed)
 	{
 		++Self->ReactsUnheard;
 		return;
 	}
-	Self->Say(Unit, Code);
+	if (Audience.Remove(0)) HearRemark(Unit, Code);
+	if (!Audience.IsEmpty())
+		if (auto* Session = UEICoopSessionSubsystem::Get(Unit)) Session->GuestRemark(*Unit, Code, Audience);
 }
 
-void UEIAudioSubsystem::Say(AEIUnit* Unit, int32 Code, int64 Context)
+bool UEIAudioSubsystem::HearRemark(AActor* Speaker, int32 Code)
 {
-	// The unit's voice is its prototype's record ("Human Hero" for Zak); the quiet code is settled where it lives.
-	const int32 Said = ei::acks::ackSaid(Code, Unit->ScriptId, Unit->bPlayerUnit, Unit->Stance == ei::play::StanceStand);
-	SayLine(Unit, Unit->VoicePrototype(), Code, Said, Unit->GetActorLocation(), Context);
+	// NPC_KILL is also a private hero reply. Validate the speaker as well as the reaction code.
+	EIUnitView::Presentation Pose;
+	if (!ei::acks::remarkLevel(Code) || !EIUnitView::ReadPresentation(Speaker, Pose, EIUnitView::EDetail::Body)
+		|| Pose.Party || !Pose.Alive) return false;
+	AckShown(Speaker, Speaker, Pose.VoicePrototype(), Code, Code);
+	return true;
 }
 
 void UEIAudioSubsystem::SayLine(AActor* Voice, const FString& Prototype, int32 Code, int32 Said, const FVector& At, int64 Context)
@@ -439,6 +455,12 @@ void UEIAudioSubsystem::SayLine(AActor* Voice, const FString& Prototype, int32 C
 	}
 }
 
+bool UEIAudioSubsystem::FVoice::Playing() const
+{
+	const UAudioComponent* Component = Sound.Get();
+	return Component && Component->IsPlaying();
+}
+
 void UEIAudioSubsystem::Queue(AActor* Unit, int32 Code, const FString& Wav)
 {
 	if (bDialogue && !Scenario(Code))
@@ -459,7 +481,10 @@ void UEIAudioSubsystem::Queue(AActor* Unit, int32 Code, const FString& Wav)
 		V.Until = Now;
 		++AcksReplaced;
 	}
-	if (Now < V.Until || !V.Pending.IsEmpty())
+	// GH-350. Fast game time can pass Until halfway through a spoken line.
+	// The mixer plays speech at normal speed. Drop chatter while this
+	// particular speaker is still audible, even after the script unblocks.
+	if (Now < V.Until || !V.Pending.IsEmpty() || (Code == ei::acks::BORED && V.Playing()))
 	{
 		if (ei::acks::urgent(Code))
 		{
@@ -545,8 +570,10 @@ void UEIAudioSubsystem::Play(AActor* Unit, int32 Code, const FString& Wav)
 	++AcksPlayed;
 	LastAck = FString::Printf(TEXT("0x%x %s"), Code, *Wav);
 	// Playing is 2D, full volume, centred, in the speech category.
+	if (Code == ei::acks::BORED && V.Playing()) ++BoredOverSpeech;
 	V.Code = Code;
 	V.Sound = UGameplayStatics::SpawnSound2D(this, MakeWave(*Pcm), 1.0f);
+	if (Code == ei::acks::BORED && V.Playing()) ++BoredPlayed;
 	// CL-561: a line said in the world moves the speaker's lips while it plays, as a conversation's (DialogueMouth):
 	// the figure in the world, and so the bottom panel's figure, which copies its unit's speech (CopySpeechFrom).
 	// Every seat plays its lines here, with its own body for the speaker.
@@ -1099,16 +1126,9 @@ void UEIAudioSubsystem::TickBored()
 			const AEIRainSnow* Weather = AEIRainSnow::Find(this);
 			const int64 Context = int64(ei::acks::boredContext(U->Gait(), Day ? Day->Zone.allod : std::string(), Hour,
 				Day && Day->Zone.sky == "cave", Weather ? Weather->Shown() : 0));
-			// CL-131: a unit a co-op guest commands says it on that guest's machine (game_sound.gd _bored_tick ->
-			// unit.gd ack, the original's ack message 0xb to the unit's player), as its other acknowledgements.
-			if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(U); Session && Session->RouteGuestAck(*U, ei::acks::BORED, Context))
-			{
-				++BoredRouted;
-				BoredMaxCounter = FMath::Max(BoredMaxCounter, B.counter);
-				continue;
-			}
-			++BoredSaid;
-			Say(U, ei::acks::BORED, Context);
+			const auto Delivery = Ack(U, ei::acks::BORED, -1, Context);
+			if (Delivery == EEIAckDelivery::Routed) ++BoredRouted;
+			if (Delivery == EEIAckDelivery::Local) ++BoredSaid;
 		}
 		BoredMaxCounter = FMath::Max(BoredMaxCounter, B.counter);
 	}

@@ -92,7 +92,7 @@ FEICoopManifest Manifest(const UObject *Context, FString &Error)
         return M;
     }
     M.Rules = UTF8_TO_TCHAR(ei::coopview::Rules);
-    M.Rules += TEXT(";direct-look1;formation-follow1;direct-gait1;group-move1");
+    M.Rules += UTF8_TO_TCHAR(ei::coopview::MotionRules);
     if (FParse::Param(FCommandLine::Get(), TEXT("EICoopMismatch")))
         M.Rules += TEXT("-mismatch");
     // GH-307: the seat's mods. This bridge compares the manifest whole, so its rules name the gameplay part; the

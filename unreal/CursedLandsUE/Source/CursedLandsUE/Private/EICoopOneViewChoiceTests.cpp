@@ -1,10 +1,5 @@
 #if WITH_DEV_AUTOMATION_TESTS
-// CL-448: direct_control.gd active() is wants(control_mode, PadInput.enabled() and PadInput.active == "pad") on every
-// peer (direct_control.gd:138-148): Auto (control_mode 0) takes a direct view while the pad is the input in use. The
-// host chose its view from its own record (LastInputUse().pad: ApplyControlMode, TickDirectView's Auto), a guest from
-// its pad's drive (TickGuestDirect's Pad->Driving()). Both seats ask FieldViewFor now, over the seat's FieldInputUse
-// (CL-440). PadInput._input drops a disabled pad's events (pad_input.gd:149-152): the host's record took them, so its
-// Auto view followed a disabled pad where a guest's did not.
+// CL-448: only a driving, enabled controller selects the shoulder camera in Auto mode.
 #include "EICoopSessionPlayerController.h"
 #include "EIFormats_enemybars.h"
 #include "EIGamepadSubsystem.h"
@@ -13,6 +8,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "InputCoreTypes.h"
+#include "HAL/PlatformTime.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -56,28 +52,49 @@ bool FEICoopOneViewChoiceTest::RunTest(const FString& Parameters)
         TestEqual(*Say(TEXT("classic stays tactical with the pad")), S.Seat->FieldViewFor(1), 1);
         TestEqual(*Say(TEXT("third person with the pad")), S.Seat->FieldViewFor(2), 2);
         TestEqual(*Say(TEXT("first person with the pad")), S.Seat->FieldViewFor(3), 3);
+        // A disconnect at the next pad tick sends no keyboard or mouse event to clear the previous input.
+        Pad->State.device = 7;
+        TestFalse(*Say(TEXT("the owning pad disconnects")), Pad->State.ownerConnection(false, false));
+        TestFalse(*Say(TEXT("the disconnected pad stops driving")), Pad->Driving());
+        TestEqual(*Say(TEXT("Auto returns to tactical immediately on disconnect")), S.Seat->FieldViewFor(0), 1);
+        TestFalse(*Say(TEXT("the HUD no longer reports a pad in use")), S.Record->pad);
+        TestEqual(*Say(TEXT("an explicit shoulder view survives disconnect")), S.Seat->FieldViewFor(2), 2);
         // The keyboard and mouse: the pad idle and the record without it.
         Pad->State.driving = false;
         *S.Record = ei::enemybars::InputUse{};
         TestEqual(*Say(TEXT("Auto with the keyboard and mouse is tactical")), S.Seat->FieldViewFor(0), 1);
         TestEqual(*Say(TEXT("third person holds without the pad")), S.Seat->FieldViewFor(2), 2);
         TestEqual(*Say(TEXT("first person holds without the pad")), S.Seat->FieldViewFor(3), 3);
+
+        // The pad observer sees this move before the HUD. A warp must preserve the drive itself.
+        Pad->State.driving = true;
+        Pad->State.ignoreMouseUntil = Pad->State.mouseRun = 0;
+        S.Seat->PlaceCursor(240, 150);
+        Pad->State.mouse(60, 0, FPlatformTime::Seconds());
+        TestTrue(*Say(TEXT("a cursor warp does not hand the gamepad to the mouse")), Pad->Driving());
+        Pad->State.ignoreMouseUntil = 0;
+        Pad->State.mouse(60, 0, FPlatformTime::Seconds());
+        TestFalse(*Say(TEXT("real movement after the warp still releases the pad")), Pad->Driving());
+
+        // The viewport can forward a touch without Slate delivering a mouse event.
+        *S.Record = {};
+        S.Seat->InputTouch(FTouchId(FInputDeviceId::CreateFromInternalId(0), ETouchIndex::Touch1),
+            ETouchType::Ended, FVector2D(240, 150), 0, 0);
+        TestTrue(*Say(TEXT("a viewport touch is visible to the HUD")), S.Seat->FieldInputUse()->touch);
     }
 
-    // A disabled pad is never the input in use (PadInput._input): a guest's drive asks it (Driving), and the host's
-    // record no longer takes the disabled pad's presses (before: its Auto view went to the shoulder).
+    // A disabled pad stays inactive even when it was driving at the last tick.
     Pad->State.config.enabled = false;
     Pad->State.driving = true;
-    *Guest->SeatInputUse() = ei::enemybars::InputUse{};
-    TestEqual(TEXT("guest: Auto with a disabled pad is tactical"), Guest->FieldViewFor(0), 1);
-    *Host->SeatInputUse() = ei::enemybars::InputUse{};
-    Host->RecordInputDeviceKey(EKeys::Gamepad_FaceButton_Bottom, IE_Pressed, 1.0f);
-    TestFalse(TEXT("host: a disabled pad's press does not make it the input in use"), Host->SeatInputUse()->pad);
-    TestEqual(TEXT("host: Auto with a disabled pad is tactical (before: the shoulder view)"), Host->FieldViewFor(0), 1);
+    TestEqual(TEXT("guest: disabling a driving pad restores tactical Auto"), Guest->FieldViewFor(0), 1);
+    TestEqual(TEXT("host: disabling a driving pad restores tactical Auto"), Host->FieldViewFor(0), 1);
+    TestFalse(TEXT("a disabled press is rejected"), Pad->State.button(7, "A", true, 0, ei::pad::Route::Field));
+    TestFalse(TEXT("host: disabled press cannot select the pad"), Host->FieldInputUse()->pad);
+    TestFalse(TEXT("guest: disabled press cannot select the pad"), Guest->FieldInputUse()->pad);
     Pad->State.config.enabled = true;
-    Host->RecordInputDeviceKey(EKeys::Gamepad_FaceButton_Bottom, IE_Pressed, 1.0f);
-    TestEqual(TEXT("host: Auto with an enabled pad's press takes the shoulder view"), Host->FieldViewFor(0), 2);
-    TestEqual(TEXT("guest: Auto with an enabled pad driving takes the shoulder view"), Guest->FieldViewFor(0), 2);
+    TestTrue(TEXT("an enabled press is accepted"), Pad->State.button(7, "A", true, 1, ei::pad::Route::Field));
+    TestEqual(TEXT("host: Auto with an enabled pad takes the shoulder view"), Host->FieldViewFor(0), 2);
+    TestEqual(TEXT("guest: Auto with an enabled pad takes the shoulder view"), Guest->FieldViewFor(0), 2);
     return !HasAnyErrors();
 }
 #endif

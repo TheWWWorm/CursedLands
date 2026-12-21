@@ -21,6 +21,7 @@
 #include "EIMovieSubsystem.h"
 #include "EIMusicSubsystem.h"
 #include "EIPlayGameMode.h"
+#include "EIServer.h"
 #include "EICoopSessionSubsystem.h"
 #include "Engine/Texture2D.h"
 #include "Engine/GameViewportClient.h"
@@ -88,6 +89,9 @@ void AEIPlayGameMode::StartCredits()
 {
 	EndingStage = TEXT("credits");
 	EICoopBroadcast::Ending(this);  // GameHUD._show_ending on every guest
+	// Each guest runs its own credits and outro. The headless process
+	// stays paused until the last viewer leaves, without opening a menu.
+	if (EIServer::Requested()) return;
 	// The seats' one credits sequence (CL-371); without a window or the archives it closes at once (the outro, the end).
 	TWeakObjectPtr<AEIPlayGameMode> Self(this);
 	FEICreditsShown Shown;

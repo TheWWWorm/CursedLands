@@ -81,6 +81,10 @@ bool FEICoopMotion::NetSerialize(FArchive& Ar, UPackageMap* Map, bool& Success)
     if (!(Flags & 128)) SerializeShortString(Ar, EyeIdleClip);
     Ar << HostTime << ReviveStep;
     Ar.SerializeIntPacked(DirectContacts);
+    // Keep the stance and its invalid codes intact. The fourth cast code is reserved.
+    uint8 Stage = FMath::Min(CastStage, uint8(3));
+    Ar.SerializeBits(&Stage, 2);
+    if (Ar.IsLoading()) CastStage = Stage;
     if (Flags & 32)
     {
         // Only the parts that say anything, behind a 6-bit mask: one wounded part costs a few bytes, not all six
@@ -158,6 +162,27 @@ TArray<FString> CoopWireStrings(const std::vector<std::string>& Values)
 }
 std::array<float,3> CoopViewVector(const FVector& Value) { return {float(Value.X),float(Value.Y),float(Value.Z)}; }
 }
+FEICoopLook FromAppearance(const ei::unitview::Appearance& Look)
+{
+    FEICoopLook Out;
+    Out.Prototype = UTF8_TO_TCHAR(Look.prototype.c_str());
+    Out.Template = UTF8_TO_TCHAR(Look.model.c_str());
+    Out.Texture = UTF8_TO_TCHAR(Look.texture.c_str());
+    Out.Complexion = FVector(Look.complexion[0], Look.complexion[1], Look.complexion[2]);
+    Out.Parts = CoopWireStrings(Look.parts);
+    Out.OwnArmors = Look.ownArmors;
+    Out.OwnWeapons = Look.ownWeapons;
+    Out.Peaceful = Look.peaceful;
+    Out.PreserveFace = Look.preserveFace;
+    Out.Skin = Look.skin;
+    Out.Voice = UTF8_TO_TCHAR(Look.voice.c_str());
+    Out.Armors = CoopWireStrings(Look.armors);
+    Out.Weapons = CoopWireStrings(Look.weapons);
+    Out.PortraitTemplate = UTF8_TO_TCHAR(Look.portraitModel.c_str());
+    Out.PortraitTexture = UTF8_TO_TCHAR(Look.portraitTexture.c_str());
+    Out.PortraitComplexion = FVector(Look.portraitComplexion[0], Look.portraitComplexion[1], Look.portraitComplexion[2]);
+    return Out;
+}
 FEICoopViewMetadata Capture(const AEIUnit& Unit,int64 Entity,int32 Player)
 {
     const auto View=EIUnitView::ReadNative(Unit,{uint64(Entity),1,1,Player},Unit.ReadNameSource(),true);
@@ -173,14 +198,8 @@ FEICoopViewMetadata Capture(const AEIUnit& Unit,int64 Entity,int32 Player)
     for(const auto& Spell:View.spells){FEICoopKnownSpell Slot;Slot.Code=UTF8_TO_TCHAR(Spell.code.c_str());Slot.Usable=Spell.usable;
         for(const auto& Need:Spell.needs)Slot.Needs.Add({UTF8_TO_TCHAR(Need.skill.c_str()),Need.have,Need.need});Out.Spells.Add(MoveTemp(Slot));}
     Out.Belt=CoopWireStrings(View.belt);
-    const auto& Look=View.appearance;Out.Look.Prototype=UTF8_TO_TCHAR(Look.prototype.c_str());
-    Out.Look.Template=UTF8_TO_TCHAR(Look.model.c_str());Out.Look.Texture=UTF8_TO_TCHAR(Look.texture.c_str());
-    Out.Look.Complexion=FVector(Look.complexion[0],Look.complexion[1],Look.complexion[2]);
-    Out.Look.Parts=CoopWireStrings(Look.parts);Out.Look.OwnArmors=Look.ownArmors;Out.Look.OwnWeapons=Look.ownWeapons;Out.Look.Peaceful=Look.peaceful;Out.Look.PreserveFace=Look.preserveFace;Out.Look.Skin=Look.skin;
-    Out.Look.Voice=UTF8_TO_TCHAR(Look.voice.c_str());
-    Out.Look.Armors=CoopWireStrings(Look.armors);Out.Look.Weapons=CoopWireStrings(Look.weapons);
-    Out.Look.PortraitTemplate=UTF8_TO_TCHAR(Look.portraitModel.c_str());Out.Look.PortraitTexture=UTF8_TO_TCHAR(Look.portraitTexture.c_str());
-    Out.Look.PortraitComplexion=FVector(Look.portraitComplexion[0],Look.portraitComplexion[1],Look.portraitComplexion[2]);return Out;
+    Out.Look = FromAppearance(View.appearance);
+    return Out;
 }
 FEICoopMotion CaptureMotion(const AEIUnit& Unit,int64 Entity,int64 MetadataVersion)
 {
@@ -188,7 +207,8 @@ FEICoopMotion CaptureMotion(const AEIUnit& Unit,int64 Entity,int64 MetadataVersi
     Out.Stance=uint8(Unit.Stance);Out.Feet=Unit.FeetLocation();Out.Yaw=Unit.GetActorRotation().Yaw;
     Out.Run=Unit.bGaitRun;Out.Aggressive=Unit.bAggressive;
     Out.HP=Unit.HP;Out.Mana=Unit.Mana;Out.Dead=!Unit.IsAlive();
-    Out.Visible=!Unit.bScriptHidden && !Unit.FoggedForPeers();Out.Fogged=!Unit.bScriptHidden && Unit.FoggedForPeers();
+    Out.Visible=!Unit.bScriptHidden && !Unit.FoggedForPeers();
+    Out.Fogged=!Unit.bScriptHidden && !Out.Visible;
     Out.HasBody=!Unit.Body.empty;
     for(size_t I=0;I<6;++I){Out.Body[I].Health=Unit.Body.parts[I].cur;Out.Body[I].State=Unit.Body.parts[I].state;}
     if(Unit.Figure){Out.Clip=Unit.Figure->CurrentClip();Out.Pose=Unit.Figure->ClipTime();Out.Rate=Unit.Figure->ClipRate();}
@@ -204,6 +224,7 @@ FEICoopMotion CaptureMotion(const AEIUnit& Unit,int64 Entity,int64 MetadataVersi
     Out.EyeIdleClip=Unit.EyeIdleClip();Out.InActionClip=Unit.InActionClip();Out.Steers=Unit.DirectSteeringScale()>0;
     Out.HostTime=UEIGameEngine::MotionTime(Unit.GetWorld());
     const AEIUnitAI* AI=Cast<AEIUnitAI>(Unit.GetController());
+    Out.CastStage=uint8(EIUnitView::CastStageOf(Unit));
     Out.ReviveStep=ei::play::reviveWire(AI?AI->ReviveProgress():-1.0f);
     const auto Combat=EIUnitView::ReadCombat(Unit);
     Out.AttackReady=Combat.ready;
@@ -234,12 +255,13 @@ ei::coopview::Motion Decode(const FEICoopMotion& In,int64 Epoch,int64 Serial)
 {
     ei::coopview::Motion Out;Out.entity=In.Entity>0?uint64(In.Entity):0;Out.epoch=Epoch>0?uint64(Epoch):0;Out.serial=Serial>0?uint64(Serial):0;Out.metadata=In.MetadataVersion>0?uint64(In.MetadataVersion):0;
     Out.feet={In.Feet.X,In.Feet.Y,In.Feet.Z};Out.yaw=In.Yaw;Out.health=In.HP;Out.stamina=In.Mana;
+    Out.castStage=ei::unitview::CastStage(In.CastStage);
     Out.stance=In.Stance;Out.run=In.Run;Out.aggressive=In.Aggressive;Out.attackReady=In.AttackReady;Out.directContacts=In.DirectContacts;Out.alive=!In.Dead;Out.visible=In.Visible;Out.hasBody=In.HasBody;
     for(size_t I=0;I<6;++I){Out.bodyHealth[I]=In.Body[I].Health;Out.bodyState[I]=In.Body[I].State;}return Out;
 }
 bool ValidPose(const FEICoopMotion& In)
 {
-    return In.Gait.Valid() && In.Stance<=2 && In.Entity>0 && In.MetadataVersion>0 && !In.Feet.ContainsNaN() && FMath::IsFinite(In.Yaw) && FMath::IsFinite(In.HP) && In.HP>=0 &&
+    return ei::unitview::valid(ei::unitview::CastStage(In.CastStage)) && In.Gait.Valid() && In.Stance<=2 && In.Entity>0 && In.MetadataVersion>0 && !In.Feet.ContainsNaN() && FMath::IsFinite(In.Yaw) && FMath::IsFinite(In.HP) && In.HP>=0 &&
         FMath::IsFinite(In.Mana) && In.Mana>=0 && In.Clip.Len()<=256 && FMath::IsFinite(In.Pose) && FMath::IsFinite(In.Rate) && In.Rate>=0 &&
         FMath::IsFinite(In.HostTime) && In.HostTime>=0 && In.EyeIdleClip.Len()<=256;
 }
@@ -247,7 +269,7 @@ bool SameLook(const FEICoopLook& A,const FEICoopLook& B) { return FEICoopLook::S
 bool SameMotionState(const FEICoopMotion& A,const FEICoopMotion& B) {
     // HostTime and idle phase advance even for a stationary actor. Active action
     // phases remain sampled so repeated attacks in one clip are not suppressed.
-    if(A.Stance!=B.Stance || A.Steers!=B.Steers || A.Run!=B.Run || A.Aggressive!=B.Aggressive || A.Entity!=B.Entity || A.MetadataVersion!=B.MetadataVersion || A.Visible!=B.Visible || A.Fogged!=B.Fogged || A.HasBody!=B.HasBody ||
+    if(A.CastStage!=B.CastStage || A.Stance!=B.Stance || A.Steers!=B.Steers || A.Run!=B.Run || A.Aggressive!=B.Aggressive || A.Entity!=B.Entity || A.MetadataVersion!=B.MetadataVersion || A.Visible!=B.Visible || A.Fogged!=B.Fogged || A.HasBody!=B.HasBody ||
        !A.Feet.Equals(B.Feet,.01) || FMath::Abs(FMath::FindDeltaAngleDegrees(A.Yaw,B.Yaw))>.01f ||
        A.HP!=B.HP || A.Mana!=B.Mana || A.Dead!=B.Dead || A.Clip!=B.Clip || A.Rate!=B.Rate ||
        A.EyeIdleClip!=B.EyeIdleClip || A.InActionClip!=B.InActionClip || A.ReviveStep!=B.ReviveStep || A.AttackReady!=B.AttackReady || A.DirectContacts!=B.DirectContacts ||

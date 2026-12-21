@@ -1,7 +1,9 @@
 #include "EIUnitFog.h"
+#include "EIServer.h"
 #include "EICoopFrontend.h"
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionSubsystem.h"
+#include "EICoopCommandFacade.h"
 #include "EILmp.h"
 #include "EIOptions.h"
 
@@ -60,6 +62,7 @@ void UEIUnitFogSubsystem::FogBody(const AEIUnit* U, bool bTarget, FVector& Feet,
 
 bool UEIUnitFogSubsystem::IsActive() const
 {
+	if (EIServer::Requested() && !EIServer::Settings().bFog) return false;
 	// UnitFog.sight_active: world mode 3 (the village screen) lists every object (issue 170). A network game always
 	// limits each player to its relevance list (s.multiplayer_game, the original's server); the option "unit_fog"
 	// (Fog of war, single player) only adds it to single player (PAR-b19cdfc: before, the option off showed a co-op
@@ -80,21 +83,35 @@ bool UEIUnitFogSubsystem::PointSeen(const FVector& At) const
 
 bool UEIUnitFogSubsystem::Unsettled(const AEIUnit* U) const
 {
-	return bAwaitingPass && U && !U->bPlayerUnit && IsActive();
+	if (!U || U->bPlayerUnit) return false;
+	if (bAwaitingPass) return IsActive();
+	// The first row of a mid-game spawn may precede the next sight pass.
+	// Its default drawing flag says nothing about either player's sight.
+	return bLmpFog && !LmpSeen.Contains(TWeakObjectPtr<const AEIUnit>(U));
 }
 
 bool UEIUnitFogSubsystem::FoggedFor(const AEIUnit* U, int64 Player) const
 {
 	if (!U) return true;
-	if (!bLmpFog || U->bPlayerUnit || U->bTalkRevealed || Unsettled(U)) return U->FoggedForPeers();
-	const uint64* Seen = LmpSeen.Find(TWeakObjectPtr<const AEIUnit>(U));
-	return Seen ? !(*Seen & PlayerBit(Player)) : U->FoggedForPeers();
+	if (!bLmpFog || U->bPlayerUnit || U->bTalkRevealed || bAwaitingPass) return U->FoggedForPeers();
+	// No player has seen an unsettled spawn. FindRef returns the empty
+	// mask in that case, keeping the per-viewer check to one lookup.
+	const uint64 Seen = LmpSeen.FindRef(TWeakObjectPtr<const AEIUnit>(U));
+	return !(Seen & PlayerBit(Player));
 }
 
 bool UEIUnitFogSubsystem::FoggedForPlayer(const AEIUnit* U, int64 Player)
 {
 	const UEIUnitFogSubsystem* Fog = U ? Get(U) : nullptr;
 	return Fog ? Fog->FoggedFor(U, Player) : U && U->FoggedForPeers();
+}
+
+bool UEIUnitFogSubsystem::VisibleToPlayer(const AEIUnit* U, int64 Player)
+{
+	// On the authority IsHidden also includes player zero's fog fade. Only the
+	// issuing player's sight decides that part, including for a hired follower.
+	return U && !U->bScriptHidden && !U->bShotHidden && (!U->IsHidden() || U->FogDrawnOut())
+		&& !FoggedForPlayer(U, Player);
 }
 
 void UEIUnitFogSubsystem::SightCirclesFor(int64 Player, TArray<FVector>& Out) const
@@ -185,12 +202,6 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 	// the host's 0).
 	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
 	const bool bLmp = Session && EILmp::Active(this);
-	const auto EyeOwner = [Session](const AEIUnit* U) -> int64
-	{
-		int64 Owner = Session->GuestOwnerOf(U);
-		if (Owner <= 0) Owner = Session->FollowerCommanderOf(U);
-		return Owner > 0 ? Owner : 0;
-	};
 	// The party's eyes: living, shown members (party_eyes_for).
 	TArray<FEye> Eyes;
 	TArray<AEIUnit*> Others;
@@ -215,7 +226,7 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 		E.Range = ei::fog::range(U->SightCm() / 100.0f, ei::fog::sightFactor(Dark, U->NightSight(), Wet), U->LifeSense());
 		E.SightReach = SightReachOf(U);
 		E.Life = U->LifeSense();
-		E.Owner = bLmp ? EyeOwner(U) : 0;
+		E.Owner = bLmp ? EICoopCommand::Commander(U) : 0;
 		Eyes.Add(E);
 	}
 	if (Eyes.IsEmpty())
@@ -238,7 +249,7 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 	TMap<AEIUnit*, uint64> Revealed;
 	for (const auto& Pair : Reveals)
 		if (Pair.Key.IsValid() && Pair.Value.IsValid())
-			Revealed.FindOrAdd(Pair.Value.Get()) |= PlayerBit(bLmp ? EyeOwner(Pair.Key.Get()) : 0);
+			Revealed.FindOrAdd(Pair.Value.Get()) |= PlayerBit(bLmp ? EICoopCommand::Commander(Pair.Key.Get()) : 0);
 	TArray<FVector> Clairvoyance;
 	if (const UEISpellSubsystem* Spells = UEISpellSubsystem::Get(this))
 		Spells->ClairvoyanceAreas([](const AEIUnit* C) { return C->bPlayerUnit; }, Clairvoyance);
@@ -258,7 +269,7 @@ void UEIUnitFogSubsystem::TickAuthority(float DeltaTime)
 		{
 			TArray<FVector>& Areas = LmpClairvoyance.Add(Owner);
 			if (const UEISpellSubsystem* Spells = UEISpellSubsystem::Get(this))
-				Spells->ClairvoyanceAreas([&](const AEIUnit* C) { return C->bPlayerUnit && EyeOwner(C) == Owner; }, Areas);
+				Spells->ClairvoyanceAreas([Owner](const AEIUnit* C) { return EICoopCommand::Commands(Owner, C); }, Areas);
 			LmpCircles[Owner].Append(Areas);
 		}
 		SightCircles = LmpCircles.FindRef(0);  // the host's own seat

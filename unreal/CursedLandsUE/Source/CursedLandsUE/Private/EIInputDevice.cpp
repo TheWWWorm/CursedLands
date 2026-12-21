@@ -2,115 +2,61 @@
 
 #include "EIUnit.h"
 #include "EIGamepadSubsystem.h"
-#include "Framework/Application/IInputProcessor.h"
-#include "Framework/Application/SlateApplication.h"
 #include "InputKeyEventArgs.h"
 
-namespace
+void AEICampaignViewController::RecordInputDeviceMouse(const FVector2D& Delta, bool bTouch)
 {
-// Observe without consuming input, including keys handled by menu widgets.
-// Owned by the controller and unregistered at EndPlay; no process-global Slate
-// pointer survives application teardown.
-class FEIBarInputObserver : public IInputProcessor
-{
-public:
-	explicit FEIBarInputObserver(AEIPlayerController* InOwner) : Owner(InOwner) {}
-	void Tick(float, FSlateApplication&, TSharedRef<ICursor>) override {}
-	bool HandleKeyDownEvent(FSlateApplication&, const FKeyEvent& E) override
+	if (UEIGamepadSubsystem::KeyBridge()) return;
+	auto* Pad = UEIGamepadSubsystem::Get(this);
+	if (bTouch)
 	{
-		if (AEIPlayerController* PC = Owner.Get()) PC->RecordInputDeviceKey(E.GetKey(), E.IsRepeat() ? IE_Repeat : IE_Pressed, 1);
-		return false;
+		PendingDeviceMouse = FVector2D::ZeroVector;
+		if (Pad && Pad->Driving()) Pad->Keyboard();
+		DeviceInput.touching(FPlatformTime::Seconds());
+		return;
 	}
-	bool HandleAnalogInputEvent(FSlateApplication&, const FAnalogInputEvent& E) override
-	{
-		if (AEIPlayerController* PC = Owner.Get()) PC->RecordInputDeviceKey(E.GetKey(), IE_Axis, E.GetAnalogValue());
-		return false;
-	}
-	bool HandleMouseMoveEvent(FSlateApplication&, const FPointerEvent& E) override
-	{
-		if (AEIPlayerController* PC = Owner.Get()) PC->RecordInputDeviceMouse(E.GetCursorDelta(), E.IsTouchEvent());
-		return false;
-	}
-	bool HandleMouseButtonDownEvent(FSlateApplication&, const FPointerEvent& E) override
-	{
-		if (AEIPlayerController* PC = Owner.Get()) PC->RecordInputDeviceKey(E.GetEffectingButton(), IE_Pressed, 1, E.IsTouchEvent());
-		return false;
-	}
-	bool HandleMouseButtonUpEvent(FSlateApplication&, const FPointerEvent& E) override
-	{
-		if (E.IsTouchEvent()) if (AEIPlayerController* PC = Owner.Get()) PC->RecordInputDeviceKey(E.GetEffectingButton(), IE_Released, 0, true);
-		return false;
-	}
-private:
-	TWeakObjectPtr<AEIPlayerController> Owner;
-};
+	if (Pad) Pad->Mouse(Delta);
+	DeviceInput.mouse(Delta.X, Delta.Y, FPlatformTime::Seconds(), Pad && Pad->IgnoreMouse());
 }
 
-void AEIPlayerController::RegisterInputDeviceObserver()
+void AEICampaignViewController::RecordInputDevicePad()
 {
-	if (FSlateApplication::IsInitialized() && !InputDeviceObserver.IsValid())
-	{
-		InputDeviceObserver = MakeShared<FEIBarInputObserver>(this);
-		FSlateApplication::Get().RegisterInputPreProcessor(InputDeviceObserver);
-	}
+	// A real press or stick movement resets the mouse run, including axes waiting for their other component.
+	PendingDeviceMouse = FVector2D::ZeroVector;
+	DeviceInput.gamepad();
 }
 
-void AEIPlayerController::ReleaseInputDeviceObserver()
-{
-	if (FSlateApplication::IsInitialized() && InputDeviceObserver.IsValid()) FSlateApplication::Get().UnregisterInputPreProcessor(InputDeviceObserver);
-	InputDeviceObserver.Reset();
-}
-
-void AEIPlayerController::RecordInputDeviceKey(const FKey& Key, EInputEvent Event, float Value, bool bTouch)
-{
-	if (UEIGamepadSubsystem::KeyBridge())return;
- if (bTouch) { DeviceInput.touching(FPlatformTime::Seconds()); return; }
-	if (Key.IsGamepadKey())
-	{
-		// PadInput._input: a disabled pad's events never make it the input in use (pad_input.gd:149-152), as a guest's
-		// feed reads it (UEIGamepadSubsystem::Driving; CL-448: the host's Auto view followed a disabled pad).
-		if (const auto* Pad = UEIGamepadSubsystem::Get(this); Pad && !Pad->State.config.enabled) return;
-		const bool bTrigger = Key == EKeys::Gamepad_LeftTriggerAxis || Key == EKeys::Gamepad_RightTriggerAxis;
-		if (Event == IE_Pressed || (Event == IE_Axis && FMath::Abs(Value) >= (bTrigger ? 0.5f : 0.3f))) DeviceInput.gamepad();
-	}
-	else if (Event == IE_Pressed) DeviceInput.key();
-}
-
-void AEIPlayerController::RecordInputDeviceMouse(const FVector2D& Delta, bool bTouch)
-{
- if(!bTouch)if(const auto* Pad=UEIGamepadSubsystem::Get(this);Pad && Pad->IgnoreMouse())return;
-	if (UEIGamepadSubsystem::KeyBridge())return;
- if (bTouch) DeviceInput.touching(FPlatformTime::Seconds());
-	else DeviceInput.mouse(Delta.X, Delta.Y, FPlatformTime::Seconds());
-}
-
-void AEIPlayerController::FlushInputDeviceMouse()
+void AEICampaignViewController::FlushInputDeviceMouse()
 {
 	if (!PendingDeviceMouse.IsNearlyZero()) RecordInputDeviceMouse(PendingDeviceMouse);
 	PendingDeviceMouse = FVector2D::ZeroVector;
 }
 
-bool AEIPlayerController::InputKey(const FInputKeyEventArgs& Args)
+bool AEICampaignViewController::InputKey(const FInputKeyEventArgs& Args)
 {
-	if(Args.Key.IsGamepadKey() && Args.IsSimulatedInput())if(auto* Pad=UEIGamepadSubsystem::Get(this))return Pad->Input(Args);
- if(Args.IsSimulatedInput() && !Args.Key.IsGamepadKey() && Args.Event==IE_Pressed && !UEIGamepadSubsystem::KeyBridge())if(auto* Pad=UEIGamepadSubsystem::Get(this))Pad->Keyboard();
- if (Args.Key == EKeys::MouseX || Args.Key == EKeys::MouseY)
+	auto* Pad = UEIGamepadSubsystem::Get(this);
+	if (Args.Key.IsGamepadKey() && Args.IsSimulatedInput() && Pad) return Pad->Input(Args);
+	if (Args.bIsTouchEvent) RecordInputDeviceMouse(FVector2D::ZeroVector, true);
+	else if (Args.Key == EKeys::MouseX || Args.Key == EKeys::MouseY)
 	{
-		// Real mouse vectors come from Slate once, rather than counting X+Y
-		// separately. Simulated/NullRHI inputs use the same vector path at tick.
-		if (Args.IsSimulatedInput() || !InputDeviceObserver.IsValid())
+		// Slate already delivered the real vector. Combine simulated and headless axes before measuring it.
+		if (!Pad || (!Pad->IgnoreMouse() && (Args.IsSimulatedInput() || !Pad->ObservingPointer())))
 		{
 			if (Args.Key == EKeys::MouseX) PendingDeviceMouse.X += Args.AmountDepressed;
 			else PendingDeviceMouse.Y += Args.AmountDepressed;
 		}
 	}
-	else RecordInputDeviceKey(Args.Key, Args.Event, Args.AmountDepressed, Args.bIsTouchEvent);
+	else if (Pad && Args.IsSimulatedInput() && ei::pad::keyboardTakesOver(
+		Args.Event == IE_Pressed, Args.Event == IE_Repeat, UEIGamepadSubsystem::KeyBridge()))
+	{
+		Pad->Keyboard();
+	}
 	return Super::InputKey(Args);
 }
 
-bool AEIPlayerController::InputTouch(FTouchId TouchId, ETouchType::Type Type, const FVector2D& Location, float Force, uint64 Timestamp)
+bool AEICampaignViewController::InputTouch(FTouchId TouchId, ETouchType::Type Type, const FVector2D& Location, float Force, uint64 Timestamp)
 {
-	DeviceInput.touching(FPlatformTime::Seconds());
+	RecordInputDeviceMouse(FVector2D::ZeroVector, true);
 	return Super::InputTouch(TouchId, Type, Location, Force, Timestamp);
 }
 

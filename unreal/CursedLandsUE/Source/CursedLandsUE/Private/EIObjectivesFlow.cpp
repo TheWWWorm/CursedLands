@@ -1,6 +1,7 @@
 // The zone objectives screen on AEIPlayGameMode: a travel map piece's
 // (TravelMap.open_objectives) and Game.open_quests (TAB, the clock dial's scroll).
 #include "Dom/JsonObject.h"
+#include "EISeatScreens.h"
 #include "EIAudioSubsystem.h"
 #include "EICoopSessionPlayerController.h"
 #include "EIDaylightSubsystem.h"
@@ -52,19 +53,53 @@ void SeatExitRule(SEIZoneObjectives* Screen, APlayerController* PC)
 }
 }  // namespace
 
+bool FEISeatScreens::ObjectivesUp() const
+{
+	return (Pending && *Pending) || (Objectives && Objectives->IsValid() && (*Objectives)->IsUp());
+}
+
+TSharedPtr<SEIZoneObjectives> AEICampaignViewController::FieldObjectives() const
+{
+	const auto S = FieldScreens();
+	return S.Objectives ? *S.Objectives : nullptr;
+}
+
+bool AEICampaignViewController::SeatObjectivesUp() const
+{
+	return FieldScreens().ObjectivesUp();
+}
+
 bool AEIPlayGameMode::IsObjectivesOpen() const
 {
-	return bObjectivesPending || (Objectives.IsValid() && Objectives->IsUp());
+	return EISeatScreensOf(const_cast<AEIPlayGameMode&>(*this)).ObjectivesUp();
 }
 
 void AEIPlayGameMode::OpenQuests()
 {
-	APlayerController* PC = GetWorld()->GetFirstPlayerController();
-	if (IsObjectivesOpen() || IsEscMenuOpen() || (TravelMap && TravelMap->IsOpen()) || !PC)
+	if (auto* Seat = Cast<AEICampaignViewController>(GetWorld()->GetFirstPlayerController())) Seat->SeatOpenQuests();
+}
+
+void AEICampaignViewController::SeatOpenQuests()
+{
+	const auto S = FieldScreens();
+	if (!SeatFieldSession() || !S.Objectives || !S.ObjectiveFrame || !S.Pending || SeatMenusOver()) return;
+	const auto* Day = UEIDaylightSubsystem::Get(this);
+	if (!S.Authority && !Day) return;
+	const FString Zone = S.Authority ? S.Authority->CurrentZone : FString(UTF8_TO_TCHAR(Day->Zone.id.c_str()));
+	SEIZoneObjectives::OpenForSeat(this, Zone, SeatVillage(), *S.Objectives, *S.ObjectiveFrame, *S.Pending);
+}
+
+void SEIZoneObjectives::TakeFrame(UObject* Owner, TSharedPtr<FEIFrozenFrame>& Backdrop, bool& bPending)
+{
+	Backdrop = MakeShared<FEIFrozenFrame>();
+	bPending = true;
+	// Never release a later pick, even if the same widget is used again before the capture returns.
+	OnReleased = [Weak = TWeakObjectPtr<UObject>(Owner), &Backdrop, &bPending, Made = TWeakPtr<FEIFrozenFrame>(Backdrop)]
 	{
-		return;
-	}
-	SEIZoneObjectives::OpenForSeat(PC, CurrentZone, UEIBriefingSubsystem::IsVillage(this), Objectives, ObjectivesFrame, bObjectivesPending);
+		if (!Weak.IsValid() || !Backdrop || Backdrop != Made.Pin()) return;
+		bPending = false;
+		Backdrop.Reset();
+	};
 }
 
 void SEIZoneObjectives::OpenForSeat(APlayerController* PC, const FString& CurrentZone, bool bVillage,
@@ -72,7 +107,8 @@ void SEIZoneObjectives::OpenForSeat(APlayerController* PC, const FString& Curren
 {
 	if (!PC || bPending || (Screen && Screen->IsUp())) return;
 	UWorld* World = PC->GetWorld();
-	auto* Host = World->GetAuthGameMode<AEIPlayGameMode>();
+	auto* Seat = Cast<AEICampaignViewController>(PC);
+	auto* Host = Seat ? Seat->FieldScreens().Authority : nullptr;
 	auto* Data = UEIGameDataSubsystem::Get(PC);
 	auto* Viewport = World->GetGameViewport();
 	if (!UEIScriptSubsystem::Get(PC) || !Data || !Data->IsOpen() || !Data->Game().texts || !Viewport || !FSlateApplication::IsInitialized()) return;
@@ -113,21 +149,20 @@ void SEIZoneObjectives::OpenForSeat(APlayerController* PC, const FString& Curren
 		}
 		if (FSlateApplication::IsInitialized()) FSlateApplication::Get().SetAllUserFocusToGameViewport();
 	};
-	Backdrop = MakeShared<FEIFrozenFrame>();
-	bPending = true;
-	// The referenced state belongs to the mode on the host and to the local controller on a guest.
 	const TWeakObjectPtr<UObject> Owner(Host ? static_cast<UObject*>(Host) : PC);
-	Screen->OnReleased = [Owner, &Backdrop, Made = TWeakPtr<FEIFrozenFrame>(Backdrop)]
-	{
-		if (Owner.IsValid() && Backdrop && Backdrop == Made.Pin()) Backdrop.Reset();  // the closed screen's frame only
-	};
+	Screen->TakeFrame(Owner.Get(), Backdrop, bPending);
+	Screen->Mode = Mode;
 	FEIFrozenFrame::RequestModal(Backdrop, [Owner, Authority, Player, Mode, Zone = CurrentZone.ToLower(), Zones,
 		Widget = TWeakPtr<SEIZoneObjectives>(Screen), Frame = Backdrop, &Backdrop, &bPending]
 	{
-		if (!Owner.IsValid() || Backdrop != Frame) return;
+		if (!Owner.IsValid() || !bPending || Backdrop != Frame) return;
 		bPending = false;
 		const auto Panel = Widget.Pin();
-		if (!Panel || !Player.IsValid()) return;
+		if (!Panel || !Player.IsValid())
+		{
+			Backdrop.Reset();
+			return;
+		}
 		if (auto* M = Authority.Get())
 		{
 			// Only the authority can pause the campaign when its local map opens.
@@ -144,11 +179,12 @@ void SEIZoneObjectives::OpenForSeat(APlayerController* PC, const FString& Curren
 	});
 }
 
-void AEIPlayGameMode::OpenTravelObjectives(const FString& Zone)
+void AEICampaignViewController::FieldTravelObjectives(const FString& Zone)
 {
-	// The route map's page through the seats' shared OpenTravelForSeat (CL-366); the host's check is the authority's pick.
-	const TWeakObjectPtr<AEIPlayGameMode> Self(this);
-	SEIZoneObjectives::OpenTravelForSeat(GetWorld()->GetFirstPlayerController(), TravelMap, Zone,
+	const auto S = FieldScreens();
+	if (!S.Objectives || !S.ObjectiveFrame || !S.Pending) return;
+	const TWeakObjectPtr<AEIPlayGameMode> Self(S.Authority);
+	SEIZoneObjectives::OpenTravelForSeat(this, FieldTravelMap(), Zone,
 		[Self](const FString& To, int32 Entrance, float Hours)
 		{
 			AEIPlayGameMode* M = Self.Get();
@@ -159,8 +195,7 @@ void AEIPlayGameMode::OpenTravelObjectives(const FString& Zone)
 			{
 				Campaign->TravelMapLog += TEXT(" objectives: ") + M->ObjectivesLog.TrimStart();
 			}
-			M->TravelPicked(To, Entrance, Hours);
-		}, Objectives, ObjectivesFrame, bObjectivesPending);
+		}, *S.Objectives, *S.ObjectiveFrame, *S.Pending);
 }
 
 bool AEIPlayGameMode::TravelObjectivesWanted(const FEIFrozenFrame* Captured) const
@@ -176,7 +211,7 @@ bool SEIZoneObjectives::TravelPageWanted(const FEIFrozenFrame* Captured, const T
 }
 
 void SEIZoneObjectives::OpenTravelForSeat(APlayerController* PC, AEITravelMap* Map, const FString& Zone,
-	TFunction<void(const FString& Zone, int32 Entrance, float Hours)> Confirm,
+	TFunction<void(const FString& Zone, int32 Entrance, float Hours)> RecordChoice,
 	TSharedPtr<SEIZoneObjectives>& Screen, TSharedPtr<FEIFrozenFrame>& Backdrop, bool& bPending)
 {
 	if (!PC || !Map || !Map->IsOpen() || bPending || (Screen && Screen->IsUp())) return;
@@ -196,22 +231,29 @@ void SEIZoneObjectives::OpenTravelForSeat(APlayerController* PC, AEITravelMap* M
 	{
 		if (O.Zone.Equals(Zone, ESearchCase::IgnoreCase)) Options.Add({O.Entrance, O.Hours});
 	}
-	auto* Host = World->GetAuthGameMode<AEIPlayGameMode>();
+	auto* Seat = Cast<AEICampaignViewController>(PC);
+	auto* Host = Seat ? Seat->FieldScreens().Authority : nullptr;
 	const TWeakObjectPtr<AEIPlayGameMode> Authority(Host);
 	const TWeakObjectPtr<AEITravelMap> MapRef(Map);
-	// zone_objectives.gd leader: only the seat that travels has the check (transport: a guest's map is read-only and
-	// the authority picks).
-	Screen->bMayConfirm = bool(Confirm);
+	// zone_objectives.gd leader: a host or the current headless campaign
+	// leader can confirm. Look up the offered route again when pressed.
+	Screen->bMayConfirm = !Map->bReadOnly;
 	SeatExitRule(Screen.Get(), PC);
-	Screen->OnConfirm = nullptr;
-	if (Confirm)
+	Screen->OnConfirm = [MapRef, RecordChoice = MoveTemp(RecordChoice)](const FString& To, int32 Entrance, float Hours)
 	{
-		Screen->OnConfirm = [MapRef, Confirm = MoveTemp(Confirm)](const FString& To, int32 Entrance, float Hours)
+		AEITravelMap* M = MapRef.Get();
+		if (!M || !M->IsOpen()) return;
+		M->SetCovered(false);
+		if (M->bReadOnly || !M->OnPicked) return;
+		const auto* Choice = M->Options.FindByPredicate([&](const FEITravelOption& O)
 		{
-			if (AEITravelMap* M = MapRef.Get()) M->SetCovered(false);
-			Confirm(To, Entrance, Hours);
-		};
-	}
+			return O.Zone.Equals(To, ESearchCase::IgnoreCase) && O.Entrance == Entrance && O.Hours == Hours;
+		});
+		if (!Choice) return;
+		const FEITravelOption Pick = *Choice;
+		if (RecordChoice) RecordChoice(To, Entrance, Hours);
+		M->OnPicked(Pick);
+	};
 	Screen->OnBack = [Authority, MapRef]
 	{
 		// ✗ / Esc: back to the map.
@@ -219,14 +261,10 @@ void SEIZoneObjectives::OpenTravelForSeat(APlayerController* PC, AEITravelMap* M
 		if (AEITravelMap* M = MapRef.Get()) M->SetCovered(false);
 	};
 	// The map's panels and buttons stay in the frozen, greyed frame; the live map is hidden behind it.
-	Backdrop = MakeShared<FEIFrozenFrame>();
-	bPending = true;
-	// The referenced state belongs to the mode on the host and to the local controller on a guest.
 	const TWeakObjectPtr<UObject> Owner(Host ? static_cast<UObject*>(Host) : PC);
-	Screen->OnReleased = [Owner, &Backdrop, Made = TWeakPtr<FEIFrozenFrame>(Backdrop)]
-	{
-		if (Owner.IsValid() && Backdrop && Backdrop == Made.Pin()) Backdrop.Reset();  // the closed screen's frame only
-	};
+	Screen->TakeFrame(Owner.Get(), Backdrop, bPending);
+	Screen->Mode = EMode::Travel;
+	Map->CoverPage = Screen;  // the map owns a pick from the press, including the frame wait
 	FEIFrozenFrame::Request(Backdrop, [Owner, Authority, MapRef, Zone, Options, Widget = TWeakPtr<SEIZoneObjectives>(Screen),
 		Frame = TWeakPtr<FEIFrozenFrame>(Backdrop), &Backdrop, &bPending]
 	{
@@ -237,8 +275,12 @@ void SEIZoneObjectives::OpenTravelForSeat(APlayerController* PC, AEITravelMap* M
 		bPending = false;
 		const TSharedPtr<SEIZoneObjectives> Panel = Widget.Pin();
 		AEITravelMap* M = MapRef.Get();
-		if (!bWanted || !Panel || !M) return;
-		M->CoverPage = Panel;
+		if (!bWanted || !Panel || !M)
+		{
+			Backdrop.Reset();
+			return;
+		}
+		Panel->bMayConfirm = !M->bReadOnly;
 		M->SetCovered(true);
 		Panel->Open(EMode::Travel, Zone, Options, {}, Captured);
 		if (AEIPlayGameMode* Mode = Authority.Get()) Mode->ObjectivesLog += FString::Printf(TEXT(" open travel %s"), *Panel->Zone);

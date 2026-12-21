@@ -153,6 +153,49 @@ EI_TEST_CASE(testNavHeightFloorForStep,"Grid supports authored lower and upper d
  CHECK(near(grid.walkableHeightForStep({2.65f,2,1},2.75f,2,1.2f),1.2f)); // terrain buries lower deck
 }
 
+EI_TEST_CASE(testBridgeFloorTransfer,"a step off the end of one bridge section reaches an overlapping higher section") {
+ // The lowered stbr9 leaves a small lip above the fixed ramp. Its padded face is already under
+ // the footprint before the ramp ends, in either direction (zone7 OB1, OB2 and OB3, GH-366).
+ for(float direction:{-1.f,1.f})for(float lip:{.25f,.45f}){
+  auto grid=HeightFlat();const auto model=HeightModel();
+  auto ramp=HeightObject(12,4,4),deck=HeightObject(11,4+direction*2,4);
+  ramp.position.z=4;deck.position.z=4+lip;
+  grid.addObject(ramp,model);grid.addObject(deck,model);
+  const Vec3 join{4+direction,4,5};
+  const float end=4+direction*1.5f;
+  CHECK(near(grid.walkableHeightForStep({4,4,5},join.x,4,0),5.f)); // still on the ramp
+  CHECK(near(grid.walkableHeightForStep(join,end,4,0),5+lip)); // the ramp has ended
+  CHECK(near(grid.walkableHeightForStep({end,4,5+lip},4+direction*2,4,0),5+lip));
+  // No ramp under the feet: remain below an overhead deck, even at the same gap.
+  CHECK(grid.removeObject(12));
+  CHECK(near(grid.walkableHeightForStep(join,end,4,5),5.f));
+  // A separate storey above an ending floor is still a ceiling.
+  grid.addObject(ramp,model);deck.position.z=4.8f;CHECK(grid.moveObject(11,deck.position));
+  CHECK(near(grid.walkableHeightForStep(join,end,4,0),0.f));
+ }
+}
+
+EI_TEST_CASE(testBridgeFloorGap,"short steps span a narrow gap between adjacent floors but still leave real ledges") {
+ auto grid=HeightFlat();const auto model=HeightModel();
+ auto first=HeightObject(12,2,2),second=HeightObject(11,4.75f,2);
+ first.position.z=4;second.position.z=4.4f;
+ grid.addObject(first,model);grid.addObject(second,model);
+ // Padded extents end at 3.3 and start at 3.45. No floor covers the centre of the seam.
+ CHECK(near(grid.walkableHeight(3.38f,2,0),0.f));
+ for(float direction:{1.f,-1.f}){
+  Vec3 v=direction>0?Vec3{3.28f,2,5}:Vec3{3.47f,2,5.4f};
+  for(int n=0;n<10;++n){
+   const float x=v.x+.02f*direction;
+   v={x,2,grid.walkableHeightForStep(v,x,2,0)};
+   CHECK(v.z>=5.f && v.z<=5.4f);
+  }
+  CHECK(near(v.z,direction>0?5.4f:5.f));
+ }
+ CHECK(grid.moveObject(11,{5.25f,2,4.4f}));
+ CHECK(near(grid.walkableHeightForStep({3.28f,2,5},3.32f,2,0),0.f));
+ CHECK(near(grid.walkableHeightForStep({3.28f,2,5},3.32f,2,4.8f),4.8f));
+}
+
 EI_TEST_CASE(testObjectHeightComposition,"map-object GetZ query plus relativeZ rounds once after addition") {
  const double halfway=1.0+std::ldexp(1.0,-24);const float z=std::ldexp(1.0f,-24);
  CHECK(navheight::objectHeight(halfway,z)==std::nextafter(1.0f,2.0f));

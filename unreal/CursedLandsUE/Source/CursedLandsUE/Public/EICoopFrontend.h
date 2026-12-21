@@ -5,6 +5,7 @@
 #include "Engine/EngineBaseTypes.h"
 #include "EIFormats_netmenu.h"
 #include "EICoopGuestTypes.h"
+#include "EIFieldLog.h"
 #include "EICoopFrontend.generated.h"
 class SEINetworkPanel;
 class SEICoopOverlay;
@@ -52,6 +53,7 @@ public:
 	void StartHosting();
 	// Why this profile cannot host or join, in the player's language; empty when it can.
 	FString SessionRefusal() const;
+	bool PrepareServer(UWorld* World, FString& Error);
 	void StartGame();
 	void Join();
 	const FGuid& ResumeKey() const {return GuestResumeKey;}
@@ -111,7 +113,7 @@ public:
 	// The chat overlay's notice line only (FieldSeatMessage's fallback: the line is in the field log already; CL-553).
 	void OverlayNotice(const FString& Text);
 	// The field half: the line on World's message log; false when World has no field.
-	static bool FieldNotice(UWorld* World, const FString& Text);
+	static bool FieldNotice(UWorld* World, const FString& Text, const FLinearColor& Color = EIFieldLogColor());
 	void ClearChat();
 	// The network game's chat keys (the original village keys 0x6034a0, Godot's field, dialog_panel.gd and
 	// inventory_panel.gd): Enter opens the chat line, Backspace clears the chat lines. The game view's key handler
@@ -207,6 +209,8 @@ public:
 	void SetGuestController(AEICoopSessionPlayerController* Controller);
 
 private:
+	bool BeginHosting(UWorld* World, FString& Error);
+	TSharedPtr<class FLogScopedVerbosityOverride> LoginLog;
 	bool Tick(float DeltaSeconds);
 	void OfferHostMods();
 	void TickHostModsDownload();

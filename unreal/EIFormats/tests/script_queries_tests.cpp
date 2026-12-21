@@ -151,6 +151,42 @@ std::map<std::string, float> runVars(int seats, float& got, float& mine) {
 }
 }  // namespace
 
+EI_TEST_CASE(testMercenaryDismissal, "a late hire walk cannot reverse the newer dismissal after a save") {
+	// GH-359. The village handler writes apartyn only after walking and turning.
+	// Both conversations have already changed party membership by then.
+	using namespace script;
+	const auto program = Program::parse(R"q(
+DeclareScript #OnBriefingComplete(player : float, topic : string)
+Script #OnBriefingComplete (
+	if ( IsEqualString(topic, "b.merc1.n1_1") ) then (
+		KillScript() Sleep(6) GSSetVar(0, "apartyn1", 1) GSSetVar(0, "reward", 7)
+	)
+	if ( IsEqualString(topic, "b.merc1.n2_1") ) then (
+		KillScript() Sleep(2) GSSetVar(0, "apartyn1", 0)
+	)
+	if ( IsEqualString(topic, "b.merc2.n1_2") ) then (
+		KillScript() Sleep(6) GSSetVar(0, "apartyn2", 1)
+	)
+)
+)q");
+	SeatHost host;
+	VM vm(program, &host);
+	vm.start();
+	for (const char* topic : {"b.merc1.n1_1", "b.merc2.n1_2", "b.merc1.n2_1"}) {
+		vm.fireEvent("#OnBriefingComplete", {Value::number(0), Value::string(topic)});
+		vm.tick(Poll);
+	}
+	VM loaded(program, &host);
+	CHECK(loaded.restoreState(vm.saveState()) == 0);
+	for (int i = 0; i < 10; ++i) loaded.tick(Poll);
+	CHECK(loaded.vars.count("apartyn1") && loaded.vars["apartyn1"] == 0);
+	CHECK(loaded.vars["apartyn2"] == 1);
+	CHECK(loaded.vars["reward"] == 7);
+	loaded.fireEvent("#OnBriefingComplete", {Value::number(0), Value::string("b.merc1.n1_1")});
+	for (int i = 0; i < 10; ++i) loaded.tick(Poll);
+	CHECK(loaded.vars["apartyn1"] == 1);
+}
+
 EI_TEST_CASE(testScriptMissingPlayerVars, "script queries: GS variables of a missing player do nothing") {
 	// AUD-ae71632: in single player GSSetVar(1, "p", 4) wrote the shared store and GSDelVar(1, "a") deleted player
 	// zero's "a". The original's absent player 1 leaves the table alone (absent_player_one).

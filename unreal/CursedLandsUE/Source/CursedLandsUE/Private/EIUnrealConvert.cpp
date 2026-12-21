@@ -1,4 +1,5 @@
 #include "EIUnrealConvert.h"
+#include "Misc/App.h"
 #include "EIArtUpscale.h"
 #include "EIUiState.h"
 #include "EIFormats_surface.h"
@@ -9,6 +10,8 @@
 #include "HAL/IConsoleManager.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Parse.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
@@ -24,6 +27,18 @@
 namespace EIUnreal
 {
 
+ei::Image LoadObjectDetail(const std::string& Name)
+{
+	if (ei::surface::detailFingerprint(Name).empty()) return {};
+	const FString Path = FPaths::ProjectDir() / TEXT("Resources/SurfaceDetail") / (Wide(Name) + TEXT(".png"));
+	TArray<uint8> Encoded;
+	if (!FFileHelper::LoadFileToArray(Encoded, *Path, FILEREAD_Silent) || Encoded.IsEmpty()) return {};
+	ei::Image Map = ei::mmp::decode(ei::Bytes(Encoded.GetData(), Encoded.GetData() + Encoded.Num()));
+	if (!Map.valid() || Map.width != 512 || Map.height != 512) return {};
+	ei::mmp::generateMips(Map);
+	return Map;
+}
+
 std::vector<std::string> PackWornItems(const TArray<FString>& Items, const TArray<float>& Wear)
 {
 	std::vector<std::string> Packed;
@@ -33,6 +48,64 @@ std::vector<std::string> PackWornItems(const TArray<FString>& Items, const TArra
 	return Packed;
 }
 
+namespace
+{
+struct FFigureFrame
+{
+	FVector3f U = FVector3f::ZeroVector, V = FVector3f::ZeroVector;
+};
+
+// A figure may be mirrored, placed at any angle or merged into a scenery chunk. Use
+// the final mesh and its UVs for both render paths, including ray hits without screen derivatives.
+TArray<FFigureFrame> FigureFrames(const FMeshInput& In)
+{
+	TArray<FFigureFrame> Frames;
+	if (!In.bUVTangents) return Frames;
+	const auto& P = *In.Positions;
+	const auto& UV = *In.UV;
+	const auto& Tris = *In.Indices;
+	Frames.SetNum(int32(P.size()));
+	for (size_t I = 0; I + 2 < Tris.size(); I += 3)
+	{
+		const uint32 A = Tris[I], B = Tris[I + 1], C = Tris[I + 2];
+		if (A >= P.size() || B >= P.size() || C >= P.size()) continue;
+		const FVector3f E1 = Pos(P[B]) - Pos(P[A]), E2 = Pos(P[C]) - Pos(P[A]);
+		const float U1 = UV[B].x - UV[A].x, V1 = UV[B].y - UV[A].y;
+		const float U2 = UV[C].x - UV[A].x, V2 = UV[C].y - UV[A].y;
+		const float Det = U1 * V2 - U2 * V1;
+		if (FMath::Abs(Det) < 1.e-10f) continue;
+		const float Side = Det < 0.f ? -1.f : 1.f;
+		const FVector3f AlongU = (E1 * V2 - E2 * V1) * Side;
+		const FVector3f AlongV = (E2 * U1 - E1 * U2) * Side;
+		for (const uint32 Index : {A, B, C})
+		{
+			Frames[Index].U += AlongU;
+			Frames[Index].V += AlongV;
+		}
+	}
+	return Frames;
+}
+
+FVector3f FigureTangent(const TArray<FFigureFrame>& Frames, int32 I, const FVector3f& N, float& Sign)
+{
+	if (!Frames.IsEmpty())
+	{
+		const FFigureFrame& Frame = Frames[I];
+		FVector3f T = Frame.U - N * FVector3f::DotProduct(N, Frame.U);
+		if (T.Normalize())
+		{
+			Sign = FVector3f::DotProduct(FVector3f::CrossProduct(N, T), Frame.V) < 0.f ? -1.f : 1.f;
+			return T;
+		}
+	}
+	// The previous orthogonal frame for meshes without relief and degenerate UVs.
+	Sign = 1.f;
+	const FVector3f Axis = FMath::Abs(N.Z) < 0.9f ? FVector3f::UpVector : FVector3f::ForwardVector;
+	return FVector3f::CrossProduct(Axis, N).GetSafeNormal();
+}
+}
+
+
 bool FillDescription(FMeshDescription& Desc, const FMeshInput& In)
 {
 	const int32 Count = int32(In.Positions->size());
@@ -40,6 +113,7 @@ bool FillDescription(FMeshDescription& Desc, const FMeshInput& In)
 	{
 		return false;
 	}
+	const auto Frames = FigureFrames(In);
 	FStaticMeshAttributes Attributes(Desc);
 	Attributes.Register();
 	TVertexAttributesRef<FVector3f> Positions = Attributes.GetVertexPositions();
@@ -61,11 +135,10 @@ bool FillDescription(FMeshDescription& Desc, const FMeshInput& In)
 		Positions[Vertex] = Pos((*In.Positions)[I]);
 		const FVertexInstanceID Instance = Desc.CreateVertexInstance(Vertex);
 		const FVector3f N = Dir((*In.Normals)[I]).GetSafeNormal(UE_SMALL_NUMBER, FVector3f::UpVector);
-		// Any tangent orthogonal to the normal: the materials use no normal maps.
-		const FVector3f Axis = FMath::Abs(N.Z) < 0.9f ? FVector3f::UpVector : FVector3f::ForwardVector;
+		float Sign;
 		Normals[Instance] = N;
-		Tangents[Instance] = FVector3f::CrossProduct(Axis, N).GetSafeNormal();
-		Signs[Instance] = 1.0f;
+		Tangents[Instance] = FigureTangent(Frames, I, N, Sign);
+		Signs[Instance] = Sign;
 		const ei::Vec2& UV = (*In.UV)[I];
 		UVs.Set(Instance, 0, In.RemapUV ? In.RemapUV(I, UV) : FVector2f(UV.x, UV.y));
 		if (In.UV1)
@@ -123,6 +196,7 @@ bool FillBuildVertices(TArray<FStaticMeshBuildVertex>& Vertices, bool& bHasColor
 {
 	const int32 Count = int32(In.Positions->size());
 	NumUVs = In.UV3 ? 4 : In.UV2 ? 3 : In.UV1 ? 2 : 1;
+	const auto Frames = FigureFrames(In);
 	Vertices.SetNumZeroed(Count);
 	bHasColors = false;
 	for (int32 I = 0; I < Count; ++I)
@@ -130,10 +204,9 @@ bool FillBuildVertices(TArray<FStaticMeshBuildVertex>& Vertices, bool& bHasColor
 		FStaticMeshBuildVertex& V = Vertices[I];
 		V.Position = Pos((*In.Positions)[I]);
 		const FVector3f N = Dir((*In.Normals)[I]).GetSafeNormal(UE_SMALL_NUMBER, FVector3f::UpVector);
-		const FVector3f Axis = FMath::Abs(N.Z) < 0.9f ? FVector3f::UpVector : FVector3f::ForwardVector;
-		const FVector3f Tangent = FVector3f::CrossProduct(Axis, N).GetSafeNormal();
-		V.TangentX = Tangent;
-		V.TangentY = FVector3f::CrossProduct(N, Tangent).GetSafeNormal() * 1.0f;
+		float Sign;
+		V.TangentX = FigureTangent(Frames, I, N, Sign);
+		V.TangentY = FVector3f::CrossProduct(N, V.TangentX).GetSafeNormal() * Sign;
 		V.TangentZ = N;
 		const ei::Vec2& UV = (*In.UV)[I];
 		V.UVs[0] = In.RemapUV ? In.RemapUV(I, UV) : FVector2f(UV.x, UV.y);
@@ -516,11 +589,12 @@ UStaticMesh* BuildMeshFromRenderData(UObject* Outer, FRenderFill&& Fill, UMateri
 #if !WITH_EDITOR
 	bRayTraced = bRayTraced && IsRayTracingAllowed();
 #endif
-	if (bRayTraced)
+	if (bRayTraced && FApp::CanEverRender())
 	{
 		Render->InitializeRayTracingRepresentationFromRenderingLODs();
 	}
-	Mesh->InitResources();
+	// Cooked headless worlds still need CPU triangles for collision and navigation.
+	if (FApp::CanEverRender()) Mesh->InitResources();
 	Render->Bounds = Fill.Bounds;
 	Mesh->CalculateExtendedBounds();
 	for (int32 L = 0; L < Lods; ++L)
@@ -773,7 +847,7 @@ UTexture2D* MakeTexture(const ei::Image& Source, bool bSRGB, bool bClamp, bool b
 	if (bPrepareArt && bSRGB && EIArtUpscale::Enabled())
 	{
 		Prepared = EIArtUpscale::Resolve(Source, !bClamp, EIArtUpscale::TextureLimit());
-		if (Prepared.valid() && Source.mips.size() > 1) ei::mmp::generateMips(Prepared);
+		if (Prepared.valid() && Source.mips.size() > 1) ei::surface::authoredMips2x(Prepared, Source);
 	}
 	const ei::Image& Image = Prepared.valid() ? Prepared : Source;
 	UTexture2D* Texture = UTexture2D::CreateTransient(Image.width, Image.height, PF_R8G8B8A8);
@@ -839,6 +913,8 @@ int FitAtlasesToSource(std::vector<ei::Image>& Atlases, int TextureSize)
 			continue;
 		}
 		// Bilinear, edges clamped: only the smaller layers of a partial pack come here.
+		// Filter the visible square right up to its edge, including the first and last half texel.
+		ei::surface::extendTileEdges(A);
 		const std::vector<uint8_t>& From = A.rgba();
 		const int W = A.width;
 		std::vector<uint8_t> To(size_t(Source) * Source * 4);
@@ -896,3 +972,63 @@ ei::Image PackAtlasesVertically(const std::vector<ei::Image>& Atlases, int Size)
 }
 
 }
+
+#if WITH_DEV_AUTOMATION_TESTS
+#include "EIFormats_codec.h"
+#include "Misc/AutomationTest.h"
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIObjectReliefTest, "CursedLands.Art.ObjectRelief",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEIObjectReliefTest::RunTest(const FString&)
+{
+	using namespace EIUnreal;
+	const std::vector<ei::Vec3> Positions = {{0,0,0}, {1,0,0}, {0,1,0}}, Normals(3, {0,0,1});
+	const std::vector<uint32_t> Indices = {0,2,1};
+	std::vector<ei::Vec2> UV = {{0,0}, {1,0}, {0,1}};
+	FMeshInput In;
+	In.Positions = &Positions;
+	In.Normals = &Normals;
+	In.Indices = &Indices;
+	In.UV = &UV;
+	TestTrue(TEXT("No new per-vertex allocation on a plain mesh"), FigureFrames(In).IsEmpty());
+	In.bUVTangents = true;
+	for (float Side : {1.f, -1.f, 0.f})
+	{
+		UV[1].x = Side;
+		FMeshDescription Desc;
+		TArray<FStaticMeshBuildVertex> Vertices;
+		bool bColors;
+		int32 NumUVs;
+		if (!TestTrue(TEXT("Both runtime paths can build the triangle"), FillDescription(Desc, In)
+			&& FillBuildVertices(Vertices, bColors, NumUVs, In))) return false;
+		const FVertexInstanceID First(0);
+		FStaticMeshAttributes Attributes(Desc);
+		const FVector3f T = Attributes.GetVertexInstanceTangents()[First];
+		const float Sign = Attributes.GetVertexInstanceBinormalSigns()[First];
+		TestTrue(TEXT("The two builds agree on U and V including handedness"), Vertices[0].TangentX.Equals(T)
+			&& Vertices[0].TangentY.Equals(FVector3f::CrossProduct(FVector3f::UpVector, T) * Sign));
+		if (Side == 0.f)
+			TestTrue(TEXT("A collapsed UV still gets an orthogonal frame"), T.IsNormalized() && T.Z == 0.f);
+		else
+			TestTrue(TEXT("Reflecting EI Y and mirroring U each reverse the sign"),
+				T.Equals(FVector3f(Side,0,0)) && Sign == -Side && Vertices[0].TangentY.Equals(FVector3f(0,-1,0)));
+	}
+#if !PLATFORM_ANDROID
+	// The zero-alpha texels carry normals too. Check decoded channels against
+	// the authored pixels, including in an installed pak without editor assets.
+	struct FCheck { const TCHAR* Name; const char* Hash; };
+	const FCheck Checks[] = {
+		{TEXT("stone03"), "159671eea97cea56c764f226299066f48a9eb5a7a7e92042760824cabec7f0e9"},
+		{TEXT("columnruins01"), "509f8b2914837dbf9deedd8227a665828d1575b30567e8ec66d503a14314858c"},
+		{TEXT("bridge00"), "bb3d0a3ebc00f6392012ef81e1ef2ff6d355a8a3fd92dd2eb1363a6e68656ac5"}};
+	for (const auto& Check : Checks)
+	{
+		const ei::Image Map = LoadObjectDetail(Utf8(Check.Name));
+		TestTrue(Check.Name, Map.valid() && Map.mips.size() == 10
+			&& ei::codec::sha256Hex(Map.rgba().data(), Map.rgba().size()) == Check.Hash);
+	}
+#endif
+	return true;
+}
+#endif

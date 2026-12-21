@@ -98,6 +98,7 @@ struct FGuideCursorProbeState {
  TWeakObjectPtr<UWorld> World;FString Output;TArray<uint8> Before;
  TSharedRef<FJsonObject> Json=MakeShared<FJsonObject>();TArray<TSharedPtr<FJsonValue>> Stages,Rows;
  TSharedPtr<SEIOptions> Options;double At=0,Start=FPlatformTime::Seconds();int32 Step=0;
+ int32 StoredDisplayMode = INDEX_NONE;
  int32 Cursor=0,Hints=0;bool bReload=false,bDisplay=false;FKey Release;int32 ReleaseFrames=0;double ReleaseAt=0,ShotAfter=0,PendingAt=0;TFunction<void()> Pending;
 };
 }
@@ -126,26 +127,63 @@ void EIGuideCursorSmoke::Start(UWorld* World)
  auto Finish=[&](const FString& Error){S->Json->SetStringField(TEXT("error"),Error);S->Json->SetNumberField(TEXT("phase"),S->Step);S->Json->SetArrayField(TEXT("stages"),S->Stages);S->Json->SetArrayField(TEXT("rows"),S->Rows);FString Text;FJsonSerializer::Serialize(S->Json,TJsonWriterFactory<>::Create(&Text));FFileHelper::SaveStringToFile(Text,*S->Output,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);S->Options.Reset();FPlatformMisc::RequestExit(false);};
  auto Click=[&](FVector2f Point){const bool Ok=S->Options.IsValid() && GuideProbeClick(*S->Options,Point);if(!Ok)S->Json->SetBoolField(TEXT("all_hit_tests"),false);};
  auto Row=[&](int32 Index){Click(SEIOptions::RowPoint(Index,false));};
+ auto Discard=[&]{
+  if (!Mode->MenuBox.IsValid() || !Mode->MenuBox->IsUp()) return false;
+  Mode->MenuBox->Answer(false);
+  return !S->Options->IsUp() && !S->Options->Changed();
+ };
  auto CaptureOption=[&](int32 Index,const TCHAR* Name){if(!S->Options->Rows.Contains(Index))return;const auto& Option=S->Options->Rows[Index];const auto J=MakeShared<FJsonObject>();J->SetStringField(TEXT("name"),Name);J->SetStringField(TEXT("label"),Option.Label);J->SetStringField(TEXT("help"),Option.Tip);TArray<TSharedPtr<FJsonValue>> Choices;for(const auto& C:Option.Choices)Choices.Add(MakeShared<FJsonValueString>(C));J->SetArrayField(TEXT("choices"),Choices);S->Rows.Add(MakeShared<FJsonValueObject>(J));};
  if(Now-S->Start>105){Finish(TEXT("guide/cursor timeout"));return false;}
  S->At=Now+.6;
  if(S->bDisplay){
-  switch(S->Step++){
-  case 0:FSlateApplication::Get().SetAllUserFocusToGameViewport();Mode->OpenOptions();S->Options=Mode->OptionsPanel;Set(TEXT("all_hit_tests"),true);break;
+  const int32 DisplayStep = S->Step++;
+  switch (DisplayStep) {
+  case 0:
+   S->StoredDisplayMode = EIOptions::Get("display_mode");
+   S->Json->SetNumberField(TEXT("stored_display_mode"), S->StoredDisplayMode);
+   FSlateApplication::Get().SetAllUserFocusToGameViewport();
+   Mode->OpenOptions();S->Options=Mode->OptionsPanel;Set(TEXT("all_hit_tests"),true);break;
   case 1:Click(SEIOptions::GroupPoint(ei::options::ScreenGroup));break;
   case 2:Row(1);break;
   case 3:UIKey(EKeys::Right);break;
-  case 4:{int32 Width=0,Height=0;PC->GetViewportSize(Width,Height);S->Json->SetNumberField(TEXT("changed_display_width"),Width);S->Json->SetNumberField(TEXT("changed_display_height"),Height);S->Json->SetNumberField(TEXT("changed_resolution_code"),S->Options->Values["resolution"]);Shot(TEXT("changed-display"));break;}
+  // Screen rows are draft values until Accept. The launched window and the
+  // preference on disk may legitimately have different display modes.
+  case 4:
+  case 6:
+  {
+   int32 Width=0,Height=0;
+   PC->GetViewportSize(Width, Height);
+   if (DisplayStep == 4)
+   {
+    S->Json->SetNumberField(TEXT("draft_display_width"), Width);
+    S->Json->SetNumberField(TEXT("draft_display_height"), Height);
+    S->Json->SetNumberField(TEXT("changed_resolution_code"), S->Options->Values["resolution"]);
+    Shot(TEXT("draft-display"));
+   }
+   else
+   {
+    S->Json->SetNumberField(TEXT("changed_display_width"), Width);
+    S->Json->SetNumberField(TEXT("changed_display_height"), Height);
+    Set(TEXT("changed_display_saved"), EIOptions::Get("resolution") == S->Options->Values["resolution"] && !S->Options->IsUp());
+    Shot(TEXT("changed-display"));
+   }
+   break;
+  }
   case 5:Click(FVector2f(250,550));break;
-  case 6:Set(TEXT("changed_display_saved"),EIOptions::Get("resolution")==S->Options->Values["resolution"] && !S->Options->IsUp());break;
   case 7:Mode->OpenOptions();S->Options=Mode->OptionsPanel;break;
   case 8:Click(SEIOptions::GroupPoint(ei::options::ScreenGroup));break;
   case 9:Row(0);break;
   case 10:UIKey(EKeys::Left);break;
-  case 11:Set(TEXT("changed_mode_live"),EIOptions::CurrentDisplayMode()==2 && S->Options->Values["display_mode"]==2);break;
+  case 11:
+   Set(TEXT("changed_mode_pending"), EIOptions::CurrentDisplayMode() == 0 && S->Options->Values["display_mode"] == 2
+       && EIOptions::Get("display_mode") == S->StoredDisplayMode);
+   break;
   case 12:Click(FVector2f(550,550));break;
-  case 13:UIKey(EKeys::Escape);break;
-  case 14:Set(TEXT("changed_mode_restored"),EIOptions::CurrentDisplayMode()==0 && EIOptions::Get("display_mode")==0);Mode->OpenOptions();S->Options=Mode->OptionsPanel;break;
+  case 13:Set(TEXT("display_discarded"), Discard());break;
+  case 14:
+   Set(TEXT("changed_mode_restored"), !S->Options->IsUp() && EIOptions::CurrentDisplayMode() == 0
+       && EIOptions::Get("display_mode") == S->StoredDisplayMode);
+   Mode->OpenOptions();S->Options=Mode->OptionsPanel;break;
   case 15:Click(SEIOptions::GroupPoint(ei::options::ScreenGroup));break;
   case 16:Row(0);break;
   case 17:UIKey(EKeys::Left);break;
@@ -169,7 +207,24 @@ void EIGuideCursorSmoke::Start(UWorld* World)
  case 12:case 13:UIKey(EKeys::Right);break;
  case 14:Click(FVector2f(550,550));break;
  case 15:Set(TEXT("cancel_prompt"),Mode->MenuBox.IsValid() && Mode->MenuBox->IsUp());UIKey(EKeys::Escape);break;
- case 16:{int32 Width=0,Height=0;PC->GetViewportSize(Width,Height);S->Json->SetNumberField(TEXT("cancel_view_width"),Width);S->Json->SetNumberField(TEXT("cancel_view_height"),Height);TArray<uint8> After;FFileHelper::LoadFileToArray(After,*EIOptions::Path());Set(TEXT("cancel_bytes"),After==S->Before);Set(TEXT("cancel_values"),EIOptions::Get("cursor_size")==S->Cursor && EIOptions::Get("direct_hints")==S->Hints);Mode->OpenOptions();S->Options=Mode->OptionsPanel;break;}
+ case 16:
+ {
+  // options_panel.gd _ask_unsaved: Esc dismisses the prompt and retains the
+  // draft. Only an explicit No discards the edits and closes the panel.
+  Set(TEXT("escape_kept_draft"), Mode->MenuBox.IsValid() && !Mode->MenuBox->IsUp()
+      && S->Options->IsUp() && S->Options->Changed());
+  S->Options->Cancel();
+  Set(TEXT("options_discarded"), Discard());
+  int32 Width=0,Height=0;
+  PC->GetViewportSize(Width, Height);
+  S->Json->SetNumberField(TEXT("cancel_view_width"),Width);
+  S->Json->SetNumberField(TEXT("cancel_view_height"),Height);
+  TArray<uint8> After;
+  FFileHelper::LoadFileToArray(After,*EIOptions::Path());
+  Set(TEXT("cancel_bytes"), After==S->Before);
+  Set(TEXT("cancel_values"), EIOptions::Get("cursor_size")==S->Cursor && EIOptions::Get("direct_hints")==S->Hints);
+  Mode->OpenOptions();S->Options=Mode->OptionsPanel;break;
+ }
  case 17:Click(SEIOptions::GroupPoint(ei::options::InterfaceGroup));break;
  case 18:break;
  case 19:Row(CursorRow);for(int I=0;I<4 && S->Options->Values["cursor_size"]!=3;++I)UIKey(EKeys::Right);break;

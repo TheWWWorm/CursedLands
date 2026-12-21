@@ -12,10 +12,12 @@
 #include "EILoadingScreen.h"
 #include "EIPlayGameState.h"
 #include "EIMessageBox.h"
+#include "EICameraPawn.h"
+#include "EITouchActions.h"
 #include "EIPlayGameMode.h"
 #include "EIPlayerController.h"
 #include "EIShaderWarmup.h"
-#include "EIEscSeat.h"
+#include "EISeatScreens.h"
 #include "EIDlssFG.h"
 #include "EISaveGame.h"
 #include "EISaveScreens.h"
@@ -47,14 +49,70 @@ namespace
 {
 }  // namespace
 
-bool AEIPlayGameMode::IsEscMenuOpen() const
+bool AEICampaignViewController::IsLeaveBoxUp() const
 {
-	return EIEscSlotsOf(const_cast<AEIPlayGameMode&>(*this)).Up();
+	return LeaveBox.IsValid() && LeaveBox->IsUp();
 }
 
-FEIEscSeatSlots EIEscSlotsOf(AEIPlayGameMode& Mode)
+void AEICampaignViewController::AnswerLeaveBox(bool bYes)
 {
-	FEIEscSeatSlots S;
+	if (IsLeaveBoxUp())
+	{
+		LeaveBox->Answer(bYes);
+	}
+}
+
+SEIMessageBox* AEICampaignViewController::FieldLeaveBox()
+{
+	if (FieldEscMenuUp() || SeatGameOverUp() || SeatNoticeUp() || SeatEndingUp() || !FSlateApplication::IsInitialized()) return nullptr;
+	UGameViewportClient* Viewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr;
+	if (!Viewport) return nullptr;
+	if (!LeaveBox.IsValid())
+	{
+		LeaveBoxTexture.Reset(EIInterfaceTexture(this, "saveload"));
+		LeaveBox = SNew(SEIMessageBox);
+		LeaveBox->SetTexture(LeaveBoxTexture.Get());
+		Viewport->AddViewportWidgetContent(LeaveBox.ToSharedRef(), 40);
+	}
+	return LeaveBox.Get();
+}
+
+void AEICampaignViewController::EndPlay(const EEndPlayReason::Type Reason)
+{
+	ReleaseGameCursor();
+	// A local body needs its AI released. On a client the authority retires
+	// that connection's input, and travel may have already closed the driver.
+	FieldDropDirectLeader(GetNetMode() != NM_Client);
+	FieldGesture.cancel();
+	if (auto* Camera = SeatCamera(); IsValid(Camera)) FieldStopTacticalInput(Camera);
+	SyncDirectContext(false);
+	SetDirectMouseLook(false);
+	if (UGameViewportClient* Viewport = GetWorld() ? GetWorld()->GetGameViewport() : nullptr)
+	{
+		if (TouchActions.IsValid()) Viewport->RemoveViewportWidgetContent(TouchActions.ToSharedRef());
+		if (LeaveBox.IsValid()) Viewport->RemoveViewportWidgetContent(LeaveBox.ToSharedRef());
+	}
+	TouchActions.Reset();
+	LeaveBox.Reset();
+	LeaveBoxTexture.Reset();
+	FieldRemoveAimWheel();
+	Super::EndPlay(Reason);
+}
+
+bool AEIPlayGameMode::IsEscMenuOpen() const
+{
+	return EISeatScreensOf(const_cast<AEIPlayGameMode&>(*this)).EscUp();
+}
+
+FEISeatScreens EISeatScreensOf(AEIPlayGameMode& Mode)
+{
+	FEISeatScreens S;
+	S.Authority = &Mode;
+	S.Map = &Mode.TravelMap;
+	S.Objectives = &Mode.Objectives;
+	S.ObjectiveFrame = &Mode.ObjectivesFrame;
+	S.Pending = &Mode.bObjectivesPending;
+	S.Notice = Mode.DeathNoticeWidget();
 	S.Menu = &Mode.EscMenu;
 	S.Box = &Mode.MenuBox;
 	S.Footer = &Mode.EscFooter;
@@ -66,23 +124,67 @@ FEIEscSeatSlots EIEscSlotsOf(AEIPlayGameMode& Mode)
 	return S;
 }
 
-bool FEIEscSeatSlots::Up() const
+bool FEISeatScreens::EscUp() const
 {
 	return (Frame && Frame->IsValid()) || (Menu && Menu->IsValid() && (*Menu)->IsUp()) || (SaveLoad && SaveLoad->IsValid() && (*SaveLoad)->IsUp())
 		|| (Options && Options->IsValid() && (*Options)->IsUp());
 }
 
+FEISeatScreens AEICampaignViewController::FieldScreens() const
+{
+	FEISeatScreens S;
+	const_cast<AEICampaignViewController*>(this)->SeatScreens(S);
+	return S;
+}
+
+TSharedPtr<SEIDeathNotice> AEICampaignViewController::FieldDeathNotice() const
+{
+	return FieldScreens().Notice;
+}
+
 bool AEICampaignViewController::FieldEscMenuUp() const
 {
-	FEIEscSeatSlots S;
-	return const_cast<AEICampaignViewController*>(this)->SeatEscSlots(S) && S.Valid() && S.Up();
+	return FieldScreens().EscUp();
+}
+
+TSharedPtr<SEIEscMenu> AEICampaignViewController::FieldEscMenu()
+{
+	FEISeatScreens S;
+	return SeatScreens(S) && S.Menu ? *S.Menu : nullptr;
+}
+
+TSharedPtr<SEIMessageBox> AEICampaignViewController::FieldEscQuestion()
+{
+	FEISeatScreens S;
+	return SeatScreens(S) && S.Box ? *S.Box : nullptr;
+}
+
+TSharedPtr<SEIOptions> AEICampaignViewController::FieldOptions()
+{
+	FEISeatScreens S;
+	return SeatScreens(S) && S.Options ? *S.Options : nullptr;
+}
+
+void AEICampaignViewController::FieldCoverEsc(bool bCovered)
+{
+	if (const auto Menu = FieldEscMenu()) Menu->SetCovered(bCovered);
+}
+
+void AEICampaignViewController::FieldQuitConfirmed()
+{
+	FEISeatScreens S;
+	if (!SeatScreens(S) || !S.Valid()) return;
+	FieldCloseEscMenu(false);
+	// Only the campaign owner can end the session. A guest disconnects its own seat.
+	if (S.Authority) S.Authority->EscQuitConfirmed();
+	else if (auto* Frontend = UEICoopFrontend::Get(this)) Frontend->LeaveToMenu();
 }
 
 bool AEICampaignViewController::FieldEnsureEscMenu()
 {
 	// GameHUD's EscSignpost and its box, made once for the seat (CL-379; the host's and a guest's copies drifted).
-	FEIEscSeatSlots S;
-	if (!SeatEscSlots(S) || !S.Valid()) return false;
+	FEISeatScreens S;
+	if (!SeatScreens(S) || !S.Valid()) return false;
 	if (S.Menu->IsValid()) return true;
 	if (!FSlateApplication::IsInitialized()) return false;
 	// A seat with no game viewport (an isolated world) keeps its widgets unshown.
@@ -113,7 +215,7 @@ bool AEICampaignViewController::FieldEnsureEscMenu()
 	TWeakObjectPtr<AEICampaignViewController> Self(this);
 	(*S.Menu)->OnAction = [Self](const FString& Action)
 	{
-		if (AEICampaignViewController* Seat = Self.Get()) Seat->SeatEscPressed(Action);
+		if (AEICampaignViewController* Seat = Self.Get()) Seat->FieldEscAction(Action);
 	};
 	// Issue 142: a board the seat's game refuses (an original multiplayer game: no saving, no campaign load).
 	(*S.Menu)->Locked = [Self](const FString& Action)
@@ -121,7 +223,7 @@ bool AEICampaignViewController::FieldEnsureEscMenu()
 		const AEICampaignViewController* Seat = Self.Get();
 		return Seat && (Action == TEXT("save") || Action == TEXT("load")) && !Seat->FieldEscCampaignAllows(Action == TEXT("save"));
 	};
-	SeatEscBuilt();
+	if (S.Authority) S.Authority->BuildEscScreens();
 	return true;
 }
 
@@ -129,10 +231,10 @@ void AEICampaignViewController::FieldOpenEscMenu()
 {
 	// GameHUD._open_menu: the frame as the game switched to its menus; single player pauses (SeatEscPause). Over the
 	// travel map its panels are in the frame (the window with Slate), so the menu shows once that frame is taken.
-	FEIEscSeatSlots S;
-	if (!SeatEscSlots(S) || !S.Valid() || S.Up() || EIShaderWarmup::Active() || !FieldEnsureEscMenu() || !S.Menu->IsValid()) return;
+	FEISeatScreens S;
+	if (!SeatScreens(S) || !S.Valid() || S.EscUp() || EIShaderWarmup::Active() || !FieldEnsureEscMenu() || !S.Menu->IsValid()) return;
 	*S.Frame = MakeShared<FEIFrozenFrame>();
-	SeatEscPause(true);
+	S.SetPaused(true);
 	EIDlssFG::SuspendForViewportChange();
 	SetShowMouseCursor(true);
 	const TWeakPtr<FEIFrozenFrame> Frame = *S.Frame;
@@ -140,22 +242,27 @@ void AEICampaignViewController::FieldOpenEscMenu()
 	{
 		AEICampaignViewController* Seat = Self.Get();
 		const TSharedPtr<FEIFrozenFrame> Captured = Frame.Pin();
-		FEIEscSeatSlots Now;
-		if (!Seat || !Captured || !Seat->SeatEscSlots(Now) || !Now.Valid() || *Now.Frame != Captured || !Now.Menu->IsValid()) return;
+		FEISeatScreens Now;
+		if (!Seat || !Captured || !Seat->SeatScreens(Now) || !Now.Valid() || *Now.Frame != Captured || !Now.Menu->IsValid()) return;
 		(*Now.Menu)->Open(Captured);
-		Seat->SeatEscShown();
+		// A Load screen opened before the captured frame arrived stays above the signpost.
+		if (Now.SaveLoad && Now.SaveLoad->IsValid() && (*Now.SaveLoad)->IsUp())
+		{
+			(*Now.Menu)->SetCovered(true);
+			if (FSlateApplication::IsInitialized()) FSlateApplication::Get().SetKeyboardFocus(Now.SaveLoad->ToSharedRef(), EFocusCause::SetDirectly);
+		}
 	});
 }
 
 void AEICampaignViewController::FieldCloseEscMenu(bool bRestorePause)
 {
 	// GameHUD._close_menu: back to the game alone, the frozen frame dropped and the pause given back.
-	FEIEscSeatSlots S;
-	if (!SeatEscSlots(S) || !S.Valid() || !S.Menu->IsValid() || !S.Up()) return;
+	FEISeatScreens S;
+	if (!SeatScreens(S) || !S.Valid() || !S.Menu->IsValid() || !S.EscUp()) return;
 	(*S.Menu)->Close();
 	if (S.Options->IsValid() && (*S.Options)->IsUp()) (*S.Options)->Close();
 	if (S.Box->IsValid() && (*S.Box)->IsUp()) (*S.Box)->Answer(false);
-	if (bRestorePause) SeatEscPause(false);
+	if (bRestorePause) S.SetPaused(false);
 	S.Frame->Reset();
 	if (FSlateApplication::IsInitialized()) FSlateApplication::Get().SetAllUserFocusToGameViewport();
 }
@@ -261,27 +368,20 @@ void AEIPlayGameMode::CloseEscMenu(bool bRestorePause)
 	if (auto* PC = Cast<AEIPlayerController>(GetWorld()->GetFirstPlayerController())) PC->FieldCloseEscMenu(bRestorePause);
 }
 
-bool AEIPlayerController::SeatEscSlots(FEIEscSeatSlots& Out)
+bool AEIPlayerController::SeatScreens(FEISeatScreens& Out)
 {
 	// The host seat's menu lives on its game mode (its screens and smoke runs read it there).
 	AEIPlayGameMode* Mode = GetWorld() ? GetWorld()->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
 	if (!Mode) return false;
-	Out = EIEscSlotsOf(*Mode);
+	Out = EISeatScreensOf(*Mode);
 	return true;
 }
 
-void AEIPlayerController::SeatEscPressed(const FString& Action)
-{
-	// The mode records the press for its smoke runs and hands it to the one flow (EscAction -> FieldEscAction).
-	if (AEIPlayGameMode* M = GetWorld()->GetAuthGameMode<AEIPlayGameMode>()) M->EscAction(Action);
-	else FieldEscAction(Action);
-}
-
-void AEIPlayerController::SeatEscPause(bool bOn)
+void FEISeatScreens::SetPaused(bool bOn) const
 {
 	// The authority's world clock: single player pauses under the menu (GameHUD._open_menu; a session's mode refuses
 	// SetPause, so a network game runs on). AUD-97148e7: only a pause the menu took is released.
-	AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
+	AEIPlayGameMode* Mode = Authority;
 	if (!Mode) return;
 	if (bOn)
 	{
@@ -296,23 +396,8 @@ void AEIPlayerController::SeatEscPause(bool bOn)
 	}
 }
 
-void AEIPlayerController::SeatEscBuilt()
-{
-	if (AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>()) Mode->BuildEscScreens();
-}
-
-void AEIPlayerController::SeatEscShown()
-{
-	// A Save / Load screen opened before the frame came (OpenSaveLoad, the game over's Load) stays over the signpost.
-	AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
-	if (!Mode || !Mode->EscMenu.IsValid() || !Mode->SaveLoad.IsValid() || !Mode->SaveLoad->IsUp()) return;
-	Mode->EscMenu->SetCovered(true);
-	if (FSlateApplication::IsInitialized()) FSlateApplication::Get().SetKeyboardFocus(Mode->SaveLoad.ToSharedRef(), EFocusCause::SetDirectly);
-}
-
 void AEIPlayGameMode::EscAction(const FString& Action)
 {
-	EscActions += (EscActions.IsEmpty() ? TEXT("") : TEXT(" ")) + Action;
 	// The one Esc board flow, a guest's too (ONE-esc); this mode supplies the host seat's screens.
 	if (auto* PC = Cast<AEIPlayerController>(GetWorld()->GetFirstPlayerController())) PC->FieldEscAction(Action);
 	else ++EscNotPorted;
@@ -320,7 +405,6 @@ void AEIPlayGameMode::EscAction(const FString& Action)
 
 void AEIPlayGameMode::EscQuitConfirmed()
 {
-	CloseEscMenu(false);
 	EscResult = GameOverExit(false);  // the main menu (a smoke run records it)
 	if (!PlayLog.IsEmpty())
 	{
@@ -352,16 +436,10 @@ void AEIPlayGameMode::OpenSaveLoad(bool bSave, bool bSlide, bool bFromGameOver)
 	SaveLoad->Open(bSave, EscFrame, bSlide, bSave ? &Fresh : nullptr);
 }
 
-bool AEIPlayGameMode::LoadSlot(const FString& Slot)
+bool AEIPlayGameMode::LoadSlot(const FString& Slot, FEISaveReply* Reply)
 {
 	if (!AllowsCampaignLoad()) {++LoadsRefused;return false;}
-	FString Error;
-	if (!EISaves::Readable(Slot, &Error))
-	{
-		++UnreadableLoads;
-		if (AEIPlayGameState* GS = GetWorld()->GetGameState<AEIPlayGameState>()) GS->AddMessage(Error);
-		return false;
-	}
+	if (!CheckLoadSlot(Slot, Reply)) return false;
 	auto Accepted = [this, &Slot]
 	{
 		bEscLoading = true;
@@ -380,14 +458,14 @@ bool AEIPlayGameMode::LoadSlot(const FString& Slot)
 	});
 }
 
-bool AEIPlayGameMode::LoadLatest()
+bool AEIPlayGameMode::LoadLatest(FEISaveReply* Reply)
 {
 	// CL-172 (owner decision 2026-11-21): a co-op guest's Load takes the newest readable save of the two the
 	// field writes, not the quick slot when the autosave is newer. F9 stays the quick slot.
 	if (!AllowsCampaignLoad()) {++LoadsRefused;return false;}
 	const FString Slot = EISaves::Latest();
-	if (Slot.IsEmpty() || Slot == UEISaveGame::QuickSlot) return QuickLoad();
-	return LoadSlot(Slot);
+	if (Slot.IsEmpty() || Slot == UEISaveGame::QuickSlot) return QuickLoad(Reply);
+	return LoadSlot(Slot, Reply);
 }
 
 int64 AEIPlayGameMode::SaveBytesNeeded()
@@ -491,7 +569,7 @@ void AEIPlayGameMode::EscSmoke()
 		{
 			if (auto* PC = Cast<AEIPlayerController>(GetWorld()->GetFirstPlayerController()))
 			{
-				PC->SetClockSector(0);
+				PC->FieldClock(0);
 				if (PC->IsPaused()) EscResult = TEXT("pause locked");
 			}
 			if (EscFrame.IsValid() && EscFrame->Grey.IsValid()) EscResult += TEXT(" frozen frame");

@@ -65,7 +65,7 @@ bool FEIMyUnitsHiddenTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("select-all selects"), PC->SeatSelectAll(FirstId, FirstBody) && FirstBody == Hero);
     TestTrue(TEXT("select-all leaves it out"), PC->Selection().Num() == 2
         && !PC->Selection().ContainsByPredicate([&](const TWeakObjectPtr<AEIUnit>& W) { return W.Get() == Hidden; }));
-    TestTrue(TEXT("the first own unit is the hero"), PC->SeatSelectFirstOwn() && PC->Selection().Num() == 1 && PC->Selection()[0].Get() == Hero);
+    TestTrue(TEXT("the first own unit is the hero"), PC->FieldSelectFirstOwn() && PC->Selection().Num() == 1 && PC->Selection()[0].Get() == Hero);
     // Revive focus: with the hero the only shown living member, a revive selects it (before: three counted, none).
     Third->bScriptHidden = true;
     PC->SelectOnly(nullptr);

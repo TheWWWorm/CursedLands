@@ -17,7 +17,9 @@
 #include "EIUnit.h"
 #include "EIUnitAI.h"
 #include "EICoopGuest.h"
+#include "EITextKeyed.h"
 #include "EILmp.h"
+#include "EILmpHits.h"
 #include "EICoopSessionSubsystem.h"
 #include "Engine/World.h"
 
@@ -120,20 +122,15 @@ bool AEIPlayGameState::TakeLoot(AEIUnit* Looter, AEIUnit* Corpse)
 	{
 		return false;
 	}
-	// Session.lootable: an LMP hero's body is its owner's alone.
-	if (!UEILmpSubsystem::MayLoot(this, Corpse, Looter))
-	{
-		return false;
-	}
-	// CoopProgress.with_purse(found): the taker's own purse, a copy for the others
-	// (what an LMP body holds was the owner's, no find).
-	FEICoopPurseScope Purse(this, Looter, Corpse->LmpBodyOwner < 0);
-	// Session.take_loot: a robbed body gives nothing, and goes all the same.
-	TArray<FString> Loot = ei::progression::lootGives(Corpse->bLooted) ? Corpse->Loot : TArray<FString>();
+	// Session.loot_player: even while a companion is lent, its finds belong to the party that hired it.
+	const int64 Player = Looter ? EILmp::HumanPlayerOf(*Looter) : 0;
+	if (!ei::lmp::bodyLootable(Corpse->LmpBodyOwner, Player)) return false;
+	// Personal effects are no new find. Give the entire pack through Receive, including its gold,
+	// so this pickup has the same receipt and smile as any other.
+	FEICoopPurseScope Purse(UEICoopSessionSubsystem::Get(this), Player, Corpse->LmpBodyOwner < 0);
+	const TArray<FString> Loot = ei::progression::lootGives(Corpse->bLooted) ? Corpse->Loot : TArray<FString>();
 	if (Corpse->LmpBodyOwner >= 0)
-	{
-		if (auto* Lmp = UEILmpSubsystem::Get(this)) Lmp->TakeBodyMoney(this, Corpse->LmpBodyOwner, Loot);
-	}
+		if (auto* Lmp = UEILmpSubsystem::Get(this)) ++Lmp->BodiesLooted;
 	Corpse->Loot.Reset();
 	Corpse->bLooted = true;
 	++CorpsesLooted;
@@ -189,7 +186,7 @@ bool AEIPlayGameState::RemoveBagItems(const FString& Id, int32 Quantity)
 	return bHadItems;
 }
 
-int32 AEIPlayGameState::Receive(const TArray<FString>& Specs, int32* OutMoney, bool bPrivateQuest)
+int32 AEIPlayGameState::Receive(const TArray<FString>& Specs, int32* OutMoney)
 {
 	// Items.log_stacks: one line per item id with its whole count, in first-seen order.
 	TArray<FString> Order;
@@ -207,7 +204,7 @@ int32 AEIPlayGameState::Receive(const TArray<FString>& Specs, int32* OutMoney, b
 			continue;
 		}
 		// CampaignState.add_item: quest items stay on the campaign's one list.
-		if (auto* QuestSession = UEICoopSessionSubsystem::Get(this); bPrivateQuest || !QuestSession || !QuestSession->TakeQuestItemToCampaign(Id, St.count))
+		if (auto* QuestSession = UEICoopSessionSubsystem::Get(this); !QuestSession || !QuestSession->TakeQuestItemToCampaign(Id, St.count))
 		{
 			Bag.FindOrAdd(Id) += St.count;
 		}
@@ -224,15 +221,19 @@ int32 AEIPlayGameState::Receive(const TArray<FString>& Specs, int32* OutMoney, b
 	{
 		Numbers.Add(Counts[Id]);
 	}
-	// A guest's own find goes to that guest's seat (its lines in its own language); the host's to the host's seat.
-	// Both present it with the one shared rule, AEICampaignViewController::FieldSeatPickedUp (CL-218).
-	auto* ReceivedSession = UEICoopSessionSubsystem::Get(this);
-	if (!ReceivedSession || !ReceivedSession->RouteGuestReceived(Order, Numbers, Got))
+	// The purse owns the receipt. Each seat formats the same stacks for its own field log (CL-218, GH-363).
+	FEICoopGuestEvent Receipt;
+	Receipt.Kind = EEICoopGuestEvent::Received;
+	Receipt.Names = MoveTemp(Order);
+	Receipt.Numbers = MoveTemp(Numbers);
+	Receipt.Number = Got;
+	if (auto* Session = UEICoopSessionSubsystem::Get(this)) Session->RouteGuestReceived(Receipt);
+	if (!Receipt.Names.IsEmpty() || Receipt.Number > 0)
 	{
 		UGameInstance* Instance = GetGameInstance();
 		if (auto* Seat = Instance ? Cast<AEICampaignViewController>(Instance->GetFirstLocalPlayerController(GetWorld())) : nullptr)
 		{
-			Seat->FieldSeatPickedUp(Order, Numbers, Got);
+			Seat->FieldSeatPickedUp(Receipt.Names, Receipt.Numbers, Receipt.Number);
 		}
 	}
 	if (OutMoney)
@@ -249,7 +250,7 @@ void AEIPlayGameState::TakeTheft(AEIUnit* Thief, AEIUnit* Target)
 		return;
 	}
 	++TheftsTried;
-	FEICoopPurseScope Purse(this, Thief, true);  // Session.steal: with_purse, a find
+	FEICoopPurseScope Purse(UEICoopSessionSubsystem::Get(this), EILmp::HumanPlayerOf(*Thief), true);  // Session.steal: with_purse, a find
 	if (!ei::play::stealWorks(Thief->ScienceValue(), Target->ScienceValue()))
 	{
 		// No roll, no line on screen: the target's side turns on the thief's.
@@ -374,30 +375,30 @@ int32 AEIPlayGameState::RechargeItems(const ei::Database& Db, TMap<FString, int3
 
 void AEIPlayGameState::AddMessage(const FString& Text, const FLinearColor& Color)
 {
-	if (auto* Session = UEICoopSessionSubsystem::Get(this); Session && Session->RouteGuestMessage(Text))
-	{
-		return;
-	}
+	// A host warning or the result of a player's order stays with its original recipients.
+	// Only explicit campaign entries (speech, journal notes and finds) travel to a joining seat.
+	if (auto* Session = UEICoopSessionSubsystem::Get(this)) Session->RouteGuestMessage(Text, Color);
 	AddSeatMessage(Text, Color);
 }
 
 void AEIPlayGameState::AddOwnerMessage(const FString& Text, const FLinearColor& Color)
 {
-	if (auto* Session = UEICoopSessionSubsystem::Get(this); Session && Session->RouteGuestMessage(Text, true))
+	if (auto* Session = UEICoopSessionSubsystem::Get(this); Session && Session->RouteGuestMessage(Text, Color))
 	{
 		return;
 	}
 	AddSeatMessage(Text, Color);
 }
 
-void AEIPlayGameState::AddSeatMessage(const FString& Text, const FLinearColor& Color)
+void AEIPlayGameState::AddSeatMessage(const FString& Line, const FLinearColor& Color, const FEIFieldSource& Source)
 {
+	const FString Text = EIText::Shown(Line);
 	// GameHUD.log_msg: a running conversation shows the line too, in white.
 	if (UEIBriefingSubsystem* Briefings = UEIBriefingSubsystem::Get(this))
 	{
 		Briefings->Note(Text);
 	}
-	AddFieldMessage(Text, Color);
+	AddFieldMessage(Text, Color, Source);
 }
 
 FString AEIPlayGameState::ShowSaid(const UObject* Context, const FString& Speaker, const FString& Said)
@@ -408,13 +409,13 @@ FString AEIPlayGameState::ShowSaid(const UObject* Context, const FString& Speake
 	AEIPlayGameState* GS = World ? World->GetGameState<AEIPlayGameState>() : nullptr;
 	if (Text.IsEmpty() || !GS) return FString();
 	const FString Line = Speaker + TEXT(":\n") + Text;
-	GS->AddSeatMessage(Line);
+	GS->AddSeatMessage(Line, EIFieldLogColor(), EEIFieldLine::Campaign);
 	return Line;
 }
 
-void AEIPlayGameState::AddFieldMessage(const FString& Text, const FLinearColor& Color)
+void AEIPlayGameState::AddFieldMessage(const FString& Text, const FLinearColor& Color, const FEIFieldSource& Source)
 {
-	Messages.Add({Text, GetWorld()->GetRealTimeSeconds(), Color});
+	Messages.Add({Text, GetWorld()->GetRealTimeSeconds(), Color, Source});
 	++MessagesAdded;
 	if (Messages.Num() > MaxMessages)
 	{
@@ -441,12 +442,29 @@ void AEIPlayGameState::AddTrophy(const FString& Id, int32 Count)
 	++TrophyRevision;
 }
 
-void AEIPlayGameState::RestoreLog(const TArray<FString>& Lines, const TArray<FLinearColor>& Colors, const TArray<FString>& Ids, const TArray<int32>& Counts)
+void AEIPlayGameState::RestoreLog(const UEISaveGame& Save)
+{
+	TArray<FEIMessage> Lines;
+	for (int32 I = 0; I < Save.LogLines.Num(); ++I)
+	{
+		FEIMessage& Line = Lines.AddDefaulted_GetRef();
+		Line.Text = Save.LogLines[I];
+		if (Save.LogColors.IsValidIndex(I)) Line.Color = Save.LogColors[I];
+		// Earlier saves have only rendered text. Never guess which of those lines were personal.
+		if (Save.LogSources.IsValidIndex(I)) Line.Source = Save.LogSources[I];
+	}
+	RestoreLog(Lines, Save.TrophyIds, Save.TrophyCounts);
+}
+
+void AEIPlayGameState::RestoreLog(const TArray<FEIMessage>& Lines, const TArray<FString>& Ids, const TArray<int32>& Counts)
 {
 	Messages.Reset();
-	for (int32 I = 0; I < Lines.Num(); ++I)
+	for (const FEIMessage& Line : Lines)
 	{
-		AddFieldMessage(Lines[I], Colors.IsValidIndex(I) ? Colors[I] : EIFieldLogColor());
+		// Replay silently. The trophies below already include these receipts, even ones scrolled out of history.
+		const FString Local = Line.Source.Kind == EEIFieldLine::Pickup
+			? AEICampaignViewController::FieldPickupText(this, Line.Source) : FString();
+		AddFieldMessage(Local.IsEmpty() ? Line.Text : Local, Line.Color, Line.Source);
 	}
 	TrophyIds.Reset();
 	TrophyCounts.Reset();

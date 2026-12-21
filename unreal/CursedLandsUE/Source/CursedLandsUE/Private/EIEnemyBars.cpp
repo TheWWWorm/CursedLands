@@ -1,7 +1,6 @@
 #include "EIHUD.h"
 
 #include "Dom/JsonObject.h"
-#include "EIBriefings.h"
 #include "EICameraPawn.h"
 #include "EICoopGuest.h"
 #include "EIDirectAim.h"
@@ -14,6 +13,7 @@
 #include "EIPlayerController.h"
 #include "EIPlayGameMode.h"
 #include "EIUnit.h"
+#include "EIUnitView.h"
 #include "EIUnitAI.h"
 #include "Engine/Canvas.h"
 #include "Engine/World.h"
@@ -23,29 +23,32 @@
 AActor* AEICampaignViewController::FieldEnemyBarAimed() const
 {
 	// CL-651: one aim for both seats' bars (before: the host's AimedEnemyBarTarget alone, a guest's always none).
-	AActor* Actor = FieldDirectBody();
+	AActor* Actor = nullptr;
+	const bool bActing = SeatDirectCombatAction(Actor);
 	const auto* Keys = SeatDirectBindings();
 	const ei::enemybars::Aim Aim{FieldDirectView(), FieldDirectControlAllowed(), SeatDirectPointer(), Actor != nullptr,
-		Keys && EIDirectInput::AttackHeld(*this, *Keys, !bAimWheelClickHeld && !FieldPressTaken()), SeatDirectCombatAction(), false};
+		Keys && EIDirectInput::AttackHeld(*this, *Keys, !bAimWheelClickHeld && !FieldPressTaken()), bActing, false};
 	if (!ei::enemybars::wantsAimedTarget(Aim)) return nullptr;
 	FVector Eye; FRotator Look;
 	GetPlayerViewPoint(Eye, Look);
 	return EIDirectAim::PickSpellTarget(*Actor, Eye, Look.Vector().GetSafeNormal()).Body;
 }
 
-bool AEIPlayerController::SeatDirectCombatAction() const
+bool AEIHUD::EnemyBarActing(const AEIUnit* Leader)
 {
-	const AEIUnit* Actor = DirectUnit.Get();
-	const AEIUnitAI* AI = Actor ? Cast<AEIUnitAI>(Actor->GetController()) : nullptr;
+	const AEIUnitAI* AI = Leader ? Cast<AEIUnitAI>(Leader->GetController()) : nullptr;
 	return AI && AI->UICombatAction();
 }
 
-bool AEICoopSessionPlayerController::SeatDirectCombatAction() const
+bool AEICampaignViewController::SeatDirectCombatAction(AActor*& Leader) const
 {
-	// The host's fact for this player's units (EnemyBarActing): a guest's replica plays no attack or cast action.
-	const auto* Leader = Cast<AEICoopReplica>(FieldDirectBody());
-	const FEICoopGuestView* View = GuestEnemyBarView();
-	return Leader && View && View->EnemyBarActing.Contains(Leader->Entity);
+	// An outgoing camera body can still be attacking after the player changes leaders.
+	Leader = FieldDirectBody();
+	if (const auto* Unit = Cast<AEIUnit>(Leader)) return AEIHUD::EnemyBarActing(Unit);
+	const auto* Replica = Cast<AEICoopReplica>(Leader);
+	const auto* Guest = Cast<AEICoopSessionPlayerController>(this);
+	const auto* View = Guest ? Guest->GuestEnemyBarView() : nullptr;
+	return Replica && View && View->EnemyBarActing.Contains(Replica->Entity);
 }
 
 AEIUnit* AEIPlayerController::AimedBarUnit(AEIUnit& Actor, const FVector& Eye, const FVector& Direction)
@@ -72,34 +75,49 @@ bool AEIHUD::EnemyBarMayShow(const ei::enemybars::View& View, ei::enemybars::Uni
 	return !ei::enemybars::entries(View, {Candidate}).empty();
 }
 
-static std::vector<ei::enemybars::PartyLink> EnemyBarLinks(const AEIUnit& Unit, const TArray<AEIUnit*>& Party)
+AEIHUD::FEnemyBarRelations AEIHUD::EnemyBarRelations(const AEIUnit& Unit, const TArray<const AEIUnit*>& Party)
 {
 	using namespace ei::enemybars;
-	const AEIUnitAI* AI = Cast<AEIUnitAI>(Unit.GetController());
 	std::vector<PartyLink> Links;
+	Links.reserve(Party.Num());
 	for (const AEIUnit* Member : Party)
 	{
-		if (!Member) continue;
-		const AEIUnitAI* AllyAI = Cast<AEIUnitAI>(Member->GetController());
+		if (!IsValid(Member) || !Member->IsAlive() || !Member->bPlayerUnit || Member->bScriptHidden) continue;
+		const auto* AllyAI = Cast<AEIUnitAI>(Member->GetController());
 		const AEIUnit* Target = AllyAI ? AllyAI->UICombatTarget() : nullptr;
-		Links.push_back({Id(Member->GetUniqueID()), Target ? Id(Target->GetUniqueID()) : -1, AllyAI && AllyAI->IsHostile(&Unit), AI && AI->IsHostile(Member)});
+		auto& Link = Links.emplace_back();
+		Link.id = Id(Member->GetUniqueID());
+		Link.target = Target ? Id(Target->GetUniqueID()) : -1;
+		EnemyBarHostility(Unit, Member, Link.enemyToUnit, Link.unitEnemyTo);
 	}
-	return Links;
-}
-
-bool AEIHUD::EnemyBarHostileToParty(const AEIUnit& Unit, const TArray<AEIUnit*>& Party)
-{
-	return ei::enemybars::hostileToParty(EnemyBarLinks(Unit, Party));
-}
-
-bool AEIHUD::EnemyBarFighting(AEIUnit& Unit, const TArray<AEIUnit*>& Party, const AEIUnit* Aimed)
-{
-	using namespace ei::enemybars;
-	const AEIUnitAI* AI = Cast<AEIUnitAI>(Unit.GetController());
-	const std::vector<PartyLink> Links = EnemyBarLinks(Unit, Party);
+	FEnemyBarRelations Result;
+	if (Links.empty()) return Result;
+	// Tactical bars use the first living member. Combat can involve any of them (enemy_bars.gd).
+	Result.bOutgoing = Links.front().enemyToUnit;
+	Result.bIncoming = Links.front().unitEnemyTo;
+	const auto* AI = Cast<AEIUnitAI>(Unit.GetController());
 	const AEIUnit* Target = AI ? AI->UICombatTarget() : nullptr;
-	// The one rule of both seats' bars (CL-651): the guest's half comes as the host's facts (UpdateReplicaEnemyBars).
-	return fighting(engaged(Id(Unit.GetUniqueID()), Target ? Id(Target->GetUniqueID()) : -1, Links), Aimed == &Unit, hostileToParty(Links));
+	Result.bEngaged = engaged(Id(Unit.GetUniqueID()), Target ? Id(Target->GetUniqueID()) : -1, Links);
+	Result.bPartyHostile = hostileToParty(Links);
+	return Result;
+}
+
+void AEIHUD::FEnemyBarRelations::Publish(FEICoopGuestView& View, int64 Entity) const
+{
+	if (bOutgoing) View.EnemyBarOutgoing.Add(Entity);
+	if (bIncoming) View.EnemyBarIncoming.Add(Entity);
+	if (bEngaged) View.EnemyBarEngaged.Add(Entity);
+	if (bPartyHostile) View.EnemyBarPartyHostile.Add(Entity);
+}
+
+TMap<int64, AEIHUD::FEnemyBarRelations> AEIHUD::FEnemyBarRelations::Read(const FEICoopGuestView& View)
+{
+	TMap<int64, FEnemyBarRelations> Remote;
+	for (int64 Id : View.EnemyBarOutgoing) Remote.FindOrAdd(Id).bOutgoing = true;
+	for (int64 Id : View.EnemyBarIncoming) Remote.FindOrAdd(Id).bIncoming = true;
+	for (int64 Id : View.EnemyBarEngaged) Remote.FindOrAdd(Id).bEngaged = true;
+	for (int64 Id : View.EnemyBarPartyHostile) Remote.FindOrAdd(Id).bPartyHostile = true;
+	return Remote;
 }
 
 ei::enemybars::Unit AEIHUD::EnemyBarActor(AActor& Subject)
@@ -126,15 +144,17 @@ ei::enemybars::Unit AEIHUD::EnemyBarActor(AActor& Subject)
 	return Out;
 }
 
-ei::enemybars::Unit AEIHUD::EnemyBarUnit(AEIUnit* U)
+ei::enemybars::Unit AEIHUD::EnemyBarUnit(AActor* Subject, EIUnitView::Presentation* Shown)
 {
-	if (!U) return {};
-	auto Out = EnemyBarActor(*U);
-	Out.hp = U->HP; Out.maxHp = U->Stats.MaxHP;
-	Out.controller = U->bPlayerUnit ? 0 : -1;
-	Out.dead = !U->IsAlive(); Out.hidden = U->bScriptHidden;
-	Out.visible = !U->bFogged && !U->IsHidden(); Out.model = U->Figure != nullptr;
-	Out.inView = !U->Figure || EnemyBarInView(EnemyBarTop(U->FeetLocation(), *U->Figure));
+	EIUnitView::Presentation Scratch;
+	auto& Body = Shown ? *Shown : Scratch;
+	if (!EIUnitView::ReadPresentation(Subject, Body, EIUnitView::EDetail::Body)) return {};
+	auto Out = EnemyBarActor(*Subject);
+	Out.hp = Body.Health; Out.maxHp = Body.MaxHealth;
+	Out.controller = Body.PlayerUnit ? 0 : -1;
+	Out.dead = !Body.Alive; Out.visible = Body.Visible;
+	Out.model = Body.Figure != nullptr;
+	Out.inView = !Body.Figure || EnemyBarInView(EnemyBarTop(Body.Feet, *Body.Figure));
 	return Out;
 }
 
@@ -164,79 +184,37 @@ bool AEIHUD::EnemyBarInView(const FVector& Top) const
 	return bFront && onScreen(G.frame,W,H);
 }
 
-ei::enemybars::Unit AEIHUD::EnemyBarReplica(AEICoopReplica& Replica, const ei::unitview::Record& View)
-{
-	auto Out = EnemyBarActor(Replica);
-	Out.hp = View.health;
-	Out.maxHp = View.maxHealth;
-	Out.controller = View.party || View.identity.owner >= 0 ? 0 : -1;
-	Out.dead = !View.alive;
-	Out.visible = View.visible && !Replica.IsHidden();
-	Out.model = Replica.Figure != nullptr;
-	Out.inView = !Replica.Figure || EnemyBarInView(EnemyBarTop(Replica.GetActorLocation(), *Replica.Figure));
-	return Out;
-}
-
-void AEIHUD::UpdateReplicaEnemyBars(AEICoopSessionPlayerController& PC, const FEICoopGuestView& Guest, float DeltaSeconds)
+ei::enemybars::View AEIHUD::EnemyBarView(AEICampaignViewController& Seat, bool bDirect, bool bFirstPerson,
+	const AActor* DirectLeader, TArray<const AEIUnit*>& NativeParty)
 {
 	using namespace ei::enemybars;
-	View Local;
-	const auto Context = PC.HUDContext();
-	// enemy_bars.gd entries(): game.my_units() on either seat, any living own unit, not the hero alone (ONE-bars).
-	Local.party = PC.SeatOwnLiving() > 0;
-	// enemy_bars.gd entries() on either seat: a direct view lists every hurt or fighting unit round its leader,
-	// and first person leaves the leader's own bar out.
-	// The direct view is every seat's (FieldEnemyBarDirect, CL-449: a guest's had needed its leader drawn).
-	const AActor* DirectLeader = nullptr;
-	bool bFirstPerson = false;
-	Local.direct = PC.FieldEnemyBarDirect(bFirstPerson, DirectLeader);
-	Local.firstPerson = bFirstPerson;
-	if (Local.direct && DirectLeader)
+	View V;
+	TArray<uint64> Own;
+	Seat.SeatOwnLivingUnits(Own);
+	V.party = !Own.IsEmpty();
+	V.direct = bDirect;
+	V.firstPerson = bFirstPerson;
+	NativeParty.Reset();
+	for (uint64 Key : Own)
+		if (auto* Member = Cast<AEIUnit>(Seat.SeatMemberBody(Key))) NativeParty.Add(Member);
+	const AActor* Focus = bDirect && DirectLeader ? DirectLeader : Seat.SeatCamera();
+	auto Position = [](const AActor& Actor)
 	{
-		const FVector At = DirectLeader->GetActorLocation();
-		Local.focus = Point{At.X/100.0, At.Y/100.0};
-	}
-	else if (const auto* Camera = PC.HUDCameraPawn())
-	{
-		const FVector At = Camera->GetActorLocation();
-		Local.focus = Point{At.X/100.0, At.Y/100.0};
-	}
-	for (const uint64 Selected : PC.HUDSelection().selected())
-	{
-		if (const auto* Subject = PC.HUDSubject(int64(Selected)))
-		{
-			const FVector At = Subject->GetActorLocation();
-			Local.selected.push_back({At.X/100.0, At.Y/100.0});
-		}
-	}
-
-	// The host's EnemyBarHostility towards this seat's lead (CL-516).
-	const TSet<int64> Outgoing(Guest.EnemyBarOutgoing);
-	const TSet<int64> Incoming(Guest.EnemyBarIncoming);
-	const TSet<int64> Engaged(Guest.EnemyBarEngaged);
-	const TSet<int64> PartyHostile(Guest.EnemyBarPartyHostile);
-	// enemy_bars.gd aimed on this seat too (CL-651: before, a guest's aimed unit never counted).
-	const AActor* Aimed = PC.FieldEnemyBarAimed();
-	std::vector<Unit> Candidates;
-	for (const int64 Id : PC.HUDSubjects())
-	{
-		const auto* Record = PC.ReadView(Id);
-		auto* Replica = Cast<AEICoopReplica>(PC.HUDSubject(Id));
-		if (!Record || !Replica) continue;
-		auto Candidate = EnemyBarReplica(*Replica, *Record);
-		Candidate.partyEnemyTo = Outgoing.Contains(Id);
-		Candidate.enemyToParty = Incoming.Contains(Id);
-		Candidate.fighting = fighting(Engaged.Contains(Id), Replica == Aimed, PartyHostile.Contains(Id));
-		Candidate.directLeader = Replica == DirectLeader;
-		Candidates.push_back(Candidate);
-	}
-	EnemyBarState.step(entries(Local, Candidates), DeltaSeconds);
+		const FVector At = Actor.GetActorLocation();
+		return Point{At.X/100.0, At.Y/100.0};
+	};
+	if (Focus) V.focus = Position(*Focus);
+	TArray<uint64> Selected;
+	Seat.SeatOwnSelectedLiving(Selected);
+	for (uint64 Key : Selected)
+		if (const auto* Body = Seat.SeatMemberBody(Key)) V.selected.push_back(Position(*Body));
+	return V;
 }
 
 void AEIHUD::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (AEIPlayerController* PC = Cast<AEIPlayerController>(PlayerOwner)) PC->FlushInputDeviceMouse();
+	if (auto* Seat = Cast<AEICampaignViewController>(PlayerOwner)) Seat->FlushInputDeviceMouse();
 	EnemyBarSmoke(FApp::GetDeltaTime());
 	UpdateEnemyBars(FApp::GetDeltaTime());
 }
@@ -262,47 +240,41 @@ void AEIHUD::UpdateEnemyBars(float DeltaSeconds)
 	// host and a guest had a read of it each).
 	if (Seat)
 		if (const ei::enemybars::InputUse* Use = Seat->FieldInputUse()) { C.pad = Use->pad; C.touch = Use->touch; }
-	C.village = GuestView ? GuestView->bVillage : UEIBriefingSubsystem::IsVillage(this);
+	C.village = Seat && Seat->SeatVillage();
 	C.loading = Mode && Mode->bEscLoading;
-	C.zoneHolding = GuestView ? GuestView->bMapOpen : Mode && Mode->HasPendingTravel();
+	C.zoneHolding = Seat && Seat->FieldZoneHolding();
 	if (const UEIMovieSubsystem* Movie = UEIMovieSubsystem::Get(this)) C.movie = Movie->IsPlaying();
 	bEnemyBarsActive = active(C);
 	EnemyBarState.setWorld(GetWorld() ? GetWorld()->GetUniqueID() : 0);
 	if (!bEnemyBarsActive) { EnemyBarState.clear(); EnemyBarPaints.Reset(); OverheadBarsDrawn = 0; return; }
 	for (auto It = EnemyBarActors.CreateIterator(); It; ++It)
 		if (!It.Value().Subject.IsValid() && !EnemyBarState.alpha.count(It.Key())) It.RemoveCurrent();
+	TArray<const AEIUnit*> Party;
+	const View V = EnemyBarView(*Seat, C.direct, bFirstPerson, DirectBody, Party);
+	const AActor* Aimed = Seat->FieldEnemyBarAimed();
+	const auto Remote = GuestView ? FEnemyBarRelations::Read(*GuestView) : TMap<int64, FEnemyBarRelations>{};
+	std::vector<Unit> Candidates;
+	auto ConsiderBar = [&](AActor* Body, int64 Entity)
+	{
+		Unit Candidate = EnemyBarUnit(Body);
+		Candidate.directLeader = Body == DirectBody;
+		if (Candidate.id < 0 || !EnemyBarMayShow(V, Candidate)) return;
+		const auto* Local = Cast<AEIUnit>(Body);
+		const auto Relations = Local ? EnemyBarRelations(*Local, Party) : Remote.FindRef(Entity);
+		Candidate.partyEnemyTo = Relations.bOutgoing;
+		Candidate.enemyToParty = Relations.bIncoming;
+		Candidate.fighting = Relations.Fighting(Body == Aimed);
+		Candidates.push_back(Candidate);
+	};
 	if (GuestView)
 	{
-		UpdateReplicaEnemyBars(*Guest, *GuestView, DeltaSeconds);
-		return;
+		for (int64 Id : Guest->HUDSubjects()) ConsiderBar(Guest->PresentationActor(Id), Id);
 	}
-
-	TArray<AEIUnit*> Party;
-	for (const TWeakObjectPtr<AEIUnit>& Member : PC->PartyUnits()) if (AEIUnit* U = Member.Get(); U && U->IsAlive()) Party.Add(U);
-	View V; V.party = !Party.IsEmpty(); V.direct = C.direct; V.firstPerson = bFirstPerson;
-	const AActor* DirectLeader = DirectBody;
-	const AActor* Focus = V.direct && DirectLeader ? DirectLeader : PC->GetPawn();
-	if (Focus) { const FVector At = Focus->GetActorLocation(); V.focus = Point{At.X/100.0, At.Y/100.0}; }
-	for (const TWeakObjectPtr<AEIUnit>& Selected : PC->Selection()) if (const AEIUnit* U = Selected.Get())
+	else
 	{
-		const FVector At = U->GetActorLocation(); V.selected.push_back({At.X/100.0,At.Y/100.0});
+		for (AEIUnit* U : Mode->Units) ConsiderBar(U, 0);
 	}
-	const AEIUnit* Aimed = Cast<AEIUnit>(PC->FieldEnemyBarAimed());
-	std::vector<Unit> Candidates;
-	for (AEIUnit* U : Mode->Units)
-	{
-		if (!IsValid(U)) continue;
-		Unit Candidate = EnemyBarUnit(U);
-		Candidate.directLeader = U == DirectLeader;
-		if (!EnemyBarMayShow(V, Candidate))
-		{
-			continue;  // entries() drops it whatever its relationship: no hostility or engagement queries
-		}
-		EnemyBarHostility(*U, Party.IsEmpty() ? nullptr : Party[0], Candidate.partyEnemyTo, Candidate.enemyToParty);
-		Candidate.fighting = EnemyBarFighting(*U, Party, Aimed);
-		Candidates.push_back(Candidate);
-	}
-	EnemyBarState.step(entries(V,Candidates), DeltaSeconds);
+	EnemyBarState.step(entries(V, Candidates), DeltaSeconds);
 }
 
 void AEIHUD::DrawEnemyBars(APlayerController* PC)
@@ -318,24 +290,16 @@ void AEIHUD::DrawEnemyBars(APlayerController* PC)
 	{
 		const FEnemyBarActor* Actor = EnemyBarActors.Find(uint32(BarId));
 		AActor* Subject = Actor ? Actor->Subject.Get() : nullptr;
-		UEIFigureComponent* Figure = nullptr;
-		FVector Top;
-		Unit Value;
-		if (auto* U = Cast<AEIUnit>(Subject); U && Mode && Mode->Units.Contains(U))
+		if (const auto* U = Cast<AEIUnit>(Subject))
 		{
-			Figure = U->Figure;
-			Top = U->FeetLocation();
-			Value = EnemyBarUnit(U);
+			if (!Mode || !Mode->Units.Contains(U)) continue;
 		}
-		else if (auto* Replica = Cast<AEICoopReplica>(Subject);
-			Replica && Guest && Guest->PresentationActor(Replica->Entity) == Replica)
-		{
-			const auto* Record = Guest->ReadView(Replica->Entity);
-			if (!Record) continue;
-			Figure = Replica->Figure;
-			Top = Replica->GetActorLocation();
-			Value = EnemyBarReplica(*Replica, *Record);
-		}
+		else if (const auto* Replica = Cast<AEICoopReplica>(Subject);
+			!Replica || !Guest || Guest->PresentationActor(Replica->Entity) != Replica) continue;
+		EIUnitView::Presentation Shown;
+		const Unit Value = EnemyBarUnit(Subject, &Shown);
+		UEIFigureComponent* Figure = Shown.Figure;
+		FVector Top = Shown.Feet;
 		if (!Figure || Value.dead || Value.hidden || !Value.visible || !Value.model) continue;
 		const double Alpha = EnemyBarState.alpha.at(BarId);
 		bool bBounds = false, bHead = false;

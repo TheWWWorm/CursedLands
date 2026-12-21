@@ -25,6 +25,7 @@
 #include "EIPlayGameState.h"
 #include "EIPlayerController.h"
 #include "EITravelMap.h"
+#include "Engine/GameInstance.h"
 #include "EIUnit.h"
 #include "EIUnrealConvert.h"
 #include "Engine/GameViewportClient.h"
@@ -210,6 +211,8 @@ AEIPlayGameState* UEICampSubsystem::PlayState() const
 	{
 		return StandInState.Get();
 	}
+	// The purse and the actor's gear belong to the same party document.
+	if (const auto* Guest = EICoopGuest::Guest(this); Guest && !Guest->GuestInventoryReady()) return nullptr;
 	return GetWorld() ? GetWorld()->GetGameState<AEIPlayGameState>() : nullptr;
 }
 
@@ -273,6 +276,7 @@ void UEICampSubsystem::Close()
 	++Closes;
 	GuestDeal = 0;  // an answer after the camp closed changes no pile
 	GuestDealKind = 0;
+	Screen->DropTraining();
 	Screen->ClearPiles();
 	if (AEIPlayGameMode* StartViewMode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>()) StartViewMode->bStartViewPending = true;
 	Screen->SetShown(false);
@@ -467,16 +471,15 @@ const FEICharacterView* UEICampSubsystem::Character() const
     if(!CharacterCache)CharacterCache=MakeShared<FEICharacterView>();
     if(auto* Guest=(!bActing && !StandInHero.IsValid())?EICoopGuest::Guest(this):nullptr)
     {
-        const auto& View=Guest->GuestRecord();
-        const int64 Primary = Guest->GuestOwnEntity();
+        const auto* Party = Guest->GuestParty();
+        if (!Party) return nullptr;
         const int64 Entity = ChooseCampMember(Guest->GuestOwnUnits(), int64(ChosenEntity),
             Guest->HUDSelection().selected(), [](uint64 Id) { return int64(Id); });
-        const FEISavedUnit* Record = View.PartyRecord(Entity, Primary);
+        const FEISavedUnit* Record = Party->PartyRecord(Entity);
         if(!Record)return nullptr;
         const auto* Look=Guest->HUDView(Entity);
-        // The unit's life comes with its view, between character documents (CL-36).
         if(CharacterSerial!=Guest->GuestCharacterRevision() || CharacterEpoch!=Guest->GuestCharacterEpoch() || CharacterEntity!=Entity
-            || CharacterCache->Alive!=(Look && Look->alive))
+            || !CharacterCache->MatchesField(Look))
         {
             *CharacterCache=EICharacterView::FromRecord(this,*Record,Entity,Guest->GuestCharacterEpoch(),Look,CharacterCache.Get());
             CharacterSerial=Guest->GuestCharacterRevision();CharacterEpoch=Guest->GuestCharacterEpoch();CharacterEntity=Entity;
@@ -523,19 +526,31 @@ AEIUnit* UEICampSubsystem::Hero() const
 	return nullptr;
 }
 
+namespace
+{
+bool CampAvailableAt(bool bVillage, const AEITravelMap* Map)
+{
+	// Session.camp_available. A route offer opens and closes independently of world snapshots.
+	return ei::progression::campAvailable(bVillage, Map && Map->IsOpen());
+}
+}
+
+bool AEICampaignViewController::FieldCampAvailable() const
+{
+	return CampAvailableAt(SeatVillage(), FieldTravelMap());
+}
+
 bool UEICampSubsystem::CampAvailable() const
 {
-	if (IsStandIn())
-	{
-		return true;  // MpCampHost.camp_available
-	}
-	if (EICoopGuest::IsGuest(this))
-	{
-		return EICoopGuest::CampAvailable(this);
-	}
-	const UWorld* World = GetWorld();
-	const AEIPlayGameMode* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
-	return ei::progression::campAvailable(UEIBriefingSubsystem::IsVillage(this), Mode && Mode->TravelMap && Mode->TravelMap->IsOpen());
+	if (IsStandIn()) return true;  // MpCampHost.camp_available
+	UWorld* World = GetWorld();
+	const UGameInstance* Game = World ? World->GetGameInstance() : nullptr;
+	const auto* Local = Game ? Cast<AEICampaignViewController>(Game->GetFirstLocalPlayerController(World)) : nullptr;
+	if (Local && Local->GetWorld() == World) return Local->FieldCampAvailable();
+
+	// A dedicated server also validates equipment and training, without a local controller.
+	const auto* Mode = World ? World->GetAuthGameMode<AEIPlayGameMode>() : nullptr;
+	return CampAvailableAt(UEIBriefingSubsystem::IsVillage(this), Mode ? Mode->TravelMap.Get() : nullptr);
 }
 
 FString UEICampSubsystem::Text(const FString& Key) const
@@ -634,7 +649,7 @@ bool UEICampSubsystem::SendGuestDeal(ei::coopguest::Order Kind, const FString& A
 		Sound(TEXT("buttons\\messbox\\cancel.wav"));
 		return false;
 	}
-	EICoopGuest::Send(this, Kind, A, B, FString(), One, Two, bFlag);
+	if (!EICoopGuest::Send(this, Kind, A, B, FString(), One, Two, bFlag)) return false;
 	GuestDeal = PC->LastGuestOrder();
 	GuestDealKind = uint8(Kind);
 	++GuestDealsSent;
@@ -846,11 +861,14 @@ TArray<FEICharacterView> UEICampSubsystem::PartyCharacters(bool Constructor) con
     TArray<FEICharacterView> Out;
     if(auto* Guest=(!bActing && !StandInHero.IsValid())?EICoopGuest::Guest(this):nullptr)
     {
-        const auto& View=Guest->GuestRecord();
-        const auto Alive=[&](int64 Entity){const auto* Look=Guest->HUDView(Entity);return Look && Look->alive;};
-        bool bLifeChanged=false;
-        if(PartyCache)for(const auto& Character:*PartyCache)bLifeChanged|=Character.Alive!=Alive(int64(Character.Equipment.Entity));
-        if(!PartyCache || bLifeChanged || PartySerial!=Guest->GuestCharacterRevision() || PartyEpoch!=Guest->GuestCharacterEpoch())
+        const auto* Party = Guest->GuestParty();
+        if (!Party) return Out;
+        const auto& View = *Party;
+        if (!PartyCache || PartySerial != Guest->GuestCharacterRevision() || PartyEpoch != Guest->GuestCharacterEpoch()
+            || PartyCache->ContainsByPredicate([&](const FEICharacterView& Character)
+            {
+                return !Character.MatchesField(Guest->HUDView(int64(Character.Equipment.Entity)));
+            }))
         {
             const auto Previous=PartyCache;
             PartyCache=MakeShared<TArray<FEICharacterView>>();
@@ -859,7 +877,7 @@ TArray<FEICharacterView> UEICampSubsystem::PartyCharacters(bool Constructor) con
                 const auto* Old=Previous?Previous->FindByPredicate([&](const FEICharacterView& C){return C.Equipment.Entity==uint64(Entity);}):nullptr;
                 PartyCache->Add(EICharacterView::FromRecord(this,Record,Entity,Guest->GuestCharacterEpoch(),Guest->HUDView(Entity),Old));
             };
-            if(View.bHero)Add(View.Hero,Guest->GuestOwnEntity());
+            Add(View.Hero, View.TutorialHero);
             for(int32 I=0;I<View.Followers.Num() && I<View.FollowerEntities.Num();++I)
                 Add(View.Followers[I],View.FollowerEntities[I]);
             PartySerial=Guest->GuestCharacterRevision();PartyEpoch=Guest->GuestCharacterEpoch();
@@ -868,7 +886,10 @@ TArray<FEICharacterView> UEICampSubsystem::PartyCharacters(bool Constructor) con
         {
             // The host's rule (ConstrParty, Roster) on this seat's records: the constructor's party (CL-350) and the
             // shop's best knowledge (CL-508: pets had counted here).
-            const int32 I=View.FollowerEntities.IndexOfByKey(int64(Character.Equipment.Entity));
+            // The field can release or transfer a follower before the next character revision.
+            const int64 Entity = int64(Character.Equipment.Entity);
+            if (!Guest->GuestOwnView(Entity)) continue;
+            const int32 I=View.FollowerEntities.IndexOfByKey(Entity);
             if(Character.Ready && (I==INDEX_NONE
                 || ei::spells::constrMember(View.Followers[I].IsPet(),View.Followers[I].bControlled)))Out.Add(Character);
         }
@@ -1241,7 +1262,7 @@ void UEICampSubsystem::PressSpell(const FString& Item, bool bFromBag)
 	}
     if(EICoopGuest::IsGuest(this))
     {
-        EICoopGuest::Send(this,ei::coopguest::Order::PressSpell,Item,{},{},{},{},bFromBag);
+        if (!EICoopGuest::Send(this,ei::coopguest::Order::PressSpell,Item,{},{},{},{},bFromBag)) return;
         LastPress+=TEXT("pending");return;
     }
     if(!U)return;
@@ -1267,6 +1288,13 @@ void UEICampSubsystem::PressSpell(const FString& Item, bool bFromBag)
 	}
 }
 
+ei::camp::Press UEICampSubsystem::EquipmentPress(const ei::Database& Db, const FEICharacterView& View,
+	const std::string& Id, const std::string& Kind, bool bFromBag, bool bBelt)
+{
+	const bool bBroken = bFromBag && ei::play::itemBroken(Db, Id, ei::camp::wearOf(Id));
+	return ei::camp::press(Kind, bFromBag, bBroken, bBelt, View.Weapons.Num(), View.QuickItems.Num());
+}
+
 void UEICampSubsystem::Press(const FString& PressedItem, const FString& Where)
 {
     CharacterFrame=MAX_uint64;
@@ -1287,10 +1315,7 @@ void UEICampSubsystem::Press(const FString& PressedItem, const FString& Where)
 	}
 	const std::string Id = EIUnreal::Utf8(Item);
 	const std::string Kind = ei::play::itemKind(*Db, Id);
-	const bool bFromBag = Where == TEXT("bag");
-	const float Lost = ei::camp::wearOf(Id);
-	const bool bBroken = bFromBag && ei::play::itemBroken(*Db, Id, Lost);
-	const ei::camp::Press P = ei::camp::press(Kind, bFromBag, bBroken, Where == TEXT("belt"), View->Weapons.Num(), View->QuickItems.Num());
+	const ei::camp::Press P = EquipmentPress(*Db, *View, Id, Kind, Where == TEXT("bag"), Where == TEXT("belt"));
 	LastPress = FString::Printf(TEXT("%s %s -> "), *Where, *Item);
 	// CL-349: the press's sounds, one rule for the host and a guest's screen; an armour put on also takes the worn
 	// piece of its slot off.
@@ -1316,7 +1341,7 @@ void UEICampSubsystem::Press(const FString& PressedItem, const FString& Where)
     if(EICoopGuest::IsGuest(this))
     {
         if(P==ei::camp::Press::Full){++Full;LastPress+=TEXT("full");PressSound();return;}
-        EICoopGuest::Send(this,ei::coopguest::Order::Press,Item,Where);
+        if (!EICoopGuest::Send(this,ei::coopguest::Order::Press,Item,Where)) return;
         PressSound();
         LastPress+=TEXT("pending");return;
     }
@@ -1333,6 +1358,7 @@ void UEICampSubsystem::Press(const FString& PressedItem, const FString& Where)
 		return;
 	case ei::camp::Press::Equip:
 	{
+		const float Lost = ei::camp::wearOf(Id);
 		if (!TakeFromBag(Item))
 		{
 			return;

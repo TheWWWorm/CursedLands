@@ -128,7 +128,6 @@ public:
 	int32 CalmStarts = 0;
 	// The leader is walking a plain (not swarm) move order.
 	bool OnPlainMove() const { return State == EState::Ordered && !bSwarm && !bFollowMove; }
-	TOptional<uint32> RemotePadMoveSerial;
 	// The plain move under way is the stick's line order to Goal (OrderMove's bLine). Asked while the grid plans the
 	// order's walk, when a walk it replaces may have just ended the state (Idle until the request returns), so the
 	// order is told by its flag and goal, not by OnPlainMove.
@@ -248,7 +247,8 @@ public:
 	// modifier 21) for ei::play::ReviveSeconds, then AEIUnit::Rise(ReviveHp)
 	// and cross back. Another
 	// order, the body moved more than ReviveMoved or the option off ends it.
-	void OrderRevive(AEIUnit* Body, bool bRun);
+	// True if the AI accepted this order, including a second click on the same body.
+	bool OrderRevive(AEIUnit* Body, bool bRun);
 	// Revive.progress: 0..1 in ReviveSteps steps, -1 when not at the work.
 	float ReviveProgress() const;
 	int32 ReviveOrders = 0, RevivesDone = 0, RevivesStopped = 0;
@@ -854,13 +854,14 @@ private:
 	friend class FEICampaignDeferredMoveTest;
 	friend class FEITutorialFailedOrderTest;  // AUD-5db09b1
 	friend class FEICampaignMechanismCastTest;
+	friend class FEICampaignBeltCastNoiseTest;
 	friend class FEICastSightTest;
 	friend class FEIRecastInvalidationTest;
 	friend class FEIRetaliationRulesTest;  // GPA-ai-7, GPA-ai-2
 #endif
 	enum class EDeferredMove : uint8 { None, Start, Refuse };
 	EDeferredMove DeferredMove = EDeferredMove::None;
-	bool bMoveKeepsCast = false;  // CL-652: a load re-issuing a saved walk behind its restored cast clip
+	bool bRestoringMove = false;  // a walk restored behind its saved action
 	void StartOrderPath();
 	double RetryUntil = -1.0, RetryAt = 0.0;
 	// The move order's goal and its replans after a walk that lost its path.

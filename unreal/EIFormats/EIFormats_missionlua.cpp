@@ -544,7 +544,7 @@ struct Runtime::State {
 		}
 		for (auto name : {"Shout", "Move", "Block", "Unblock", "Noise", "Wake", "Vision", "Reveal", "Notice", "IsUnit", "IsDead", "IsHurt", "Coordinate", "Ground",
 			"Missile", "Release", "SetInput", "Fire", "SetVelocity", "Damage", "Heal", "Apply", "Remove", "Has", "CanAffect", "FindUnits",
-						  "Bolt", "Light", "Effect", "Sound", "SoundLoop", "End", "EffectDamage", "EffectRemove", "Stat"})
+						  "Bolt", "Light", "Effect", "Sound", "SoundLoop", "End", "EffectDamage", "EffectRemove", "Stat", "CastRef", "CastSignal"})
 			bind(s, name, (std::string("~spell.") + name).c_str());
 		lua_call(s, 4, 1);
 		lua_setfield(s, LUA_REGISTRYINDEX, Spells);
@@ -679,6 +679,7 @@ struct Runtime::State {
 		char kind;
 		std::string name, source;
 		std::vector<Value> args;
+		bool accepted = true;
 	};
 	static int perform(lua_State *s) {
 		auto &op = *static_cast<Operation *>(lua_touserdata(s, 1));
@@ -694,7 +695,9 @@ struct Runtime::State {
 				lua_getfield(s, -1, op.name.c_str());
 				for (const auto &v : op.args)
 					push(s, v);
-				lua_call(s, int(op.args.size()), 0);
+				const bool signal = op.name == "signal";
+				lua_call(s, int(op.args.size()), signal ? 1 : 0);
+				if (signal) op.accepted = lua_toboolean(s, -1) != 0;
 			}
 			return 0;
 		}
@@ -737,7 +740,8 @@ struct Runtime::State {
 		if (stopped || busy || broken || op.source.size() > 1048576 || op.name.size() > 512 || op.args.size() > 64)
 			return false;
 		if (op.kind == 'H' && op.name != "cast" && op.name != "begin" && op.name != "advance" &&
-			op.name != "step" && op.name != "hit" && op.name != "effect" && op.name != "invoke")
+			op.name != "step" && op.name != "hit" && op.name != "effect" && op.name != "invoke" &&
+			op.name != "link" && op.name != "signal")
 			return false;
 		if (log[3] == '2')
 			for (auto &arg : op.args) normalizeGroup(arg);
@@ -763,6 +767,12 @@ struct Runtime::State {
 		buildingStats = op.kind == 'H' && (op.name == "effect" || op.name == "invoke") && !op.args.empty() && op.args.front().str == "OnStats";
 		bool ok = protect(1);
 		loadingSpell = buildingStats = false;
+		// A stale reference or a full timer list is the sender's failure. The
+		// recipient did nothing and its previously valid history stays intact.
+		if (!op.accepted && ok && !broken && !replaying) {
+			log.resize(at);
+			return false;
+		}
 		if (ok && !broken && op.kind == 'S') loadedSpells.insert(op.name);
 		if (ok && !broken && !replaying && op.kind == 'T') finishTick(at);
 		if (!ok || broken)
@@ -839,6 +849,27 @@ bool Runtime::spell(const std::string &operation, const std::vector<Value> &args
 	// ordering to consume exactly their original host calls. New casts
 	// record a different entry point, including after loading an old VM.
 	return state->run({'H', operation == "cast" ? "begin" : operation == "effect" ? "invoke" : operation, {}, args});
+}
+bool Runtime::exportsCast(int id, const std::string &name) const {
+	if (id <= 0 || name.empty() || name.size() > 256 || state->busy || state->stopped || state->broken)
+		return false;
+	// These fields are kept by the trusted driver. Look at the module's actual
+	// variable by raw identity so a script cannot supply an id or run a metamethod.
+	auto L = state->L;
+	const int top = lua_gettop(L);
+	lua_getfield(L, LUA_REGISTRYINDEX, Spells);
+	lua_getfield(L, -1, "casts");
+	lua_rawgeti(L, -1, id);
+	bool matches = false;
+	if (lua_istable(L, -1)) {
+		lua_getfield(L, -1, "view");
+		lua_getfield(L, -2, "env");
+		pushText(L, name);
+		lua_rawget(L, -2);
+		matches = lua_rawequal(L, -1, -3) != 0;
+	}
+	lua_settop(L, top);
+	return matches;
 }
 bool Runtime::tick() { return state->run({'T', {}, {}, {}}); }
 bool Runtime::reset() { return state->run({'R', {}, {}, {}}); }

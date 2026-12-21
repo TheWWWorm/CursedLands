@@ -51,8 +51,7 @@ void AEIUnit::RefreshBuffs()
 		BuffHpApplied = Mul;
 		if (!Body.empty)
 		{
-			ei::play::setBodyMaxHp(Body, Stats.MaxHP);
-			HP = ei::play::bodyHp(Body);
+			ResizeBodyToMaxHP();
 		}
 	}
 	// Unit::SetStunned: the figure's clip waits while a stun lasts (AdvanceAnimation while Frozen).

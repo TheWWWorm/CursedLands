@@ -1,6 +1,6 @@
 R"ei(-- Trusted driver, kept outside each spell's text-only environment.
 local environment, helpers, bindings, world = ...
-local spells, casts = {}, {}
+local spells, casts, modules = {}, {}, {}
 local active
 local function run(owner, fn, ...)
     if not fn then return true end
@@ -32,20 +32,24 @@ local function lifetime(state,o)
     return ticks
 end
 local methods={}
+local function timer(delay,name)
+    local ticks=assert(tonumber(delay),"After: number expected")
+    assert(type(name)=="string" or type(name)=="number","After: callback name expected")
+    return ticks>=1 and math.floor(math.min(ticks,1e9)) or 1,tostring(name)
+end
+local function schedule(s,delay,name,payload)
+    if #s.timers+(s.dueLeft or 0)>=1024 then return false end
+    s.timers[#s.timers+1]={at=s.age+delay,name=name,payload=payload}
+    return true
+end
 function methods:Finish() check(self).done=true end
 function methods:After(delay,name,payload)
     local s=check(self)
     if s.legacy then
         assert(type(s.script[name])=="function","unknown spell timer")
         delay=math.max(1,assert(math.tointeger(delay)))
-    else
-        local ticks=assert(tonumber(delay),"After: number expected")
-        assert(type(name)=="string" or type(name)=="number","After: callback name expected")
-        name=tostring(name)
-        delay=ticks>=1 and math.floor(math.min(ticks,1e9)) or 1
-    end
-    assert(#s.timers+(s.dueLeft or 0)<1024,"too many spell timers")
-    s.timers[#s.timers+1]={at=s.age+delay,name=name,payload=payload}
+    else delay,name=timer(delay,name) end
+    assert(schedule(s,delay,name,payload),"too many spell timers")
 end
 function methods:Missile(o)
     local s=check(self)
@@ -416,9 +420,96 @@ local function settle(s,ok)
     elseif s.limit>0 and s.age>=s.limit then finish(s,"limit")
     elseif not s.script.OnTick and #s.timers==0 and not next(s.shots) and not pendingVisual(s) and s.untilTick<=s.age then finish(s,"idle") end
 end
-local driver={}
+-- CL-892. Casts keep separate interpreters and replay logs. A global bound to a
+-- live cast can give a different spell just these two operations. The receiver
+-- records the signal on its own clock. Replaying a sender never delivers it twice.
+local driver={casts=casts}
+local linked,refs=false,{}
+function driver.link() linked=true end
+
+-- Copy small plain payloads through the existing script-value boundary. The
+-- caller's table, functions, metatables and private environment stay local.
+local function encode(payload)
+    local args,bytes={},0
+    local function add(v,depth)
+        assert(depth<=8,"After: nested or cyclic payload")
+        local kind=type(v)
+        if kind=="table" then
+            assert(getmetatable(v)==nil,"After: plain payload expected")
+            args[#args+1]="{"
+            for k,value in next,v do
+                add(k,depth+1)
+                add(value,depth+1)
+            end
+            args[#args+1]="}"
+        elseif kind=="string" then
+            bytes=bytes+#v
+            assert(bytes<=65536,"After: payload too large")
+            args[#args+1]="s"..v
+        elseif kind=="number" then
+            args[#args+1]=math.type(v)=="integer" and "i"..string.pack("j",v) or "d"..string.pack("n",v)
+        elseif kind=="boolean" then args[#args+1]=v and "t" or "f"
+        elseif kind=="userdata" then args[#args+1]=v
+        else error("After: unsupported payload") end
+        assert(#args<=60,"After: payload too large")
+    end
+    if payload~=nil then add(payload,1) end
+    return table.unpack(args)
+end
+local function decode(args)
+    local pos=0
+    local function read()
+        pos=pos+1
+        local v=args[pos]
+        if type(v)~="string" then return v end
+        if v=="{" then
+            local t={}
+            while pos<#args and args[pos+1]~="}" do
+                local k=read()
+                t[k]=read()
+            end
+            pos=pos+1
+            return t
+        end
+        if v=="t" or v=="f" then return v=="t" end
+        local tag=v:sub(1,1)
+        if tag=="s" then return v:sub(2) end
+        return (string.unpack(tag=="i" and "j" or "n",v,2))
+    end
+    return read()
+end
+local function namedCast(_,key)
+    if not active or active.stats or type(key)~="string" or #key>256 then return end
+    local id=world.CastRef(key)
+    if not id or id<=0 then return end
+    if not refs[id] then
+        local ref={}
+        function ref:Finish()
+            assert(active and self==ref and boolean(world.CastSignal(id)),"inactive spell handle")
+        end
+        function ref:After(delay,name,payload)
+            delay,name=timer(delay,name)
+            assert(#name<=512,"After: callback name too long")
+            assert(active and self==ref and boolean(world.CastSignal(id,tostring(delay),name,encode(payload))),
+                "inactive spell handle or timer limit")
+        end
+        refs[id]=ref
+    end
+    return refs[id]
+end
+function driver.signal(id,delay,name,...)
+    local s=casts[id]
+    if not s or s.done then return false end
+    if delay then return schedule(s,tonumber(delay),name,decode({...})) end
+    s.done=true
+    return true
+end
 local function module(code,source)
     local env=environment(helpers,bindings)
+    -- Only new transcripts contain link. Old saves must consume exactly the
+    -- same world observations, including missing globals which used to be nil.
+    if linked then setmetatable(env,{__index=namedCast,__metatable=false}) end
+    modules[code]=env
     local chunk=assert(load(source,code,"t",env))
     local hooks=chunk()
     assert(type(hooks)=="table","spell must return its hooks")
@@ -440,7 +531,7 @@ local function begin(legacy,code,id,caster,target,damage,duration,count,radius,p
         targetCount=count,radius=radius,power=power,speed=speed,range=range,mana=mana,school=school,
         from=point(x,y,z),point=point(u,v,w),areaPower=areaPower,lightRange=lightRange,lightRise=lightRise,
         silent=boolean(silent),tick=0,data={}},{__index=methods,__metatable=false})
-    local s={legacy=legacy,script=script,view=view,code=code,id=id,age=0,serial=0,shots={},visuals={},timers={},untilTick=0,
+    local s={legacy=legacy,script=script,env=modules[code],view=view,code=code,id=id,age=0,serial=0,shots={},visuals={},timers={},untilTick=0,
         power=power,duration=duration,radius=radius,damage=damage,
         limit=limit or (script.OnTick and duration>0 and duration or math.max(600,duration))}
     casts[id]=s
@@ -450,7 +541,7 @@ function driver.cast(...) begin(true,...) end
 function driver.begin(...) begin(false,...) end
 function driver.hit(id,key,victim,x,y,z)
     local s=casts[id]
-    if not s or not s.shots[key] then return end
+    if not s or s.done or not s.shots[key] then return end
     local shot=s.shots[key]
     s.shots[key]=nil
     local ok=run(s,s.script.OnHit,s.view,victim,shot.payload,point(x,y,z))
@@ -473,6 +564,7 @@ function driver.step(id,caster,target)
     if not s then return end
     if not s.advancing then driver.advance(id,caster,target) end
     s.advancing=nil
+    if s.done then settle(s,true) return end
     local ok=true
     if s.legacy then
         -- Pre-change checkpoints interleaved nested timers with survivors.

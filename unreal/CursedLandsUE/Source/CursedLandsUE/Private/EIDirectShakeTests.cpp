@@ -37,7 +37,7 @@ bool FEIDirectShakeTest::RunTest(const FString& Parameters)
 	// A direct view (the guest's replica path; SetDirectTarget is the host's unit and reads the same mode).
 	for (const int32 Mode : {2, 3})
 	{
-		Camera->SetDirectActor(Subject, nullptr, Mode, 0.0f, 0.0f);
+		Camera->SetDirectActor(Subject, Mode, 0.0f, 0.0f);
 		const int32 Pending = Shake->Pending();
 		TestFalse(FString::Printf(TEXT("mode %d: a direct view takes no shake"), Mode), UEICameraShakeModifier::ShakesView(Camera));
 		for (int32 I = 0; I < 40; ++I)
@@ -45,7 +45,7 @@ bool FEIDirectShakeTest::RunTest(const FString& Parameters)
 		TestEqual(FString::Printf(TEXT("mode %d: the pending shake keeps its age"), Mode), Shake->Pending(), Pending);
 	}
 	// Released: the held shake resumes.
-	Camera->SetDirectActor(nullptr, nullptr, 0, 0.0f, 0.0f);
+	Camera->SetDirectActor(nullptr, 0, 0.0f, 0.0f);
 	TestTrue(TEXT("released: shakes again"), UEICameraShakeModifier::ShakesView(Camera));
 	TestTrue(TEXT("released: the held shake lifts again"), FMath::Abs(Shake->Advance(Camera, Dt)) > 0.0f);
 	TestTrue(TEXT("no pawn (a menu): shakes"), UEICameraShakeModifier::ShakesView(nullptr));

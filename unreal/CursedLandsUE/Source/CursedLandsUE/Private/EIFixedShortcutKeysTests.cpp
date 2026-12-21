@@ -1,8 +1,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 // AUD-63000ed: Inventory on B, Journal on J and Side Quests on G are fixed shortcuts outside the remappable actions,
 // so a remapped action on one of those keys ran together with the shortcut. As game.gd, a key a remapped action
-// took is that action's alone, on both seats: FieldFixedKeys (the guest's bindings) leaves it out and the host's
-// mapping context drops the shortcut's mapping.
+// took belongs to that action alone. FieldFixedKeys drops the fixed shortcut on every controller.
 #include "EICamp.h"
 #include "EICampScreen.h"
 #include "EIOptions.h"

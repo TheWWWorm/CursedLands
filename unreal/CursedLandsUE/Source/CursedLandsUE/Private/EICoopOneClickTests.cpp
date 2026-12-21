@@ -1,20 +1,9 @@
 #if WITH_DEV_AUTOMATION_TESTS
-// CL-428: Game.order_on judges a unit click's attack as world.is_enemy(selected[0], u) and issues it to the whole
-// selection (game.gd:1149-1159), from a direct view's interact too (direct_control.gd:738). The host's OrderOn judged
-// against FirstSelected; the authority's GuestClick against the unit the guest's order named, through UnitClick's own
-// copy of the hostility test. Both now judge the first of the selection the order goes to (AEIPlayerController::FirstOf)
-// by the cursor's rule, FieldEnemyOf (CL-422). A guest in a direct view sent its click without its selection, so the
-// authority ordered and looked for a reviver among its leader alone; AddClickSelection names the selection in every view.
-// CursedLands.Coop.Guest.Followers runs the authority's GuestClick end to end on a guest's two-unit selection.
+// CL-428. The first retained actor judges hostility for the whole click. OneClickParty checks the
+// ordered actors in both views using live guest rows. Followers exercises delivery to the authority.
 #include "EICampaignViewController.h"
 #include "EICoopCommandFacade.h"
-#include "EICoopGuestTypes.h"
-#include "EICoopHudState.h"
-#include "EICoopSessionPlayerController.h"
 #include "EIFormats_controls.h"
-#include "EIFormats_coop_hud.h"
-#include "EIFormats_coopguest.h"
-#include "EIFormats_unit_view.h"
 #include "EIHostilitySubsystem.h"
 #include "EIPlayerController.h"
 #include "EIUnit.h"
@@ -32,18 +21,6 @@ UGameInstance* OneClickGame()
     if (GEngine) for (const auto& Context : GEngine->GetWorldContexts())
         if (auto* Existing = Context.World(); Existing && Existing->GetGameInstance()) return Existing->GetGameInstance();
     return nullptr;
-}
-// One of the guest's own living party units as the authority's view gives it, in this world epoch.
-ei::unitview::Record OneClickOwnUnit(uint64 Entity, uint64 Epoch, int64 Player)
-{
-    ei::unitview::Record R;
-    R.identity.entity = Entity;
-    R.identity.epoch = Epoch;
-    R.identity.revision = 1;
-    R.identity.owner = Player;
-    R.party = R.alive = R.visible = true;
-    R.health = R.maxHealth = 50.f;
-    return R;
 }
 }
 
@@ -64,8 +41,7 @@ bool FEICoopOneClickHostilityTest::RunTest(const FString& Parameters)
     auto* Hostility = UEIHostilitySubsystem::Get(World);
     if (!TestNotNull(TEXT("world hostility service"), Hostility)) return false;
     auto* Host = World->SpawnActor<AEIPlayerController>();
-    auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
-    if (!TestTrue(TEXT("both seats' controllers"), Host && Guest)) return false;
+    if (!TestNotNull(TEXT("host controller"), Host)) return false;
     FActorSpawnParameters Spawn;
     Spawn.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
     TArray<AEIUnit*> Units;
@@ -113,31 +89,19 @@ bool FEICoopOneClickHostilityTest::RunTest(const FString& Parameters)
             ei::controls::orderOn(C) == ei::controls::Order::Attack, Case.bHostile);
     }
 
-    // A guest's click names its whole selection, its first first, in the field and a direct view alike (before: none in
-    // a direct view). Another field order names none.
-    constexpr uint64 Epoch = 3;
-    ei::coophud::Context Own;
-    Own.epoch = Epoch;
-    Own.player = 1;
-    Own.ready = true;
-    auto& Selection = Guest->CoopHUD->Selection;
-    Selection.prepare(Own);
-    if (!TestTrue(TEXT("the guest selects its companion, then its hero"),
-        Selection.select(OneClickOwnUnit(42, Epoch, 1)) && Selection.select(OneClickOwnUnit(41, Epoch, 1), true))) return false;
-    ON_SCOPE_EXIT {Guest->GuestDirect.Entity = 0;};
-    for (const int64 Direct : {int64(0), int64(42)})
+    // With no acting selection in a village, the live villager can still speak to that player's leader.
+    for (const int64 Owner : {int64(0), int64(1)})
     {
-        Guest->GuestDirect.Entity = Direct;
-        const TCHAR* View = Direct ? TEXT("a direct view") : TEXT("the field");
-        FEICoopGuestOrder Click;
-        Click.Kind = uint8(ei::coopguest::Order::Click);
-        Guest->AddClickSelection(Click);
-        TestTrue(FString::Printf(TEXT("%s: the click names the whole selection, its first first"), View),
-            Click.Selection == TArray<int64>{42, 41});
-        FEICoopGuestOrder Steal;
-        Steal.Kind = uint8(ei::coopguest::Order::Steal);
-        Guest->AddClickSelection(Steal);
-        TestTrue(FString::Printf(TEXT("%s: a steal names no selection"), View), Steal.Selection.IsEmpty());
+        FEISeatUnit Village;
+        Village.bTalkReady = Village.bTalks = Village.bAlive = true;
+        ei::controls::Click Talk;
+        Talk.village = Talk.unit = true;
+        EICoopCommand::ReadClickTarget(Talk, Village, Owner, false);
+        TestTrue(TEXT("both seats read a talkable villager"), ei::controls::orderOn(Talk) == ei::controls::Order::Talk);
+        Village.bTalks = false;
+        EICoopCommand::ReadClickTarget(Talk, Village, Owner, false);
+        const auto Quiet = ei::controls::orderOn(Talk);
+        TestTrue(TEXT("the same quiet village click plays feedback"), Quiet == ei::controls::Order::None && ei::controls::talkClickSounds(Talk, Quiet));
     }
     return !HasAnyErrors();
 }

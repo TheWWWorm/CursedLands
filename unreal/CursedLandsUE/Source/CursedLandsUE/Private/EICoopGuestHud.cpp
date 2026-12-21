@@ -23,16 +23,6 @@
 #include "Engine/World.h"
 #include "Materials/MaterialInstanceDynamic.h"
 
-AEIUnit* AEIHUD::SelectedWeaponUnit() const
-{
-	if (const auto* Guest = Cast<AEICoopSessionPlayerController>(PlayerOwner))
-	{
-		return nullptr; // Guest equipment is a record, not a hidden gameplay unit.
-	}
-	const auto* PC = Cast<AEIPlayerController>(PlayerOwner);
-	return PC && !PC->Selection().IsEmpty() ? PC->Selection()[0].Get() : nullptr;
-}
-
 void AEIHUD::CaptureWeaponBar(AEIUnit* Unit)
 {
     CaptureEquipmentView(EIEquipmentView::FromNative(Unit));
@@ -42,11 +32,6 @@ void AEIHUD::CaptureEquipmentView(const FEIEquipmentView& View)
     if(!EquipmentShown)EquipmentShown=MakeShared<FEIEquipmentView>();
     *EquipmentShown=View;WeaponUnit=View.Native;
     WeaponItems=View.Weapons;DrawnWeaponInstances=View.Instances;WeaponActive=View.Active;
-}
-bool AEIHUD::SelectDrawnWeapon(AEIUnit* Unit,int32 Cell)
-{
-    if(!PlayerOwner || !EquipmentShown || (EquipmentShown->Native.IsValid() && Unit!=EquipmentShown->Native.Get()))return false;
-    return EIEquipmentView::Select(*PlayerOwner,*EquipmentShown,Cell);
 }
 void AEIHUD::DrawWeaponCells()
 {
@@ -65,18 +50,18 @@ void AEIHUD::DrawWeaponCells()
     }
     if(Stage)Stage->RetainItems(AEIPortraits::WeaponSlotBase,AEIPortraits::WeaponSlotBase+ei::hud::WeaponSlotCount,Shown);
 }
-void AEIHUD::DrawBeltCells()
+void AEIHUD::DrawBeltCells(int32 Armed)
 {
     BeltFilled=BeltTiles=0;BeltPicked=BeltInspected=INDEX_NONE;
     auto* Stage=AEIPortraits::Get(GetWorld());const float K=DialSize/80.f;TSet<int32> Shown;
     // GitHub #317: the picked wand or potion's cell is drawn raised and lit (belt_strip.gd: scale 0.65, add_color
-    // 0x40) until it is used, cancelled or another is picked; every seat asks its field the same (FieldBeltCellArmed).
+    // 0x40) until it is used, cancelled or another is picked; every seat asks its field the same (ArmedBeltSlot).
     // A quest item's cell is drawn picked while its information is open (belt_strip.gd inspected, scale 1.0).
-    auto* Seat=Cast<AEICampaignViewController>(GetOwningPlayerController());const FString Inspected=InspectedQuestItem();
+    const FString Inspected = InspectedQuestItem();
     for(int32 I=0;Stage && I<BeltItems.Num();++I)
     {
         if(BeltItems[I].IsEmpty())continue;
-        const bool bPicked=I<4?Seat && Seat->FieldBeltCellArmed(I):!Inspected.IsEmpty() && Inspected==BeltItems[I];
+        const bool bPicked=I<4?I==Armed:!Inspected.IsEmpty() && Inspected==BeltItems[I];
         if(bPicked)(I<4?BeltPicked:BeltInspected)=I;
         ++BeltFilled;const auto P=ei::hud::beltPlace(I,bPicked,DialSize,Canvas->ClipX,Canvas->ClipY);
         Shown.Add(AEIPortraits::BeltSlotBase+I);
@@ -89,15 +74,7 @@ void AEIHUD::DrawBeltCells()
     if(Stage)Stage->RetainItems(AEIPortraits::BeltSlotBase,AEIPortraits::BeltSlotBase+ei::hud::BeltSlotCount,Shown);
 }
 
-void AEIHUD::DrawCoopGear(AEICoopPlayerController* PC, float Scale)
-{
-	// Every seat's bar and belt (DrawGear, CL-518) over this seat's equipment view and pointer.
-	float MX = 0.0f, MY = 0.0f;
-	const bool bPointer = PC->HUDPointer(MX, MY);
-	DrawGear(EIEquipmentView::Read(Cast<AEICoopSessionPlayerController>(PC)), bPointer, MX, MY, Scale);
-}
-
-void AEIHUD::DrawGear(const FEIEquipmentView& Equipment, bool bPointer, float MX, float MY, float Scale)
+void AEIHUD::DrawGear(AEICampaignViewController& Seat, bool bPointer, float MX, float MY, float Scale)
 {
 	// _process: the hero's cells (a living own hero: the view's Ready), its first four quick items and for the seat's
 	// own hero (not a mercenary) the newest four quest items in the party's bag (PAR-adec57d); _get_tooltip for the one under the pointer.
@@ -108,11 +85,12 @@ void AEIHUD::DrawGear(const FEIEquipmentView& Equipment, bool bPointer, float MX
 	WeaponTip.Reset();
 	DialSize = ei::hud::dialSize(Canvas->ClipY);
 	UEIGameDataSubsystem* Data = UEIGameDataSubsystem::Get(this);
+	const auto Equipment = EIEquipmentView::Read(&Seat);
 	const bool bShown = Equipment.Ready && Data && Data->IsOpen() && Data->Game().db;
 	CaptureEquipmentView(bShown ? Equipment : FEIEquipmentView());
 	DrawWeaponCells();  // with no hero: no cells, and the stage lets their figures go
 	if (bShown) FillBeltItems(Equipment.Quick, Equipment.OwnHero);
-	DrawBeltCells();
+	DrawBeltCells(Seat.ArmedBeltSlot(Equipment));
 	if (!bShown || !bPointer)
 	{
 		return;
@@ -121,7 +99,7 @@ void AEIHUD::DrawGear(const FEIEquipmentView& Equipment, bool bPointer, float MX
 	BeltTipAt(ei::hud::beltAt(BeltMask(), DialSize, Canvas->ClipX, Canvas->ClipY, MX, MY), MX, Scale);
 }
 
-bool AEIHUD::ClickGearAt(AEICampaignViewController* Seat, AEIUnit* GearUnit, float X, float Y, float W, float H)
+bool AEIHUD::ClickGearAt(AEICampaignViewController* Seat, float X, float Y, float W, float H)
 {
 	// The weapon bar takes every click on it (the dial's side x 2 wide); one on another weapon's cell makes it the
 	// active weapon.
@@ -129,7 +107,7 @@ bool AEIHUD::ClickGearAt(AEICampaignViewController* Seat, AEIUnit* GearUnit, flo
 	if (X >= DialSize && X < DialSize * 3.0f && Y >= H - DialSize)
 	{
 		const int32 Cell = ei::hud::weaponAt(WeaponItems.Num(), DialSize, H, X, Y);
-		if (SelectDrawnWeapon(GearUnit, Cell))
+		if (EquipmentShown && EIEquipmentView::Select(*Seat, *EquipmentShown, Cell))
 		{
 			UEIAudioSubsystem::Ui(this, TEXT("buttons\\battle\\weapon.wav"));
 			++WeaponClicks;
@@ -141,17 +119,15 @@ bool AEIHUD::ClickGearAt(AEICampaignViewController* Seat, AEIUnit* GearUnit, flo
 	const int32 Belt = ei::hud::beltAt(BeltMask(), DialSize, W, H, X, Y);
 	if (Belt >= 0)
 	{
-		const double Now = FPlatformTime::Seconds();
-		const bool bDouble = Belt == LastBeltCell && Now - LastBeltClickTime < 0.35;
-		LastBeltCell = bDouble ? -1 : Belt;
-		LastBeltClickTime = Now;
 		if (Belt < 4)
 		{
-			Seat->SeatUseBelt(Belt, bDouble);
+			Seat->FieldBeltUse(Belt, false, FPlatformTime::Seconds());
 		}
-		else if (BeltItems.IsValidIndex(Belt) && !BeltItems[Belt].IsEmpty())
+		else
 		{
-			InspectQuestItem(BeltItems[Belt]);  // BeltStrip.use: a quest item's cell shows its information
+			// beltAt only returns a filled cell from BeltMask. Quest items have no instant use.
+			Seat->LastBeltPress = {};
+			InspectQuestItem(BeltItems[Belt]);
 		}
 		++BeltClicks;
 		return true;
@@ -159,75 +135,16 @@ bool AEIHUD::ClickGearAt(AEICampaignViewController* Seat, AEIUnit* GearUnit, flo
 	return false;
 }
 
-bool AEICoopSessionPlayerController::SeatFieldLogReady() const
+void AEIHUD::ReadMapUnits(AEICoopSessionPlayerController* PC, const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)
 {
-	const auto* Hud = Cast<AEIHUD>(GetHUD());
-	return Hud && Hud->CanShowGuestLog(this);
-}
-
-bool AEIHUD::CanShowGuestLog(const AEICoopPlayerController* PC) const
-{
-	const auto* Guest = Cast<AEICoopSessionPlayerController>(PC);
-	return bShowHUD && Guest && EICoopGuest::IsGuest(Guest) && Guest->HasGameplayBaseline()
-		&& Guest->GuestInventoryReady() && !Guest->GuestRecord().bVillage;
-}
-
-void AEIHUD::DrawCoopGuestField(AEICoopPlayerController* PC)
-{
-	auto* Guest = Cast<AEICoopSessionPlayerController>(PC);
-	if (!Guest || !EICoopGuest::IsGuest(Guest))
-	{
-		return;
-	}
-	const float Scale = FMath::Max(1.0f, Canvas->ClipY / 1080.0f);
-	const FEICoopGuestView& R = Guest->GuestRecord();
-	float MX = 0.0f, MY = 0.0f;
-	const bool bCursor = PC->HUDPointer(MX, MY);
-	std::vector<int> Gaits, Aggression;
-    // The selected own units' gait and mode, from their views as the host reads its units (CL-36).
-    for (const uint64 Id : PC->HUDSelection().selected())
-    {
-        if (const auto* View = Guest->GuestOwnView(int64(Id)))
-        {
-            Gaits.push_back(ei::unitview::gait(*View));
-            Aggression.push_back(View->aggressive ? 1 : 0);
-        }
-    }
-	PaintDials(Gaits, Aggression, R.Clock, bCursor, MX, MY, Scale);
-	// A guest's HUD can outlive a zone: the picture goes with its zone.
-	const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(this);
-	const FString ZoneHere = Day ? FString(UTF8_TO_TCHAR(Day->Zone.id.c_str())) : FString();
-	if (MapZoneShown != ZoneHere)
-	{
-		MapZoneShown = ZoneHere;
-		bMapPictureTried = false;
-		MapPicture = nullptr;
-		MapActor = nullptr;
-	}
+	const FEICoopGuestView& R = PC->GuestRecord();
 	const int64 Me = PC->MinimapPlayer();
-	PaintMinimap(PC, PC->HUDCameraPawn(), [PC, &R, Me](const FVector& At, std::vector<ei::hud::MapUnit>& Units, std::vector<ei::Vec2>& Quest, std::vector<ei::Vec2>& Bodies)
-	{
-		// The host's fog decided what is shown and hostility is the host's (is_enemy(u, mine[0])); this seat's
-		// primitives are its own party and those lists, keyed by the replica's entity (ONE-minimap).
-		const auto EntityOf = [](const AActor& A) { const auto* Rep = Cast<AEICoopReplica>(&A); return Rep ? Rep->Entity : int64(0); };
-		MinimapFeed(*PC->GetWorld(), At, R.bFog, [](const AActor&) { return false; },
-			[&](const AActor& A) { const int64 Id = EntityOf(A); const auto* View = Id ? PC->HUDView(Id) : nullptr;
-				return View && View->party && View->identity.owner == Me; },  // PAR-9cdabe9: its party, as the host's
-			[&](const AActor& A) { const int64 Id = EntityOf(A); return Id && R.MinimapRed.Contains(Id); },  // CL-362: the authority's
-			PC->MinimapPlayer(), Units, Quest, Bodies);
-	}, bCursor, MX, MY, Scale);
-	if (CanShowGuestLog(PC))
-	{
-		DrawLog(PC, Scale);
-	}
-}
-
-bool AEIHUD::ClickCoopGuestField(AEICoopPlayerController* PC, float X, float Y, float W, float H)
-{
-	auto* Guest = Cast<AEICoopSessionPlayerController>(PC);
-	if (!Guest || !EICoopGuest::IsGuest(Guest) || DialSize <= 0.0f)
-	{
-		return false;
-	}
-    return ClickFieldDial(X, Y, W, H);  // the journal's panel took its clicks first (ClickJournal)
+	// The host's fog decided what is shown and hostility is the host's (is_enemy(u, mine[0])); this seat's
+	// primitives are its own party and those lists, keyed by the replica's entity (ONE-minimap).
+	const auto EntityOf = [](const AActor& A) { const auto* Rep = Cast<AEICoopReplica>(&A); return Rep ? Rep->Entity : int64(0); };
+	MinimapFeed(*PC->GetWorld(), At, R.bFog, [](const AActor&) { return false; },
+		[&](const AActor& A) { const int64 Id = EntityOf(A); const auto* View = Id ? PC->HUDView(Id) : nullptr;
+			return View && View->party && View->identity.owner == Me; },  // PAR-9cdabe9: its party, as the host's
+		[&](const AActor& A) { const int64 Id = EntityOf(A); return Id && R.MinimapRed.Contains(Id); },  // CL-362: the authority's
+		PC->MinimapPlayer(), Units, Quest, Bodies);
 }

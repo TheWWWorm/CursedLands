@@ -9,8 +9,7 @@
 #include "UObject/StrongObjectPtr.h"
 #include "Widgets/SCompoundWidget.h"
 
-class AEIPlayerController;
-class AEICoopSessionPlayerController;
+class AEICampaignViewController;
 class SCanvas;
 class SUniformGridPanel;
 class UTexture2D;
@@ -19,8 +18,7 @@ class SEITouchActions : public SCompoundWidget
 {
 public:
 	SLATE_BEGIN_ARGS(SEITouchActions) {}
-	SLATE_ARGUMENT(TWeakObjectPtr<AEIPlayerController>, Controller)
-	SLATE_ARGUMENT(TWeakObjectPtr<AEICoopSessionPlayerController>, Guest)  // a co-op guest's bar instead
+	SLATE_ARGUMENT(TWeakObjectPtr<AEICampaignViewController>, Controller)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& Args);
@@ -51,8 +49,7 @@ private:
 		FSlateBrush Brush;
 		int32 Frames = 0;
 	};
-	TWeakObjectPtr<AEIPlayerController> PC;
-	TWeakObjectPtr<AEICoopSessionPlayerController> GuestPC;
+	TWeakObjectPtr<AEICampaignViewController> PC;
 	TSharedPtr<SUniformGridPanel> Grid;
 	FStrip Strips[6];
 	bool bPopup = false, bAimOpen = false, bStripsTried = false;

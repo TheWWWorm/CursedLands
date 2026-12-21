@@ -9,6 +9,7 @@
 #include "EIPlayerController.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
+#include "Engine/Canvas.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -66,6 +67,25 @@ bool FEICoopOneUnderMenusTest::RunTest(const FString& Parameters)
     auto* HostHud = World->SpawnActor<AEIHUD>(FVector::ZeroVector, FRotator::ZeroRotator, HostOwned);
     auto* GuestHud = World->SpawnActor<AEIHUD>(FVector::ZeroVector, FRotator::ZeroRotator, GuestOwned);
     if (!TestTrue(TEXT("each seat's HUD"), HostHud && GuestHud)) return false;
+
+    // The controller can place a pointer beyond the physical monitor. A spell
+    // tip must anchor at the same position that picked the cell on either seat.
+    const auto CheckTip = [this](const TCHAR* Label, AEIHUD& Hud, AEICampaignViewController* PC)
+    {
+        auto* Canvas = NewObject<UCanvas>(&Hud);
+        Canvas->ClipX = 3840;
+        Canvas->ClipY = 2160;
+        Hud.SetCanvas(Canvas, nullptr);
+        Hud.BeginPanelText();
+        ON_SCOPE_EXIT { Hud.ReleasePanelText(); Hud.SetCanvas(nullptr, nullptr); PC->PlacedCursor.Reset(); };
+        if (!TestTrue(TEXT("the panel is ready for its tip"), Hud.PanelText.IsValid() && Hud.GetOwningPlayerController() == PC)) return;
+        PC->PlacedCursor = FVector2D(3760, 1640);
+        Hud.TipLines = {TEXT("Healing")};
+        Hud.DrawTip(nullptr, 2.0f);
+        TestTrue(Label, Hud.TipAnchor == FVector2f(3760, 1640));
+    };
+    CheckTip(TEXT("host spell tip at the placed cursor"), *HostHud, Host);
+    CheckTip(TEXT("guest spell tip at the placed cursor"), *GuestHud, Guest);
 
     TestFalse(TEXT("host: no menu over the field"), Host->SeatMenusOver());
     TestFalse(TEXT("guest: no menu over the field"), Guest->SeatMenusOver());
@@ -156,7 +176,7 @@ bool FEICoopOneMinimapRedTest::RunTest(const FString& Parameters)
         Enemy->SetFogged(true);
         AEIHUD::EnemyBarHostility(*Enemy, First, bOut, bIn);
         TestTrue(TEXT("a fogged enemy is still hostile to the lead"), bIn);
-        TestFalse(TEXT("the quick casts' list leaves it out (the guest's old incoming half)"), AEIPlayerController::IsVisibleEnemy(*Enemy, *First));
+        TestFalse(TEXT("the quick casts' list leaves it out (the guest's old incoming half)"), AEIPlayerController::IsVisibleEnemy(*Enemy, *First, 0));
         Enemy->SetFogged(false);
         AEIHUD::EnemyBarHostility(*Enemy, Second, bOut, bIn);
         TestFalse(TEXT("the enemy does not hate side 2"), bIn);

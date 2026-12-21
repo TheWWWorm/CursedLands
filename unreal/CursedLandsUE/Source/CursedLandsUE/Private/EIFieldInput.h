@@ -63,7 +63,7 @@ inline bool EIFieldBodyMeets(const APlayerController& Controller,AActor* Actor,c
     return false;
 }
 
-// Each seat supplies its eligible bodies in selection order and the handle by which it knows each body.
+// The shared roster supplies eligible bodies in selection order and each body's local handle.
 template<class Handle, class VisitBodies>
 std::vector<Handle> EIFieldBodiesInBox(const APlayerController& Controller, const FVector2D& A, const FVector2D& B, VisitBodies Visit)
 {

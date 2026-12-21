@@ -3,16 +3,39 @@
 #include "EIFormats_unit_view.h"
 
 class AEIUnit;
+class AEIPlayerController;
 class AActor;
 class UWorld;
 class UEIFigureComponent;
 struct FEISavedUnit;
+struct FEIUnitSpawn;
 namespace EIUnitView
 {
 // The local and network actor types are adapters, not separate presentation
 // implementations. Consumers use shown coordinates and these read-only values;
 // they never need an AI controller, authority game mode, or a hidden menu unit.
 // This lightweight frame view does not copy inventory or saved records.
+struct CURSEDLANDSUE_API CasterView
+{
+    const AEIUnit* Local = nullptr;
+    const ei::unitview::Record* Published = nullptr;
+    const UEIFigureComponent* Shown = nullptr;
+    ei::unitview::CastStage Stage() const;
+    int32 Num() const;
+    bool Has(int32 Slot) const { return Slot >= 0 && Slot < Num(); }
+    FString Code(int32 Slot) const;
+    int32 Find(const FString& Spell) const;
+    bool Usable(int32 Slot) const;
+    std::vector<ei::unitview::SpellNeed> Needs(int32 Slot) const;
+    void CopyTo(std::vector<ei::unitview::KnownSpell>& Out, bool bIncludeNeeds) const;
+};
+CURSEDLANDSUE_API CasterView ReadSpells(const AActor* Actor);
+CURSEDLANDSUE_API ei::unitview::CastStage CastStageOf(const AEIUnit& Unit);
+
+// Common to the local party read and the published record. Writes just the fields the controller
+// needs for a member, without building the portrait, equipment, spells, combat or name.
+CURSEDLANDSUE_API void ReadMember(const AEIUnit& Unit, ei::unitview::Identity Identity, bool VisibleToViewer, ei::unitview::Record& View, bool WithActions);
+
 struct Presentation
 {
     AActor* Actor = nullptr;
@@ -22,6 +45,8 @@ struct Presentation
     uint8 Stance = 0;
     ei::unitview::GroundStyle Ground;
     bool Alive = false, Visible = false, PlayerUnit = false;
+    bool Party = false;  // exact party membership. An owned escort can have player presentation without a party voice.
+    float Health = 0.f, MaxHealth = 0.f;
     bool Moving = false;  // walking now: a unit's own velocity, a replica's between its last two poses
     bool Silenced = false;  // under Silence: its steps are not heard (AUD-a9542e1)
     int64 BodyOwner = -1;  // an LMP body's player (AEIUnit::LmpBodyOwner, the replica's record), else -1
@@ -35,6 +60,7 @@ struct Presentation
     FVector OverHead() const { return Feet + FVector::UpVector * (HalfHeight * 1.8f); }
     // Camera-only data is lazy: a light/grass census must not allocate animation
     // strings or evaluate camera state for every unit on every frame.
+    CURSEDLANDSUE_API float ReviveProgress() const;
     CURSEDLANDSUE_API bool PartPoint(const TCHAR* Name, FVector& Point) const;
     CURSEDLANDSUE_API FString EyeIdleClip() const;
     CURSEDLANDSUE_API FString Prototype() const;
@@ -47,7 +73,14 @@ struct Presentation
 CURSEDLANDSUE_API int32 ApplyWoundLevels(const ei::unitview::Record& View, UEIFigureComponent& Figure);
 // Neither function runs simulation. Hidden menu mirrors are not world entities.
 CURSEDLANDSUE_API ei::unitview::Combat ReadCombat(const AEIUnit& Unit);
-CURSEDLANDSUE_API bool ReadPresentation(AActor* Actor, Presentation& Out);
+// Revive.revivable and can_help require a current party record for either actor.
+CURSEDLANDSUE_API bool PartyHero(const AEIUnit& Unit, const AEIPlayerController* Asker = nullptr);
+CURSEDLANDSUE_API uint8 TargetTraits(const AEIUnit& Unit, const AEIPlayerController* Asker = nullptr);
+CURSEDLANDSUE_API uint8 EnabledActions(const AEIUnit& Unit);
+// Body reads stop after the transform, figure, health, visibility, party and stance. A HUD scan
+// should not evaluate buffs, sight or movement for every model.
+enum class EDetail : uint8 { Body, Full };
+CURSEDLANDSUE_API bool ReadPresentation(AActor* Actor, Presentation& Out, EDetail Detail = EDetail::Full);
 CURSEDLANDSUE_API void ForEachPresentation(UWorld& World, TFunctionRef<void(const Presentation&)> Visit);
 // particle_system.gd unit_point: a carrier bone's point on the shown figure (0 the right hand or a 0x33 race's jaw,
 // else the figure centre; 1-7 the named parts). One rule for a unit and a guest's replica (ONE-fx-bone).
@@ -87,6 +120,10 @@ CURSEDLANDSUE_API void SetFogVisibility(AActor& Body, UEIFigureComponent* Figure
 // them saved, a deployment works them out (AEIUnit::RefitTraining).
 CURSEDLANDSUE_API void CarryCharacterFacts(AEIUnit& Unit, const FEISavedUnit& Record, bool bCharacter, bool bExperience, bool bAuthority);
 CURSEDLANDSUE_API bool ApplyCharacterRecord(AEIUnit& Unit, const FEISavedUnit& Record, bool Incremental);
+// The saved body uses the permanent build. Temporary effects and story skins belong to the live figure.
+CURSEDLANDSUE_API void CaptureLook(const AEIUnit& Unit, FEISavedUnit& Record);
+CURSEDLANDSUE_API void RestoreLook(const FEISavedUnit& Record, FEIUnitSpawn& Spawn);
+CURSEDLANDSUE_API void RestorePartyLook(const FEISavedUnit& Record, FEIUnitSpawn& Spawn, bool bLmp);
 CURSEDLANDSUE_API ei::unitview::Name SavedName(const FEISavedUnit& Record);
 CURSEDLANDSUE_API void SetSavedName(FEISavedUnit& Record, const FString& Shown, const ei::unitview::Name& Name);
 CURSEDLANDSUE_API void RestoreName(AEIUnit& Unit, const FEISavedUnit& Record);
@@ -96,9 +133,12 @@ CURSEDLANDSUE_API bool SetCampaignHeroName(AEIUnit& Unit, const UObject* Context
 CURSEDLANDSUE_API bool SetCampaignHeroName(FEISavedUnit& Record, const UObject* Context);
 // The open campaign's hero as the game names him (CampaignState.hero_name): Kir in Lost in Astral, else Zak's title.
 CURSEDLANDSUE_API FString CampaignHeroName(const UObject* Context);
+CURSEDLANDSUE_API FString StoryLabel(FString Name, int32 Skin);
+CURSEDLANDSUE_API FString LocalizedName(const AEIUnit& Unit);
 CURSEDLANDSUE_API FString LocalizedName(const ei::unitview::Record& View, const UObject* Context);
 // CL-520: "Help %s up" for a unit's view record on every seat (a guest's view, the host's ReadNative of its unit),
 // named by LocalizedName as the unit panel and the faces name it (EIRevive.cpp).
+CURSEDLANDSUE_API FString RevivePrompt(const FString& Name);
 CURSEDLANDSUE_API FString RevivePrompt(const ei::unitview::Record& View, const UObject* Context);
 // Single-seat portrait identity for a local actor. Network views carry their registered identity.
 CURSEDLANDSUE_API ei::unitview::Record ReadLocalPortrait(const AEIUnit& Unit);

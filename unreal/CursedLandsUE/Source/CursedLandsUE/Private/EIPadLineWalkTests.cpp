@@ -111,7 +111,6 @@ bool FEIPadLineWalkTest::RunTest(const FString& Parameters)
 	if (!TestTrue(TEXT("the hero has a grid row"), Row && Row->Mover)) return false;
 
 	FVector Goal;
-	uint32 Serial = 0;
 	// Which side of the stick's heading a goal lies on (+1 / -1, 0 straight ahead).
 	const auto SideOf = [](const FVector& From, const FVector& Direction, const FVector& At)
 	{
@@ -124,7 +123,7 @@ bool FEIPadLineWalkTest::RunTest(const FString& Parameters)
 	const FVector East(1, 0, 0);
 	auto* Ahead = Spawn(Start + East * 300.0, false);
 	if (!TestNotNull(TEXT("the unit ahead"), Ahead)) return false;
-	if (!TestTrue(TEXT("the stick issues a move with the way ahead shut"), PC->IssuePadWalk(Hero, East, Goal, Serial))) return false;
+	if (!TestTrue(TEXT("the stick issues a move with the way ahead shut"), AEIPlayerController::IssuePadWalk(Hero, East, Goal))) return false;
 	const int32 FirstSide = SideOf(Start, East, Goal);
 	TestTrue(TEXT("the goal turns to a side"), FirstSide != 0);
 	// Nothing was taken before: the first turn is the default side (+25 degrees), and stays remembered.
@@ -133,14 +132,14 @@ bool FEIPadLineWalkTest::RunTest(const FString& Parameters)
 	// Shut that side too: the goal takes the other one, and that side is remembered.
 	auto* Beside = Spawn(Goal, false);
 	if (!TestNotNull(TEXT("the unit on the first side"), Beside)) return false;
-	if (!TestTrue(TEXT("the stick issues a move with the first side shut"), PC->IssuePadWalk(Hero, East, Goal, Serial))) return false;
+	if (!TestTrue(TEXT("the stick issues a move with the first side shut"), AEIPlayerController::IssuePadWalk(Hero, East, Goal))) return false;
 	const int32 SecondSide = SideOf(Start, East, Goal);
 	TestEqual(TEXT("the goal turns to the other side"), SecondSide, -FirstSide);
 	TestEqual(TEXT("the remembered side changes with it"), int32(FMath::Sign(AI->PadTurnSide)), -RememberedFirst);
 	// The first side opens again: the goal stays on the side last taken instead of flipping back.
 	Nav->SetAbsent(Beside, true);
 	Beside->Destroy();
-	if (!TestTrue(TEXT("the stick issues a move with both sides open"), PC->IssuePadWalk(Hero, East, Goal, Serial))) return false;
+	if (!TestTrue(TEXT("the stick issues a move with both sides open"), AEIPlayerController::IssuePadWalk(Hero, East, Goal))) return false;
 	TestEqual(TEXT("the goal keeps the side last taken (no flip round the obstacle)"), SideOf(Start, East, Goal), SecondSide);
 	Nav->SetAbsent(Ahead, true);
 	Ahead->Destroy();
@@ -149,7 +148,7 @@ bool FEIPadLineWalkTest::RunTest(const FString& Parameters)
 	// 2. The line. On open ground at an oblique heading the order is a line order and the grid walks its straight
 	// line (no cell spline), a speed's length a tick, to the goal.
 	const FVector Oblique = FVector(1, -0.57735, 0).GetSafeNormal();  // 30 degrees off the grid's axes
-	if (!TestTrue(TEXT("the stick issues a move on open ground"), PC->IssuePadWalk(Hero, Oblique, Goal, Serial))) return false;
+	if (!TestTrue(TEXT("the stick issues a move on open ground"), AEIPlayerController::IssuePadWalk(Hero, Oblique, Goal))) return false;
 	TestEqual(TEXT("the goal is three metres straight ahead"), SideOf(Start, Oblique, Goal), 0);
 	TestTrue(TEXT("the goal is three metres away"), FMath::IsNearlyEqual(FVector::Dist2D(Start, Goal), 300.0, 1.0));
 	TestTrue(TEXT("the stick's order is a line order"), AI->WalksStickLine(Goal) && Row->Mover->line);
@@ -183,8 +182,9 @@ bool FEIPadLineWalkTest::RunTest(const FString& Parameters)
 	// seat's stick: the hero keeps walking past the first goal without the stick issuing again, and the stick's
 	// release still stops the re-aimed walk.
 	Hero->SetActorLocation(Start, false, nullptr, ETeleportType::TeleportPhysics);
-	if (!TestTrue(TEXT("the stick issues a walk"), PC->IssuePadWalk(Hero, Oblique, Goal, Serial))) return false;
-	const uint32 FirstSerial = Serial;
+	if (!TestTrue(TEXT("the stick issues a walk"), AEIPlayerController::IssuePadWalk(Hero, Oblique, Goal))) return false;
+	const uint32 FirstSerial = AI->PadWalkSerial;
+	TestTrue(TEXT("the walk owns this generation"), FirstSerial != 0 && FirstSerial == AI->MoveOrderSerial());
 	const FVector FirstGoal = Goal;
 	bool bReaimed = false, bStopped = false;
 	bool bLineAfterAim = true;
@@ -206,7 +206,7 @@ bool FEIPadLineWalkTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("the new goal lies ahead on the stick's heading"),
 		FVector::DotProduct((AI->PadWalkGoal - Hero->GetActorLocation()).GetSafeNormal2D(), Oblique) > 0.999
 		&& FVector::DotProduct(AI->PadWalkGoal - FirstGoal, Oblique) > 100.0);
-	AEIPlayerController::StopPadWalk(Hero, FirstSerial);  // the release carries the stick's own (first) order
+	AEIPlayerController::StopPadWalk(Hero);
 	TestFalse(TEXT("the stick's release stops the re-aimed walk"), AI->OnPlainMove() && Row->bOrder);
 
 	// 4. Another order is not a line: an ordinary move searches and walks the cell spline.

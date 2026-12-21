@@ -67,8 +67,8 @@ bool FEIAudioListenerViewTest::RunTest(const FString& Parameters)
 	AStaticMeshActor* Body = World->SpawnActor<AStaticMeshActor>(FVector(7000, -2000, 100), FRotator::ZeroRotator, Spawn);
 	if (!TestNotNull(TEXT("a body to look through"), Body)) return false;
 	Body->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);  // it walks on below
-	ON_SCOPE_EXIT { Cam->SetDirectActor(nullptr, nullptr, 1, 0.0f, -7.0f); Body->Destroy(); };
-	Cam->SetDirectActor(Body, nullptr, 3, 90.0f, -7.0f);
+	ON_SCOPE_EXIT { Cam->SetDirectActor(nullptr, 1, 0.0f, -7.0f); Body->Destroy(); };
+	Cam->SetDirectActor(Body, 3, 90.0f, -7.0f);
 	TestTrue(TEXT("the body is the direct subject"), Cam->DirectSubject() == Body);
 	Audio->Tick(0.02f);
 	TestTrue(TEXT("the listener hears from the direct subject"), FVector::Dist2D(Audio->ListenerAt, Body->GetActorLocation()) < 1.0);
@@ -78,7 +78,7 @@ bool FEIAudioListenerViewTest::RunTest(const FString& Parameters)
 	Audio->Tick(0.02f);
 	TestTrue(TEXT("it walks on with the subject"), FVector::Dist2D(Audio->ListenerAt, FVector(9000, -2000, 0)) < 1.0);
 	// The tactical view again: the camera pawn's point.
-	Cam->SetDirectActor(nullptr, nullptr, 1, 0.0f, -7.0f);
+	Cam->SetDirectActor(nullptr, 1, 0.0f, -7.0f);
 	Audio->Tick(0.02f);
 	TestTrue(TEXT("out of the direct view the camera pawn's point again"), FVector::Dist2D(Audio->ListenerAt, FVector(1000, -2000, 0)) < 1.0);
 	return true;

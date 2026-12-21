@@ -70,6 +70,8 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
     // What the old guest read: a saved-hero record that disagrees with the unit in every fact under test.
     auto& Saved = Guest->GuestState;
     Saved.bHero = true;
+    Saved.TutorialEpoch = Epoch;
+    Saved.TutorialHero = Entity;
     Saved.Hero.Prototype = TEXT("Human Hero");Saved.Hero.HP = 30;Saved.Hero.MaxHP = 30;Saved.Hero.bDead = false;
     Saved.Hero.Gait = 2;Saved.Hero.bAggressive = true;
 
@@ -102,6 +104,32 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
     if (!TestNotNull(TEXT("the guest reads its hero's own view"), View)) return false;
     TestTrue(TEXT("the guest selects its hero"), Guest->SelectHUD(Entity));
 
+    // The local key is an object index and the remote key belongs to a particular row.
+    // Neither may silently resolve to a different unit than the one the seat enumerates.
+    {
+        FEISeatUnit Seen;
+        TArray<FEISeatUnitRef> All;
+        const uint64 Key = Unit->GetUniqueID();
+        TestTrue(TEXT("the host reads its own body"), Host->SeatUnit(Key, Seen) && Seen.Body == Unit);
+        TestFalse(TEXT("a wide id cannot alias a host index"), Host->SeatUnit(Key + (uint64(1) << 40), Seen));
+        auto* OtherWorld = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+        if (!TestNotNull(TEXT("second field"), OtherWorld)) return false;
+        GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(OtherWorld);
+        OtherWorld->SetGameInstance(GI);
+        ON_SCOPE_EXIT {OtherWorld->DestroyWorld(false);GEngine->DestroyWorldContext(OtherWorld);};
+        auto* Foreign = OtherWorld->SpawnActor<AEIUnit>();
+        if (!TestNotNull(TEXT("another field's unit"), Foreign)) return false;
+        TestFalse(TEXT("a different field cannot supply the host's targets"), Host->SeatUnit(Foreign->GetUniqueID(), Seen));
+        Host->SeatUnits(All);
+        TestFalse(TEXT("neither does the list"), All.ContainsByPredicate([&](const auto& Ref){return Ref.Body == Foreign;}));
+        Guest->Replicas.Add(Entity + 100, Replica);
+        TestFalse(TEXT("a stale replica cannot answer for a different id"), Guest->SeatUnit(Entity + 100, Seen));
+        All.Reset();
+        Guest->SeatUnits(All);
+        TestTrue(TEXT("the guest lists the real entity exactly once"), All.Num() == 1 && All[0].Key == Entity && All[0].Body == Replica);
+        Guest->Replicas.Remove(Entity + 100);
+    }
+
     const auto Agree = [&](const TCHAR* When)
     {
         const auto* Now = Guest->GuestOwnView(Entity);
@@ -116,6 +144,56 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("a running unit's gait"), ei::unitview::gait(*View), 3);
     TestTrue(TEXT("a living own hero acknowledges"), Guest->GuestSayAck(Entity, ei::acks::SELECTED, -1));
     TestTrue(TEXT("the guest has a living own unit (my_units: the panel's consider line, CL-514)"), Guest->FieldHasOwnUnits());
+    // Selection replies follow the unit's player flag and death state. Ownership is a further
+    // restriction on the receiving seat. Count requests before the random line choice.
+    {
+        auto* Audio = UEIAudioSubsystem::Get(Guest);
+        if (!TestNotNull(TEXT("selection replies have a mixer"), Audio)) return false;
+        const auto Requests = [&]() { return Audio->AcksByCode.FindRef(ei::acks::SELECTED); };
+        // A numeric selection is not evidence that a stale actor still belongs
+        // to it. Validate the pair before any face or sound gets the request.
+        EICoopTestSeat::Set(World, NM_Standalone);
+        const uint64 Key = uint64(Unit->GetUniqueID());
+        const int32 AtStart = Requests();
+        Host->FieldSaySelected(Key + (uint64(1) << 40), Unit);
+        TestEqual(TEXT("a stale key never speaks through an unrelated body"), Requests(), AtStart);
+        Host->FieldSaySelected(Key, Unit);
+        TestEqual(TEXT("a current local selection speaks once"), Requests(), AtStart + 1);
+        EICoopTestSeat::Set(World, NM_Client);
+        const int32 BeforeHold = Requests();
+        Guest->FieldSaySelected(Entity, Replica);
+        TestEqual(TEXT("a held field waits for admission before playing a selection"), Requests(), BeforeHold);
+        const auto CheckReply = [&](const FString& Label, int64 Id, bool bParty, float Health, int32 Owner)
+        {
+            EICoopTestSeat::Set(World, NM_Standalone);
+            TGuardValue<bool> Party(Unit->bPlayerUnit, bParty);
+            TGuardValue<float> Pool(Unit->HP, Health);
+            auto ReplyMeta = EICoopViewWire::Capture(*Unit, Id, Owner);
+            ReplyMeta.Look = Meta.Look;
+            const auto Row = Wire(EICoopViewWire::CaptureMotion(*Unit, Id, ReplyMeta.Version));
+            const int32 HostBefore = Requests();
+            UEIAudioSubsystem::Ack(Unit, ei::acks::SELECTED);
+            TestEqual(Label + TEXT(" on the host"), Requests() - HostBefore, bParty ? 1 : 0);
+
+            EICoopTestSeat::Set(World, NM_Client);
+            auto* Body = World->SpawnActor<AEICoopReplica>();
+            if (!TestNotNull(Label + TEXT(" replica"), Body)) return;
+            ON_SCOPE_EXIT { Guest->Replicas.Remove(Id); Body->Destroy(); };
+            if (!TestTrue(Label + TEXT(" row"), Body->InitializeReadView(EICoopViewWire::Decode(ReplyMeta, Epoch), Row, 1))) return;
+            Guest->Replicas.Add(Id, Body);
+            const auto* Received = Guest->ReadView(Id);
+            if (!TestTrue(Label + TEXT(" arrived alive"), Received && Received->alive && Received->party == bParty
+                && Received->identity.owner == Owner && Received->health == Health)) return;
+            const int32 GuestBefore = Requests();
+            const bool bExpected = bParty && Owner == Client.LocalPlayer;
+            TestEqual(Label + TEXT(" accepted by the guest"), Guest->GuestSayAck(Id, ei::acks::SELECTED, -1), bExpected);
+            TestEqual(Label + TEXT(" on the guest"), Requests() - GuestBefore, bExpected ? 1 : 0);
+        };
+        CheckReply(TEXT("own living hero"), 44, true, 20.f, 1);
+        CheckReply(TEXT("zero health before the death row"), 45, true, 0.f, 1);
+        CheckReply(TEXT("controlled non-party unit"), 46, false, 20.f, 1);
+        CheckReply(TEXT("another player's hero"), 47, true, 20.f, 0);
+    }
     // CL-519: an own unit whose view names no prototype still acknowledges on the guest, as the host's SayLine counts
     // it and plays its item sounds (before: the guest refused it, dropping the crash sound and the nod).
     {
@@ -164,7 +242,10 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
         auto QuietMeta = Meta;QuietMeta.Entity = Quiet;
         QuietMeta.Look.Prototype = UTF8_TO_TCHAR(Speaker.c_str());QuietMeta.Look.Voice.Reset();
         EICoopTestSeat::Set(World, NM_Standalone);
+        // The authority chose a quiet reply when the order arrived. A newer standing
+        // motion row on the receiving seat must not change the supplied line.
         const auto QuietRow = Wire(EICoopViewWire::CaptureMotion(*Unit, Quiet, QuietMeta.Version));
+        TestTrue(TEXT("the guest already sees the standing pose"), QuietRow.Stance == ei::play::StanceStand);
         EICoopTestSeat::Set(World, NM_Client);
         if (!TestTrue(TEXT("an own unit with that voice"), Sneaker && Sneaker->InitializeReadView(EICoopViewWire::Decode(QuietMeta, Epoch), QuietRow, 1))) return false;
         Guest->Replicas.Add(Quiet, Sneaker);
@@ -175,8 +256,13 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
             for (int32 Try = 0; Try < 300; ++Try)
             {
                 const int32 Silent = Audio->AcksSilent;
-                if (!Guest->GuestSayAck(Quiet, Code, ei::acks::quietCode(Code, true, false))) return false;
-                if (Audio->AcksSilent == Silent) return true;
+                const int32 Said = ei::acks::ackSaid(Code, Unit->ScriptId, true, false);
+                if (!Guest->GuestSayAck(Quiet, Code, Said)) return false;
+                if (Audio->AcksSilent != Silent) continue;
+                if (const auto* Lines = ei::acks::lines(Table, {Speaker}, Said))
+                    for (const auto& Line : *Lines)
+                        if (Audio->LastAck == FString::Printf(TEXT("0x%x %s"), Code, UTF8_TO_TCHAR(Line.wav.c_str()))) return true;
+                return false;
             }
             return false;
         };
@@ -189,11 +275,14 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
         Guest->Replicas.Remove(Quiet);
         Sneaker->Destroy();
     }
-    TestTrue(TEXT("a living own hero's gear is ready"), EIEquipmentView::ReadGuest(*Guest, Entity).Ready);
+    TestTrue(TEXT("a living own hero's gear is ready"), Guest->FieldEquipment(uint64(Entity)).Ready);
     // CL-356: the cast gate is one rule (Session.command_allowed) on both seats; the guest had its own village test.
     TestTrue(TEXT("outside a village both seats may cast"), Host->SeatCastAllowed() && Guest->SeatCastAllowed());
     TestTrue(TEXT("each seat may order its own caster"), Host->SeatMayOrderCaster(uint64(Unit->GetUniqueID())) && Guest->SeatMayOrderCaster(uint64(Entity)));
+    TestEqual(TEXT("the same field belt gate"), Guest->SeatBeltAllowed(), Host->SeatBeltAllowed());
     Saved.bVillage = true;
+    TestFalse(TEXT("village belt and aggression"), Guest->SeatBeltAllowed() || Guest->SeatAggressionAllowed());
+    TestTrue(TEXT("villages allow running but not crawling"), Guest->SeatGaitAllowed(3) && !Guest->SeatGaitAllowed(0));
     TestFalse(TEXT("a village refuses the guest's cast by the shared rule"), Guest->SeatCastAllowed());
     TestEqual(TEXT("the shared rule's village answer"), Guest->SeatCastAllowed(), ei::controls::commandAllowed(true, ei::controls::Command::Cast));
     Saved.bVillage = false;
@@ -210,23 +299,23 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("the host's leader is its first living selected unit"), Host->FieldDirectLeader(), uint64(Unit->GetUniqueID()));
     TestEqual(TEXT("the guest's leader is its hero"), Guest->FieldDirectLeader(), uint64(Entity));
     const auto Actors = [](const AEICampaignViewController& Seat) { TArray<float> Skills; Seat.FieldLeverActors(Skills); return Skills; };
-    Host->DirectMode = 1;Guest->GuestDirect.Mode = 1;
-    TestFalse(TEXT("tactical on both seats"), Host->FieldDirectView() || Guest->FieldDirectView() || Guest->GuestPadDirect());
+    Host->DirectMode = 1;Guest->DirectMode = 1;
+    TestFalse(TEXT("tactical on both seats"), Host->FieldDirectView() || Guest->FieldDirectView());
     TestEqual(TEXT("tactical: the host's whole living selection"), Actors(*Host).Num(), 2);
     TestTrue(TEXT("tactical: the guest's hero"), Actors(*Guest) == TArray<float>{30.0f});
-    Host->DirectMode = 3;Guest->GuestDirect.Mode = 3;
-    Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
+    Host->DirectMode = 3;Guest->DirectMode = 3;
+    Host->bDirectPointer = false;Guest->bDirectPointer = false;
     TestTrue(TEXT("a chosen direct view without a usable leader is direct on both seats"),
-        Host->DirectSelected() && Host->FieldDirectView() && Guest->FieldDirectView() && Guest->GuestPadDirect());
+        Host->DirectSelected() && Host->FieldDirectView() && Guest->FieldDirectView());
     TestTrue(TEXT("direct view: the host's leader alone"), Actors(*Host) == TArray<float>{30.0f});
     TestTrue(TEXT("direct view: the guest's leader alone"), Actors(*Guest) == TArray<float>{30.0f});
-    Host->bDirectPointer = true;Guest->GuestDirect.Pointer = true;
+    Host->bDirectPointer = true;Guest->bDirectPointer = true;
     TestEqual(TEXT("the pointer: the host's whole living selection"), Actors(*Host).Num(), 2);
     TestTrue(TEXT("the pointer: the guest's hero"), Actors(*Guest) == TArray<float>{30.0f});
     Host->Selected.Remove(TWeakObjectPtr<AEIUnit>(Second));
     Second->Destroy();
-    Host->DirectMode = 1;Guest->GuestDirect.Mode = 1;
-    Host->bDirectPointer = false;Guest->GuestDirect.Pointer = false;
+    Host->DirectMode = 1;Guest->DirectMode = 1;
+    Host->bDirectPointer = false;Guest->bDirectPointer = false;
 
     // The host's orders change the mode and the posture; the guest learns them only from the unit's row.
     EICoopTestSeat::Set(World, NM_Standalone);
@@ -244,15 +333,16 @@ bool FEICoopOneUnitFactsTest::RunTest(const FString& Parameters)
     TestTrue(TEXT("the record still disagrees (the fixture is meaningful)"), Saved.bHero && !Saved.Hero.bDead && Saved.Hero.HP > 0);
     TestFalse(TEXT("a dead hero says no acknowledgement"), Guest->GuestSayAck(Entity, ei::acks::SELECTED, -1));
     TestFalse(TEXT("no living own unit: no consider line (CL-514)"), Guest->FieldHasOwnUnits());
-    TestFalse(TEXT("a dead hero's gear is not ready"), EIEquipmentView::ReadGuest(*Guest, Entity).Ready);
+    TestFalse(TEXT("a dead hero's gear is not ready"), Guest->FieldEquipment(uint64(Entity)).Ready);
     TestTrue(TEXT("no living own unit remains"), Guest->GuestOwnUnits().IsEmpty());
     TestFalse(TEXT("the guest may not order its dead caster (CL-356)"), Guest->SeatMayOrderCaster(uint64(Entity)));
+    TestFalse(TEXT("the host may not order the very same dead caster"), Host->SeatMayOrderCaster(uint64(Unit->GetUniqueID())));
     // CL-361: a fallen hero is no lever actor on either seat, in mouse look or with the pointer (the guest's copy
     // kept its LeverSkills entry).
     for (const bool bPointer : {false, true})
     {
-        Host->DirectMode = 3;Guest->GuestDirect.Mode = 3;
-        Host->bDirectPointer = bPointer;Guest->GuestDirect.Pointer = bPointer;
+        Host->DirectMode = 3;Guest->DirectMode = 3;
+        Host->bDirectPointer = bPointer;Guest->bDirectPointer = bPointer;
         TArray<float> HostDead, GuestDead;
         Host->FieldLeverActors(HostDead);
         Guest->FieldLeverActors(GuestDead);

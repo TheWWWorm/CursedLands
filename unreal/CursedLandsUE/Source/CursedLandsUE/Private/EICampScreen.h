@@ -10,6 +10,7 @@
 
 class UEICampSubsystem;
 class UTexture2D;
+struct FEICharacterView;
 
 // CampView's dressing mode as a Slate leaf widget over the viewport: the
 // textures.res regions (ei::camp), the item figures through AEIPortraits item
@@ -210,13 +211,21 @@ public:
 		bool bUnlearn = false;
 		FString Target;
 	};
-	TArray<FPendingTrain> PendingTraining;
-	TSharedPtr<struct FEICharacterView> PendingUnit;
-	ei::play::Training PreviewTraining;
-	float PreviewExperience = 0.0f;
+	// One preview per character for the lifetime of this camp visit. The
+	// character snapshot identifies a local actor or a guest entity and epoch.
+	struct FTrainingDraft
+	{
+		TSharedPtr<FEICharacterView> Unit;
+		TArray<FPendingTrain> Choices;
+		ei::play::Training Preview;
+		float Experience = 0.0f;
+	};
+	TArray<FTrainingDraft> PendingTraining;
+	int32 DraftIndex(const FEICharacterView* Unit) const;
+	const FTrainingDraft* DraftFor(const FEICharacterView* Unit) const;
 	bool StageTraining(const FEICharacterView& Unit, bool bPerk, bool bUnlearn, const FString& Target);
 	bool ApplyTrainingChoice(const FPendingTrain& Choice, ei::play::Training& Training, float& Experience) const;
-	void DropTraining();
+	void DropTraining(const FEICharacterView* Unit = nullptr);
 	// TrainingResetDialog over the screen: its rows, the focused and the
 	// hovered row; a choice (0 restore, 1 full reset, 2 cancel) closes it.
 	bool bResetDialog = false;

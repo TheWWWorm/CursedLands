@@ -1,20 +1,18 @@
 #if WITH_DEV_AUTOMATION_TESTS
-// CL-440: the enemy bars asked the input in use twice, the host's HUD PC->LastInputUse() and a guest's
-// Guest->GuestEnemyBarDevices(), for one fact: enemy_bars.gd shows() reads PadInput.active == "pad" and
-// TouchInput.enabled on every peer (enemy_bars.gd:67-74). Every reader (the bars, their diagnostics and the guide
-// frame) asks FieldInputUse now: the seat's record (SeatInputUse) with the seat's own feed read in first
-// (SeatRefreshInputUse: a guest's pad drive; the host's record is fed by its input observer as the input comes). A
-// write through SeatInputUse (the aim wheel's warp grace, CL-383) reads nothing in.
+// CL-440: the enemy bars, diagnostics, Auto view and control guide use one device record per seat.
 #include "Dom/JsonObject.h"
 #include "EICoopSessionPlayerController.h"
 #include "EIFormats_enemybars.h"
 #include "EIGamepadSubsystem.h"
 #include "EIHUD.h"
+#include "EIOptions.h"
 #include "EIPlayerController.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
+#include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
 #include "HAL/PlatformTime.h"
+#include "InputKeyEventArgs.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/ScopeExit.h"
 
@@ -30,8 +28,15 @@ bool FEICoopOneInputDeviceTest::RunTest(const FString& Parameters)
         .ShouldSimulatePhysics(false).CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
     UWorld* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
     if (!TestNotNull(TEXT("isolated two-seat world"), World)) return false;
-    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    // Give the isolated world its own viewport identity so the real pad adapter accepts simulated axes.
+    FWorldContext& Isolated = GEngine->CreateNewWorldContext(EWorldType::Game);
+    Isolated.SetCurrentWorld(World);
     if (GI) World->SetGameInstance(GI);
+    Isolated.GameViewport = NewObject<UGameViewportClient>(GEngine);
+    Isolated.GameViewport->Init(Isolated, GI, false);
+    const int32 PadEnabled = EIOptions::Get("pad_enabled");
+    ON_SCOPE_EXIT { EIOptions::Set("pad_enabled", PadEnabled); };
+    EIOptions::Set("pad_enabled", 1);
     ON_SCOPE_EXIT {World->DestroyWorld(false); GEngine->DestroyWorldContext(World);};
 
     FActorSpawnParameters Spawn;
@@ -89,22 +94,56 @@ bool FEICoopOneInputDeviceTest::RunTest(const FString& Parameters)
         // The keyboard and mouse.
         *S.Record = ei::enemybars::InputUse{};
         TestEqual(*Say(TEXT("the bars read the keyboard and mouse")), Shown(*S.Hud), FString(TEXT("kbm")));
-    }
 
-    // The guest's own feed, its pad drive, comes in on a read and never through a write (CL-383: the aim wheel's warp
-    // grace wrote through SeatInputUse and must keep a pad the record holds).
-    ei::enemybars::InputUse* GuestRecord = Guest->SeatInputUse();
-    Pad->State.driving = false;
-    *GuestRecord = ei::enemybars::InputUse{};
-    GuestRecord->gamepad();
-    Guest->SeatInputUse()->ignoreMouseUntil = FPlatformTime::Seconds() + 0.2;
-    TestTrue(TEXT("guest: a write through its record keeps the pad it holds"), GuestRecord->pad);
-    TestFalse(TEXT("guest: a read sees the pad no longer driving"), Guest->FieldInputUse()->pad);
-    TestEqual(TEXT("guest: the bars read the keyboard and mouse"), Shown(*GuestHud), FString(TEXT("kbm")));
-    Pad->State.driving = true;
-    *GuestRecord = ei::enemybars::InputUse{};
-    TestTrue(TEXT("guest: a read sees the pad driving"), Guest->FieldInputUse()->pad);
-    TestEqual(TEXT("guest: the bars read the pad"), Shown(*GuestHud), FString(TEXT("pad")));
+        // A write alone must not turn a cursor warp into a real input change.
+        S.Record->gamepad();
+        S.Seat->PlaceCursor(240, 150);
+        TestTrue(*Say(TEXT("a warp preserves the last observed device")), S.Record->pad);
+        TestFalse(*Say(TEXT("a read sees the pad no longer driving")), S.Seat->FieldInputUse()->pad);
+        TestEqual(*Say(TEXT("the bars read the keyboard and mouse after disconnect")), Shown(*S.Hud), FString(TEXT("kbm")));
+        Pad->State.driving = true;
+        TestTrue(*Say(TEXT("a read sees the pad driving")), S.Seat->FieldInputUse()->pad);
+        TestEqual(*Say(TEXT("the bars read the reconnected pad")), Shown(*S.Hud), FString(TEXT("pad")));
+
+        // The HUD flushes simulated X and Y together. An earlier mouse vector must not
+        // take the pad back after a newer stick movement in the same frame.
+        World->AddController(S.Seat);
+        ON_SCOPE_EXIT {World->RemoveController(S.Seat);};
+        if (!TestTrue(*Say(TEXT("the adapter sees this seat")), World->GetFirstPlayerController() == S.Seat)) return false;
+        Pad->State = ei::pad::State{};
+        const auto Axis = [&](FKey Key, float Value)
+        {
+            return S.Seat->InputKey(FInputKeyEventArgs::CreateSimulated(Key, IE_Axis, Value, 1));
+        };
+        Axis(EKeys::MouseX, 24.0f);
+        Axis(EKeys::MouseY, 32.0f);
+        if (!TestTrue(*Say(TEXT("the newer stick takes over")), Axis(EKeys::Gamepad_LeftX, 1.0f) && Pad->Driving())) return false;
+        S.Seat->FlushInputDeviceMouse();
+        TestEqual(*Say(TEXT("Auto keeps the newer stick")), S.Seat->FieldViewFor(0), 2);
+        TestEqual(*Say(TEXT("the HUD keeps the newer stick")), Shown(*S.Hud), FString(TEXT("pad")));
+
+        // Reverse the order. This 30-pixel diagonal would cross 40 if X and Y counted separately.
+        Axis(EKeys::Gamepad_LeftX, 1.0f);
+        Axis(EKeys::MouseX, 24.0f);
+        Axis(EKeys::MouseY, 18.0f);
+        S.Seat->FlushInputDeviceMouse();
+        TestTrue(*Say(TEXT("one diagonal below 40 pixels keeps the pad")), Pad->Driving());
+        Axis(EKeys::MouseX, 10.0f);
+        Axis(EKeys::Gamepad_LeftX, 0.0f);
+        S.Seat->FlushInputDeviceMouse();
+        TestEqual(*Say(TEXT("40 pixels yield to the mouse even with a neutral stick sample")), S.Seat->FieldViewFor(0), 1);
+        TestEqual(*Say(TEXT("the HUD agrees on the newer mouse")), Shown(*S.Hud), FString(TEXT("kbm")));
+
+        Axis(EKeys::MouseX, 41.0f);
+        Axis(EKeys::Gamepad_RightTriggerAxis, .8f);
+        S.Seat->FlushInputDeviceMouse();
+        TestTrue(*Say(TEXT("a fresh trigger press supersedes the older mouse")), Pad->Driving());
+        Axis(EKeys::MouseX, 40.0f);
+        Axis(EKeys::Gamepad_RightTriggerAxis, .8f);
+        S.Seat->FlushInputDeviceMouse();
+        TestFalse(*Say(TEXT("a held trigger is not a second press")), Pad->Driving());
+        Axis(EKeys::Gamepad_RightTriggerAxis, 0.0f);
+    }
     return !HasAnyErrors();
 }
 #endif

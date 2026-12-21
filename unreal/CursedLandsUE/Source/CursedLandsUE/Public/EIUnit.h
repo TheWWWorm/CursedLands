@@ -19,7 +19,6 @@
 #include "EIUnit.generated.h"
 
 class AEIMapActor;
-class AEIPlayerController;
 class AEIUnitAI;
 struct FEIGroupMove;
 struct FEISavedEffect;
@@ -216,7 +215,7 @@ public:
 	double DirectSteerUntil = -1.0;
 	bool IsDirectSteering() const { return DirectSavedOrientation.IsSet(); }
 	// Returns true on the first input of a steering gesture.
-	bool ApplyDirectSteering(AEIUnitAI& AI, const AEIPlayerController* Navigator, const FVector& Direction,
+	bool ApplyDirectSteering(AEIUnitAI& AI, const FVector& Direction,
 		bool bRun, TOptional<float> Heading, float DeltaTime);
 	void StopDirectSteering();
 	// The run gait (the original unit's requested gait 3, unit.gd gait_run):
@@ -327,12 +326,7 @@ public:
 	// Session.find_item: the belt item (the same string, else the same item
 	// whatever its wear and charge); -1 for none.
 	int32 FindQuick(const FString& Item, int32 Slot = INDEX_NONE) const;  // Slot: AUD-b4c1ab1
-	// Session "use" at once: the belt item's spell (a potion's own, a wand's
-	// enchantment) applied to Target now (Spells.cast_unit); a wand pays its
-	// charge (none left: nothing happens), anything else leaves the belt.
-	// At: a point the item's spell is cast at (an aimed point item), else the target's place.
-	bool UseQuick(const FString& Item, AEIUnit* Target, int32 Slot = INDEX_NONE, const FVector* At = nullptr);
-	// Session.consume_quick: a targeted belt use starting its cast.
+	// Consume a potion on use or a wand's charge at the release tick.
 	bool ConsumeQuick(const FString& Item, int32 Slot = INDEX_NONE);
 	// A zone entry: the belt items full again (ei::shops::fillBelt; port audit AUD-39f73d0).
 	void FillBelt();
@@ -616,6 +610,9 @@ public:
 	// The unit's slot in UEIHostilitySubsystem (-1: not registered).
 	int32 HostilityId = -1;
 
+	// Saves and party documents use explicit pet ownership. Old taming progress alone can also belong to a hire.
+	void SavePartyIdentity(FEISavedUnit& Out) const;
+
 	// CampaignState zone snapshot / hero record (body_state, apply_body):
 	// the parts' fractions are restored onto the current maxima; a dead unit
 	// lies in the last key of its death clip, with no new loot or experience.
@@ -860,9 +857,8 @@ public:
 	// ADB record's frames and hit frame (-1 both without a hit frame).
 	// bNoticed: the spell draws notice (ei::spells::castNoticed), so the caster is seen x1.5 while it casts.
 	float PlayCast(int32& OutFrames, int32& OutHitFrame, bool bNoticed = true);
-	// CL-652, game.exe RunTick 0x552300: a move order given while a cast clip runs ends it at once (EndOrder(1),
-	// state Stopped); the cast's end 0x54ee10 never runs, so its pending spell is dropped unpaid. True if one ran.
-	bool AbortCast();
+	// CL-652, GH-353. RunTick 0x552300: a move ends a cast or the draw of an unreleased shot.
+	void InterruptForMove(bool bDrawingShot);
 	// _cast_anim: the clip stands on its hit frame (at half the clip without
 	// one) for HoldTicks, and the unit's actions wait max(the clip (at least
 	// 0.6 s) + the hold, FireSeconds).
@@ -875,7 +871,7 @@ public:
 	bool CastDelaying() const { return CastPreLeft >= 0.0f; }
 	float CastDelaySeconds() const { return FMath::Max(CastPreLeft, 0.0f); }
 	int32 CastDelays = 0, CastDelaysDone = 0;
-	int32 CastsAborted = 0;  // CL-652: casts a move order cut (AbortCast)
+	int32 CastsAborted = 0;  // CL-652: casts a move order cut
 	bool CastHolding() const { return CastHoldAt >= 0.0f; }
 	float CastHoldSeconds() const { return CastHoldLeft; }
 	int32 CastHolds = 0, CastHoldsDone = 0;
@@ -943,6 +939,7 @@ public:
 private:
 	void Die(AEIUnit* Killer, ei::anim::BlowSide From = ei::anim::BlowSide::None);
 	void RiseWithHealth(TOptional<float> Total);
+	void ResizeBodyToMaxHP();
 	// The corpse: movement, collision, AI and perception off, the death clip held.
 	void EnterDeath(bool bHoldEnd, const FString& Clip);
 	// GroundMarks.pool once the death clip has ended (saved while pending).
@@ -1062,6 +1059,7 @@ private:
 	friend class FEIRecoveryOrderTest;
 	friend class FEIStandStateReloadTest;  // CursedLands.Campaign.Save.StandingPoseSurvivesLoad (GitHub #320)
 	friend class FEICoopOneStripCellsTest;  // CursedLands.Coop.Architecture.OneStripCells: a fallen unit's strip (CL-463)
+	friend class FEICoopOneSelectionLifecycleTest;  // A life change arriving before the local party list.
 	friend class FEICoopOnePadPageStateTest;  // CursedLands.Coop.Architecture.OnePadPageState: a fallen companion (CL-470)
 #endif
 	FAIRequestID MovingHitMove;

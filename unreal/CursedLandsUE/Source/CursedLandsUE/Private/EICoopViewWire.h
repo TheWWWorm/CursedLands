@@ -8,6 +8,7 @@ namespace EICoopViewWire
 {
 // Outgoing server values only. Player is obtained from the current authority
 // ownership ledger by the caller; no Side/player-flag ownership inference.
+FEICoopLook FromAppearance(const ei::unitview::Appearance& Look);
 FEICoopViewMetadata Capture(const AEIUnit& Unit,int64 Entity,int32 Player);
 FEICoopMotion CaptureMotion(const AEIUnit& Unit,int64 Entity,int64 MetadataVersion);
 ei::coopview::Metadata Decode(const FEICoopViewMetadata& Value,int64 Epoch);

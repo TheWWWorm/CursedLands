@@ -20,6 +20,8 @@
 
 #if WITH_DEV_AUTOMATION_TESTS
 #include "EICoopInternal.h"
+#include "EIHUD.h"
+#include "EILmp.h"
 #include "EICoopSessionGameplayState.h"
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionState.h"
@@ -629,6 +631,49 @@ bool FEICoopGuestQuestItemsTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("the guest's own item"), Bag.FindRef(TEXT("guest ordinary item")), 1);
     TestFalse(TEXT("not the host's ordinary item"), Bag.Contains(TEXT("host ordinary item")));
     TestEqual(TEXT("the campaign's quest item"), Bag.FindRef(TEXT("sackofgold")), 1);
+    // PublishGuest projects the bag into the receiving seat's game state. Draw the actual quest
+    // cells from that projection, both with the host's purse in the world and while the guest acts.
+    auto* Lmp = UEILmpSubsystem::Get(World);
+    auto* Hud = World->SpawnActor<AEIHUD>();
+    if (!TestTrue(TEXT("the world has a mode and a belt"), Lmp && Hud)) return false;
+    const FString Key = TEXT("sackofgold");
+    const auto CheckBelt = [&](const FString& Label, int64 Owner, int32 Count)
+    {
+        int32 SeatMoney = 0;
+        TMap<FString, int32> ViewBag;
+        Session->GuestViewPurse(Owner, SeatMoney, ViewBag);
+        TestEqual(Label + TEXT(" quest stack"), ViewBag.FindRef(Key), Count);
+        TGuardValue<TMap<FString, int32>> Display(State->Bag, ViewBag);
+        Hud->FillBeltItems({}, true);
+        TestEqual(Label + TEXT(" quest cell"), Hud->BeltItems.Contains(Key), Count > 0);
+    };
+    TGuardValue<bool> Campaign(Lmp->bActive, false);
+    CheckBelt(TEXT("campaign host"), 0, 1);
+    CheckBelt(TEXT("campaign guest shares the story key"), 1, 1);
+    {
+        TGuardValue<bool> Network(Lmp->bActive, true);
+        if (!TestTrue(TEXT("the same world is in LMP"), EILmp::Active(World))) return false;
+        CheckBelt(TEXT("LMP host"), 0, 1);
+        CheckBelt(TEXT("LMP guest has no copy of the host key"), 1, 0);
+        Guest.Bag.Add(Key, 3);
+        CheckBelt(TEXT("LMP guest has its own stack"), 1, 3);
+        CheckBelt(TEXT("LMP host keeps its own count"), 0, 1);
+        Session->SwapPurse(1);
+        State->Bag.Add(Key, 2);
+        CheckBelt(TEXT("LMP guest sees its live count after spending one"), 1, 2);
+        CheckBelt(TEXT("LMP host while the guest acts"), 0, 1);
+        Session->SwapPurse(-1);
+        CheckBelt(TEXT("LMP guest after the purse is put away"), 1, 2);
+        Session->SwapPurse(1);
+        State->Receive({TEXT("sackofgold[4]")});
+        TestEqual(TEXT("a field find goes straight into the acting player's bag"), State->Bag.FindRef(Key), 6);
+        TestFalse(TEXT("an LMP spend cannot take a campaign key"), Session->TakeQuestItemFromCampaign(Key, 1));
+        Session->SwapPurse(-1);
+        TestEqual(TEXT("the guest keeps the found keys"), Guest.Bag.FindRef(Key), 6);
+        CheckBelt(TEXT("LMP host after the find"), 0, 1);
+        Guest.Bag.Remove(Key);
+    }
+    CheckBelt(TEXT("campaign guest again"), 1, 1);
     // A shared purse shows the campaign bag, its quest item once.
     Guest.bOwnPurse = false;
     Session->GuestViewPurse(1, Money, Bag);

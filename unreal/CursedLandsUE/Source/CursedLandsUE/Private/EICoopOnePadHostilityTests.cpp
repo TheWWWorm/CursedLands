@@ -89,8 +89,8 @@ bool FEICoopOnePadHostilityTest::RunTest(const FString& Parameters)
     // The host's soft target: the hero leading picks the enemy (a neutral is no candidate, ei::pad::unitTargetScore).
     Host->SelectOnly(Hero);
     if (!TestTrue(TEXT("the hero leads the host's pad"), Host->DirectLeader() == Hero)) return false;
-    Host->UpdatePadTarget(FVector::ZeroVector);
-    if (!TestTrue(TEXT("the host's pad targets the enemy with the hero leading"), Host->PadSoftTarget().Unit.Get() == Enemy)) return false;
+    Host->FieldUpdatePadTarget(FVector::ZeroVector);
+    if (!TestTrue(TEXT("the host's pad targets the enemy with the hero leading"), Host->PadTarget.Body.Get() == Enemy)) return false;
 
     const auto LabelRed = [&]
     {
@@ -113,9 +113,9 @@ bool FEICoopOnePadHostilityTest::RunTest(const FString& Parameters)
         TestTrue(FString::Printf(TEXT("%s: the host's target is the enemy"), Case.Name), Click.bUnit && Click.bAlive);
         TestEqual(FString::Printf(TEXT("%s: the host's pad verb hostility"), Case.Name), Click.bHostile, Case.bHostile);
         TestEqual(FString::Printf(TEXT("%s: the host's world label is red"), Case.Name), LabelRed(), Case.bHostile);
-        TArray<AEIPlayerController::FPadSoftTarget> Candidates;
-        Host->UpdatePadTarget(FVector::ZeroVector, true, &Candidates);
-        const bool bCandidate = Candidates.ContainsByPredicate([Enemy](const AEIPlayerController::FPadSoftTarget& T) { return T.Unit.Get() == Enemy; });
+        TArray<FEIPadCandidate> Candidates;
+        Host->FieldPadCandidates(FVector::ZeroVector, Candidates);
+        const bool bCandidate = Candidates.ContainsByPredicate([Enemy](const FEIPadCandidate& T) { return T.Body.Get() == Enemy; });
         TestEqual(FString::Printf(TEXT("%s: the host's candidates hold the enemy"), Case.Name), bCandidate, Case.bHostile);
         // A guest's seat: the same leader's answer from the authority's view (UpdateGuestPadTarget, SeatPadClick,
         // GuestRingEntries and its world labels read PartyHostileTo for GuestPadLeader).

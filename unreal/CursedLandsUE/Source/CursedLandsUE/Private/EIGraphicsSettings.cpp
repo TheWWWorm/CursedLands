@@ -110,7 +110,7 @@ void SetOwned(const TCHAR* Name,float Wanted) {
  V->Set(Wanted,EConsoleVariableFlags(FMath::Max(uint32(ECVF_SetByGameSetting),uint32(V->GetFlags()&ECVF_SetByMask))));
 }
 }
-bool IsOption(const FString& Name) {return Name==TEXT("gfx_grass") || Name==TEXT("gfx_vegetation_interaction") || Name==TEXT("gfx_clouds") || Name==TEXT("gfx_ssao") || Name==TEXT("gfx_contact_shadows") || Name==TEXT("graphics_preset") || detail::FindRow(Name)!=nullptr;}
+bool IsOption(const FString& Name) {return Name==TEXT("gfx_grass") || Name==TEXT("gfx_vegetation_interaction") || Name==TEXT("gfx_clouds") || Name==TEXT("gfx_ssao") || Name==TEXT("gfx_contact_shadows") || Name==TEXT("graphics_preset") || Name==TEXT("auto_vram") || detail::FindRow(Name)!=nullptr;}
 // CL-545: a nearly full video memory turns the HD textures off for the session (EIVideoMemory::Check).
 bool On(const char* Name) {return ei::graphics_options::effectiveOn(EIOptions::Values(),Name) && (std::strcmp(Name,"gfx_hd_textures")!=0 || EIVideoMemory::HdTexturesAllowed());}
 int32 Value(const char* Name) {return EIOptions::Get(Name);}
@@ -169,6 +169,7 @@ bool Texts(const FString& Name,FString& Label,FString& Help) {
  else if(Name==TEXT("gfx_grass")){L=TEXT("Grass blades");H=TEXT("Adds grass blades on green ground, with wind and shadows. Off also removes distant grass. Changes apply with the check mark.");}
  else if(Name==TEXT("gfx_vegetation_interaction")){L=TEXT("Grass interaction");H=TEXT("Visible creatures part the grass, which gradually springs back. Requires Grass blades. Off by default. Changes apply with the check mark.");}
  else if(Name==TEXT("graphics_preset")){L=TEXT("Graphics preset");H=TEXT("Choosing a preset sets the graphics rows at once; Custom and Detected show that the rows were set by hand or by the test.");}
+ else if(Name==TEXT("auto_vram")){L=TEXT("Auto VRAM limits");H=TEXT("When video memory runs low, reduce shadows for this session, then turn off HD textures from the next area. Your saved choices stay the same. Turn this off to remove the limits and warnings.");}
  else if(const auto* Row=detail::FindRow(Name)){L=Row->Label;H=Row->Help;}
  else return false;
  Label=EIText::T(L);Help=EIText::T(H);return true;

@@ -4,6 +4,8 @@
 #include "EICoopSessionGameplayState.h"
 #include "EICoopSessionIdentity.h"
 #include "EIMods.h"
+#include "EIFormats_modstore.h"
+#include "EIServer.h"
 #include "EICoopCommandFacade.h"
 #include "EIPlayGameMode.h"
 #include "EIUnit.h"
@@ -22,6 +24,10 @@
 
 namespace {
 uint64 CoopSessionNextScope=1;
+bool CoopSessionSharesPackages()
+{
+    return !EIServer::Requested() || EIServer::Settings().bAllowModDownload;
+}
 bool CoopSessionLocalIdentity(const APlayerController* Controller,const UGameInstance* Instance,const UWorld* World)
 {
     const auto Local=Controller?Cast<ULocalPlayer>(Controller->Player):nullptr;
@@ -51,13 +57,16 @@ ei::coopv4::Frame CoopSessionProjection(const FEICoopSessionAuthority& State,ei:
     const auto& Roster=Candidate?*Candidate:*State.Roster;auto Labels=State.KnownLabels;
     for(const auto& Row:Roster.document().characters)Labels[Row.owner.value]=Row.name.display;
     for(const auto& Pair:Roster.peers())Labels[Pair.second.owner.value]=Pair.second.name.display;
+    // The v4 lease always has an authority row. An empty display name
+    // distinguishes a nonplaying server from a named local participant.
+    if(EIServer::Requested())Labels[0].clear();
     for(const auto& Pair:Labels)
     {
         const auto Record=ei::cooprost::character(Roster.document(),ei::cooprost::Owner{Pair.first});
         Frame.owners.push_back({ei::cooprost::Owner{Pair.first},Record && ei::cooprost::namedOrphan(*Record),Pair.second});
     }
     for(const auto& Pair:Roster.peers())
-        Frame.players.push_back({Pair.second.owner,Pair.second.seat,uint8(Pair.second.seat.value),Pair.second.name.display});
+        Frame.players.push_back({Pair.second.owner,Pair.second.seat,uint8(Pair.second.seat.value),Labels.at(Pair.second.owner.value)});
     return Frame;
 }
 } // namespace
@@ -96,6 +105,7 @@ bool UEICoopSessionSubsystem::ConfigureServer(UWorld* World,const FEICoopManifes
     if(ei::coopv4::encode(Baseline,Wire)!=ei::coopv4::Error::None || Next->HostProjection.apply(Baseline)!=ei::coopv4::Apply::Accepted){Error=TEXT("invalid native session projection");return false;}
     for(const auto& Row:Baseline.owners)Next->KnownLabels[Row.owner.value]=Row.label;
     Next->StartSlot=MenuStartSlot;Next->Permissions=ei::netmenu::Permissions::defaults(EIOptions::Get("coop_guest_clock"),EIOptions::Get("coop_guest_saves"));
+    if(EIServer::Requested())Next->Permissions=ei::netmenu::Permissions::server(EIServer::Settings().bAllowPause,EIServer::Settings().bAllowSaves);
     RetireAuthority();
     Authority=MoveTemp(Next);Error.Reset();return true;
 }
@@ -152,7 +162,7 @@ EEICoopSessionReply UEICoopSessionSubsystem::Fetch(AEICoopSessionPlayerControlle
     FEICoopSessionAuthority::FPeer* Peer=nullptr;
     if(const auto Gated=Gate(Controller,Manifest,Peer);Gated!=EEICoopSessionReply::Accepted)return Gated;
     if(Authority->BannedNames.Contains(Name.TrimStartAndEnd().ToLower()))return EEICoopSessionReply::Banned;
-    if(Peer->Admitted || Keys.IsEmpty() || Keys.Num()>16)return EEICoopSessionReply::Mods;
+    if(Peer->Admitted || Keys.IsEmpty() || Keys.Num()>16 || !CoopSessionSharesPackages())return EEICoopSessionReply::Mods;
     for(const FString& Key:Keys)
     {
         TArray<uint8> Bytes;
@@ -178,8 +188,14 @@ EEICoopSessionReply UEICoopSessionSubsystem::Hello(AEICoopSessionPlayerControlle
     if(!EIMods::JoinRefusal(Authority->Manifest.Mods,Manifest.Mods).IsEmpty())return EEICoopSessionReply::Mods;
     if(!Authority->Host.IsValid())return EEICoopSessionReply::WaitingForHost;
     if(Authority->BannedNames.Contains(Name.TrimStartAndEnd().ToLower()))return EEICoopSessionReply::Banned;
-    // A controller replaced by a zone change asks until its first roster arrives.
-    if(Peer->Admitted){if(EICoopSessionIdentity::MenuSession())SendRoster(Controller,true);return EEICoopSessionReply::Accepted;}
+    // A retry can cross the reliable baseline queued by RestoreTravelController.
+    // Each replacement resets LastSent. A second baseline in the same epoch would
+    // invalidate the guest's roster and prevent it acknowledging the new world.
+    if(Peer->Admitted)
+    {
+        if(EICoopSessionIdentity::MenuSession() && !Peer->LastSent)SendRoster(Controller,true);
+        return EEICoopSessionReply::Accepted;
+    }
     const auto Requested=CoopSessionName(Name);
     if(Requested.display.empty() || Requested.key.empty() || !ei::coopv4::validText(Requested.display))return EEICoopSessionReply::InvalidName;
     auto Candidate=MakeUnique<ei::cooprost::Kernel>(*Authority->Roster);
@@ -239,6 +255,7 @@ bool UEICoopSessionSubsystem::PublishRoster(TUniquePtr<ei::cooprost::Kernel> Can
     if(ei::coopv4::encode(Frame,Encoded)!=ei::coopv4::Error::None || Projection.apply(Frame)!=ei::coopv4::Apply::Accepted)return false;
     if(Candidate)State.Roster=MoveTemp(Candidate);
     State.Revision=Frame.revision;State.HostProjection=MoveTemp(Projection);
+    if(EIServer::Requested())EIServer::Log(FString::Printf(TEXT("players %d"),Connected()));
     if(State.Gameplay)RebaselineGameplay();
     for(const auto& Row:Frame.owners)State.KnownLabels[Row.owner.value]=Row.label;
     for(const auto& Peer:State.Peers)if(Peer->Admitted)if(auto Controller=Peer->Controller.Get())SendRoster(Controller,Peer->LastSent==0);
@@ -393,7 +410,7 @@ bool UEICoopSessionSubsystem::ReadOwner(const APlayerController* Controller,int6
     const auto Assigned=Authority->Roster->authenticatedOwner(Peer->Handle);if(!Assigned || *Assigned!=Peer->Owner)return false;
     Owner=Assigned->value;return true; // Never cast into the old int32 facade.
 }
-int32 UEICoopSessionSubsystem::Connected() const{return Authority && Authority->Host.IsValid()?int32(Authority->Roster->peers().size()):0;}
+int32 UEICoopSessionSubsystem::Connected() const{return Authority && Authority->Host.IsValid()?int32(Authority->Roster->peers().size())-(EIServer::Requested()?1:0):0;}
 bool UEICoopSessionSubsystem::IsRosterAcknowledged(const AEICoopSessionPlayerController* Controller) const
 {
     if(!Authority)return false;auto Peer=CoopSessionPeer(*Authority,Controller);
@@ -479,7 +496,8 @@ bool UEICoopSessionSubsystem::RestoreTravelController(uint64 Ticket,APlayerContr
             {
                 Peer.LastSent=0;Peer.Delivery->target(S.Epoch,S.Revision);
                 // The replaced controller keeps the player's name for chat and the hero.
-                if(const auto Label=S.KnownLabels.find(Peer.Owner.value);Peer.Admitted && Label!=S.KnownLabels.end())Endpoint->AcceptServerIdentity(UTF8_TO_TCHAR(Label->second.c_str()),FString());
+                if (const auto Label = S.FindLabel(Peer.Owner.value); Peer.Admitted && Label.IsSet())
+                    Endpoint->AcceptServerIdentity(Label.GetValue(), FString());
                 if(Peer.Admitted)SendRoster(Endpoint,true);
                 // PAR-62a3932: the new controller starts not trading (bGuestTradingSent false), so the host forgets it too.
                 if(Peer.Admitted)if(auto* G=S.Guests.Find(Peer.Owner.value))G->bTrading=false;
@@ -499,5 +517,7 @@ bool UEICoopSessionSubsystem::RestoreTravelController(uint64 Ticket,APlayerContr
 
 FString UEICoopSessionSubsystem::HostModsConfig() const
 {
-    return Authority?Authority->Manifest.Mods:FString();
+    if(!Authority)return {};
+    const auto Offer=ei::modstore::joinOffer(TCHAR_TO_UTF8(*Authority->Manifest.Mods),CoopSessionSharesPackages());
+    return FString(UTF8_TO_TCHAR(Offer.c_str()));
 }

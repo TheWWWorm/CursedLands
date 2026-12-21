@@ -1,4 +1,6 @@
 #include "EICoopPlayerController.h"
+#include "EIBriefings.h"
+#include "EIBeltCast.h"
 #include "EICoopGameMode.h"
 #include "EICoopHudState.h"
 #include "EICoopSessionPlayerController.h"
@@ -54,112 +56,82 @@ bool AEICoopPlayerController::HUDHero(int64 Entity) const
     if(GetNetMode()==NM_Client)return CoopClient->Baseline && (Entity==CoopClient->Owned || Entity==CoopClient->Host);
     const auto Mode=GetWorld()->GetAuthGameMode<AEICoopGameMode>();return Mode && Mode->HUDHero(Entity);
 }
-const ei::coophud::Selection& AEICoopPlayerController::HUDSelection() const {return CoopHUD->Selection;}
+bool AEICoopPlayerController::SeatVillage() const
+{
+    // The local legacy preview has no published guest document. Read its native zone.
+    return UEIBriefingSubsystem::IsVillage(this);
+}
+
 void AEICoopPlayerController::RefreshHUD()
 {
-    auto& Selection=CoopHUD->Selection;const auto Context=HUDContext();
+    auto& Selection=HUDChoice;const auto Context=HUDContext();
     if(!ei::coophud::valid(Context) || CoopHUD->InitialEpoch!=Context.epoch || CoopHUD->InitialPlayer!=Context.player)
     {CoopHUD->InitialEpoch=Context.epoch;CoopHUD->InitialPlayer=Context.player;CoopHUD->InitialSelected=false;}
     Selection.prepare(Context);
     Selection.refresh([this](uint64_t Entity){return HUDView(int64(Entity));});
-    if(!CoopHUD->InitialSelected)
-        for(const auto Entity:HUDParty())if(const auto View=HUDView(Entity);View && Selection.select(*View)){CoopHUD->InitialSelected=true;break;}
+    if (!CoopHUD->InitialSelected && ei::coophud::valid(Context))
+    {
+        // Try once per world. After a fallen start the first revival owns the selection and camera change.
+        CoopHUD->InitialSelected = true;
+        FieldSelectFirstOwn();
+    }
 }
+
+void AEICoopPlayerController::SeatWriteSelection(const std::vector<uint64>& Units)
+{
+    // A companion can rise before this seat has drawn its first frame.
+    auto& Selection = HUDChoice;
+    Selection.prepare(HUDContext());
+    Selection.assign(Units, [this](uint64 Id) { return HUDView(int64(Id)); });
+}
+
 bool AEICoopPlayerController::SelectHUD(int64 Entity,bool Extend)
 {
-    RefreshHUD();const auto View=HUDView(Entity);return View && CoopHUD->Selection.select(*View,Extend);
+    RefreshHUD();const auto View=HUDView(Entity);return View && HUDChoice.select(*View,Extend);
 }
-bool AEICoopPlayerController::SelectHUDSaid(int64 Entity,bool Extend)
+void AEICoopPlayerController::StopFollowHUD()
 {
-    if(!SelectHUD(Entity,Extend))return false;
-    const auto& Selected=CoopHUD->Selection.selected();
-    if(std::find(Selected.begin(),Selected.end(),uint64(Entity))!=Selected.end())HUDSaySelected(Entity);
-    return true;
+    FieldFollowFace(0, nullptr);
 }
-bool AEICoopPlayerController::SeatPortraitArmed() const
-{
-    return StripFollowOn() || SeatHasPendingChoice() || !HUDSelection().pendingSpell().empty();
-}
-void AEICoopPlayerController::SeatCastPortrait(uint64 Unit, AActor* Body)
-{
-    // Follow and a belt item (HUDAimedClick), else the picked spell; an unfit target is refused there.
-    if (HUDAimedClick(int64(Unit), true)) return;
-    if (!HUDSelection().pendingSpell().empty()) HUDCastAt(int64(Unit), nullptr);
-}
-bool AEICoopPlayerController::InspectHUD(int64 Entity)
-{
-    RefreshHUD();const auto View=HUDView(Entity);return View && CoopHUD->Selection.inspect(*View);
-}
-void AEICoopPlayerController::ClearInspectHUD(){CoopHUD->Selection.clearInspect();}
-void AEICoopPlayerController::StopFollowHUD(){CoopHUD->Selection.stopFollowing();}
+
 bool AEICoopPlayerController::FollowHUD(int64 Entity)
 {
-    RefreshHUD();const auto View=HUDView(Entity);
-    if(!View || !CoopHUD->Selection.follow(*View))return false;
-    ++CoopHUD->FollowSerial;  // a repeated request centres again (CameraRig.follow)
-    return true;
+    return Entity > 0 && FieldFollowFace(uint64(Entity), HUDSubject(Entity));
 }
-bool AEICoopPlayerController::ArmHUDSpell(const FString& Spell)
+
+bool AEICoopPlayerController::SeatStoreSpell(uint64 Caster, const FString& Spell)
 {
-    RefreshHUD();const auto& Selected=CoopHUD->Selection.selected();const auto View=Selected.empty()?nullptr:HUDView(int64(Selected[0]));
-    return View && CoopHUD->Selection.arm(*View,TCHAR_TO_UTF8(*Spell));
+    const auto* View = HUDView(int64(Caster));
+    return View && HUDChoice.arm(*View, TCHAR_TO_UTF8(*Spell));
 }
-void AEICoopPlayerController::CancelHUDTarget(){CoopHUD->Selection.cancel();}
-bool AEICoopPlayerController::GuestAimPending(int64 Target,const FVector* Ground,bool bPreviewOnly)
+void AEICoopPlayerController::CancelHUDTarget()
 {
-    const auto Request=HUDCastRequest(Target,Ground);
-    if(bPreviewOnly || !Request)return Request.has_value();
-    if(!SubmitHUD(*Request))return false;
-    CancelHUDTarget();
-    return true;
+    FieldTargetMode = EIFieldTargetMode::None;
+    SeatCancelPendingChoice();
 }
-std::optional<ei::coop::Command> AEICoopPlayerController::HUDCastRequest(int64 TargetId,const FVector* Ground)
+bool AEICoopPlayerController::SeatAimPending(uint64 Target, const FVector* Ground, bool bPreviewOnly)
 {
-    const auto& Selection=HUDSelection();
-    if(Selection.pendingSpell().empty() || HUDVillage())return {};
-    const auto* Caster=HUDView(int64(Selection.caster()));
-    const auto* Target=TargetId?HUDView(TargetId):nullptr;
-    auto* Data=UEIGameDataSubsystem::Get(this);
-    if(!Caster || !Data || !Data->IsOpen() || !Data->Game().db)return {};
-    const auto Spell=ei::spells::parse(*Data->Game().db,Selection.pendingSpell());
-    if(!Spell.proto)return {};
-    const bool Living=Target && Target->alive && Target->visible;
-    const FVector At=Living?FVector(Target->feet[0],Target->feet[1],Target->feet[2]):Ground?*Ground:FVector(Caster->feet[0],Caster->feet[1],Caster->feet[2]);
-    const bool InPlace=GuestDirect.Entity && GuestDirect.Mode>1;
-    const double Distance=FVector2D::Distance(FVector2D(Caster->feet[0],Caster->feet[1]),FVector2D(At.X,At.Y))/100.;
-    const auto Kind=ei::controls::castTarget((Spell.flags&0x10000000u)!=0,Spell.point,Living,Ground!=nullptr,InPlace,Distance,Spell.range);
-    if(Kind==ei::controls::CastTarget::None)return {};
-    return Selection.request(*Caster,ei::coop::Action::Cast,Kind==ei::controls::CastTarget::Unit?Target:nullptr,At.X/100.,-At.Y/100.,false,-1,InPlace);
+    const auto Request = HUDCastRequest(int64(Target), Ground);
+    return Request && (bPreviewOnly || SubmitHUD(*Request));
 }
-bool AEICoopPlayerController::HUDCastAt(int64 Target,const FVector* Ground)
+std::optional<ei::coop::Command> AEICoopPlayerController::HUDCastRequest(int64 TargetId, const FVector* Ground, bool bForceInPlace)
 {
-    const auto Request=HUDCastRequest(Target,Ground);
-    if(!Request || !SubmitHUD(*Request))return false;
-    // Game.issue's _self_cast_key: a friendly spell on its own caster starts a burst of taps.
-    auto* Data=UEIGameDataSubsystem::Get(this);
-    if(Request->target==Request->actor && Data && Data->IsOpen() && Data->Game().db && !ei::spells::offensive(*Data->Game().db,Request->spell))
-        NoteSelfCast(uint64(Request->actor),UTF8_TO_TCHAR(Request->spell.c_str()));
-    CancelHUDTarget();
-    return true;
-}
-int32 AEICoopPlayerController::SubmitGroundOrder(const FVector& Center, bool bRun, ei::coop::Action Action, int32 Aim)
-{
-    RefreshHUD();
-    const auto& Selection = CoopHUD->Selection;
-    ei::coop::Command Group;
-    for (const auto Entity : Selection.selected())
-    {
-        const auto* Actor = HUDView(int64(Entity));
-        if (!Actor) continue;
-        auto Member = Selection.request(*Actor, Action, nullptr, Center.X/100., -Center.Y/100., bRun, Aim);
-        if (!Member) continue;
-        if (!Group.actor) Group = *Member;
-        else Group.additionalActors.push_back(Entity);
-    }
-    if (!Group.actor || Group.additionalActors.size() >= ei::coop::MaxMoveMembers || !DispatchHUDRequest(Group)) return 0;
-    const int32 Count = 1 + int32(Group.additionalActors.size());
-    CoopHUD->Submitted[uint8(Action)] += Count;
-    return Count;
+    const FString Spell = SeatArmedSpell();
+    const uint64 Leader = FieldLearnedCaster(Spell);
+    if (!Leader) return {};
+    const auto* Caster = HUDView(int64(Leader));
+    const auto* Target = TargetId ? HUDView(TargetId) : nullptr;
+    auto* Data = UEIGameDataSubsystem::Get(this);
+    if (!Caster || !Data || !Data->IsOpen() || !Data->Game().db) return {};
+    const bool bLiving = Target && Target->alive && Target->visible;
+    const FVector From(Caster->feet[0], Caster->feet[1], Caster->feet[2]);
+    const FVector At = bLiving ? FVector(Target->feet[0], Target->feet[1], Target->feet[2]) : FVector::ZeroVector;
+    const bool bInPlace = bForceInPlace || FieldCastInPlace();
+    const auto Aim = EIBeltCast::SpellAim(*Data->Game().db, Spell,
+        From, bLiving ? &At : nullptr, Ground, bInPlace);
+    if (!Aim.bOk) return {};
+    return HUDSelection().request(*Caster, ei::coop::Action::Cast, Aim.bUnit ? Target : nullptr, Aim.At.X / 100.,
+        -Aim.At.Y / 100., false, -1, bInPlace);
 }
 
 void AEICoopPlayerController::SendGroupMove(int64 Sequence, int64 Epoch, const FString& Zone, const ei::coop::Command& Request)
@@ -188,20 +160,20 @@ void AEICoopPlayerController::ServerGroupMove_Implementation(int64 Sequence, int
 }
 bool AEICoopPlayerController::SubmitHUD(const ei::coop::Command& Command)
 {
-    RefreshHUD();auto& Selection=CoopHUD->Selection;
+    RefreshHUD();auto& Selection=HUDChoice;
     const auto Actor=HUDView(int64(Command.actor));const auto Target=Command.target?HUDView(int64(Command.target)):nullptr;
     if(!Actor || (Command.target && !Target))return false;
-    auto Checked=Selection.request(*Actor,Command.action,Target,Command.x,Command.y,Command.run,Command.aim,Command.inPlace);
-    if(!Checked || (Command.action==ei::coop::Action::Cast && Checked->spell!=Command.spell))return false;
-    if(Checked->action==ei::coop::Action::Cast)
-    {
-        const auto Data=UEIGameDataSubsystem::Get(this);if(!Data || !Data->IsOpen() || !Data->Game().db)return false;
-        const auto Spell=ei::spells::parse(*Data->Game().db,Checked->spell);if(!Spell.proto)return false;
-        if(Spell.flags&0x10000000u){if(!Target)return false;}
-        else {if(!Spell.point)return false;Checked->target=0;} // Source point spells keep a point, never chase the clicked actor.
-    }
-    const bool Queued=DispatchHUDRequest(*Checked);
-    if(Queued)++CoopHUD->Submitted[uint8(Checked->action)];return Queued;
+    const bool bCast = Command.action == ei::coop::Action::Cast;
+    const FVector Ground(Command.x * 100., -Command.y * 100., 0);
+    const auto Checked = bCast ? HUDCastRequest(int64(Command.target), &Ground, Command.inPlace)
+        : Selection.request(*Actor, Command.action, Target, Command.x, Command.y, Command.run, Command.aim, Command.inPlace);
+    if (!Checked || Checked->actor != Command.actor || (bCast && Checked->spell != Command.spell)) return false;
+    const FVector2D From(Actor->feet[0], Actor->feet[1]);
+    if (!FieldSubmitOrder(*Checked)) return false;
+    if (bCast)
+        FieldSpellSubmitted(Checked->actor, Checked->target, UTF8_TO_TCHAR(Checked->spell.c_str()), From,
+            FVector2D(Checked->x * 100., -Checked->y * 100.));
+    return true;
 }
 bool AEICoopPlayerController::DispatchHUDRequest(const ei::coop::Command& Request)
 {
@@ -221,31 +193,12 @@ bool AEICoopPlayerController::DispatchHUDRequest(const ei::coop::Command& Reques
 }
 void AEICoopPlayerController::HUDFields(FJsonObject& Json) const
 {
-    Json.SetNumberField(TEXT("hud_move_requests"),CoopHUD->Submitted[1]);Json.SetNumberField(TEXT("hud_stop_requests"),CoopHUD->Submitted[2]);
-    Json.SetNumberField(TEXT("hud_attack_requests"),CoopHUD->Submitted[3]);Json.SetNumberField(TEXT("hud_cast_requests"),CoopHUD->Submitted[4]);
+    Json.SetNumberField(TEXT("hud_move_requests"),Submitted[1]);Json.SetNumberField(TEXT("hud_stop_requests"),Submitted[2]);
+    Json.SetNumberField(TEXT("hud_attack_requests"),Submitted[3]);Json.SetNumberField(TEXT("hud_cast_requests"),Submitted[4]);
     Json.SetBoolField(TEXT("hud_capture_requested"),CoopHUD->Captured);
 }
 
-bool AEICoopPlayerController::GuestFollowOn(int64 Target, ei::coop::Action Action)
+bool AEICoopPlayerController::SeatSubmitOrder(const ei::coop::Command& Command, const FVector*)
 {
-	// Game.cast_on FOLLOW: a living unit; every selected unit walks after it, and the clicked unit, if selected, drops its
-	// own leader (the host's OrderFollow on itself, PAR-f32faf8; FormationFollow keeps skipping it).
-	const auto* View = Target ? HUDView(Target) : nullptr;
-	if (!View || !View->alive) return false;
-	int32 Sent = 0;
-	const auto Selected = HUDSelection().selected();
-	const double X = View->feet[0] / 100.0, Y = -View->feet[1] / 100.0;
-	for (const auto Actor : Selected)
-	{
-		if (int64(Actor) == Target && Action != ei::coop::Action::Follow) continue;
-		ei::coop::Command Command;
-		Command.actor = Actor;
-		Command.action = Action;
-		Command.target = uint64(Target);
-		Command.x = X;
-		Command.y = Y;
-		Sent += SubmitHUD(Command) ? 1 : 0;
-	}
-	GuestFollowOrders += Sent;
-	return Sent > 0;
+	return DispatchHUDRequest(Command);
 }

@@ -9,6 +9,7 @@
 #include "EIUnit.h"
 #include "EIUnitAI.h"
 #include "EIUnitFog.h"
+#include "EICoopViewWire.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
@@ -95,6 +96,37 @@ bool FEILmpPlayerFogTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("LMP: and in the player's own verdict"), Fog->FoggedFor(Chaser, 0));
 	TestTrue(TEXT("LMP: a noticed one beyond the relevance radius (100 m) is hidden"), Far->bFogged);
 	TestTrue(TEXT("LMP: an unnoticed one that far stays hidden"), Stranger->bFogged);
+	// CL-1003. At 90 m there is no notice or direct perception. Keep the
+	// same decision and target while changing whose fog the issuer reads.
+	Hero->Side = 0;
+	Stranger->Side = 1;
+	TestFalse(TEXT("distant stranger is unknown"), Eye->PartyKnows(Stranger));
+	Fog->Reveal(Hero, Stranger);
+	Fog->TickAuthority(0.1f);
+	TestFalse(TEXT("reveal reaches the host"), Fog->FoggedFor(Stranger, 0));
+	TestTrue(TEXT("reveal excludes the other player"), Fog->FoggedFor(Stranger, 7));
+	TestTrue(TEXT("the revealing player can keep the target"), Eye->PartyKnows(Stranger));
+	TestFalse(TEXT("another player cannot borrow the host's reveal"),
+		Eye->PartyKnows(Stranger, [](const AEIUnit*) { return int64(7); }));
+	Fog->ClearReveals();
+	Fog->TickAuthority(0.1f);
+	TestFalse(TEXT("the expired reveal no longer keeps the target"), Eye->PartyKnows(Stranger));
+	// CL-1003. A spawn row can go out between fog passes. There is no
+	// verdict for this body yet, even if the host will see it on the next pass.
+	AEIUnit* Late = Spawn(FVector(400.0, 0.0, 100.0), false, TEXT("late"));
+	if (!TestNotNull(TEXT("unit joining a running world"), Late)) return false;
+	TestTrue(TEXT("new NPC is unsettled on the minimap"), Fog->Unsettled(Late));
+	TestTrue(TEXT("the host waits for a new unit's first verdict"), Fog->FoggedFor(Late, 0));
+	TestTrue(TEXT("a guest cannot see it before the verdict"), Fog->FoggedFor(Late, 7));
+	const FEICoopMotion First = EICoopViewWire::CaptureMotion(*Late, 50, 1);
+	TestTrue(TEXT("the initial motion row is fogged"), First.Fogged && !First.Visible);
+	TestFalse(TEXT("party visibility is immediate"), Fog->FoggedFor(Hero, 7));
+	Fog->TickAuthority(0.1f);
+	TestFalse(TEXT("the next sight pass settles the spawn"), Fog->Unsettled(Late));
+	TestFalse(TEXT("the nearby party can see it after the pass"), Fog->FoggedFor(Late, 0));
+	TestTrue(TEXT("the distant player still cannot see it"), Fog->FoggedFor(Late, 7));
+	const FEICoopMotion Shown = EICoopViewWire::CaptureMotion(*Late, 50, 1);
+	TestTrue(TEXT("the host's next motion can reveal it"), Shown.Visible && !Shown.Fogged);
 	return !HasAnyErrors();
 }
 #endif

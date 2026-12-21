@@ -9,9 +9,14 @@
 #include "EIFormats_coopguest.h"
 #include "EICamp.h"
 #include "EICampScreen.h"
+#include "EICampaignSubsystem.h"
+#include "EICoopGuest.h"
+#include "EICoopSessionGameplayWire.h"
 #include "EICoopSessionIdentity.h"
 #include "EICoopSessionPlayerController.h"
 #include "EICoopTestSeat.h"
+#include "EICoopViewWire.h"
+#include "EIMapActor.h"
 #include "EIFormats_shops.h"
 #include "EIGameData.h"
 #include "EIOptions.h"
@@ -92,7 +97,7 @@ struct FCampTrainingWorld
 	{
 		if (World) { World->DestroyWorld(false); GEngine->DestroyWorldContext(World); }
 	}
-	bool Begin(FAutomationTestBase& Test)
+	bool Begin(FAutomationTestBase& Test, bool bLoadMap = false)
 	{
 		UGameInstance* GI = nullptr;
 		if (GEngine) for (const FWorldContext& Context : GEngine->GetWorldContexts())
@@ -101,7 +106,7 @@ struct FCampTrainingWorld
 		auto* Data = GI->GetSubsystem<UEIGameDataSubsystem>();
 		if (!Test.TestTrue(TEXT("campaign database"), Data && Data->IsOpen() && Data->Game().db)) return false;
 		const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
-			.CreatePhysicsScene(false).CreateNavigation(false).CreateAISystem(false);
+			.CreatePhysicsScene(bLoadMap).CreateNavigation(false).CreateAISystem(false);
 		World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
 		if (!Test.TestNotNull(TEXT("world"), World)) return false;
 		GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
@@ -151,6 +156,79 @@ bool FEICampRefusedBuildKeepsPileTest::RunTest(const FString& Parameters)
 	return !HasAnyErrors();
 }
 
+FEICoopSessionSpawn EICoopTestSeat::HeroRow(const AEIUnit& Hero, const FEICoopSessionBaseline& Header)
+{
+	FEICoopSessionSpawn Row;
+	Row.View.CommandOwner = Header.LocalOwner;
+	auto& Shape = Row.View.Shape;
+	Shape = EICoopViewWire::Capture(Hero, Header.Owned, -1);
+	const auto Stats = UEIGameDataSubsystem::Get(&Hero)->UnitStats(Hero.Prototype);
+	Shape.Look.Prototype = Hero.Prototype;
+	Shape.Look.Template = Stats.Figure;
+	Shape.Look.Complexion = Stats.Complexion;
+	Row.Motion = EICoopViewWire::CaptureMotion(Hero, Header.Owned, Shape.Version);
+	return Row;
+}
+
+// Feed the guest the same hero, inventory and shop that its camp deals are tested against.
+struct FCampGuestSeat
+{
+	explicit FCampGuestSeat(UWorld* In) : World(In), bMenuWas(EICoopSessionIdentity::MenuSession()) {}
+	bool Begin(FAutomationTestBase& Test, const AEIUnit& Hero)
+	{
+		auto* Map = EICoopTestSeat::LoadGuestMap(World, Test);
+		if (!Map) return false;
+		Guest = World->SpawnActor<AEICoopSessionPlayerController>();
+		if (!Test.TestNotNull(TEXT("the guest's seat"), Guest)) return false;
+		Guest->ReplicaMap = Map;
+		auto& Header = Guest->PendingGameplay;
+		Header.Epoch = 3; Header.Roster = 1; Header.Baseline = 1; Header.Serial = 1;
+		Header.LocalOwner = 1; Header.Owned = 41; Header.Count = 1;
+		Header.Zone = TEXT("gz7g"); Header.Map = Header.Mob = TEXT("zone7");
+		const auto Row = EICoopTestSeat::HeroRow(Hero, Header);
+		FEICoopGuestView View;
+		View.bHero = true;
+		View.TutorialEpoch = Header.Epoch;
+		View.TutorialHero = Header.Owned;
+		View.EnemyBarBaseline = Header.Baseline;
+		EICharacterView::CaptureRecord(Hero, View.Hero);
+		const auto* GS = World->GetGameState<AEIPlayGameState>();
+		View.Money = GS->Money;
+		View.Bag = GS->Bag;
+		const auto* Camp = UEICampSubsystem::Get(World);
+		if (const auto* Shop = GS->Shops.Find(Camp->ShopId))
+		{
+			View.Shop = Camp->ShopId;
+			View.ShopRecord = *Shop;
+		}
+		if (const auto* Campaign = UEICampaignSubsystem::Get(World)) // preserve the borrowed game instance
+		{
+			View.SideQuests = Campaign->SideQuests;
+			View.Zones = Campaign->GuestZones.Array();
+		}
+		EICoopSessionIdentity::SetMenuSession(true);
+		EICoopTestSeat::Set(World, NM_Client);
+		Guest->Player = NewObject<ULocalPlayer>(GEngine);
+		if (World->GetFirstPlayerController() != Guest) { World->AddController(Guest); bListed = true; }
+		if (!Test.TestTrue(TEXT("staged guest baseline"), Guest->IncomingGameplay.begin(EICoopSessionWire::Header(Header)))) return false;
+		Guest->ClientSessionGameplayChunk_Implementation(Header.Epoch, Header.Baseline, TArray<FEICoopSessionSpawn>{Row});
+		if (!Test.TestTrue(TEXT("installed guest hero"), !Guest->SessionFailed() && Guest->InstallGameplayActors())) return false;
+		Guest->GameplayActive = true; // no viewport or camera in this world
+		Guest->ClientGuestView_Implementation(Header.Epoch, 1, EICoopGuest::Pack(View));
+		return Test.TestTrue(TEXT("camp can order for the loaded guest party"),
+			EICoopGuest::Guest(Camp) == Guest && Guest->SeatWorldLoaded() && Guest->GuestParty());
+	}
+	~FCampGuestSeat()
+	{
+		if (Guest) { if (bListed) World->RemoveController(Guest); Guest->Player = nullptr; }
+		EICoopTestSeat::Set(World, NM_Standalone);
+		EICoopSessionIdentity::SetMenuSession(bMenuWas);
+	}
+	UWorld* World;
+	AEICoopSessionPlayerController* Guest = nullptr;
+	bool bMenuWas, bListed = false;
+};
+
 // AUD-45083fd: a guest's spell constructor sends its deal and waits for the host. Before, the guest went on into the
 // local settlement on its mirror of the bag and the shop and changed the pile at once; a refusal could show a spell the
 // host never made, and a repeated Accept sent the deal again.
@@ -160,26 +238,11 @@ bool FEICampGuestSpellAwaitsHostTest::RunTest(const FString& Parameters)
 {
 	if (!FSlateApplication::IsInitialized()) { AddWarning(TEXT("no Slate here: the camp screen is not built")); return true; }
 	FCampTrainingWorld Fix;
-	if (!Fix.Begin(*this)) return false;
-	UWorld* World = Fix.World;
+	if (!Fix.Begin(*this, true)) return false;
 	UEICampSubsystem* Camp = Fix.Camp;
-	// This world plays a guest's seat in a menu session, with its one local controller.
-	const bool bMenuWas = EICoopSessionIdentity::MenuSession();
-	EICoopSessionIdentity::SetMenuSession(true);
-	EICoopTestSeat::Set(World, NM_Standalone);
-	auto* Guest = World->SpawnActor<AEICoopSessionPlayerController>();
-	EICoopTestSeat::Set(World, NM_Client);
-	bool bListed = false;
-	ON_SCOPE_EXIT
-	{
-		Camp->Screen.Reset();
-		if (Guest) { if (bListed) World->RemoveController(Guest); Guest->Player = nullptr; }
-		EICoopTestSeat::Set(World, NM_Standalone);
-		EICoopSessionIdentity::SetMenuSession(bMenuWas);
-	};
-	if (!TestNotNull(TEXT("the guest's seat"), Guest)) return false;
-	Guest->Player = NewObject<ULocalPlayer>(GEngine);
-	if (World->GetFirstPlayerController() != Guest) { World->AddController(Guest); bListed = true; }
+	FCampGuestSeat Seat(Fix.World);
+	ON_SCOPE_EXIT { Camp->Screen.Reset(); };
+	if (!Seat.Begin(*this, *Fix.Hero)) return false;
 
 	ei::camp::SpellPile Pile;
 	Pile.spell = "fireball";
@@ -254,6 +317,55 @@ bool FEICampTrainingNeedsACampTest::RunTest(const FString& Parameters)
 	return !HasAnyErrors();
 }
 
+// GH-355. Two members may compare their own proposed ranks during one shop visit.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampTrainingTabsTest, "CursedLands.Campaign.Camp.TrainingTabsAndCharacters",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICampTrainingTabsTest::RunTest(const FString& Parameters)
+{
+	FCampTrainingWorld Fix;
+	if (!Fix.Begin(*this)) return false;
+	TGuardValue<std::string> Village(Fix.Daylight->Zone.type, "brief");
+	AEIUnit* Other = Fix.World->SpawnActor<AEIUnit>();
+	if (!TestNotNull(TEXT("second character"), Other)) return false;
+	Other->bPlayerUnit = true;
+	Other->Prototype = Fix.Hero->Prototype;
+	Other->HP = Other->Stats.MaxHP = 100.0f;
+	Other->Experience = Fix.Hero->Experience;
+	Other->Skills = Fix.Hero->Skills;
+	TSharedRef<SEICampScreen> Screen = SNew(SEICampScreen);
+	Screen->SetOwner(Fix.Camp);
+	Screen->Mode = TEXT("spells");
+	int32 FirstCost = 0;
+	{
+		UEICampSubsystem::FActing Acting(*Fix.Camp, Fix.Hero, 0);
+		Screen->TickScreen(FVector2D(1920, 1080), 0.016f);
+		if (!TestTrue(TEXT("first preview"), Screen->StageTraining(*Fix.Camp->Character(), false, false, TEXT("melee")))) return false;
+		FirstCost = Screen->Deal().total;
+		TestTrue(TEXT("the preview costs XP"), FirstCost > 0);
+		Screen->SetMode(TEXT("weapons"));
+		Screen->SetMode(TEXT("spells"));
+		TestEqual(TEXT("returning preserves the cost"), Screen->Deal().total, FirstCost);
+	}
+	{
+		UEICampSubsystem::FActing Acting(*Fix.Camp, Other, 0);
+		TestFalse(TEXT("the second cannot accept the first preview"), Screen->Deal().can);
+		if (!TestTrue(TEXT("second preview"), Screen->StageTraining(*Fix.Camp->Character(), false, false, TEXT("melee")))) return false;
+		Screen->CancelDeal();
+		TestFalse(TEXT("the second cancelled"), Screen->Deal().can);
+		TestEqual(TEXT("second retained XP"), Other->Experience, 1000.0f);
+	}
+	{
+		UEICampSubsystem::FActing Acting(*Fix.Camp, Fix.Hero, 0);
+		TestEqual(TEXT("the first kept the preview"), Screen->Deal().total, FirstCost);
+		TestEqual(TEXT("the first retained XP until accepting"), Fix.Hero->Experience, 1000.0f);
+		Screen->Accept();
+		TestEqual(TEXT("first gained a rank"), Fix.Hero->Skills[0], 6);
+		TestEqual(TEXT("first paid once"), Fix.Hero->Experience, 1000.0f - float(FirstCost));
+		TestEqual(TEXT("second kept the original rank"), Other->Skills[0], 5);
+	}
+	return !HasAnyErrors();
+}
+
 // AUD-90e8fa0: training is staged in a preview; Cancel discards it and the hero keeps the ranks it had; Accept orders it.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampTrainingCancelTest, "CursedLands.Campaign.Camp.CancelKeepsTheKnownRanks",
 	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
@@ -290,33 +402,6 @@ bool FEICampTrainingCancelTest::RunTest(const FString& Parameters)
 	return !HasAnyErrors();
 }
 
-namespace
-{
-// A guest's seat in the fixture's world: a menu session with one local controller, put back at the end.
-struct FCampGuestSeat
-{
-	explicit FCampGuestSeat(UWorld* In) : World(In), bMenuWas(EICoopSessionIdentity::MenuSession())
-	{
-		EICoopSessionIdentity::SetMenuSession(true);
-		EICoopTestSeat::Set(World, NM_Standalone);
-		Guest = World->SpawnActor<AEICoopSessionPlayerController>();
-		EICoopTestSeat::Set(World, NM_Client);
-		if (!Guest) return;
-		Guest->Player = NewObject<ULocalPlayer>(GEngine);
-		if (World->GetFirstPlayerController() != Guest) { World->AddController(Guest); bListed = true; }
-	}
-	~FCampGuestSeat()
-	{
-		if (Guest) { if (bListed) World->RemoveController(Guest); Guest->Player = nullptr; }
-		EICoopTestSeat::Set(World, NM_Standalone);
-		EICoopSessionIdentity::SetMenuSession(bMenuWas);
-	}
-	UWorld* World;
-	AEICoopSessionPlayerController* Guest = nullptr;
-	bool bMenuWas, bListed = false;
-};
-}
-
 // AUD-6ff3496: a guest's trade and repair wait for the host's outcome. Before, the guest settled its own copy of the
 // purse, the bag and the shop, played the success and cleared the pile, whatever the host then decided.
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampGuestTradeAwaitsHostTest, "CursedLands.Coop.Guest.TradeAndRepairAwaitTheHost",
@@ -325,7 +410,7 @@ bool FEICampGuestTradeAwaitsHostTest::RunTest(const FString& Parameters)
 {
 	if (!FSlateApplication::IsInitialized()) { AddWarning(TEXT("no Slate here: the camp screen is not built")); return true; }
 	FCampTrainingWorld Fix;
-	if (!Fix.Begin(*this)) return false;
+	if (!Fix.Begin(*this, true)) return false;
 	UEICampSubsystem* Camp = Fix.Camp;
 	auto* GS = Fix.World->GetGameState<AEIPlayGameState>();
 	const FString Bow = TEXT("long bow.iron"), Worn = TEXT("long bow.iron@5.0");
@@ -339,7 +424,7 @@ bool FEICampGuestTradeAwaitsHostTest::RunTest(const FString& Parameters)
 	GS->Bag.Add(Worn, 1);
 	FCampGuestSeat Seat(Fix.World);
 	ON_SCOPE_EXIT { Camp->Screen.Reset(); };
-	if (!TestNotNull(TEXT("the guest's seat"), Seat.Guest)) return false;
+	if (!Seat.Begin(*this, *Fix.Hero)) return false;
 	const auto Untouched = [&](const TCHAR* When)
 	{
 		const FEIShopRecord* Now = GS->Shops.Find(1);
@@ -396,11 +481,11 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICampGuestStackDealTest, "CursedLands.Coop.Gu
 bool FEICampGuestStackDealTest::RunTest(const FString& Parameters)
 {
 	FCampTrainingWorld Fix;
-	if (!Fix.Begin(*this)) return false;
+	if (!Fix.Begin(*this, true)) return false;
 	UEICampSubsystem* Camp = Fix.Camp;
 	Camp->ShopId = 1;
 	FCampGuestSeat Seat(Fix.World);
-	if (!TestNotNull(TEXT("the guest's seat"), Seat.Guest)) return false;
+	if (!Seat.Begin(*this, *Fix.Hero)) return false;
 
 	// One kind more than an order carries.
 	TArray<FString> Kinds;

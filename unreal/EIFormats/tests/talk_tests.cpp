@@ -334,6 +334,15 @@ EI_TEST_CASE(testTalkMouth, "talk mouth: the race's spec, the atlas strips and t
 	auto red = [](const Image& i, int x, int y) { return int(i.rgba()[size_t(y * i.width + x) * 4]); };
 	CHECK(red(closed, 105, 212) == 200 && red(open, 105, 212) == 120);
 	CHECK(red(closed, 99, 212) == 50 && red(closed, 112, 212) == 50 && red(closed, 105, 209) == 50 && red(closed, 105, 216) == 50);
+	// With sharper artwork the garment in the authored mip differs from the 2x prediction.
+	// Talking changes only the mouth rectangle at both scales.
+	Image sharp;
+	sharp.width = sharp.height = 512;
+	sharp.mips.emplace_back(512 * 512 * 4, 90);
+	sharp.mips.push_back(base.rgba());
+	const Image speaking = talk::composeMouth(sharp, mouth, spec, false, true, true);
+	CHECK(speaking.mips.size() == 10 && speaking.rgba()[0] == 90 && speaking.mips[1][0] == 50);
+	CHECK(speaking.mips[1] == open.rgba());
 	// A detailed head's face painting (128 px): the rectangle 28 higher, at half the scale.
 	Image face;
 	face.width = face.height = 128;

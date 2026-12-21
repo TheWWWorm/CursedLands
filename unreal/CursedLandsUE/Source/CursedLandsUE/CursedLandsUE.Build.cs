@@ -47,6 +47,7 @@ public class CursedLandsUE : ModuleRules
 		PrivateDependencyModuleNames.Add("AssetRegistry"); // EIShaderWarmup preloads the materials
 		// Formula mods: the bounded Lua kernel (EILua).
 		PrivateDependencyModuleNames.Add("EILua");
+		PrivateDependencyModuleNames.Add("CursedLandsEarly");
 		// Bounded co-op NetDriver address validation.
 		PrivateDependencyModuleNames.AddRange(new string[] { "NetCore", "Sockets", "Networking", "HTTP" });
 		// The wiki's reading font, the file Godot's wiki uses (SIL Open Font License; the licence travels with it).
@@ -62,6 +63,9 @@ public class CursedLandsUE : ModuleRules
 			(Target.Platform == UnrealTargetPlatform.Win64 || Target.Platform == UnrealTargetPlatform.Linux || Target.Platform == UnrealTargetPlatform.Mac))
 			RuntimeDependencies.Add("$(ProjectDir)/Resources/Installed/InstalledProjectBuild.txt", StagedFileType.NonUFS);
 
+		// Authored linear material data, used only with matching original UV atlases.
+		if (Target.Platform != UnrealTargetPlatform.Android)
+			RuntimeDependencies.Add("$(ProjectDir)/Resources/SurfaceDetail/*.png", StagedFileType.UFS);
 		// Authored sides. The original centres are read from the installed game.
 		RuntimeDependencies.Add("$(ProjectDir)/Resources/Widescreen/*.png", StagedFileType.UFS);
 		RuntimeDependencies.Add("$(ProjectDir)/Resources/Widescreen/loading-screens.json", StagedFileType.UFS);

@@ -108,6 +108,36 @@ bool FEINpcRemarkGroupTest::RunTest(const FString& Parameters)
     UEIAudioSubsystem::React(Pack[2], ei::acks::NPC_KILL);
     for (AEIUnitAI* AI : Minds) AI->StepRemarks();
     TestEqual(TEXT("a kill remark speaks over the active aggression"), Minds[2]->RemarksSaid, 1);
+
+    // ai.gd _react uses noticed_for. The listener remembers a speaker after turning away.
+    auto* Mixer = UEIAudioSubsystem::Get(World);
+    if (!TestNotNull(TEXT("party mixer"), Mixer)) return false;
+    auto* Speaker = Pack[0];
+    auto* Witness = Minds[3];
+    Pack[3]->bPlayerUnit = true;
+    Speaker->SetActorLocation(FVector(100000.0, 0, 0), false, nullptr, ETeleportType::TeleportPhysics);
+    Speaker->SetLogicSpot(Speaker->GetActorLocation());
+    Speaker->NoteLogicDrawn(Speaker->GetActorLocation());
+    Witness->ForgetNoticed();
+    if (!TestFalse(TEXT("the speaker is now outside perception"), Witness->Sees(Speaker))) return false;
+    const auto Requests = [&]() { return Mixer->AcksByCode.FindRef(ei::acks::NPC_AGGRESSION); };
+    const int32 Before = Requests();
+    UEIAudioSubsystem::SayRemark(Speaker, ei::acks::NPC_AGGRESSION);
+    TestEqual(TEXT("a stranger far away stays silent"), Requests(), Before);
+    Witness->RestoreNoticed(Speaker);
+    UEIAudioSubsystem::SayRemark(Speaker, ei::acks::NPC_AGGRESSION);
+    TestEqual(TEXT("a remembered speaker needs no second distance test"), Requests(), Before + 1);
+    Speaker->bScriptHidden = true;
+    const int32 Heard = Requests();
+    UEIAudioSubsystem::SayRemark(Speaker, ei::acks::NPC_AGGRESSION);
+    TestEqual(TEXT("a script can hide the remembered speaker"), Requests(), Heard);
+    Speaker->bScriptHidden = false;
+    Witness->ForgetNoticed();
+    UEIAudioSubsystem::SayRemark(Speaker, ei::acks::NPC_AGGRESSION);
+    TestEqual(TEXT("forgetting the speaker ends that admission"), Requests(), Heard);
+    TestFalse(TEXT("a private kill cannot use the noticed NPC path"), UEIAudioSubsystem::HearRemark(Pack[3], ei::acks::NPC_KILL));
+    TestFalse(TEXT("a reaction cannot request item sounds"), UEIAudioSubsystem::HearRemark(Speaker, ei::acks::WEAPON_CRITICAL));
+    TestFalse(TEXT("a missing speaker cannot react"), UEIAudioSubsystem::HearRemark(nullptr, ei::acks::NPC_KILL));
     return !HasAnyErrors();
 }
 #endif

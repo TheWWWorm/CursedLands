@@ -2,6 +2,9 @@
 #include "EICoopInternal.h"
 #include "EIBeltCast.h"
 #include "EICoopGameMode.h"
+#include "EICoopReplica.h"
+#include "EICoopViewWire.h"
+#include "EIGameData.h"
 #include "Dom/JsonObject.h"
 #include "EIArenaState.h"
 #include "EIUnit.h"
@@ -163,16 +166,16 @@ bool FEICoopCombatTargetScopeTest::RunTest(const FString &Parameters)
     Caster->Buffs.erase("feeblemind");
     TestEqual(TEXT("CL-387 guest gate is the host's"), EICoopBridge::CanCombatCommand(Caster, Target, Spell),
               EIBeltCast::OrderSpell(*Caster, TEXT("healing"), Target, nullptr, false, true).bOk);
-    // CL-388: the aimed belt use (the host's CastOn and a guest's GuestAimedBelt both run EIBeltCast::Order) obeys the
+    // CL-388: the aimed belt use (the host's CastOn and a guest's GuestAimedBelt both run EIBeltCast::OrderBelt) obeys the
     // holder's script block in the shared order; before, only the host's caller asked Obeys.
     const FString Potion = TEXT("tiny potion 1");
     Caster->QuickItems = {Potion};
     if (TestTrue(TEXT("CL-388 the holder's potion on itself passes the shared belt gate"),
-                 EIBeltCast::Order(*Caster, Potion, Caster, nullptr, false, true).bOk))
+                 EIBeltCast::OrderBelt(*Caster, Potion, Caster, nullptr, false, true).bOk))
     {
         Caster->bScriptBlocked = true;
         TestFalse(TEXT("CL-388 a script-held holder's aimed belt use is refused by the shared order"),
-                  EIBeltCast::Order(*Caster, Potion, Caster, nullptr, false, true).bOk);
+                  EIBeltCast::OrderBelt(*Caster, Potion, Caster, nullptr, false, true).bOk);
         Caster->bScriptBlocked = false;
     }
     Caster->QuickItems.Reset();
@@ -213,6 +216,86 @@ bool FEICoopCombatTargetScopeTest::RunTest(const FString &Parameters)
     Board->bFighting = false;
     TestFalse(TEXT("noncombat board refuses Attack"), EICoopBridge::CanCombatCommand(Caster, Target, Attack));
     return true;
+}
+
+// GH-367. Ending Strength or Weakness at death rescales all six body parts. Their combined
+// damage can exceed the old maximum. The actual death row must still reach a living replica.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopLethalBuffTest, "CursedLands.Coop.Combat.LethalBuff",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopLethalBuffTest::RunTest(const FString& Parameters)
+{
+    UGameInstance* Game = nullptr;
+    if (GEngine) for (const auto& Context : GEngine->GetWorldContexts())
+        if (UWorld* Open = Context.World(); Open && Open->GetGameInstance()) { Game = Open->GetGameInstance(); break; }
+    if (!TestNotNull(TEXT("game instance with original stats"), Game)) return false;
+    auto* Data = Game->GetSubsystem<UEIGameDataSubsystem>();
+    if (!TestTrue(TEXT("base campaign data"), Data && Data->IsOpen())) return false;
+    const auto Init = UWorld::InitializationValues().AllowAudioPlayback(false)
+        .CreatePhysicsScene(true).CreateNavigation(false).CreateAISystem(false);
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false, NAME_None, nullptr, true, ERHIFeatureLevel::Num, &Init);
+    if (!TestNotNull(TEXT("isolated combat world"), World)) return false;
+    GEngine->CreateNewWorldContext(EWorldType::Game).SetCurrentWorld(World);
+    World->SetGameInstance(Game);
+    ON_SCOPE_EXIT { GEngine->DestroyWorldContext(World); World->DestroyWorld(false); };
+    using Decision = ei::coopview::Decision;
+    int64 Id = 40;
+    for (int32 Owner : {0, 1, -1, -2})
+    {
+        ++Id;
+        const FString Case = FString::Printf(TEXT("player %d "), Owner);
+        const FString Prototype = Owner >= 0 ? TEXT("Human Hero") : TEXT("OgreGipatF7");
+        const auto Stats = Data->UnitStats(Prototype);
+        auto* Target = World->SpawnActor<AEIUnit>(FVector(Id * 300, 0, 100), FRotator::ZeroRotator);
+        auto* Replica = World->SpawnActor<AEICoopReplica>();
+        if (!TestTrue(*(Case + TEXT("actors and stats")), Target && Replica && Stats.bFound)) return false;
+        Target->Prototype = Prototype;
+        Target->bPlayerUnit = Owner >= 0;
+        Target->ApplyStats(Stats);
+        Target->SpawnRecord.Template = Stats.Figure;
+        Target->SpawnRecord.Complexion = Stats.Complexion;
+        if (!TestTrue(*(Case + TEXT("original body and figure")), !Target->Body.empty &&
+            Target->SetupFigure(Stats.Figure, TEXT("default0"), Stats.Complexion, {}))) return false;
+        ei::spells::Buff Buff;
+        Buff.ticks = 100;
+        Buff.hpMul = Owner == 1 ? .75f : 1.5f;
+        Target->AddBuff(Owner == 1 ? "weakness" : "strength", Buff);
+        const float Boosted = Target->Stats.MaxHP;
+        TestFalse(*(Case + TEXT("the effect changed the maximum")), FMath::IsNearlyEqual(Boosted, Stats.MaxHP));
+        const int32 Player = FMath::Max(Owner, -1);
+        FEICoopSpawn First;
+        First.View = EICoopViewWire::Capture(*Target, Id, Player);
+        First.Motion = EICoopViewWire::CaptureMotion(*Target, Id, 1);
+        if (!TestTrue(*(Case + TEXT("initial live view")), Replica->Initialize(First, 3, 1) &&
+            Replica->ReadView() && Replica->ReadView()->alive)) return false;
+        if (Owner == -2) Target->Kill(ei::anim::BlowSide::Front);
+        else Target->TakeDamage(Boosted * 1.5f, FDamageEvent(), nullptr, nullptr);
+        TestFalse(*(Case + TEXT("lethal blow on the authority")), Target->IsAlive());
+        TestTrue(*(Case + TEXT("the maximum returned")), FMath::IsNearlyEqual(Target->Stats.MaxHP, Stats.MaxHP));
+        TestEqual(*(Case + TEXT("dead unit health")), Target->HP, 0.f);
+        auto Meta = EICoopViewWire::Capture(*Target, Id, Player);
+        Meta.Version = 2;
+        const FEICoopMotion Lethal = EICoopViewWire::CaptureMotion(*Target, Id, 2);
+        TestTrue(*(Case + TEXT("valid death pose")), Lethal.Dead && !Lethal.Clip.IsEmpty() && EICoopViewWire::ValidPose(Lethal));
+        // The last hit can arrive before or after the change to the maximum.
+        if (Owner >= 0)
+            TestTrue(*(Case + TEXT("death buffered")), Replica->ApplyViewMotion(3, 2, Lethal) == Decision::QueuedFutureMetadata);
+        TestTrue(*(Case + TEXT("new maximum received")), Replica->ApplyViewMetadata(3, Meta) == Decision::Accepted);
+        if (Owner < 0)
+            TestTrue(*(Case + TEXT("death accepted")), Replica->ApplyViewMotion(3, 2, Lethal) == Decision::Accepted);
+        const auto* View = Replica->ReadView();
+        TestTrue(*(Case + TEXT("dead for selection and interaction")), View && !View->alive && View->health == 0.f);
+        TestTrue(*(Case + TEXT("the shown figure fell")), Replica->Dead && Replica->HP == 0.f &&
+            Replica->Figure && Replica->Figure->CurrentClip() == Lethal.Clip);
+        Target->SetCoopScale(1.25f, 1.f);
+        TestEqual(*(Case + TEXT("still dead after a scale change")), Target->HP, 0.f);
+        if (Owner >= 0)
+        {
+            Target->Rise(Target->Stats.MaxHP);
+            TestTrue(*(Case + TEXT("revival restores health")), Target->IsAlive() &&
+                FMath::IsNearlyEqual(Target->HP, Target->Stats.MaxHP, .01f));
+        }
+    }
+    return !HasAnyErrors();
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEIBodySeveringTest, "CursedLands.Campaign.Combat.BodySevering",

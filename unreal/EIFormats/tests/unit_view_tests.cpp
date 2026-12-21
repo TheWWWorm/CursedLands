@@ -11,6 +11,8 @@ ei::unitview::Record unitViewFixture() {
 }
 EI_TEST_CASE(unitViewOwnership,"Unit view owned selection and advisory action availability") {
     using namespace ei::unitview;auto view=unitViewFixture();
+    CHECK(controlledBy(0,0));CHECK(controlledBy(7,7));CHECK(!controlledBy(0,7));
+    CHECK(!controlledBy(-1,-1));CHECK(!controlledBy(-1,0));CHECK(!controlledBy(0,-1));
     CHECK(canSelectOwned(view,1,1));CHECK(!canSelectOwned(view,0,1));CHECK(canInspect(view,1));
     CHECK(!canSelectOwned(view,1,2));CHECK(!canInspect(view,2));
     CHECK(canRequest(view,1,1,Action::Cast));view.enabledActions &= uint8_t(~bit(Action::Cast));

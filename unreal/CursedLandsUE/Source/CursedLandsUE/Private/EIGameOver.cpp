@@ -2,6 +2,7 @@
 // script_game_over; ui/game_hud.gd _show_game_over) on AEIPlayGameMode.
 #include "EISaveScreens.h"
 #include "EIPlayGameMode.h"
+#include "EIServer.h"
 #include "EILmp.h"
 
 #include "Dom/JsonObject.h"
@@ -183,7 +184,7 @@ void AEIPlayGameMode::GameOver(const FString& TitleKey, const FString& TextKey, 
 	if (EICoopSessionIdentity::MenuSession())
 	{
 		// GameHUD._show_coop_game_over on every peer: not paused, the host loads.
-		ShowCoopGameOver(TitleKey, TextKey);
+		if (!EIServer::Requested()) ShowCoopGameOver(TitleKey, TextKey);
 		if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this))
 		{
 			Session->ShowGameOverToGuests(TitleKey, TextKey);

@@ -118,6 +118,16 @@ struct FProjectilePairSample
 	bool IsDirect() const { return Stage.EndsWith(TEXT("_direct")); }
 	bool GuestShoots() const { return Stage.StartsWith(TEXT("guest_")); }
 };
+// GH-366. Measure the same crossing on the authority and on the displayed replica.
+struct FBridgeWalkSample
+{
+	TWeakObjectPtr<AActor> Walker;
+	TWeakObjectPtr<AEILever> Bridge;
+	int32 Samples = 0;
+	double MinAlong = 1.e6, MaxAlong = -1.e6, Below = 0, Above = 0, FigureError = 0, Step = 0, PrevZ = 0;
+	void Observe();
+};
+
 struct FEnemyBarPairSample
 {
 	TArray<TWeakObjectPtr<AEIUnit>> HostActors;
@@ -199,6 +209,10 @@ struct FCoopMenuDriverState
 	double StrikeLegDelta = 0, StrikeChestError = 0;
 	FCombatFeedbackSample CombatFeedback;
 	FEnemyBarPairSample EnemyBars;
+	TArray<int64> LethalIds;
+	TWeakObjectPtr<AEIUnit> Shaman, SupportAlly;
+	int32 CalmBefore = 0, SpellsBefore = 0;
+	FBridgeWalkSample BridgeWalk;
 	FString CoverAckMode;
 	bool bReleaseInputCover = false;
 	// GH-316: "autohero": a guest asked for its hero takes the default pick (its name's hero) while waiting in game.
@@ -248,8 +262,11 @@ int64 OwnHeroEntity(AEICoopSessionPlayerController* PC);
 AActor* OwnHero(UGameInstance* Instance, UWorld* World);
 FBox EnemyBarModelBounds(const UEIFigureComponent& Figure);
 void FocusEnemyBarPair(AEICameraPawn& Camera, const AActor& Left, const AActor& Right);
+bool StageSupportCast(FCoopMenuDriverState& D, AEIPlayGameMode& Mode);
+bool StageLethalParty(FCoopMenuDriverState& D, AEIPlayGameMode& Mode);
+bool RecordLethalParty(FCoopMenuDriverState& D, UWorld* World, AEICoopSessionPlayerController* PC, const FString& Tag);
 bool StageEnemyBarPair(FEnemyBarPairSample& S, AEIPlayGameMode& Mode, AEICameraPawn& Camera);
-bool ReadEnemyBarPairIds(const TArray<TSharedPtr<FJsonValue>>& Chats, TArray<int64>& Ids);
+bool ReadActorTrio(const TArray<TSharedPtr<FJsonValue>>& Chats, const FString& Prefix, TArray<int64>& Ids);
 bool StageImmediateSpell(FCoopMenuDriverState& D, AEIPlayGameMode& Mode, const FString& Stage);
 int64 ProjectileTarget(AEICoopSessionPlayerController& PC, const FString& Stage);
 void ObserveProjectile(FProjectilePairSample& Sample, UWorld& World, AEICoopSessionPlayerController* Guest);
@@ -266,6 +283,7 @@ void RecordPool(FCoopMenuDriverState& D, UWorld* World, const FString& Stage,
 bool ChestPixel(const APlayerController& PC, const AEILever& Chest, FVector2D& Pixel);
 bool Holds(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& What);
 void Record(FCoopMenuDriverState& D, const FString& Key, double Value);
+void RecordFieldLog(FCoopMenuDriverState& D, const FString& Pre, const AEIHUD& Hud);
 void HeroFields(FCoopMenuDriverState& D, const FString& Prefix, const AEIUnit* U, UWorld* World);
 void CharacterFields(FCoopMenuDriverState& D, const FString& Prefix, const FEICharacterView* U, UWorld* World);
 // Same probe picks on both seats. Only the approach fixture can use a foe before it comes into view.
@@ -279,13 +297,16 @@ struct FNearProbe
 FNearProbe NearestProbeUnit(APlayerController* Local, ENearProbe Kind);
 int64 PickEntity(FCoopMenuDriverState& D, UEICoopFrontend* Fe, const FString& Spec, AEICoopSessionPlayerController* PC);
 bool UnitPixel(const APlayerController* PC, const AActor* A, FVector2D& Out);
-bool BodyPixel(const APlayerController* PC, const class AEIUnit* Body, FVector2D& Out);
+bool ClickUnitPixel(const AEICampaignViewController* PC, const AActor* Body, uint64 Key, FVector2D& Out);
 bool RunLmpWriteCommand(FCoopMenuDriverState& D, UEICoopFrontend* Fe, AEIPlayGameMode* Mode,
 	const FString& Cmd, const FString& Rest, FString& Result);
 bool RunPadPageCommand(FCoopMenuDriverState& D, UGameInstance* Instance, const FString& Cmd, const FString& Rest, FString& Result);
-bool RunPadTargetCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEICoopSessionPlayerController* PC, const FString& Cmd,
+bool RunPadTargetCommand(FCoopMenuDriverState& D, UGameInstance* Instance, const FString& Cmd,
 	const FString& Rest, FString& Result);
 bool RunScienceCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGameMode* Mode,
+	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result);
+bool PointingAtLever(AEICampaignViewController& Seat, const AEILever& Lever, float& X, float& Y);
+bool RunBridgeCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGameMode* Mode,
 	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result);
 bool RunChestCommand(FCoopMenuDriverState& D, UGameInstance* Instance, AEIPlayGameMode* Mode,
 	AEICoopSessionPlayerController* PC, const FString& Cmd, const FString& Rest, FString& Result);

@@ -426,6 +426,12 @@ inline BindingPresentation bindingPresentation(const Bindings& Map,const std::st
     return P;
 }
 
+// PadInput._input: an actual initial key press takes ownership from a pad, including over a menu.
+inline bool keyboardTakesOver(bool pressed, bool repeat, bool bridge)
+{
+    return pressed && !repeat && !bridge;
+}
+
 enum class Route
 {
     Ui,
@@ -456,6 +462,19 @@ struct Held
     Route route = Route::Ui;
     uint64_t token = 0;
 };
+// An owned neutral sample or release is accepted but does not take control from the mouse.
+struct InputResult {
+    bool accepted = false, activated = false;
+    operator bool() const { return accepted; }
+};
+
+inline bool significantAxis(int index, double value, const Config& config)
+{
+    return index >= 0 && index < 6 && std::isfinite(value) &&
+           std::abs(value) >= std::max(deadzone(config.movementDeadzone), .3) &&
+           (index < 4 || value >= TriggerOn);
+}
+
 class State
 {
   public:
@@ -513,10 +532,11 @@ class State
         device = id;
         return true;
     }
-    void active()
+    InputResult active()
     {
         driving = true;
         mouseRun = 0;
+        return {true, true};
     }
     void press(const std::string &action, double now, Route route, uint64_t token)
     {
@@ -541,17 +561,15 @@ class State
             events.push_back({action, Phase::Tap, h.route, h.token, false, doubled});
         }
     }
-    bool button(int id, const std::string &button, bool pressed, double now, Route route, uint64_t token = 0)
+    InputResult button(int id, const std::string &button, bool pressed, double now, Route route, uint64_t token = 0)
     {
         if (!config.enabled)
         {
             deactivate();
-            return false;
+            return {};
         }
         if (!owns(id, pressed))
-            return false;
-        if (pressed)
-            active();
+            return {};
         const std::string action = button == "UP"           ? "up"
                                    : button == "DOWN"       ? "down"
                                    : button == "LEFT"       ? "left"
@@ -562,21 +580,20 @@ class State
             press(action, now, route, token);
         else
             release(action, now);
-        return true;
+        return pressed ? active() : InputResult{true, false};
     }
-    bool axis(int id, int index, double value, double now, Route route, uint64_t token = 0)
+    InputResult axis(int id, int index, double value, double now, Route route, uint64_t token = 0)
     {
         if (index < 0 || index > 5 || !std::isfinite(value) || !config.enabled)
         {
             if (!config.enabled)
                 deactivate();
-            return false;
+            return {};
         }
         const bool trigger = index >= 4;
-        const bool significant = std::abs(value) >= std::max(deadzone(config.movementDeadzone), .3) &&
-                                 (!trigger || value >= TriggerOn);
+        const bool significant = significantAxis(index, value, config);
         if (!owns(id, significant))
-            return false;
+            return {};
         if (trigger)
         {
             const int t = index - 4;
@@ -584,8 +601,8 @@ class State
             if (!triggers[t] && v >= TriggerOn)
             {
                 triggers[t] = true;
-                active();
                 press(bindings.count(t ? "RT" : "LT") ? bindings[t ? "RT" : "LT"] : "", now, route, token);
+                return active();
             }
             else if (triggers[t] && v <= TriggerOff)
             {
@@ -604,9 +621,9 @@ class State
             if (index == 3)
                 axes[1].y = value;
             if (significant)
-                active();
+                return active();
         }
-        return true;
+        return {true, false};
     }
     void tick(double now, double realSeconds)
     {

@@ -33,7 +33,8 @@ struct FPageState
 	int32 Aggression = -1;
 	int32 Gait = INDEX_NONE;
 	std::vector<ei::unitview::KnownSpell> Spells;
-	FString PendingSpell, PendingBelt;
+	FString PendingSpell;
+	int32 PendingBeltSlot = INDEX_NONE;
 	TSharedPtr<const FEIEquipmentView> Equipment;
 	bool bInventory = true, bSideQuests = false, bSave = true, bLoad = true;
 	bool bChat = false, bPlayers = false;

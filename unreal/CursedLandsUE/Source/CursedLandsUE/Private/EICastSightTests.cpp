@@ -6,6 +6,7 @@
 #include "EIFormats_fog.h"
 #include "EIGameData.h"
 #include "EIGridNav.h"
+#include "EIHostilitySubsystem.h"
 #include "EISpells.h"
 #include "EIUnit.h"
 #include "EIUnitAI.h"
@@ -68,7 +69,7 @@ bool FEICastSightTest::RunTest(const FString& Parameters)
 	Ground.costOf.fill(2);
 	Ground.ground.assign(32 * 32, 0);
 
-	const auto Run = [&](bool bClosed, bool bPlayerCaster)
+	const auto Run = [&](bool bClosed, bool bPlayerCaster, bool bSupport = false)
 	{
 		const FString Label = FString::Printf(TEXT("%s, %s gate"), bPlayerCaster ? TEXT("party caster") : TEXT("NPC caster"),
 			bClosed ? TEXT("closed") : TEXT("open"));
@@ -126,6 +127,34 @@ bool FEICastSightTest::RunTest(const FString& Parameters)
 		auto* AI = Caster ? Cast<AEIUnitAI>(Caster->GetController()) : nullptr;
 		if (!TestTrue(Label + TEXT(": caster, foe and controller"), AI && Foe)) return;
 		Foe->SetSide(3);
+		if (bSupport)
+		{
+			// GH-368. The zone7 shaman's Strength reaches 10 m. Its recipient 12 m away
+			// is a friend. Spotting a hostile must change gait on this very same path.
+			auto* Friend = Spawn(2425.0, false, false);
+			auto* Hostility = UEIHostilitySubsystem::Get(World);
+			if (!TestTrue(TEXT("friendly recipient and hostility net"), Friend && Hostility &&
+				Caster->RelationToSide(Friend->Side) == 0)) return;
+			if (Caster->HostilityId < 0) Hostility->Register(Caster);
+			Hostility->RestoreMask(Caster, {Foe->Side});
+			if (!TestTrue(TEXT("candidate really is hostile"), AI->IsHostile(Foe))) return;
+			Caster->bRunning = true; // do not inherit a previous run
+			AI->OrderCast(TEXT("strength{d2}"), Friend, Friend->GetActorLocation());
+			AI->bAiCast = true;
+			AI->AiCastFrom = AEIUnitAI::EAiFrom::Calm;
+			TestFalse(TEXT("no enemy noticed yet"), AI->HasNoticedHostile());
+			AI->CastTick(ei::play::LogicTick);
+			TestFalse(TEXT("walk to the ally while calm"), Caster->bRunning);
+			TestTrue(TEXT("approaching the ally"), AI->IsCasting() && AI->ActTarget() == Friend &&
+				AI->GetMoveStatus() == EPathFollowingStatus::Moving);
+			AI->NoticeThreat(Foe);
+			TestTrue(TEXT("a real hostile was noticed"), AI->HasNoticedHostile());
+			AI->CastTick(ei::play::LogicTick);
+			TestTrue(TEXT("run after noticing the hostile"), Caster->bRunning);
+			TestTrue(TEXT("keep the order and path"), AI->IsCasting() && AI->ActTarget() == Friend &&
+				AI->GetMoveStatus() == EPathFollowingStatus::Moving && AI->CastOrders == 1 && AI->CastsStarted == 0);
+			return;
+		}
 		if (bClosed) Nav->ObjectMorph(Gate.nid, 1.0f);
 		TestEqual(Label + TEXT(": nobody stands in the gate"), Nav->Displaced, 0);
 		const bool bClear = AI->CastSightClear(TEXT("lightning"), Foe, Foe->GetActorLocation());
@@ -165,6 +194,7 @@ bool FEICastSightTest::RunTest(const FString& Parameters)
 			AddError(Label + TEXT(": the held AI cast keeps its foe while it walks"));
 		}
 	};
+	Run(false, false, true);
 	Run(false, false);
 	Run(true, false);
 	Run(true, true);  // the party's own cast is not under the AI's CanActFrom here (GH-303 is the NPC's)

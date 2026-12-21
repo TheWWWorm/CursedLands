@@ -33,6 +33,7 @@ inline FVector ToUnreal(const ei::Vec3& V) { return FVector(V.x * 100.0, -V.y * 
 // EIFormats' UTF-8 strings <-> FString.
 inline std::string Utf8(const FString& S) { return std::string(TCHAR_TO_UTF8(*S)); }
 inline FString Wide(const std::string& S) { return UTF8_TO_TCHAR(S.c_str()); }
+ei::Image LoadObjectDetail(const std::string& Name);
 std::vector<std::string> PackWornItems(const TArray<FString>& Items, const TArray<float>& Wear);
 
 // The figure materials (opaque, and alpha-tested for masked textures).
@@ -69,6 +70,8 @@ struct FMeshInput
 	// halves and bytes (BuildMesh, the single LOD path: land has no far LOD). A packed
 	// atlas row's half-float V is off by up to AtlasCount / 4 texels of a 48-texel tile at V >= 0.5.
 	bool bPrecise = false;
+	// Unremapped UV0 drives the normal maps of profiled scenery.
+	bool bUVTangents = false;
 };
 
 // The LOD 1 screen size where an error of ErrorCm projects to PixelThreshold

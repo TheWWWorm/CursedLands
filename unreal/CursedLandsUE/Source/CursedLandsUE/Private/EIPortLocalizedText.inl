@@ -1,5 +1,6 @@
 // EN / RU / DE of the port-extra surfaces, the remake's RemakeText where it has them.
 	{TEXT("Camera style"), TEXT("Тип камеры"), TEXT("Kamerastil")},
+	{TEXT("NPC"), TEXT("НИП"), TEXT("NSC")},
 	{TEXT("Yes"), TEXT("Да"), TEXT("Ja")},
 	{TEXT("No"), TEXT("Нет"), TEXT("Nein")},
 	// A moved Godot quick or auto save with no game text to name it (PAR-9a45d29).
@@ -25,9 +26,12 @@
 	{TEXT("Section previews on the world map"), TEXT("Превью областей на карте мира"), TEXT("Gebietsvorschau auf der Weltkarte")},
 	{TEXT("Pointing at an explored section of the world map shows its map under its name. Off: the name and quests only, as the original."), TEXT("При наведении на исследованную область карты мира под её названием показывается её карта. «Выкл.»: только название и задания, как в оригинале."), TEXT("Zeigt beim Zeigen auf ein erkundetes Gebiet der Weltkarte dessen Karte unter dem Namen. Aus: nur Name und Aufträge, wie im Original.")},
 	{TEXT("Video memory in use: %d of %d MB."), TEXT("Используется видеопамяти: %d из %d МБ."), TEXT("Belegter Grafikspeicher: %d von %d MB.")},
-	{TEXT("Lowered to fit the video memory for this session."), TEXT("Понижено на этот сеанс, чтобы хватило видеопамяти."), TEXT("Für diese Sitzung gesenkt, damit der Grafikspeicher reicht.")},
-	{TEXT("Video memory is nearly full: shadow quality lowered."), TEXT("Видеопамять почти заполнена: качество теней понижено."), TEXT("Der Grafikspeicher ist fast voll: Schattenqualität gesenkt.")},
-	{TEXT("Video memory is nearly full: HD textures are off from the next area."), TEXT("Видеопамять почти заполнена: текстуры высокой чёткости отключатся со следующей зоны."), TEXT("Der Grafikspeicher ist fast voll: HD-Texturen sind ab dem nächsten Gebiet aus.")},
+	{TEXT("Auto VRAM limits"), TEXT("Автоснижение качества"), TEXT("Auto. VRAM-Limits")},
+	{TEXT("When video memory runs low, reduce shadows for this session, then turn off HD textures from the next area. Your saved choices stay the same. Turn this off to remove the limits and warnings."), TEXT("При нехватке видеопамяти игра временно снижает качество теней, затем отключает HD-текстуры со следующей зоны. Сохранённые настройки не меняются. Выключите эту опцию, чтобы снять ограничения и отключить предупреждения."), TEXT("Bei knappem Grafikspeicher sinkt zuerst die Schattenqualität für diese Sitzung. Danach werden HD-Texturen ab dem nächsten Gebiet deaktiviert. Gespeicherte Einstellungen bleiben erhalten. Ausschalten hebt die Grenzen auf und beendet die Warnungen.")},
+	{TEXT("Shadow limit"), TEXT("Предел качества теней"), TEXT("Max. Schattenqualität")},
+	{TEXT("HD textures next area"), TEXT("HD в следующей зоне"), TEXT("HD im nächsten Gebiet")},
+	{TEXT("Low video memory. Shadows reduced. See Graphics > Advanced."), TEXT("Мало видеопамяти. Качество теней снижено. См. расширенные настройки графики."), TEXT("Wenig Grafikspeicher. Schatten reduziert. Siehe Erweiterte Grafik.")},
+	{TEXT("Low video memory. HD textures off from the next area. See Graphics > Advanced."), TEXT("Мало видеопамяти. Со следующей зоны HD-текстуры отключены. См. расширенные настройки графики."), TEXT("Wenig Grafikspeicher. HD-Texturen ab dem nächsten Gebiet aus. Siehe Erweiterte Grafik.")},
 	{TEXT("Video memory is already %d of %d MB in use. These settings need more and may make the game stutter; the game then lowers shadows and textures by itself. Save them?"), TEXT("Уже используется %d из %d МБ видеопамяти. Эти настройки требуют больше и могут вызвать подтормаживания; тогда игра сама понизит тени и текстуры. Сохранить их?"), TEXT("Es sind bereits %d von %d MB Grafikspeicher belegt. Diese Einstellungen brauchen mehr und können Ruckler verursachen; das Spiel senkt dann Schatten und Texturen selbst. Speichern?")},
 	{TEXT("A glowing outline around the character or usable object (lever, door, chest) under the pointer; with the second choice also around the selected characters. Off: the original look."), TEXT("Светящийся контур вокруг персонажа или предмета, которым можно воспользоваться (рычага, двери, сундука), под указателем; со вторым вариантом — и вокруг выбранных персонажей. «Выкл.»: оригинальный вид."), TEXT("Eine leuchtende Umrandung um die Figur oder das benutzbare Objekt (Hebel, Tür, Truhe) unter dem Zeiger; mit der zweiten Wahl auch um die ausgewählten Figuren. Aus: das Originalaussehen.")},
 	{TEXT("Glow on characters to talk to"), TEXT("Контур собеседников"), TEXT("Umrandung der Gesprächspartner")},

@@ -129,4 +129,9 @@ EI_TEST_CASE(testFieldActingIdentity,"field interaction accepts explicit own act
  CHECK(!fieldActorAllowed(3,2,1,1,true,false));
  CHECK(!fieldActorAllowed(0,2,1,1,true,true));
  CHECK(!fieldActorAllowed(3,2,-1,1,true,true));
+ CHECK(fieldActor(3,2,1,1,true,true)==FieldActor::Living);
+ CHECK(fieldActor(3,2,1,1,false,true)==FieldActor::Fallen);
+ CHECK(fieldActor(2,2,-1,1,false,true)==FieldActor::Fallen);
+ CHECK(fieldActor(3,2,2,1,false,true)==FieldActor::Invalid);
+ CHECK(fieldActor(3,2,1,1,false,false)==FieldActor::Invalid);
 }

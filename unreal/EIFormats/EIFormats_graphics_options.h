@@ -139,6 +139,7 @@ inline VramStep vramStep(VramCap& cap,int storedShadows,bool hdOn,int usageMb,in
 // The question before saving (Options' check mark): memory is already past VramWarnPercent and the new rows ask more
 // of it than the ones in force (a higher shadow level, HD textures, render scale, ray-traced lighting and the like).
 inline bool vramWarn(const std::map<std::string,int>& now,const std::map<std::string,int>& next,int usageMb,int budgetMb) {
+ if(const auto i=next.find("auto_vram");i!=next.end() && !i->second)return false;
  if(!vramHigh(usageMb,budgetMb,VramWarnPercent))return false;
  const auto at=[](const std::map<std::string,int>& m,const char* k){const auto i=m.find(k);return i==m.end()?0:i->second;};
  for(const char* k:{"q_shadows","gfx_hd_textures","render_scale","q_rt_lighting","rt_gi","rt_shadows","gfx_volumetric","gfx_grass","gfx_far_view","gfx_clouds","gfx_materials","gfx_detailed_heads"})

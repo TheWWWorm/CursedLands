@@ -71,6 +71,9 @@ Vec2 tileTurn(Vec2 p, int rotation);
 // terrain.gd TERRAIN_GUTTER: edge-extruded pixels around each 64 px tile of
 // the padded detail atlases (scaled with authored HD atlases); padded_atlas.
 constexpr int TerrainGutter = 8;
+// Extend the 48/64 visible square of each tile to its cell edges before filtering. The image may
+// hold several square 8 x 8 atlases stacked vertically. Only the working copy loses its old mips.
+void extendTileEdges(Image& atlas);
 // The remake's procedural textures (Gfx.noise: FastNoiseLite simplex smooth,
 // seed String.hash() & 0xffff of the key, seamless 256/512 px, mipmapped).
 struct NoiseSpec {
@@ -239,6 +242,10 @@ float highlightTerm(float nDotH, float nDotL, float roughness);
 // (1.2..4 texels per pixel) and distance (14..40 m).
 constexpr float ReliefSlopeClamp = 0.12f, ReliefSlopeGain = 2.0f;
 float reliefVisibility(float texelsPerPixel, float viewDistance);
+// Fingerprint of an atlas with authored tangent-normal and roughness data, empty for others.
+std::string_view detailFingerprint(std::string_view name);
+// Bounded UV slopes of the authored image for other profiled scenery, with linear mips.
+Image objectRelief(const Image& source, const Profile& profile);
 
 // ------------------------------------------------ gfx_weather_surfaces ------
 // surface_weather.gd: wetness rises to the rain in 18 s and dries in 80 s
@@ -375,6 +382,10 @@ inline bool upscaleReplacement(int replacementWidth, int originalWidth) { return
 constexpr float UpscaleKeepRing = 0.5f;
 float lanczos2(float x);
 Image upscale2x(const Image& source, bool wrap);
+// Restore authored detail in a 2x prediction, in place, before compositing and mip generation.
+void reconstruct2x(const Image& source, Image& prediction, bool wrap);
+// The authored chain starts at level 1. Keep the 2x image for close-ups only.
+void authoredMips2x(Image& enlarged, Image authored, bool alphaIsCoverage = true);
 // upscale2x in row bands, for a caller's own workers (the atlas layers' bands share one ParallelFor: threads started
 // inside the engine's task workers were starved). The source must outlive it; run() bands may run concurrently, each
 // output row once; take() after all. upscale2x(source, wrap) is run(0, rows()) on one thread.

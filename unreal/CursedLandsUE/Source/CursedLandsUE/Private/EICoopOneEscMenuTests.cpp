@@ -3,9 +3,9 @@
 // kept the host's AEIPlayGameMode::OpenEscMenu / CloseEscMenu and a guest copy (GuestOpenMenu, GuestEnsureMenus,
 // GuestCloseMenu) without the BuildVersion footer, the refused boards (an LMP game's Save and Load, issue 142), the
 // shader warm-up guard, a modal frame that counts as the menu, or the pointer. Both seats now run
-// FieldEnsureEscMenu / FieldOpenEscMenu / FieldCloseEscMenu (EISaveMenus.cpp) on their own widgets (SeatEscSlots).
+// FieldEnsureEscMenu / FieldOpenEscMenu / FieldCloseEscMenu (EISaveMenus.cpp) on their own widgets (SeatScreens).
 #include "EICoopSessionPlayerController.h"
-#include "EIEscSeat.h"
+#include "EISeatScreens.h"
 #include "EIGamepadRing.h"
 #include "EIGamepadSubsystem.h"
 #include "EIText.h"
@@ -60,8 +60,8 @@ bool FEICoopOneEscMenuTest::RunTest(const FString& Parameters)
     const auto Run = [&](AEICampaignViewController& Seat, const TCHAR* Name) -> bool
     {
         const auto Say = [Name](const TCHAR* What) { return FString::Printf(TEXT("%s: %s"), Name, What); };
-        FEIEscSeatSlots S;
-        if (!TestTrue(*Say(TEXT("the seat names its menu")), Seat.SeatEscSlots(S) && S.Valid())) return false;
+        FEISeatScreens S;
+        if (!TestTrue(*Say(TEXT("the seat names its menu")), Seat.SeatScreens(S) && S.Valid())) return false;
         Seat.SetShowMouseCursor(false);
         Seat.FieldOpenEscMenu();
         if (!TestTrue(*Say(TEXT("the signpost, its box and its version footer are built")),
@@ -74,8 +74,17 @@ bool FEICoopOneEscMenuTest::RunTest(const FString& Parameters)
         const TSharedPtr<FEIFrozenFrame> Frame = *S.Frame;
         Seat.FieldOpenEscMenu();
         TestTrue(*Say(TEXT("a second open keeps the menu and its frame")), (*S.Menu)->Opens == Opens && *S.Frame == Frame);
+        TestTrue(*Say(TEXT("the pad and keyboard address the same menu and its question")),
+            Seat.FieldEscMenu() == *S.Menu && Seat.FieldEscQuestion() == *S.Box);
+        Seat.FieldCoverEsc(true);
+        TestTrue(*Say(TEXT("a confirmation covers this signpost")), (*S.Menu)->IsCovered());
+        Seat.FieldCoverEsc(false);
+        TestFalse(*Say(TEXT("cancel uncovers this signpost")), (*S.Menu)->IsCovered());
         bool bAnswered = false, bYes = true;
         (*S.Box)->Ask(TEXT("quit"), TEXT("quit_msg"), false, [&bAnswered, &bYes](bool bAnswer) { bAnswered = true; bYes = bAnswer; });
+        TestFalse(*Say(TEXT("a quit prompt is never a zone exit")), Seat.IsLeaveBoxUp());
+        Seat.AnswerLeaveBox(false);
+        TestTrue(*Say(TEXT("a leave answer cannot reply to the quit prompt")), !bAnswered && (*S.Box)->IsUp());
         Seat.FieldCloseEscMenu();
         TestTrue(*Say(TEXT("closed: the signpost down, the frame let go")),
             !Seat.FieldEscMenuUp() && !(*S.Menu)->IsUp() && !S.Frame->IsValid());
@@ -85,8 +94,8 @@ bool FEICoopOneEscMenuTest::RunTest(const FString& Parameters)
     };
 
     if (!Run(*Host, TEXT("host"))) return false;
-    FEIEscSeatSlots HostSlots;
-    Host->SeatEscSlots(HostSlots);
+    FEISeatScreens HostSlots;
+    Host->SeatScreens(HostSlots);
     TestFalse(TEXT("host: the campaign mode allows Save and Load"),
         (*HostSlots.Menu)->IsLocked(SaveBoard) || (*HostSlots.Menu)->IsLocked(LoadBoard));
     TestNotNull(TEXT("host: its Save / Load screen built beside the signpost"), HostSlots.SaveLoad ? HostSlots.SaveLoad->Get() : nullptr);
@@ -96,14 +105,14 @@ bool FEICoopOneEscMenuTest::RunTest(const FString& Parameters)
     TestFalse(TEXT("host: the mode's close is the shared close"), Mode->IsEscMenuOpen() || Host->FieldEscMenuUp());
 
     if (!Run(*Guest, TEXT("guest"))) return false;
-    FEIEscSeatSlots GuestSlots;
-    Guest->SeatEscSlots(GuestSlots);
+    FEISeatScreens GuestSlots;
+    Guest->SeatScreens(GuestSlots);
     TestNull(TEXT("guest: no Save / Load screen of its own"), GuestSlots.SaveLoad);
-    Guest->GuestOpenMenu();
-    TestTrue(TEXT("guest: its open is the shared open"), Guest->GuestMenuUp() && Guest->FieldEscMenuUp());
+    Guest->FieldOpenEscMenu();
+    TestTrue(TEXT("guest: its open is the shared open"), GuestSlots.EscUp() && Guest->FieldEscMenuUp());
     TestFalse(TEXT("guest: a network game's menu leaves the world running"), World->IsPaused());
-    Guest->GuestCloseMenu();
-    TestFalse(TEXT("guest: its close is the shared close"), Guest->GuestMenuUp());
+    Guest->FieldCloseEscMenu();
+    TestFalse(TEXT("guest: its close is the shared close"), Guest->FieldEscMenuUp());
     Guest->GuestState.bLmp = false;
     TestFalse(TEXT("guest: outside LMP its Save and Load boards are open"),
         (*GuestSlots.Menu)->IsLocked(SaveBoard) || (*GuestSlots.Menu)->IsLocked(LoadBoard));
@@ -149,8 +158,8 @@ bool FEICoopOneEscPadHintsTest::RunTest(const FString& Parameters)
         TArray<TPair<FString, FString>> Hints;
         TestFalse(*Say(TEXT("no hints without the signpost")), EIGamepadRing::EscHints(World, *Pad, Hints) || Hints.Num());
         PC->FieldOpenEscMenu();
-        FEIEscSeatSlots S;
-        if (!TestTrue(*Say(TEXT("the seat's signpost is built")), PC->SeatEscSlots(S) && S.Valid() && S.Menu->IsValid())) return false;
+        FEISeatScreens S;
+        if (!TestTrue(*Say(TEXT("the seat's signpost is built")), PC->SeatScreens(S) && S.Valid() && S.Menu->IsValid())) return false;
         // Where a frame is taken first the signpost comes up a frame later; open it as that frame would.
         if (!(*S.Menu)->IsUp()) (*S.Menu)->Open(nullptr);
         TestTrue(*Say(TEXT("the signpost is up")), (*S.Menu)->IsUp());

@@ -16,6 +16,7 @@
 #include "EIUnitAI.h"
 #include "EIFigureComponent.h"
 #include "EIUnitView.h"
+#include "EILmp.h"
 #include "EIFormats_coopcharacter.h"
 #include "EIFormats_unit_view.h"
 #include "Components/CapsuleComponent.h"
@@ -181,9 +182,7 @@ bool EICoopSessionCharacter::BuildNew(UEIGameDataSubsystem& Data,const FString& 
 }
 void EICoopSessionCharacter::Snapshot(const AEIUnit& Unit,FEISavedUnit& Saved) {
     Unit.SaveState(Saved);Saved.bGear=true;
-    Saved.Prototype=Unit.Prototype;Saved.MobName=Unit.MobName;
-    Saved.LookTemplate=Unit.SpawnRecord.Template;Saved.LookTexture=Unit.SpawnRecord.Texture;
-    Saved.LookParts=Unit.SpawnRecord.Parts;Saved.LookComplexion=Unit.SpawnRecord.Complexion;
+    EIUnitView::CaptureLook(Unit, Saved);
 }
 
 void EICoopSessionCharacter::ProjectFullRespawn(const AEIUnit& Unit, float DebtAdded, FEISavedUnit& Saved)
@@ -331,10 +330,10 @@ AEIUnit* EICoopSessionCharacter::DeployRecord(AEIPlayGameMode& Mode,int64 HumanO
         if(bGrid?!EINavQuery::Project(&Mode,nullptr,Goal,10.f,Spot,FVector(150,150,3000)):(LeaderAI&&!Path.IsValid()))continue;
         if(!bGrid&&Path.IsValid())Spot=Path->GetPathPoints().Last().Location;
         }
-        FEIUnitSpawn Spawn;Spawn.Prototype=Prototype;Spawn.Voice=Record.Voice;Spawn.Name=Record.MobName;Spawn.Template=Record.LookTemplate;
-        Spawn.Complexion=Record.LookComplexion;Spawn.bHasArmors=Spawn.bHasWeapons=true;
-        Spawn.bUsePrototypeFace = true;  // Campaign co-op keeps the hero's face through training and travel.
-        Spawn.Armors=Record.Armors;Spawn.Weapons=Record.Weapons;Spawn.QuickItems=Record.QuickItems;
+        FEIUnitSpawn Spawn;
+        EIUnitView::RestorePartyLook(Record, Spawn, EILmp::Active(&Mode));
+        Spawn.Voice=Record.Voice;
+        Spawn.QuickItems=Record.QuickItems;
         Spawn.Side=0;Spawn.Location=Spot;Spawn.Yaw=Candidate.Yaw;
         bool Failed=false;AEIUnit* Unit=AEIPlayGameMode::SpawnUnitIn(World,Spawn,true,&Failed);
         if(!Unit||Failed) {if(Unit)Unit->Destroy();Refuse(Error,TEXT("character_spawn_failed"));return nullptr;}
@@ -359,10 +358,7 @@ AEIUnit* EICoopSessionCharacter::DeployRecord(AEIPlayGameMode& Mode,int64 HumanO
         // CL-161 (session.gd: u.aggressive = m.aggressive): the hero's Aggressive / Defensive mode goes with it
         // through every travel, load and rejoin; the fresh actor's default would overwrite the record below.
         Unit->bAggressive=Record.bAggressive;
-        Unit->SaveState(Record);Record.bGear=true;
-        Record.Prototype=Prototype;Record.MobName=Unit->MobName;
-        Record.LookTemplate=Unit->SpawnRecord.Template;Record.LookTexture=Unit->SpawnRecord.Texture;
-        Record.LookParts=Unit->SpawnRecord.Parts;Record.LookComplexion=Unit->SpawnRecord.Complexion;
+        Snapshot(*Unit, Record);
         OutRecord=MoveTemp(Record);return Unit;
     }
     Refuse(Error,TEXT("character_placement_unavailable"));return nullptr;

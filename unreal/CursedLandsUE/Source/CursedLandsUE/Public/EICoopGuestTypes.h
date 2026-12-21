@@ -24,7 +24,14 @@ struct FEICoopGuestOrder
 	UPROPERTY() TArray<FString> List2;
 	// The camp's chosen character when it is one of the player's own companions (its entity), else 0: the hero.
 	UPROPERTY() int64 Character = 0;
-    UPROPERTY() TArray<int64> Selection; // field gait and aggression
+	UPROPERTY() TArray<int64> Selection;
+	// Serialize the ordered actors chosen by the seat. The first is also the speaker for a village interaction.
+	void SetActors(const TArray<uint64>& Units)
+	{
+		Selection.Reset(Units.Num());
+		for (uint64 Unit : Units) Selection.Add(int64(Unit));
+		Character = Selection.IsEmpty() ? 0 : Selection[0];
+	}
 	// A Click's pointer ground (Point, when bPoint) and the usable lever under it (its Nid, 0 none): CL-338.
 	UPROPERTY() bool bPoint = false;
 	UPROPERTY() int64 Lever = 0;
@@ -74,8 +81,12 @@ enum class EEICoopGuestEvent : uint8
 	MagicFx,            // Entity epoch, Entities the unit, A the code, Hours seconds strength, Numbers warn named (spells.gd "magicfx")
 	RunningSpells,      // Entity epoch, Names spell per row, Numbers kind caster target counter left ticks hit per row (caster and
 	                    // target index Entities, -1 none), Hours point xyz pos xyz dir xy radius per row (ONE-lasting-replay)
-	Smile               // Entity epoch; Entities {the unit} or none: Number the player whose party smiles (-1 every player's)
+	Smile,              // Entity epoch; Entities {the unit} or none: Number the player whose party smiles (-1 every player's)
 	                    // (SmileFaces "smile", PAR-b83b28f)
+	FieldLine,          // One live line for the player whose order is running, including its text colour
+	FieldLog,           // Entity epoch, A zone, FieldLines and the campaign's ordered trophy Names / Numbers
+	CastWait,           // Entity epoch, Entities {the caster} waiting for stamina on the commanding seat
+	Remark              // Entity epoch, Entities {noticed NPC}, Number reaction code. Separate from a private Ack.
 };
 
 USTRUCT()
@@ -96,6 +107,7 @@ struct FEICoopGuestEvent
 	UPROPERTY() TArray<float> Hours;
 	UPROPERTY() TArray<int64> Entities;
 	UPROPERTY() TArray<int32> Slots;
+	UPROPERTY() TArray<FEIMessage> FieldLines;
 };
 
 // Bounded durable UI documents. Events use FEICoopGuestEvent directly.
@@ -249,17 +261,25 @@ struct FEICoopGuestView
 	// characters, the constructor's roster and the faces.
 	UPROPERTY() TArray<FEISavedUnit> Followers;
 	UPROPERTY() TArray<int64> FollowerEntities;
-	// The live skill of each eligible actor and the campaign keys used by the field lock check.
+	// Live skills of commanded actors and the keys this player may use on a field lock.
 	UPROPERTY() TMap<int64, float> LeverSkills;
 	UPROPERTY() TArray<int32> LeverQuestIds;
-    FEISavedUnit* PartyRecord(int64 Entity, int64 Primary)
+    // The host stamps every hero document and its followers with the same world and hero
+    // as the tutorial facts. A different story party can arrive before its field actors.
+    const FEICoopGuestView* ForParty(int64 Epoch, int64 Primary) const
     {
-        return const_cast<FEISavedUnit*>(static_cast<const FEICoopGuestView&>(*this).PartyRecord(Entity, Primary));
+        return bHero && Primary > 0 && TutorialEpoch == Epoch && TutorialHero == Primary ? this : nullptr;
     }
-    const FEISavedUnit* PartyRecord(int64 Entity, int64 Primary) const
+    // Only the active field has a stamp for its hero. A story replacement published
+    // ahead of its actors has party identity but no such stamp yet.
+    bool MatchesField(int64 Epoch, int64 Primary, int64 Baseline) const
+    {
+        return Baseline > 0 && EnemyBarBaseline == Baseline && ForParty(Epoch, Primary);
+    }
+    const FEISavedUnit* PartyRecord(int64 Entity) const
     {
         if (Entity <= 0) return nullptr;
-        if (Entity == Primary) return bHero ? &Hero : nullptr;
+        if (Entity == TutorialHero) return bHero ? &Hero : nullptr;
         const int32 Index = FollowerEntities.IndexOfByKey(Entity);
         return Followers.IsValidIndex(Index) ? &Followers[Index] : nullptr;
     }
@@ -267,6 +287,8 @@ struct FEICoopGuestView
 	UPROPERTY() int32 Money = 0;
 	UPROPERTY() TMap<FString, int32> Bag;
 	UPROPERTY() bool bVillage = false;
+	// Session.village_move_limit in EI metres. A story trigger can lift the restriction.
+	UPROPERTY() FVector3f VillageCircle = FVector3f::ZeroVector;
 	UPROPERTY() bool bMapOpen = false;
 	UPROPERTY() bool bRevive = true;
 	UPROPERTY() int32 Shop = 0;
@@ -325,7 +347,7 @@ struct FEICoopGuestView
 	// UEIScriptSubsystem::WorldFx: the script's sustained sounds, particles, lights and bolts (as a save keeps them).
 	UPROPERTY() TArray<FEISavedScriptFxCommand> WorldFx;
 	// Quick casts and offensive belt items: per living unit of this player (its hero and companions, by entity) the
-	// visible enemies of that unit (AEIPlayerController::IsVisibleEnemy(candidate, caster), PAR-23c899b: before, one
+	// visible enemies of that unit (AEIPlayerController::IsVisibleEnemy(candidate, caster, player), PAR-23c899b: before, one
 	// list for the hero, empty while it was down).
 	UPROPERTY() TMap<int64, FEICoopEntityList> QuickCastEnemies;
 	// The seat's red minimap markers (CL-362): AEIUnit::IsRedOnMinimap towards AEIHUD::MinimapObserver, the host's own

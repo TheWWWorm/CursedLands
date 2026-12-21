@@ -12,10 +12,6 @@ namespace EIControlGuide
 bool Available(const APlayerController& PC);
 // Available without the pad's open wheel: the seat's AEICampaignViewController::FieldControlReady (CL-426).
 bool FieldReady(const APlayerController& PC);
-bool CampaignFieldAvailable(const AEIPlayerController& PC);  // CampaignFieldOpen with a living leader
-// The host's campaign field with no state or screen over it (the view target, an Esc load, the game over, an ending,
-// a pending travel, its menus), a living leader or not: the pad's camera (CL-381).
-bool CampaignFieldOpen(const AEIPlayerController& PC);
 bool LocalUIAvailable(const APlayerController& PC, bool bJournalBlocks = true);
 }
 

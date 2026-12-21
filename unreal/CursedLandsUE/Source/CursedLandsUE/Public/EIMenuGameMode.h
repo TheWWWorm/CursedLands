@@ -267,6 +267,7 @@ private:
 	void CloseArtworkPreparation();
 	TSharedPtr<SWidget> ArtworkOverlay;
 	FString ArtworkCheckedRoot;
+	bool bCheckingArtwork = false;
 	void StartCampaign(int32 Level);
 	// SettingsDialog's backdrop: the world greyed and darkened behind a dialog.
 	void SetDim(bool bOn);

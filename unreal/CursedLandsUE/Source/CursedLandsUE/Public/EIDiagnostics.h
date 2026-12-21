@@ -94,6 +94,7 @@ CURSEDLANDSUE_API bool ChooseFile(bool bSave, FString& InOutPath);
 namespace EIFooter
 {
 CURSEDLANDSUE_API FString Version();
+CURSEDLANDSUE_API FString AvailableVersion();
 // bUpdates: the update notice beside the version (BuildVersion.show_updates, the main menu's).
 CURSEDLANDSUE_API TSharedRef<SWidget> Make(UWorld* World, bool bUpdates = true, class UTexture2D* Rim = nullptr, class UTexture2D* Face = nullptr);
 // BuildVersion.footer_height with the update notice, in pixels.

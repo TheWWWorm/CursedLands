@@ -1,4 +1,5 @@
 #include "EIControlGuide.h"
+#include "EISeatScreens.h"
 #include "EISideQuestsPanel.h"
 #include "EIDirectAim.h"
 #include "EIUnitView.h"
@@ -31,30 +32,26 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Misc/App.h"
 
+bool FEISeatScreens::ZoneHolding() const
+{
+	return MapHeld() || (Authority && Authority->HasPendingTravel());
+}
+
+bool AEICampaignViewController::FieldZoneHolding() const
+{
+	return FieldScreens().ZoneHolding();
+}
+
+bool AEICampaignViewController::SeatCampaignCovered() const
+{
+	const auto Screens = FieldScreens();
+	const auto* Mode = Screens.Authority;
+	return !Screens.Map || Screens.ZoneHolding()
+		|| (Mode && (Mode->bEscLoading || (Mode->MenuBox.IsValid() && Mode->MenuBox->IsUp())));
+}
+
 namespace EIControlGuide
 {
-bool CampaignFieldAvailable(const AEIPlayerController& PC)
-{
-    return PC.DirectLeader() && CampaignFieldOpen(PC);
-}
-
-bool CampaignFieldOpen(const AEIPlayerController& PC)
-{
-    const UWorld* World=PC.GetWorld();
-    const AEIPlayGameMode* Mode=World?World->GetAuthGameMode<AEIPlayGameMode>():nullptr;
-    if(!Mode || PC.GetViewTarget()!=PC.GetPawn()) return false;
-    // CL-555: a defeat closes the field only where its box does (GameOverBlocksField: not in co-op, whose notice
-    // leaves the camera, clicks and Esc free). IsGameOver here kept the host's F6 and aim wheel dead after a co-op
-    // defeat that a revive did not lift (a scripted one stays until a load), while the guest's seat had no such gate.
-    if(Mode->bEscLoading || Mode->GameOverBlocksField() || !Mode->EndingStage.IsEmpty() || Mode->HasPendingTravel()
-        || Mode->IsEscMenuOpen() || Mode->IsObjectivesOpen()
-        || (Mode->TravelMap && Mode->TravelMap->IsOpen())
-        || (Mode->OptionsPanel.IsValid() && Mode->OptionsPanel->IsUp())
-        || (Mode->SaveLoad.IsValid() && Mode->SaveLoad->IsUp())
-        || (Mode->MenuBox.IsValid() && Mode->MenuBox->IsUp())) return false;
-    return true;
-}
-
 bool Available(const APlayerController& PC)
 {
     if (const auto* Pad = UEIGamepadSubsystem::Get(&PC); Pad && Pad->WheelOpen()) return false;
@@ -129,7 +126,7 @@ const FEIControlGuideFrame& AEICampaignViewController::FieldControlGuide()
     // and its feedback ignored the guide's usable; the guest's usable added its own leader checks over Available and its
     // feedback read the world's pause. The seat supplies only its facts: the leader's body (SeatDirectSource), its
     // pointer and input device, its follow marker, the armed spell's test, the leader's hostility and melee target, and
-    // the leader held by a script as the authority decides (SeatDirectLeaderHeld).
+    // the leader held by a script as the authority decides (SeatDirectLeaderBlocked).
     if(!FieldGuide)FieldGuide=MakeShared<FEIControlGuideFrame>();
     FEIControlGuideFrame& Frame=*FieldGuide;
     if(FieldGuideFrameAt==GFrameCounter)return Frame;
@@ -186,14 +183,14 @@ const FEIControlGuideFrame& AEICampaignViewController::FieldControlGuide()
         // game.has_spell_target(): "Out of range" when the armed spell could not land where the crosshair is.
         FVector Eye;FRotator Look;GetPlayerViewPoint(Eye,Look);
         const EIDirectAim::SpellTarget Target=EIDirectAim::PickSpellTarget(*Source.Actor,Eye,Look.Vector());
-        Frame.Status=SeatPendingAimOk(Target.Body,Target.Ground.GetPtrOrNull()) ? TEXT("Spell selected") : TEXT("Out of range");
+        Frame.Status=FieldCanAimPending(SeatUnitKey(Target.Body),Target.Ground.GetPtrOrNull()) ? TEXT("Spell selected") : TEXT("Out of range");
         return Frame;
     }
     // allowed: session.command_allowed direct_attack (no village), the clock running, the leader not held
     // (GameSound.blocked).
-    if(SeatVillage() || SeatFieldPaused() || SeatDirectLeaderHeld())return Frame;
-    EIControlGuide::CombatFeedback(*this,Source,[this](AActor* Target){return SeatDirectHostile(Target);},
-        [this,&Source](const FVector& Direction){return SeatDirectMelee(Source,Direction);},Frame);
+    if(SeatVillage() || SeatFieldPaused() || SeatDirectLeaderBlocked())return Frame;
+    EIControlGuide::CombatFeedback(*this,Source,[this](AActor* Target){return SeatHostileTo(SeatDirectHeld(),SeatUnitKey(Target));},
+        [this,&Source](const FVector& Direction){return EIDirectAim::ShownMelee(GetWorld(),Source,Direction);},Frame);
     return Frame;
 }
 

@@ -43,9 +43,6 @@ public:
 	FString Template, ObjectName;
 	ei::play::Lever Rules;
 	bool bDoor = false;  // 0xBBAC0007 (Godot's LEVER_IS_DOOR); game.exe reads it as IsDirectUseBlocked (PAR-2baef0c)
-	// game.exe lever vtable +0x9c (0x52b2d0): a flagged lever is used only through the Use-skill order (or a key);
-	// the hover shows no Use cursor and a plain click, a pad pick or a direct-control use moves instead.
-	bool DirectUseBlocked() const { return bDoor; }
 	float SwitchTicks = 10.0f;  // levers.ldb switch_time (10 without a row)
 	FString SwitchSound;  // levers.ldb switch_sound (none without a row)
 	// PAR-c087c61: the row's use spots and the lever's map pose (position, rotation, third complection value).
@@ -78,7 +75,7 @@ public:
 	void Restore(const FEISavedLever& Saved);
 	// CampaignState levers: the save record (state, pose, permission, lock, motion), and back.
 	void Capture(FEISavedLever& Out) const;
-	void Apply(const FEISavedLever& Saved);
+	void Apply(const FEISavedLever& Saved, bool bRestoreMotion = true);
 	// A settled pose, also used by older archives with no motion record.
 	void Restore(int32 State, float InT, bool bEnabled);
 
@@ -118,12 +115,10 @@ namespace ei::controls { struct ScreenRect; }
 // Game.pick_lever: the usable lever under a screen point (its drawn parts, else its origin), for the host's
 // controller and a co-op guest's alike.
 CURSEDLANDSUE_API AEILever* EIPickLever(const APlayerController& PC, float X, float Y);
-// PAR-2baef0c: the picked lever if a direct use (a plain click, the hover's Use cursor) may take it, else none.
-inline AEILever* EIDirectUseLever(AEILever* Lever) { return Lever && !Lever->DirectUseBlocked() ? Lever : nullptr; }
 CURSEDLANDSUE_API bool EIProjectBox(const APlayerController& PC, const FBox& Box, ei::controls::ScreenRect& Out);
 std::vector<int> EILeverQuestIds(const ei::Database* Db, const TMap<FString, int32>& Bag);
-// CL-393: Session._lever_unit / lever_requirement keys: the campaign's quest items (CampaignState.add_item),
-// wherever its bag stands now. The one answer for the host's lever tests, its units and every guest's view.
-std::vector<int> EICampaignLeverQuestIds(const UObject* Context);
+// Session.lever_science_ok uses the shared story keys (CL-393) or the acting player's private LMP bag.
+// The operator, contact check and published hints all ask the same question, even during purse swaps.
+std::vector<int> EICampaignLeverQuestIds(const UObject* Context, int64 Owner = 0);
 bool EIFormatLeverSkillTip(const ei::GameData& Data, const AEILever& Lever, const TArray<float>& Skills,
 	const std::vector<int>& QuestIds, TArray<FString>& Lines);

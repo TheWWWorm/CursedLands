@@ -3019,6 +3019,12 @@ static void testLevers() {
 	// The use lock: [1, 0, 0] anyone, [0, 0, 0] never by hand, [8, N, 0] the
 	// quest item with script id N, [5, 0, 22] a Use value of 22 (rounded to even).
 	CHECK(play::leverUsable(l) && play::leverScienceOk({1, 0, 0}, -3, {}));
+	// GH-365: GCage on River and Islands (zone7.mob). Only cagekey00 enables a plain click.
+	const std::vector<int32_t> cage{8, 48, 0};
+	CHECK(play::leverKeyFits(cage, {35, 48}) && play::leverScienceOk(cage, -3, {35, 48}));
+	CHECK(!play::leverKeyFits(cage, {35}) && !play::leverScienceOk(cage, 99, {35}));
+	CHECK(!play::leverKeyFits({8, 0, 0}, {0}) && !play::leverKeyFits({1, 48, 0}, {48}));
+	CHECK(!play::leverKeyFits({8, 48}, {48}) && play::leverScienceOk({9, 48, 70}, 70, {}));
 	// The use approach: the navigable point within reach + 3 m; arrived there, or within reach + 0.2 m.
 	CHECK(near(play::useApproachSearch(1.22f), 4.22f) && play::useApproachArrived(4.2f, 1.22f, true) && !play::useApproachArrived(4.3f, 1.22f, true));
 	CHECK(play::useApproachArrived(1.4f, 1.22f, false) && !play::useApproachArrived(1.5f, 1.22f, false));

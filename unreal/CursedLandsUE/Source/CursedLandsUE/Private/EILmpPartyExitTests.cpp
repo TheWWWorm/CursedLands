@@ -79,6 +79,14 @@ bool FEILmpPartyExitTest::RunTest(const FString& Parameters)
     }
     B->bPlayerUnit = false;  // not a party hero: the others decide alone
     TestEqual(TEXT("only party heroes count"), EILmp::PartyExit(World, Zone, Party), 1);
+    // GH-309: the player leading a dedicated server also commands Zak, who stays where the village placed him.
+    B->bPlayerUnit = true;
+    A->SetActorLocation(FVector(5.0f * 100.0f, -5.0f * 100.0f, 0.0f));
+    B->SetActorLocation(FVector(15.0f * 100.0f, -5.0f * 100.0f, 0.0f));
+    TestEqual(TEXT("in the field the leader waits for the companion"), EILmp::PartyExit(World, Zone, Party), -1);
+    Zone.type = "brief";
+    TestEqual(TEXT("in a village the first member leaves for the party"), EILmp::PartyExit(World, Zone, Party), 0);
+    TestEqual(TEXT("a companion alone at the gate does not"), EILmp::PartyExit(World, Zone, {B, A}), -1);
     return !HasAnyErrors();
 }
 
