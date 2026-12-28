@@ -111,12 +111,17 @@ bool AEIPlayGameMode::SaveToSlot(const TCHAR* Slot, const FString& Name, const F
 
 bool AEIPlayGameMode::ClockPausedForSave() const
 {
+	// Paused, unless a screen's own pause is what holds the clock.
 	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
-	if (TravelMap && TravelMap->IsOpen()) return bTravelMapPaused;
-	if (IsObjectivesOpen()) return bObjectivesPaused;
-	// Under the Esc menu: paused unless the menu's own pause is what holds the clock.
-	if (IsEscMenuOpen()) return !EscPause.bClaimed && PC && PC->IsPaused();
-	return PC && PC->IsPaused();
+	for (const FEIPauseClaim* Screen : {&TravelMapPause, &ObjectivesPause, &EndOfGamePause, &EscPause})
+		if (Screen->bClaimed) return false;
+	const auto* Host = Cast<AEIPlayerController>(PC);
+	return PC && PC->IsPaused() && !(Host && Host->ScreenHoldsPause());
+}
+
+void AEIPlayGameMode::ClockTakesPause()
+{
+	for (FEIPauseClaim* Screen : {&TravelMapPause, &ObjectivesPause, &EndOfGamePause, &EscPause}) Screen->Yield();
 }
 
 void AEIPlayGameMode::RestorePausedClock()
@@ -349,8 +354,7 @@ UEISaveGame* AEIPlayGameMode::MakeSnapshot(bool bCancelSwaps, bool bSaveShots, T
 					return {EISavedMissileActorKind::Unit, Spawn};
 				if (const int32* I = PartyShotRows.Find(U)) return {EISavedMissileActorKind::Party, *I};
 				// CL-990: a menu session's guest hero has no row of these; its shots and those at it were not saved.
-				const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
-				const FString Key = Session ? Session->SpellKeyOf(Session->SpellOwnerOf(*this, U)) : FString();
+				const FString Key = GuestKeyOf(U);
 				if (!Key.IsEmpty()) return {EISavedMissileActorKind::Guest, INDEX_NONE, Key};
 				return {};
 			});
@@ -557,6 +561,7 @@ void AEIPlayGameMode::ArrivalPartyRecord(FEISavedUnit& P)
 			P.NoticedParty.RemoveAt(I);
 			P.NoticedSpawn.RemoveAt(I);
 			if (I < P.NoticedPet.Num()) P.NoticedPet.RemoveAt(I);
+			if (I < P.NoticedGuest.Num()) P.NoticedGuest.RemoveAt(I);
 		}
 	}
 }
@@ -598,21 +603,24 @@ void AEIPlayGameMode::RevisitResidentRecord(FEISavedUnit& R)
 	// row.erase("attack"): the AI decides afresh against the arriving party; a blow it had committed goes with it.
 	R.AttackParty = R.AttackSpawn = -1;
 	R.AttackPet.Invalidate();
+	R.AttackGuest.Reset();
 	R.bPhaseAttackOrder = false;
 	R.PhaseBlowIn = -1.0f;
 	R.PhaseBlowParty = R.PhaseBlowSpawn = -1;
 	R.PhaseBlowPet.Invalidate();
+	R.PhaseBlowGuest.Reset();
 	// PAR-0a3db22 (Q-170, owner 2026-12-09): game.exe's PrepareSave 0x5956e0 refills a left zone's residents' parts
 	// (RefillSlots 0x525af0) and keeps their hit points; the port's health is the parts' sum, so refilled parts healed
 	// them fully. Until health is kept apart from the parts (option C), a resident keeps its wounds and its health.
 	// Its notices of party members by index would name the new roster's; the next perception finds them again.
 	for (int32 I = FMath::Min(R.NoticedParty.Num(), R.NoticedSpawn.Num()) - 1; I >= 0; --I)
 	{
-		if (R.NoticedParty[I] >= 0)
+		if (R.NoticedParty[I] >= 0 || (I < R.NoticedGuest.Num() && !R.NoticedGuest[I].IsEmpty()))
 		{
 			R.NoticedParty.RemoveAt(I);
 			R.NoticedSpawn.RemoveAt(I);
 			if (I < R.NoticedPet.Num()) R.NoticedPet.RemoveAt(I);
+			if (I < R.NoticedGuest.Num()) R.NoticedGuest.RemoveAt(I);
 		}
 	}
 }
@@ -1375,6 +1383,7 @@ void AEIPlayGameMode::RestoreSnapshot(const UEISaveGame& Save, const FDeployedPe
 void AEIPlayGameMode::RestoreSavedActions(const UEISaveGame& Save, const TArray<int32>& SavedOf, const FDeployedPetRecords& DeployedPets,
 	bool bRestorePartyActions)
 {
+	WaitingFights.Reset();
 	const auto PetById = IndexRestoredPets(Units);
 	// One index per load, not a roster walk per reference (AUD-9a236c8). A legacy save can still identify a same-map
 	// pet by its authored spawn.
@@ -1420,8 +1429,10 @@ void AEIPlayGameMode::RestoreSavedActions(const UEISaveGame& Save, const TArray<
 				const int32 HeardParty = Record.HeardThreatParty.IsValidIndex(I) ? Record.HeardThreatParty[I] : -1;
 				const int32 Spawn = Record.HeardThreatSpawn.IsValidIndex(I) ? Record.HeardThreatSpawn[I] : -1;
 				const FGuid Pet = Record.HeardThreatPet.IsValidIndex(I) ? Record.HeardThreatPet[I] : FGuid();
+				if (Record.HeardThreatGuest.IsValidIndex(I) && !Record.HeardThreatGuest[I].IsEmpty()) continue;  // below
 				Net->RestoreSound(Unit, Record.HeardAt[I], Record.HeardTicks[I], Resolve(HeardParty, Spawn, Pet));
 			}
+			HoldWaitingFight(*Unit, Record, bResumeZoneActions);
 		}
 	};
 	for (AEIUnit* Unit : Units)
@@ -1439,6 +1450,124 @@ void AEIPlayGameMode::RestoreSavedActions(const UEISaveGame& Save, const TArray<
 	for (const auto& Pair : DeployedPets)
 	{
 		if (Pair.Key->bPet) Resume(Pair.Key, *Pair.Value);
+	}
+	ResumeWaitingFights();
+}
+
+namespace
+{
+bool NamesGuest(const FEISavedUnit& R)
+{
+	const auto Named = [](const FString& Key) { return !Key.IsEmpty(); };
+	return Named(R.AttackGuest) || Named(R.PhaseBlowGuest) || Named(R.PhaseCastBarGuest)
+		|| R.NoticedGuest.ContainsByPredicate(Named) || R.HeardThreatGuest.ContainsByPredicate(Named);
+}
+}
+
+void AEIPlayGameMode::HoldWaitingFight(AEIUnit& Unit, const FEISavedUnit& Record, bool bZoneActions)
+{
+	// GitHub #261: a zone entered again has forgotten the players' heroes, a guest's as the host's.
+	if (bArrival || !NamesGuest(Record)) return;
+	FWaitingFight& Held = WaitingFights.AddDefaulted_GetRef();
+	Held.Unit = &Unit;
+	Held.Record = Record;
+	if (Record.PhaseZone != CurrentZone)
+	{
+		Held.Record.PhaseBlowGuest.Reset();
+		Held.Record.PhaseCastBarGuest.Reset();
+	}
+	if (!bZoneActions) Held.Record.HeardThreatGuest.Reset();
+}
+
+void AEIPlayGameMode::ResumeWaitingFights()
+{
+	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
+	UEIHostilitySubsystem* Net = GetWorld()->GetSubsystem<UEIHostilitySubsystem>();
+	for (int32 I = WaitingFights.Num() - 1; I >= 0; --I)
+	{
+		AEIUnit* Unit = WaitingFights[I].Unit.Get();
+		AEIUnitAI* AI = Unit && Unit->IsAlive() ? Cast<AEIUnitAI>(Unit->GetController()) : nullptr;
+		if (!AI)
+		{
+			WaitingFights.RemoveAt(I);
+			continue;
+		}
+		FEISavedUnit& R = WaitingFights[I].Record;
+		bool bOnWay = false;
+		// The hero in place of its key, once its body stands here. A key a new hero of that name replaced is nobody's.
+		const auto Take = [&](FString& Key) -> AEIUnit*
+		{
+			bOnWay = false;
+			AEIUnit* Hero = Key.IsEmpty() ? nullptr : GuestHeroOfKey(Key, bOnWay);
+			if (Hero || (Session && Session->SpellKeyReplaced(Key))) Key.Reset();
+			return Hero;
+		};
+		for (FString& Key : R.NoticedGuest) AI->RestoreNoticed(Take(Key));
+		// One that found another enemy while the hero was on its way keeps to it.
+		if (AEIUnit* Hero = Take(R.AttackGuest); Hero && !AI->CurrentTarget()) AI->ResumeSavedAttack(R, Hero);
+		if (AEIUnit* Hero = Take(R.PhaseBlowGuest)) AI->ResumeSavedBlow(R, Hero, nullptr);
+		if (AEIUnit* Hero = Take(R.PhaseCastBarGuest)) AI->ResumeSavedBlow(R, nullptr, Hero);
+		for (int32 J = 0; J < R.HeardThreatGuest.Num(); ++J)
+		{
+			FString& Key = R.HeardThreatGuest[J];
+			if (Key.IsEmpty()) continue;
+			AEIUnit* Hero = Take(Key);
+			if (!Hero && bOnWay) continue;
+			Key.Reset();  // a call against a player who is not here is heard all the same, as a call against nobody
+			if (Net && R.HeardAt.IsValidIndex(J) && R.HeardTicks.IsValidIndex(J)) Net->RestoreSound(Unit, R.HeardAt[J], R.HeardTicks[J], Hero);
+		}
+		if (!NamesGuest(R)) WaitingFights.RemoveAt(I);
+	}
+}
+
+void AEIPlayGameMode::KeepWaitingFight(const AEIUnit& Unit, FEISavedUnit& Out) const
+{
+	const FWaitingFight* Held = WaitingFights.FindByPredicate([&Unit](const FWaitingFight& W) { return W.Unit.Get() == &Unit; });
+	if (!Held) return;
+	const FEISavedUnit& R = Held->Record;
+	if (!R.AttackGuest.IsEmpty() && Out.AttackGuest.IsEmpty() && Out.AttackParty < 0 && Out.AttackSpawn < 0 && !Out.AttackPet.IsValid())
+	{
+		Out.AttackGuest = R.AttackGuest;
+		Out.bPhaseAttackOrder = R.bPhaseAttackOrder;
+		Out.PhaseAttackAim = R.PhaseAttackAim;
+		Out.bPhaseAttackRun = R.bPhaseAttackRun;
+	}
+	if (!R.PhaseBlowGuest.IsEmpty() && Out.PhaseBlowIn < 0.0f)
+	{
+		Out.PhaseBlowGuest = R.PhaseBlowGuest;
+		Out.PhaseBlowIn = R.PhaseBlowIn;
+		Out.PhaseBlowReach2 = R.PhaseBlowReach2;
+		Out.bPhaseBlowLands = R.bPhaseBlowLands;
+		Out.bPhaseBlowBackstab = R.bPhaseBlowBackstab;
+		Out.PhaseBlowAim = R.PhaseBlowAim;
+		Out.PhaseBlowRawDamage = R.PhaseBlowRawDamage;
+		Out.PhaseBlowDamageTypes = R.PhaseBlowDamageTypes;
+		Out.PhaseBlowBackstabFactor = R.PhaseBlowBackstabFactor;
+		Out.bPhaseBlowRanged = R.bPhaseBlowRanged;
+		Out.bPhaseBlowAllLocations = R.bPhaseBlowAllLocations;
+	}
+	if (!R.PhaseCastBarGuest.IsEmpty() && Out.PhaseCastBarLeft <= 0.0f)
+	{
+		Out.PhaseCastBarGuest = R.PhaseCastBarGuest;
+		Out.PhaseCastBarLeft = R.PhaseCastBarLeft;
+	}
+	for (const FString& Key : R.NoticedGuest)
+	{
+		if (Key.IsEmpty()) continue;
+		Out.NoticedParty.Add(-1);
+		Out.NoticedSpawn.Add(-1);
+		Out.NoticedPet.AddDefaulted();
+		Out.NoticedGuest.Add(Key);
+	}
+	for (int32 J = 0; J < R.HeardThreatGuest.Num(); ++J)
+	{
+		if (R.HeardThreatGuest[J].IsEmpty() || !R.HeardAt.IsValidIndex(J) || !R.HeardTicks.IsValidIndex(J)) continue;
+		Out.HeardAt.Add(R.HeardAt[J]);
+		Out.HeardTicks.Add(R.HeardTicks[J]);
+		Out.HeardThreatParty.Add(-1);
+		Out.HeardThreatSpawn.Add(-1);
+		Out.HeardThreatPet.AddDefaulted();
+		Out.HeardThreatGuest.Add(R.HeardThreatGuest[J]);
 	}
 }
 
@@ -1634,6 +1763,12 @@ AEIUnit* AEIPlayGameMode::UnitOfRef(int32 Ref) const
 	return nullptr;
 }
 
+FString AEIPlayGameMode::GuestKeyOf(const AEIUnit* U) const
+{
+	const UEICoopSessionSubsystem* Session = U ? UEICoopSessionSubsystem::Get(this) : nullptr;
+	return Session ? Session->SpellKeyOf(Session->SpellOwnerOf(*this, U)) : FString();
+}
+
 AEIUnit* AEIPlayGameMode::GuestHeroOfKey(const FString& Key, bool& bOnWay) const
 {
 	const UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this);
@@ -1651,6 +1786,7 @@ void AEIPlayGameMode::ResumeWaitingShots()
 
 void AEIPlayGameMode::ResumeWaitingSpells()
 {
+	ResumeWaitingFights();
 	ResumeWaitingShots();  // before the spells, as a load restores them
 	UEISpellSubsystem* SpellSystem = WaitingSpells.IsEmpty() ? nullptr : UEISpellSubsystem::Get(this);
 	if (!SpellSystem) return;

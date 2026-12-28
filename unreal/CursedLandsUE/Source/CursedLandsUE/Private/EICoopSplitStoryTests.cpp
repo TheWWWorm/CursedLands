@@ -296,6 +296,45 @@ bool FEICoopSplitLoadForgetsAbandonedTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("its bag"), Own2->Bag.FindRef(TEXT("potion")), 2);
 		TestEqual(TEXT("its credits"), Own2->Credits.FindRef(TEXT("q.gz1g.writer")), 1.0f);
 	}
+	// CL-1070: a class hero's player owns its companion and pet too. Its row ended before them, so after a load they
+	// were the host's. Both kinds of guest, connected at the load and coming back later.
+	State->SavedGuests.Reset();
+	const FGuid Pets[] = {FGuid(1, 0, 0, 70), FGuid(2, 0, 0, 70)};
+	for (int64 Owner : {int64(6), int64(7)})
+	{
+		auto& G = State->Guests.Add(Owner);
+		G.Name = Owner == 6 ? TEXT("PurseGuest") : TEXT("ClassGuest");
+		G.bOwnPurse = Owner == 6;
+		auto& Hero = State->CarriedHeroes.Add(Owner);
+		Hero.Prototype = TEXT("Human Hero");
+		Hero.MaxHP = 50.0f;
+		State->MercOwners.Add(int32(Owner) + 10, Owner);
+		State->PetOwners.Add(Pets[Owner - 6], Owner);
+	}
+	auto* Followed = NewObject<UEISaveGame>();
+	Session->SaveGuestCheckpoints(*Followed);
+	const auto Owners = [&](const TCHAR* When)
+	{
+		for (int64 Owner : {int64(6), int64(7)})
+		{
+			const FString Who = FString(Owner == 6 ? TEXT("own purse, ") : TEXT("class hero, ")) + When;
+			TestEqual(Who + TEXT(": its companion is its own (class hero before: the host's)"), State->MercOwners.FindRef(int32(Owner) + 10), Owner);
+			TestEqual(Who + TEXT(": its pet too"), State->PetOwners.FindRef(Pets[Owner - 6]), Owner);
+		}
+	};
+	Session->RestoreGuestCheckpoints(*Followed);
+	Owners(TEXT("connected at the load"));
+	State->Guests.Reset();
+	State->CarriedHeroes.Reset();
+	Session->RestoreGuestCheckpoints(*Followed);
+	TestTrue(TEXT("nobody is here: the followers are lent to the host"), State->MercOwners.IsEmpty() && State->PetOwners.IsEmpty());
+	Session->AdoptSavedClassHero(7, TEXT("classguest"), TEXT("ClassGuest"), false);
+	TestTrue(TEXT("the class hero is taken up again"), State->CarriedHeroes.Contains(7));
+	FEICoopSessionAuthority::FPeer Back;
+	Back.Owner = ei::cooprost::Owner{6};
+	Back.Brought = MakeShared<FEICoopGuestBring>();
+	Session->ApplyBring(Back, 6, TEXT("PurseGuest"));
+	Owners(TEXT("back after the load"));
 	TestNotNull(TEXT("the absent player's row stays for its rejoin"),
 		Written->CoopGuests.FindByPredicate([](const FEISavedCoopGuest& R) { return R.Key == TEXT("otherpurse"); }));
 	return !HasAnyErrors();
@@ -772,6 +811,34 @@ bool FEICoopSplitGuestBaseTripTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("its hero stays at the base as its record"), IsValid(Staying) && DropContext->OwnerEntity.Contains(2));
 	State->Peers.Reset();
 	TestTrue(TEXT("gone, it holds nothing"), Session->AwayAtBase().IsEmpty() && !EILmp::TripHeld(*WorldMode, false));
+	// CL-1027: nothing holds the host's save now, so the hero left at the base goes into it, with its own purse or on the
+	// campaign's (before: the save looked in the host's zone only; the first had a row without a hero, the second none).
+	auto& Away = State->Guests.FindOrAdd(2);
+	Away.Name = TEXT("Dropped");
+	Away.Money = 500;
+	Staying->TotalExperience = 4321.0f;
+	// Its deployment there spent the copy it travelled by (PrepareGameplayPeer): the hero at the base is the one record.
+	State->CarriedHeroes.Remove(2);
+	State->ArrivingHeroes.Remove(2);
+	for (const bool bOwnPurse : {true, false})
+	{
+		const FString Label = bOwnPurse ? TEXT("own purse") : TEXT("campaign purse");
+		Away.bOwnPurse = bOwnPurse;
+		auto* Saved = NewObject<UEISaveGame>();
+		Session->SaveGuestCheckpoints(*Saved);
+		const FEISavedCoopGuest* Row = Saved->CoopGuests.FindByPredicate([](const FEISavedCoopGuest& R) { return R.Key == TEXT("dropped"); });
+		if (!TestNotNull(Label + TEXT(": the player that dropped out at the base is in the save"), Row)) continue;
+		TestTrue(Label + TEXT(": with its hero"), Row->bHero);
+		TestEqual(Label + TEXT(": as it stands at the base"), Row->Hero.TotalExperience, 4321.0f);
+		TestTrue(Label + TEXT(": not at the base's spot in the host's zone"), Row->Hero.bImportNoPosition);
+		if (bOwnPurse) TestEqual(TEXT("and its own money"), Row->Money, 500);
+		// The load gives it back.
+		Session->RestoreGuestCheckpoints(*Saved);
+		const FEISavedUnit* Returned = State->CarriedHeroes.Find(2);
+		TestTrue(Label + TEXT(": a load brings the hero back"), Returned && Returned->TotalExperience == 4321.0f);
+		State->CarriedHeroes.Remove(2);
+		State->CheckpointBodies.Remove(2);
+	}
 	return !HasAnyErrors();
 }
 #endif

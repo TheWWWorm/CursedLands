@@ -8,16 +8,44 @@
 #include "Misc/App.h"
 #include "Misc/SecureHash.h"
 #include "Misc/CommandLine.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/DelayedAutoRegister.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Guid.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Modules/ModuleManager.h"
+#include "EIPortable.h"
 #include "EIServerLaunch.h"
 
 namespace
 {
+bool GPortableChosen = false, GPortableFailed = false;
+
+// GitHub #372. The engine fixes the user folder at its first question, which the pak loader asks (<Saved>/Paks) before
+// FileSystemReady. OnOutputDevicesInit is the last moment before that with the command line and the project known.
+void ChoosePortableFolder()
+{
+	FString Given;
+	if (FParse::Value(FCommandLine::Get(), TEXT("UserDir="), Given) || FParse::Param(FCommandLine::Get(), TEXT("run"))) return;
+	const FString Home = EIPortable::HomeDir();
+	if (EIPortable::State() == ei::portable::State::Off) return;
+	// FPaths::ProjectUserDir as an installed game has it; asking it would fix the answer.
+	const FString User = FPaths::Combine(FPlatformProcess::UserSettingsDir(), FApp::GetProjectName(), TEXT("Saved"));
+	const ei::portable::Start Start = ei::portable::start(EIPortable::Native(Home), EIPortable::Native(FPaths::ConvertRelativePathToFull(User)));
+	GPortableFailed = Start.failed;
+	GPortableChosen = Start.portable;
+	if (!Start.portable) return;
+	FCommandLine::Append(*FString::Printf(TEXT(" -UserDir=\"%s/\""), *Home));
+	FPaths::ProjectUserDir();  // the engine keeps the answer now: Shipping rewrites the command line later
+}
+#if PLATFORM_WINDOWS || PLATFORM_LINUX
+const FDelayedAutoRegisterHelper PortableFolder(EDelayedRegisterRunPhase::StartOfEnginePreInit, []
+{
+	FCoreDelegates::OnOutputDevicesInit.AddStatic(&ChoosePortableFolder);
+});
+#endif
+
 // GH-309. Shipping rebuilds the command line after FileSystemReady when the
 // bootstrap executable passes the project name. Install server flags after
 // that rewrite and before AppInit caches FApp::CanEverRender.
@@ -54,6 +82,7 @@ const FDelayedAutoRegisterHelper MigrateLocalSaves(EDelayedRegisterRunPhase::Pre
 	if (EIServer::Requested()) return;
 	FString CustomProfile;
 	if (!FApp::IsInstalled() || FParse::Value(FCommandLine::Get(), TEXT("UserDir="), CustomProfile) || IsRunningCommandlet()) return;
+	if (GPortableChosen) return;  // portable: Shipping dropped the switch from the line
 	const FString Local = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir() / TEXT("Saved"));
 	const FString User = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir());
 	if (FPaths::IsSamePath(Local, User)) return;
@@ -151,5 +180,8 @@ const FDelayedAutoRegisterHelper FsrSwapChainChoice(EDelayedRegisterRunPhase::Pr
 	}
 });
 }
+
+bool EIPortable::Chosen() { return GPortableChosen; }
+bool EIPortable::StartFailed() { return GPortableFailed; }
 
 IMPLEMENT_MODULE(FDefaultModuleImpl, CursedLandsEarly);

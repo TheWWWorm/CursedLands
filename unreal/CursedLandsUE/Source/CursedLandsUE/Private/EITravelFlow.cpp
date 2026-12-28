@@ -97,12 +97,11 @@ void AEIPlayGameMode::OpenTravelMap(const FString& Edge)
 	}
 	if (!AEITravelMap::OpenForSeat(*PC, TravelMap, Edge, Options, StartZones, true,
 		AEITravelMap::FChoice::CreateUObject(this, &AEIPlayGameMode::ChooseRoute))) return;
-	bTravelMapPaused = PC->IsPaused();
 	SetTickableWhenPaused(true);
 	{
 		// A network game's world stops for the map too (Game "travel"); no other screen stops it.
 		TGuardValue<bool> Hold(bSessionHold, true);
-		PC->SetPause(true);
+		TravelMapPause.Acquire(this);
 	}
 	if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this))
 	{
@@ -135,10 +134,7 @@ void AEIPlayGameMode::ChooseRoute(int32 Index)
 		{
 			Session->GuestTravelClosed();
 		}
-		if (APlayerController* P = GetWorld()->GetFirstPlayerController())
-		{
-			P->SetPause(bTravelMapPaused);
-		}
+		TravelMapPause.Release(this);
 		return;
 	}
 	if (!TravelMap->Options.IsValidIndex(Index)) return;
@@ -186,10 +182,7 @@ bool AEIPlayGameMode::TravelPicked(const FString& Zone, int32 Entrance, float Ho
 	{
 		TravelMap->Close();
 	}
-	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
-	{
-		PC->SetPause(bTravelMapPaused);
-	}
+	TravelMapPause.Release(this);
 	if (UEICoopSessionSubsystem* Session = UEICoopSessionSubsystem::Get(this))
 	{
 		Session->GuestTravelClosed();

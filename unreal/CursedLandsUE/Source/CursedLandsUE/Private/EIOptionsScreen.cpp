@@ -13,6 +13,7 @@
 #include "EIDiagnostics.h"
 #include "EIMenuGameMode.h"
 #include "EIPortOptions.h"
+#include "EIPortable.h"
 #include "Engine/GameViewportClient.h"
 #include "EIPTPresets.h"
 #include "EIGfxDetect.h"
@@ -756,6 +757,7 @@ void SEIOptions::ShowGroup(int32 G)
 #if !PLATFORM_WINDOWS
 		if (R.Name == TEXT("auto_vram")) continue; // Only the DXGI budget is monitored.
 #endif
+		if (R.Name == TEXT("portable_saves") && !EIPortable::Supported) continue;
 		R.Kind = O.kind == 0 ? ei::options::RowKind::Slider : ei::options::RowKind::Switch;
 		R.Max = O.max;
 		R.bApplied = ei::options::applied(O.name);
@@ -851,6 +853,13 @@ void SEIOptions::ShowGroup(int32 G)
 					const FString Size = FString::Printf(TEXT("%d × %d"), P.X, P.Y);
 					R.Choices.Add(ResList.size() == 1 ? EIText::T(TEXT("Native (%d × %d)")).Replace(TEXT("%d × %d"), *Size) : Size);
 				}
+			}
+			else if (R.Name == TEXT("portable_saves"))
+			{
+				R.bApplied = EIPortable::Offered();
+				if (!R.bApplied) R.Tip += TEXT("\n") + EIText::T(TEXT("The way this copy was started or installed already decides where its files are."));
+				else if (EIPortable::StartFailed()) R.Tip += TEXT("\n") + EIText::T(TEXT("The files could not be copied at the last start, so they stayed where they were. Check the free space and try again."));
+				else if (EIPortable::RestartNeeded()) R.Tip += TEXT("\n") + EIText::T(TEXT("Restart the game to move your saves and settings."));
 			}
 			else if (R.Name == TEXT("rtx_frame_generation"))
 			{
@@ -1766,11 +1775,11 @@ bool SEIOptions::Finish()
 	const bool bLegacyCampaign = bCampaign && !EIRulesProfiles::Running();
 	if (bLegacyCampaign) ToFile["difficulty"] = EIOptions::Get("difficulty");
 	const bool PadChanged=PadKeys!=PadKeysSnapshot;
- auto SaveError=[this]{
+ auto SaveError=[this](const TCHAR* Reason=nullptr){
   if(!Box.IsValid())return;
   const TWeakPtr<SEIOptions> Self=StaticCastSharedRef<SEIOptions>(AsShared());
   const TWeakPtr<SEIMessageBox> FailedBox=Box;
-  Box->Ask(EIText::T(TEXT("Options")),(EIOptions::CommitError().IsEmpty()?EIText::T(TEXT("Could not save settings. Check the settings folder and try again.")):EIText::T(*EIOptions::CommitError())),true,[Self,FailedBox](bool){
+  Box->Ask(EIText::T(TEXT("Options")),Reason?EIText::T(Reason):(EIOptions::CommitError().IsEmpty()?EIText::T(TEXT("Could not save settings. Check the settings folder and try again.")):EIText::T(*EIOptions::CommitError())),true,[Self,FailedBox](bool){
    const TSharedPtr<SEIOptions> S=Self.Pin();const TSharedPtr<SEIMessageBox> Failed=FailedBox.Pin();
    // Answer has closed this error. Return ordinary keys to its still-open owner;
    // a replaced dialog or a retired options panel must retain its own focus.
@@ -1778,11 +1787,14 @@ bool SEIOptions::Finish()
     FSlateApplication::Get().SetKeyboardFocus(S.ToSharedRef(),EFocusCause::SetDirectly);
   });
  };
- if(PadChanged && !UEIGamepadSubsystem::SaveBindings(PadKeys)){SaveError();return false;}
+ // GitHub #372: only the choice is kept now, the files move at the next start.
+ const bool bPortableWas=EIPortable::Current(), bPortableChanged=EIPortable::Offered() && (Values.at("portable_saves")!=0)!=bPortableWas;
+ if(bPortableChanged && !EIPortable::Request(!bPortableWas)){SaveError(TEXT("The game folder cannot be written. Move the game to a folder you own, or keep this setting off."));return false;}
+ if(PadChanged && !UEIGamepadSubsystem::SaveBindings(PadKeys)){if(bPortableChanged)EIPortable::Request(bPortableWas);SaveError();return false;}
 	const bool Committed = bPathPresetTouched ? EIOptions::CommitPreset(ToFile, &Changed, bDisplayModePicked) :
 		bLegacyLightingChanged ? EIOptions::CommitLegacyLighting(ToFile, &Changed, bDisplayModePicked) :
 		EIOptions::Commit(ToFile, &Changed, bDisplayModePicked);
- if(!Committed){if(PadChanged)UEIGamepadSubsystem::SaveBindings(PadKeysSnapshot);SaveError();return false;}
+ if(!Committed){if(bPortableChanged)EIPortable::Request(bPortableWas);if(PadChanged)UEIGamepadSubsystem::SaveBindings(PadKeysSnapshot);SaveError();return false;}
  if (bLegacyCampaign && Values["difficulty"] != EICampaignDifficultyLevel()) EISetDifficultyLevel(Values["difficulty"]);
  // _apply: Original look switched (by its row or the switches one by one) is the player's choice, noted in the
  // detection record with the tier it went on over (AUD-c6d0338).
@@ -1796,6 +1808,7 @@ bool SEIOptions::Finish()
  // FSR frame generation needs the swap chain a session starts with: say so once the choice is saved.
  bRestartNotice = ei::fsr::restartNotice(ei::options::merged::value(Snapshot, "fsr_frame_generation"), ei::options::merged::value(Values, "fsr_frame_generation"),
   EIFsr::Facts(), EIFsr::SwapChainActive());
+ bPortableNotice = bPortableChanged && EIPortable::RestartNeeded();
  PadKeysSnapshot=PadKeys;
  if(auto* Pad=UEIGamepadSubsystem::Get(World.Get()))Pad->Reload();
 	Snapshot = Values;
@@ -1831,9 +1844,9 @@ void SEIOptions::Accept()
 
 void SEIOptions::CloseAfterNotices()
 {
-	const bool bNotice = bRestartNotice && Box.IsValid();
-	bRestartNotice = false;
-	if (!bNotice)
+	const bool bFrames = bRestartNotice, bFiles = bPortableNotice;
+	bRestartNotice = bPortableNotice = false;
+	if (!(bFrames || bFiles) || !Box.IsValid())
 	{
 		Close();
 		return;
@@ -1843,10 +1856,17 @@ void SEIOptions::CloseAfterNotices()
 	++Boxes;
 	++RestartNotices;
 	const TWeakPtr<SEIOptions> Self = StaticCastSharedRef<SEIOptions>(AsShared());
-	Box->Ask(EIText::T(TEXT("Frame generation")), EIText::T(TEXT("Restart the game to start frame generation.")), true, [Self](bool)
+	const auto Read = [Self](bool)
 	{
 		if (const TSharedPtr<SEIOptions> S = Self.Pin()) S->Close();
-	});
+	};
+	if (bFiles)
+	{
+		const FString Files = EIText::T(TEXT("Restart the game to move your saves and settings."));
+		Box->Ask(EIText::T(TEXT("Keep saves in the game folder")), bFrames ? Files + TEXT("\n") + EIText::T(TEXT("Restart the game to start frame generation.")) : Files, true, Read);
+		return;
+	}
+	Box->Ask(EIText::T(TEXT("Frame generation")), EIText::T(TEXT("Restart the game to start frame generation.")), true, Read);
 }
 
 void SEIOptions::Cancel()

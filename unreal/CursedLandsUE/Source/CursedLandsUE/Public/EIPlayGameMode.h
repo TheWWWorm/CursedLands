@@ -173,7 +173,7 @@ public:
 	int32 TravelMapStays = 0, TravelMapSmokeStep = 0;
 	float TravelMapSmokeClock = 0.0f;
 	float TravelMapSmokeDoll = -1.0f;  // GitHub #282: the dressing doll's clip at the first sample
-	bool bTravelMapPaused = false;
+	FEIPauseClaim TravelMapPause;
 	// The zone objectives screen (EIObjectivesFlow.cpp, ui/zone_objectives.gd):
 	// a travel map piece's (its routes' entrances; the check travels), and
 	// Game.open_quests (TAB, the clock dial's scroll): the current zone's in a
@@ -188,7 +188,8 @@ public:
 	FString ObjectivesLog;
 	int32 ObjectivesSmokeStep = 0;
 	float ObjectivesSmokeClock = 0.0f;
-	bool bObjectivesPaused = false, bObjectivesPending = false;
+	FEIPauseClaim ObjectivesPause;
+	bool bObjectivesPending = false;
 	// A region pick's captured frame may open the travel objectives page (AUD-e7a3ebb): still the pending pick, map open.
 	bool TravelObjectivesWanted(const struct FEIFrozenFrame* Captured) const;
 	void OpenEscMenu();
@@ -294,7 +295,8 @@ public:
 	void EndOfGameTick();
 	void CloseEndOfGame();
 	TSharedPtr<class SEIMessageBox> EndOfGameBox;
-	bool bEndOfGamePausedBefore = false, bEndOfGameTickWhenPaused = false, bEndOfGameCursorBefore = false;
+	FEIPauseClaim EndOfGamePause;
+	bool bEndOfGameTickWhenPaused = false, bEndOfGameCursorBefore = false;
 	double EndOfGameUpFor = 0.0;
 	int32 EndOfGames = 0, EndOfGameClosed = 0;
 	FString EndOfGameTitle, EndOfGameText;
@@ -484,6 +486,7 @@ public:
 	void PortExtrasTick(float DeltaSeconds);
 	// Session.saved_play_clock: modal pause belongs to the interface, not the saved clock.
 	bool ClockPausedForSave() const;
+	void ClockTakesPause();  // the clock was worked: no screen of the host's holds the pause any more
 	// Session.restore_play_clock's pause, once the loaded world has its controller.
 	bool bRestorePausedClock = false;
 	int32 RestoreExitArmed = -1;  // PAR-acd7acc: a loaded save's armed exit, handed to the first player once it exists
@@ -843,11 +846,25 @@ private:
 	void SaveSpells(class UEISaveGame* Save) const;
 	// The hero a saved guest key names, if it stands here; else whether its player is here and its body on its way.
 	AEIUnit* GuestHeroOfKey(const FString& Key, bool& bOnWay) const;
+	// CL-1114: a unit's fight with a guest's hero (its attack, the blow and the cast on their way, its notice, the calls
+	// it is to hear) waits for that body as the shots and spells do. The record keeps only the keys still waiting.
+	struct FWaitingFight
+	{
+		TWeakObjectPtr<AEIUnit> Unit;
+		FEISavedUnit Record;
+	};
+	TArray<FWaitingFight> WaitingFights;
+	void HoldWaitingFight(AEIUnit& Unit, const FEISavedUnit& Record, bool bZoneActions);
+	void ResumeWaitingFights();
 	void ResumeWaitingShots();  // the arrows' part: AEIMissile::ResumeWaiting (CL-990)
 	// The saved spells by or on a guest's hero until its body is deployed (UEICoopSessionSubsystem::
 	// PrepareGameplayPeer). They belong to this world: a trip leaves them in its stored zone, as the host's (CL-155).
 	TArray<FEISavedSpell> WaitingSpells;
 public:
+	// The key a save names a menu session's guest hero by; empty for every other unit.
+	FString GuestKeyOf(const AEIUnit* U) const;
+	// A save made before the hero is back: what still waits for it goes along in this unit's record.
+	void KeepWaitingFight(const AEIUnit& Unit, FEISavedUnit& Out) const;
 	void ResumeWaitingSpells();
 	bool ScriptEffectWaits(int64 Player) const;
 private:

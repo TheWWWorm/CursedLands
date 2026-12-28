@@ -81,6 +81,23 @@ AEIPlayGameState* GuestGS(const FEICoopSessionAuthority& A)
 	const UWorld* World = A.World.Get();
 	return World ? World->GetGameState<AEIPlayGameState>() : nullptr;
 }
+// CL-1026. Where a purse's money and bag stand now, by its key (PurseKey: -1 the campaign's, else its guest): in the
+// game state while SwapPurse has it there, else in its own store. The one place that tells which: whoever writes a
+// store itself while its purse is out loses that, since SwapPurse writes the game state's over it. The campaign's
+// has no place while it stands in a game state that is gone.
+struct FPurseAt
+{
+	int32* Money = nullptr;
+	TMap<FString, int32>* Bag = nullptr;
+};
+FPurseAt PurseAt(FEICoopSessionAuthority& A, int64 Key)
+{
+	AEIPlayGameState* GS = (Key < 0 ? A.ActivePurse < 0 : A.ActivePurse == Key) ? GuestGS(A) : nullptr;
+	if (GS) return {&GS->Money, &GS->Bag};
+	if (Key < 0) return A.ActivePurse < 0 ? FPurseAt() : FPurseAt{&A.CampaignMoney, &A.CampaignBag};
+	auto* G = A.Guests.Find(Key);
+	return G ? FPurseAt{&G->Money, &G->Bag} : FPurseAt();
+}
 // coop_progress.gd joiners' key: the player's name, trimmed, in lower case.
 FString GuestKey(const FString& Name)
 {
@@ -204,8 +221,7 @@ bool CampaignQuestItem(const UObject* Context, const FString& Id)
 // CL-393: CampaignState's bag: the game state's, or the campaign's store while a guest's purse stands in it.
 const TMap<FString, int32>* CampaignBagOf(const FEICoopSessionAuthority& A)
 {
-	const AEIPlayGameState* GS = GuestGS(A);
-	return A.ActivePurse < 0 ? (GS ? &GS->Bag : nullptr) : &A.CampaignBag;
+	return PurseAt(const_cast<FEICoopSessionAuthority&>(A), -1).Bag;  // read only
 }
 // The campaign's quest items (state.quest_items): the campaign bag's, wherever it stands now.
 TMap<FString, int32> CampaignQuestItems(const FEICoopSessionAuthority& A, const UObject* Context)
@@ -237,6 +253,41 @@ ei::coopguest::Story HostStory(const FEICoopSessionAuthority& A, const UObject* 
 		for (const AEIUnit* U : Mode->Party)
 			if (U && U->MercNumber < 0 && !U->bPet) {S.leadPrototype = TCHAR_TO_UTF8(*U->Prototype);break;}
 	return S;
+}
+// CL-1027. What a player keeps of itself, for its progress package and for the host's save: its own hero and purse, not
+// a role's (GuestRoles.personal), read in the world its party is in: the session's, or the base it visits alone
+// (PAR-dabe42e, GitHub #314), where its hero stays when it drops out there.
+struct FPersonalRecord
+{
+	const AEIUnit* Unit = nullptr;  // the unit it commands, a role's too
+	bool bHero = false;
+	FEISavedUnit Hero;
+	int32 Money = 0;
+	TMap<FString, int32> Bag;
+};
+FPersonalRecord PersonalRecord(FEICoopSessionAuthority& A, int64 Owner, const FEICoopSessionGuest& G)
+{
+	FPersonalRecord Out;
+	if (const auto Game = EICoopOwnerContext(A, Owner)) Out.Unit = Game->Entities.FindRef(Game->OwnerEntity.FindRef(Owner)).Get();
+	if (!G.RoleParty.IsEmpty())
+	{
+		Out.Hero = G.NormalHero;
+		Out.bHero = true;
+		Out.Money = G.NormalMoney;
+		Out.Bag = G.NormalBag;
+		return Out;
+	}
+	if (Out.Unit)
+	{
+		EICoopSessionCharacter::Snapshot(*Out.Unit, Out.Hero);
+		Out.bHero = true;
+	}
+	if (const FPurseAt At = PurseAt(A, Owner); At.Money && At.Bag)
+	{
+		Out.Money = *At.Money;
+		Out.Bag = *At.Bag;
+	}
+	return Out;
 }
 FString HostWorldSignature(const UObject* Context)
 {
@@ -288,12 +339,15 @@ void RestoreCheckpointHero(FEICoopSessionAuthority& A, int64 Owner, const FEISav
 	if (HasCheckpointBody(Row)) A.CheckpointBodies.Add(Owner, Row.Hero);
 }
 
-// Both kinds of guest use the same campaign script state. Restore it
-// by checkpoint identity, including when a different seat rejoins.
-void RestoreGuestScripts(FEICoopSessionAuthority& A, int64 Owner, const FEISavedCoopGuest& Row)
+// What both kinds of guest own beside the purse: the script state and the followers, lent to the host while the player
+// is away (CL-1070: a class hero's companions and pets stayed the host's). Restore it by checkpoint identity,
+// including when a different seat rejoins.
+void RestoreGuestFollowers(FEICoopSessionAuthority& A, int64 Owner, const FEISavedCoopGuest& Row)
 {
 	A.Guests.FindOrAdd(Owner).GodMode = Row.GodMode;
 	for (const FGuid& C : Row.ScriptControls) A.ScriptControlOwners.Add(C, Owner);
+	for (const int32 N : Row.Mercs) A.MercOwners.Add(N, Owner);
+	for (const FGuid& P : Row.Pets) A.PetOwners.Add(P, Owner);
 }
 
 void AdoptSaved(const UObject* Context, FEICoopSessionAuthority& A, FEICoopSessionGuest& G, int64 Owner, const FEISavedCoopGuest& Row)
@@ -654,14 +708,12 @@ void UEICoopSessionSubsystem::AdoptLmpPurse(int64 Owner, int32 Money)
 int32* UEICoopSessionSubsystem::LiveMoney(int64 Owner)
 {
 	if (!Authority || PurseKey(Owner) < 0) return nullptr;
-	auto* GS = Authority->ActivePurse == Owner ? GuestGS(*Authority) : nullptr;
-	return GS ? &GS->Money : &Authority->Guests.FindChecked(Owner).Money;
+	return PurseAt(*Authority, Owner).Money;
 }
 TMap<FString, int32>* UEICoopSessionSubsystem::LiveBag(int64 Owner)
 {
 	if (!Authority || PurseKey(Owner) < 0) return nullptr;
-	auto* GS = Authority->ActivePurse == Owner ? GuestGS(*Authority) : nullptr;
-	return GS ? &GS->Bag : &Authority->Guests.FindChecked(Owner).Bag;
+	return PurseAt(*Authority, Owner).Bag;
 }
 
 FEICoopPurseScope::FEICoopPurseScope(UEICoopSessionSubsystem* S, int64 Owner, bool bFound)
@@ -715,7 +767,6 @@ void UEICoopSessionSubsystem::ShareFound(int64 Finder, int64 FoundIn, const TArr
 {
 	// CoopProgress._give_copies, its purses named by the owner key.
 	auto& A = *Authority;
-	auto* GS = GuestGS(A);
 	std::vector<ei::coopguest::Purse> Players;
 	Players.push_back({0, "campaign"});
 	FString Who = OwnerLabelOf(Finder);
@@ -727,18 +778,11 @@ void UEICoopSessionSubsystem::ShareFound(int64 Finder, int64 FoundIn, const TArr
 	const ei::coopguest::Copies Plan = ei::coopguest::copiesFor(int(Finder), Key, Players);
 	for (const std::string& Purse : Plan.purses)
 	{
-		if (Purse == "campaign")
-		{
-			int32& Target = A.ActivePurse < 0 && GS ? GS->Money : A.CampaignMoney;
-			Target += Money;
-			TMap<FString, int32>& Bag = A.ActivePurse < 0 && GS ? GS->Bag : A.CampaignBag;
-			for (const FString& It : Items) Bag.FindOrAdd(It) += 1;
-		}
-		else if (auto* G = A.Guests.Find(FCString::Atoi64(UTF8_TO_TCHAR(Purse.c_str() + 1))))
-		{
-			G->Money += Money;
-			for (const FString& It : Items) G->Bag.FindOrAdd(It) += 1;
-		}
+		// The player closing another's talk has its own purse in the game state here (CL-1026).
+		const FPurseAt To = PurseAt(A, Purse == "campaign" ? -1 : FCString::Atoi64(UTF8_TO_TCHAR(Purse.c_str() + 1)));
+		if (!To.Money || !To.Bag) continue;
+		*To.Money += Money;
+		for (const FString& It : Items) To.Bag->FindOrAdd(It) += 1;
 	}
 	FEICoopGuestEvent Event;
 	Event.Kind = EEICoopGuestEvent::LootCopy;
@@ -1828,7 +1872,7 @@ void UEICoopSessionSubsystem::AdoptSavedClassHero(int64 Owner, const FString& Ke
 	const FEISavedCoopGuest* Saved = bBrought || Key.IsEmpty() || A.CarriedHeroes.Contains(Owner) ? nullptr : A.SavedGuests.Find(Key);
 	if (!Saved || !Saved->bCampaignPurse || !Saved->bHero) return;
 	RestoreCheckpointHero(A, Owner, *Saved);
-	RestoreGuestScripts(A, Owner, *Saved);
+	RestoreGuestFollowers(A, Owner, *Saved);
 	A.Guests.FindOrAdd(Owner).Name = PlayerName;
 	A.SavedGuests.Remove(Key);
 	A.HeroHolders.Add(Key, Owner);
@@ -1945,10 +1989,7 @@ void UEICoopSessionSubsystem::ApplyBring(FEICoopSessionAuthority::FPeer& Peer, i
 	bool bSharedResume = false;
 	if (const FEISavedCoopGuest* Saved = Authority->SavedGuests.Find(RowKey); Saved && !Saved->bCampaignPurse)
 	{
-		// Its companions and pets are its own again (they were lent to the host while it was away).
-		for (const int32 N : Saved->Mercs) Authority->MercOwners.Add(N, Owner);
-		for (const FGuid& P : Saved->Pets) Authority->PetOwners.Add(P, Owner);
-		RestoreGuestScripts(*Authority, Owner, *Saved);
+		RestoreGuestFollowers(*Authority, Owner, *Saved);
 		const int64* Seen = Peer.Brought->Applied.Find(Saved->Tally);
 		if (ei::coopguest::acknowledgedSource(Saved->Sequence, Seen != nullptr, Seen ? *Seen : -1))
 		{
@@ -2215,12 +2256,8 @@ void UEICoopSessionSubsystem::GuestViewPurse(int64 Owner, int32& Money, TMap<FSt
 	Money = 0;
 	Bag.Reset();
 	if (!Authority) return;
-	const FEICoopSessionAuthority& A = *Authority;
-	const AEIPlayGameState* GS = GuestGS(A);
-	const FEICoopSessionGuest* G = A.Guests.Find(Owner);
-	if (G && G->bOwnPurse && A.ActivePurse != Owner) {Money = G->Money;Bag = G->Bag;}
-	else if (A.ActivePurse < 0 || A.ActivePurse == Owner) {if (GS) {Money = GS->Money;Bag = GS->Bag;}}
-	else {Money = A.CampaignMoney;Bag = A.CampaignBag;}
+	FEICoopSessionAuthority& A = *Authority;
+	if (const FPurseAt At = PurseAt(A, PurseKey(Owner)); At.Money && At.Bag) {Money = *At.Money;Bag = *At.Bag;}
 	const UWorld* World = A.World.Get();
 	for (const TPair<FString, int32>& Q : CampaignQuestItems(A, World ? static_cast<const UObject*>(World) : this)) Bag.Add(Q.Key, Q.Value);
 }
@@ -2984,27 +3021,19 @@ void UEICoopSessionSubsystem::SendGuestProgress(FEICoopSessionAuthority::FPeer& 
 	const UObject* LmpContext = A.Gameplay && A.Gameplay->Mode.IsValid() ? static_cast<const UObject*>(A.Gameplay->Mode.Get()) : this;
 	const UEILmpSubsystem* Lmp = UEILmpSubsystem::Get(LmpContext);
 	if (!G || !TakesProgressPackages(*G, Lmp && Lmp->Active())) return;
-	// PAR-dabe42e: the guest's hero, and its purse, in the world its party is in, as PublishGuest reads them
-	// (AUD-039769e): a guest away on its own base trip (GitHub #314) is in the held base, not the session world, and
-	// its packages (and the final one at the host's exit) were skipped, losing what it did there.
-	FEICoopGameplayScope Scope(A, EICoopOwnerContext(A, Peer.Owner.value));
-	if (!A.Gameplay) return;
-	auto& Game = *A.Gameplay;
-	const AEIUnit* Unit = Game.Entities.FindRef(Game.OwnerEntity.FindRef(Peer.Owner.value)).Get();
-	if (!Unit) return;
+	FPersonalRecord Own = PersonalRecord(A, Peer.Owner.value, *G);
+	if (!Own.Unit) return;
 	FEICoopGuestProgress P;
 	P.CampaignId = Data->CampaignId();
 	P.HostName = OwnerLabelOf(0);
 	P.Tally = G->Tally;
-	// GuestRoles.personal: what a save keeps is the player's own hero and purse, not its role.
-	if (G->RoleParty.IsEmpty()) EICoopSessionCharacter::Snapshot(*Unit, P.Hero);
-	else P.Hero = G->NormalHero;
+	P.Hero = MoveTemp(Own.Hero);
 	P.Hero.Location = FVector::ZeroVector;
 	EISavedEffects::Drop(P.Hero);
 	P.Hero.HP = FMath::RoundToFloat(P.Hero.HP);
 	P.Hero.Mana = FMath::RoundToFloat(P.Hero.Mana);
-	P.Money = !G->RoleParty.IsEmpty() ? G->NormalMoney : A.ActivePurse == Peer.Owner.value ? GuestGS(A)->Money : G->Money;
-	P.Bag = !G->RoleParty.IsEmpty() ? G->NormalBag : A.ActivePurse == Peer.Owner.value ? GuestGS(A)->Bag : G->Bag;
+	P.Money = Own.Money;
+	P.Bag = MoveTemp(Own.Bag);
 	P.Vars = G->Credits;
 	P.Visited = G->CreditedZones.Array();
 	for (const auto& Z : G->CreditedZoneStates)
@@ -3087,18 +3116,17 @@ void UEICoopSessionSubsystem::SaveGuestCheckpoints(UEISaveGame& Save) const
 	// CoopProgress.before_save: every guest with its own entry, and those of the save not back yet.
 	Save.CoopGuests.Reset();
 	if (!Authority || !EICoopSessionIdentity::MenuSession()) return;
-	const auto& A = *Authority;
-	const AEIPlayGameState* GS = GuestGS(A);
+	auto& A = *Authority;
 	for (const auto& Pair : A.Guests)
 	{
 		const int64 Owner = Pair.Key;
 		const auto& G = Pair.Value;
 		const bool bOwn = G.RoleParty.IsEmpty() ? G.bOwnPurse : G.bNormalOwnPurse;
-		const AEIUnit* Unit = A.Gameplay ? A.Gameplay->Entities.FindRef(A.Gameplay->OwnerEntity.FindRef(Owner)).Get() : nullptr;
+		FPersonalRecord Own = PersonalRecord(A, Owner, G);
 		const FEISavedUnit* Carried = A.CarriedHeroes.Find(Owner);
 		// CL-234: a class hero on the campaign purse is the player's own as well (CampaignState.heroes keeps
-		// every player's); its row holds only the hero.
-		const bool bClassHero = !bOwn && (!G.RoleParty.IsEmpty() || Unit || Carried);
+		// every player's); its row holds the hero and the units it commands.
+		const bool bClassHero = !bOwn && (Own.bHero || Carried);
 		if ((!bOwn && !bClassHero) || GuestKey(G.Name).IsEmpty()) continue;
 		FEISavedCoopGuest& Row = Save.CoopGuests.AddDefaulted_GetRef();
 		Row.Key = GuestKey(G.Name);
@@ -3106,15 +3134,18 @@ void UEICoopSessionSubsystem::SaveGuestCheckpoints(UEISaveGame& Save) const
 		Row.Tally = G.Tally;
 		Row.Sequence = G.Sequence;
 		Row.GodMode = G.GodMode;
-		// Shared-purse guests can also command temporary escorts.
+		// Shared-purse guests also command temporary escorts, companions and pets of their own.
 		for (const auto& C : A.ScriptControlOwners) if (C.Value == Owner) Row.ScriptControls.Add(C.Key);
-		// GuestRoles.personal: the player's own hero and purse, not a role it plays.
+		for (const auto& M : A.MercOwners) if (M.Value == Owner) Row.Mercs.Add(M.Key);
+		for (const auto& P : A.PetOwners) if (P.Value == Owner) Row.Pets.Add(P.Key);
 		// The live body keeps its magic effects, as the host's hero does in this save (CL-973; campaign_state.gd
-		// body_state of every player's hero). A hero that has left its zone has none (CL-155).
-		const bool bOwnBody = G.RoleParty.IsEmpty() && Unit;
-		if (!G.RoleParty.IsEmpty()) {Row.Hero = G.NormalHero;Row.bHero = true;}
-		else if (Unit) {EICoopSessionCharacter::Snapshot(*Unit, Row.Hero);Row.bHero = true;}
-		else if (Carried) {Row.Hero = *Carried;Row.bHero = true;}
+		// body_state of every player's hero). A hero that has left its zone has none (CL-155), nor has one at the base
+		// its player visited alone (CL-1027): a load gathers the party, so it comes back beside the host's hero.
+		const bool bOwnBody = G.RoleParty.IsEmpty() && Own.Unit && Own.Unit->GetWorld() == A.World.Get();
+		Row.bHero = Own.bHero || Carried;
+		if (Own.bHero) Row.Hero = MoveTemp(Own.Hero);
+		else if (Carried) Row.Hero = *Carried;
+		if (G.RoleParty.IsEmpty() && Own.Unit && !bOwnBody) Row.Hero.bImportNoPosition = true;
 		if (!bOwnBody) EISavedEffects::Drop(Row.Hero);
 		// A loaded hero this save finds before its player has it back.
 		if (const auto* Waiting = !bOwnBody && G.RoleParty.IsEmpty() && Carried ? A.CheckpointBodies.Find(Owner) : nullptr)
@@ -3123,16 +3154,13 @@ void UEICoopSessionSubsystem::SaveGuestCheckpoints(UEISaveGame& Save) const
 			if (A.Gameplay && A.Gameplay->Mode.IsValid() && A.Gameplay->Mode->ScriptEffectWaits(Owner)) EISavedEffects::CarryScripted(*Waiting, Row.Hero);
 		}
 		if (bClassHero) {Row.bCampaignPurse = true;continue;}
-		const bool bLive = G.RoleParty.IsEmpty() && A.ActivePurse == Owner && GS;
-		Row.Money = !G.RoleParty.IsEmpty() ? G.NormalMoney : bLive ? GS->Money : G.Money;
-		Row.Bag = !G.RoleParty.IsEmpty() ? G.NormalBag : bLive ? GS->Bag : G.Bag;
+		Row.Money = Own.Money;
+		Row.Bag = MoveTemp(Own.Bag);
 		Row.Vars = G.Vars;
 		Row.Credits = G.Credits;
 		Row.Visited = G.Visited.Array();
 		Row.CreditedZones = G.CreditedZones.Array();
 		Row.QuestItems = G.QuestItems;
-		for (const auto& M : A.MercOwners) if (M.Value == Owner) Row.Mercs.Add(M.Key);
-		for (const auto& P : A.PetOwners) if (P.Value == Owner) Row.Pets.Add(P.Key);
 		Row.CreditedQuestItems = G.CreditedQuestItems;
 		Row.SideQuests = G.SideQuests;
 		Row.CreditedSideQuests = G.CreditedSideQuests;
@@ -3181,19 +3209,14 @@ void UEICoopSessionSubsystem::RestoreGuestCheckpoints(const UEISaveGame& Save)
 			// story role keeps its unit; a player the save does not know keeps what it has.
 			if (Guest.RoleParty.IsEmpty()) A.CarriedHeroes.Remove(Pair.Key), A.ArrivingHeroes.Remove(Pair.Key);
 			if (bOwn == Row.bCampaignPurse) continue;
-			RestoreGuestScripts(A, Pair.Key, Row);
+			RestoreGuestFollowers(A, Pair.Key, Row);
 			if (Row.bCampaignPurse)
 			{
 				// An explicit load replaces travel progress. A temporary story role parks the normal hero.
 				if (Guest.RoleParty.IsEmpty()) RestoreCheckpointHero(A, Pair.Key, Row);
 				else if (Row.bHero) EISavedEffects::Drop(Guest.NormalHero = Row.Hero);
 			}
-			else
-			{
-				AdoptSaved(this, A, Guest, Pair.Key, Row);
-				for (const int32 N : Row.Mercs) A.MercOwners.Add(N, Pair.Key);
-				for (const FGuid& P : Row.Pets) A.PetOwners.Add(P, Pair.Key);
-			}
+			else AdoptSaved(this, A, Guest, Pair.Key, Row);
 			++A.GuestsRestored;
 			A.HeroHolders.Add(Row.Key, Pair.Key);
 			bHere = true;

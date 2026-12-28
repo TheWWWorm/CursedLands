@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.5.0
+
+- Unreal: Saves and settings: Options > System > Keep saves in the game folder stores saves, settings, mods and imported game files in the game's own folder instead of the user folder, on Windows and Linux [#372](https://github.com/TheWWWorm/CursedLands/issues/372). It is off by default. The files are copied at the next start, and turning the option off copies them back. The launcher follows the choice and keeps the folder across updates.
+- Unreal: Interface: the help of Strength, Dexterity and Intelligence shows what the current value gives, as in the original: health and maximum load, stamina and actions, experience and spell cost [#371](https://github.com/TheWWWorm/CursedLands/issues/371). The multiplayer character page shows the same lines.
+- Unreal: Linux: the game no longer stops at startup with a missing global shader, and the Vulkan shaders that made the RADV driver abort are valid [#373](https://github.com/TheWWWorm/CursedLands/issues/373).
+- Unreal: Co-op campaign: a player who closes another player's talk receives its share of the reward, a fight counts as danger to the story for every player's units, and a walk order given while the host sends its world again after a player leaves is kept.
+- Unreal: Co-op saves: a guest that lost its connection at the base keeps its hero, a guest's hired companions and pets stay its own after a load, and enemies resume their fight with a guest's hero.
+- Unreal: Co-op pause: closing a screen on the host no longer ends a pause taken by a guest.
+
+Unreal co-op uses protocol 1046 and online Arena uses protocol 1016, and both require the same game version. See [the release notes](docs/releases/2.5.0.md).
+
 ## 2.4.0
 
 - Unreal: Dedicated servers (Windows): the game can host original Multiplayer or a co-op campaign without a window, sound, renderer or local player, with its settings in a JSON file [#309](https://github.com/TheWWWorm/CursedLands/issues/309). A campaign server saves its own checkpoint, resumes it after a restart, passes command of the story party to the next player when its leader leaves, and waits while the players watch cutscenes. Setup is described in [`unreal/README.md`](https://github.com/TheWWWorm/CursedLands/blob/main/unreal/README.md#hosting-a-dedicated-server).

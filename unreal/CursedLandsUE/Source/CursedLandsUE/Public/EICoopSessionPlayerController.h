@@ -402,12 +402,15 @@ private:
     // CL-24: a same-world re-baseline (the host's roster changed) keeps drawing the
     // replicas it has until the new rows are installed; orders still wait for it.
     bool bHeldPresentation=false,bBaselineNewWorld=true;
+    // CL-1011: the latest HUD order given on the held field, sent once that refresh is active.
+    TOptional<ei::coop::Command> HeldOrder;
     bool HasGameplayPresentation() const;
     bool WaitingForParty() const;
 public:
     // Replica actors a same-world re-baseline kept instead of rebuilding (the pair driver reads it).
     int32 HeldReplicasReused=0;
     bool HoldingPresentation() const {return bHeldPresentation;}
+    bool HoldingOrder() const {return HeldOrder.IsSet();}
     int64 BaselinesInstalled() const;
 private:
     FString LocalCharacter;

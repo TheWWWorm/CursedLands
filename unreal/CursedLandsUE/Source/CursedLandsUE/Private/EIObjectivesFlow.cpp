@@ -144,7 +144,7 @@ void SEIZoneObjectives::OpenForSeat(APlayerController* PC, const FString& Curren
 		if (auto* M = Authority.Get())
 		{
 			M->ObjectivesLog += TEXT(" back");
-			if (Player.IsValid()) Player->SetPause(M->bObjectivesPaused);
+			M->ObjectivesPause.Release(M);
 			M->SetTickableWhenPaused(M->bEscTickWhenPaused);
 		}
 		if (FSlateApplication::IsInitialized()) FSlateApplication::Get().SetAllUserFocusToGameViewport();
@@ -166,10 +166,9 @@ void SEIZoneObjectives::OpenForSeat(APlayerController* PC, const FString& Curren
 		if (auto* M = Authority.Get())
 		{
 			// Only the authority can pause the campaign when its local map opens.
-			M->bObjectivesPaused = Player->IsPaused();
 			M->bEscTickWhenPaused = M->PrimaryActorTick.bTickEvenWhenPaused;
 			M->SetTickableWhenPaused(true);
-			Player->SetPause(true);
+			M->ObjectivesPause.Acquire(M);
 		}
 		Panel->Open(Mode, Zone, {}, Zones, Frame);
 		if (Mode == EMode::Field && Panel->IsUp())

@@ -168,7 +168,8 @@ EI_TEST_CASE(testOptionsTable, "options table and file") {
 	// The Sound page's master volume (owner, 2026-11-16), live, under the sliders; it replaced the sound_on switch.
 	const options::Option Sound[] = {{"volume_master", 0, 100, 1, 3, 100}};
 	const options::Option Artwork[] = {{"sharper_art", 1, 2, options::ScreenGroup, 12, 0}};
-	const options::Option Background[] = {{"background_mode", 1, 5, options::RemakeGroup, 3, 0}};  // CL-544
+	const options::Option Background[] = {{"background_mode", 1, 5, options::RemakeGroup, 3, 0},  // CL-544
+		{"portable_saves", 1, 2, options::RemakeGroup, 4, 0}};  // GitHub #372
 	const options::Option Outline[] = {{"hover_outline", 1, 3, options::InterfaceGroup, 7, 1}, {"talk_outline", 1, 2, options::InterfaceGroup, 8, 0}};  // CL-543
 	const options::Option Previews[] = {{"travel_previews", 1, 2, options::InterfaceGroup, 9, 1}};  // CL-550
 	CHECK(options::live("volume_master") && options::applied("volume_master") && !options::find("sound_on"));

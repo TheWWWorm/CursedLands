@@ -1,7 +1,7 @@
 {
   "name": "cursed-lands-launcher",
   "productName": "Cursed Lands Launcher",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "Windows launcher for Cursed Lands",
   "main": "electron/main.cjs",

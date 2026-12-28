@@ -2,6 +2,7 @@
 // enumerating every legal learning order (the remake's definition).
 #include "../EIFormats_camp.h"
 #include "../EIFormats_training.h"
+#include "../EIFormats_spells.h"
 #include "ei_test.h"
 
 #include <cmath>
@@ -295,6 +296,34 @@ EI_TEST_CASE(testCampSkills, "camp skills widget") {
 	CHECK(rows.size() == 10 && rows[0].label == "<strength>" && rows[0].value == "27" && rows[0].helpText == "about strength");
 	CHECK(rows[3].label.empty() && rows[4].value == "41" && rows[7].label == "<experience>" && rows[7].value == "1200");
 	CHECK(rows[8].value == "300/276" && rows[9].red && rows[9].value == "[infounit_17]");
+}
+
+EI_TEST_CASE(testAttributeEffects, "an attribute's help shows what its current value gives") {
+	// GitHub #371. The lines of the original's info widget (0x52c360): Strength health % and max load, Dexterity
+	// stamina % and actions, Intelligence experience % and spell cost %.
+	auto str = [](const std::string& k) { return "[" + k + "]\r\n"; };  // a texts.res line keeps its line end
+	auto perk = [](const std::string& c) { return std::make_pair("<" + c + ">", "about " + c); };
+	auto lines = [&](float s, float d, float i, float load, float actions) {
+		camp::HeroInfo h;
+		h.str = s; h.dex = d; h.intel = i; h.maxLoad = load; h.actions = actions;
+		std::vector<std::string> out;
+		const std::vector<camp::HeroRow> rows = camp::attributeRows(h, str, perk);
+		for (size_t r = 0; r < rows.size(); ++r)
+			for (const auto& [label, value] : rows[r].helpLines) out.push_back(std::to_string(r) + " " + label + value);
+		return out;
+	};
+	using Lines = std::vector<std::string>;
+	CHECK(lines(25, 25, 25, 300, 15) == (Lines{"0 [infoskill_0] 100%", "0 [infoskill_1] 300", "1 [infoskill_2] 100%", "1 [infoskill_3] 15",
+		"2 [infoskill_4] 100%", "2 [infoskill_24] 100%"}));
+	// They follow the attribute, truncated: 1.04 ^ 10 = 148.02 %, 25 / 35 = 71.4 %.
+	CHECK(lines(35, 15, 35, 420, 13) == (Lines{"0 [infoskill_0] 140%", "0 [infoskill_1] 420", "1 [infoskill_2] 60%", "1 [infoskill_3] 13",
+		"2 [infoskill_4] 148%", "2 [infoskill_24] 71%"}));
+	CHECK(lines(29, 57, 15, 348, 21.4f) == (Lines{"0 [infoskill_0] 116%", "0 [infoskill_1] 348", "1 [infoskill_2] 228%", "1 [infoskill_3] 21",
+		"2 [infoskill_4] 67%", "2 [infoskill_24] 166%"}));
+	// The percentages are the rules' own: the pool at 35 Strength against the pool at 25, a cast at 40 Intelligence.
+	CHECK(near(play::basePool(1000, 35, false) / play::basePool(1000, 25, false), 1.40f) && near(spells::castCost(100, 40, true), 62.5f));
+	CHECK(lines(25, 25, 40, 300, 15).back() == "2 [infoskill_24] 62%");
+	CHECK(lines(25, 25, 0, 300, 15).back() == "2 [infoskill_4] 37%");  // no Intelligence casts nothing: no price
 }
 
 EI_TEST_CASE(testTrainingRefund, "skills reset and unlearning") {

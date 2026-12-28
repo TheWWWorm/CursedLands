@@ -8,6 +8,7 @@
 #include "EIDlss.h"
 #include "EIDlssFG.h"
 #include "EIPTPresets.h"
+#include "EIPortable.h"
 
 #include "EIAudioSubsystem.h"
 #include "EIGameData.h"
@@ -88,6 +89,7 @@ FStore& Store()
 				}
 			}
 		}
+		S.Values["portable_saves"] = EIPortable::Current() ? 1 : 0;  // not in the file: the marker in the game's folder
 	}
 	return S;
 }
@@ -457,6 +459,8 @@ bool CommitImpl(const ei::options::Values& InValues, const ei::options::KeyMap* 
 	for (const auto& [Name, Value] : InValues)
 	{
   if(RunDraft && EIRulesProfiles::PerGame(Name))continue;
+  // The Options screen's own request; the graphics test's and the presets' saved rows must not move the files.
+  if(Name=="portable_saves"){S.Values[Name]=EIPortable::Current()?1:0;continue;}
   if(Name=="pt_mode" && !OwnPreset)continue;
 		if (const ei::options::Option* O = ei::options::find(Name))
 		{

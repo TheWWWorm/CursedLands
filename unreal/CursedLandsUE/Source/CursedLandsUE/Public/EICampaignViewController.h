@@ -2,6 +2,7 @@
 
 #include "GameFramework/PlayerController.h"
 #include "EIFormats_direct.h"
+#include "EIPauseClaim.h"
 #include "EIFormats_enemybars.h"
 #include "EIFormats_gamepad.h"
 #include "EIFormats_field_input.h"
@@ -1235,7 +1236,8 @@ protected:
 	void WarpFieldCursor(int32 X, int32 Y);
 	void SeatAimWheelOpened();
 	void SeatAimWheelClosed();
-	bool bAimWheelHoldsPause = false, bAimWheelPausedBefore = false;
+	bool bAimWheelHoldsPause = false;
+	FEIPauseClaim AimWheelPause;
 	bool SeatBeltAllowed() const;
 	// Slot (AUD-b4c1ab1): the belt cell the item is on, so a recharge cannot send the use to another copy.
 	virtual bool SeatBeltUseNow(uint64 Holder, const FString& Item, int32 Slot, bool bInPlace) { return false; }

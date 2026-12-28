@@ -52,7 +52,7 @@ The main menu switches between **Evil Islands** and **Lost in Astral**; each kee
 
 ## Updating
 
-On Windows, the launcher offers each new release and installs it. Otherwise install the new package over the old one (Windows and Linux: extract into a fresh folder or replace the old files; Android: install the new APK). Saves and settings live in your user profile and are kept. All co-op players need the same version.
+On Windows, the launcher offers each new release and installs it. Otherwise install the new package over the old one (Windows and Linux: extract into a fresh folder or replace the old files; Android: install the new APK). Saves and settings live in your user profile and are kept. With **Options → System → Keep saves in the game folder** on (Windows and Linux) they are in the game folder instead: the launcher keeps them; without it, replace the old files, or copy `CursedLandsUE/Saved` and `CursedLandsUE/portable-saves.txt` into the fresh folder. All co-op players need the same version.
 
 ## Reporting problems
 

@@ -5,6 +5,7 @@
 #include "EIMapActor.h"
 #include "EIFormats_arena_terrain.h"
 #include "EILmp.h"
+#include "EIBriefings.h"
 #include "EICamp.h"
 #include "EICharacterView.h"
 #include "EICoopCommandFacade.h"
@@ -14,6 +15,7 @@
 #include "EICoopSessionSubsystem.h"
 #include "EIFormats.h"
 #include "EIFormats_shops.h"
+#include "EIFormats_talk.h"
 #include "EIGameData.h"
 #include "EIOptions.h"
 #include "EIPlayGameMode.h"
@@ -794,6 +796,94 @@ bool FEIGuestDetachedQuestItemTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("and it is a credit of its package"), Present.CreditedQuestItems.FindRef(Key), 1);
 	TestFalse(TEXT("the disconnected joiner is credited nothing (before: the item)"), Gone.QuestItems.Contains(Key));
 	TestFalse(TEXT("and no credit is recorded for it"), Gone.CreditedQuestItems.Contains(Key));
+	return !HasAnyErrors();
+}
+
+// CL-1026: a talk's reward goes to its speaker and is copied to every other player's purse, whoever closes the talk.
+// The closing player's order has that player's purse standing in the game state; before, its copy went to the stored
+// purse, which the end of the order wrote over.
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEITalkRewardCloserTest, "CursedLands.Coop.Guest.TalkRewardCopyReachesTheCloser",
+	EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+
+bool FEITalkRewardCloserTest::RunTest(const FString& Parameters)
+{
+	FEIGuestPurseWorld Fix;
+	ON_SCOPE_EXIT { Fix.End(); };
+	if (!Fix.Begin(*this)) return false;
+	const int32 Sharing = EIOptions::Get("coop_share_loot");
+	ON_SCOPE_EXIT { EIOptions::Set("coop_share_loot", Sharing); };
+	EIOptions::Set("coop_share_loot", 1);
+	auto& A = Fix.Auth();
+	for (const int64 Owner : {int64(2), int64(3)})
+	{
+		auto Peer = MakeUnique<FEICoopSessionAuthority::FPeer>();
+		Peer->Handle = ei::cooprost::Connection{uint64(100 + Owner)};
+		Peer->Owner = ei::cooprost::Owner{Owner};
+		Peer->Admitted = true;
+		A.Peers.Add(MoveTemp(Peer));
+		A.Guests.FindOrAdd(Owner).bOwnPurse = true;
+	}
+	auto* Talk = UEIBriefingSubsystem::Get(Fix.World);
+	if (!TestTrue(TEXT("three sharing players and the conversations"), Talk && Fix.Session->PlayingCount() == 3)) return false;
+	// A stock conversation that pays money and gives or takes no items.
+	FString Id;
+	int32 Pay = 0;
+	for (const ei::DbRow& Row : Fix.Data->Game().db->table("briefings"))
+	{
+		const ei::talk::Reward R = ei::talk::reward(&Row);
+		const FString Name = UTF8_TO_TCHAR(ei::Database::text(Row, "name").c_str());
+		if (R.money <= 0 || Name.IsEmpty() || !R.giveItems.empty() || !R.takeItems.empty() || Name.Contains(TEXT("merc")) || Name.Contains(TEXT("."))) continue;
+		Id = Name;
+		Pay = R.money;
+		break;
+	}
+	if (!TestTrue(TEXT("a stock conversation with a money reward"), Pay > 0)) return false;
+
+	const FString Arrows = TEXT("arrow.steel");
+	const auto Reset = [&]
+	{
+		Fix.GS->Money = 70;
+		Fix.GS->Bag.Reset();
+		for (const int64 Owner : {int64(2), int64(3)})
+		{
+			A.Guests.FindChecked(Owner).Money = 30;
+			A.Guests.FindChecked(Owner).Bag.Reset();
+		}
+	};
+	const auto Purses = [&](const FString& Label, int32 Money, int32 Count)
+	{
+		TestEqual(Label + TEXT(": the host's purse stands again"), A.ActivePurse, int64(-1));
+		TestEqual(Label + TEXT(": the host's money"), Fix.GS->Money, 70 + Money);
+		TestEqual(Label + TEXT(": the host's arrows"), Fix.GS->Bag.FindRef(Arrows), Count);
+		for (const int64 Owner : {int64(2), int64(3)})
+		{
+			TestEqual(FString::Printf(TEXT("%s: player %lld's money"), *Label, Owner), A.Guests.FindChecked(Owner).Money, 30 + Money);
+			TestEqual(FString::Printf(TEXT("%s: player %lld's arrows"), *Label, Owner), A.Guests.FindChecked(Owner).Bag.FindRef(Arrows), Count);
+		}
+	};
+	for (const int64 Speaker : {int64(0), int64(2), int64(3)})
+		for (const int64 Closer : {int64(0), int64(2)})
+		{
+			const FString Label = FString::Printf(TEXT("%lld speaks, %lld closes"), Speaker, Closer);
+			Reset();
+			{
+				// Order::DialogDone runs inside its player's purse (EICoopGuestHost.cpp); the host's own close too.
+				FEICoopPurseScope Order(Fix.Session, Closer, false);
+				Talk->Active = TEXT("b.elder.") + Id;
+				Talk->SpeakerOwner = Speaker;
+				Talk->DoneBy(Closer, Talk->Active);
+			}
+			TestTrue(Label + TEXT(": the talk ended"), Talk->ActiveVar().IsEmpty());
+			Purses(Label, Pay, 0);
+			// Items a reward gives take the same way.
+			Reset();
+			{
+				FEICoopPurseScope Order(Fix.Session, Closer, false);
+				FEICoopPurseScope Found(Fix.Session, Speaker, true);
+				Fix.GS->Bag.FindOrAdd(Arrows) += 5;
+			}
+			Purses(Label + TEXT(" (items)"), 0, 5);
+		}
 	return !HasAnyErrors();
 }
 

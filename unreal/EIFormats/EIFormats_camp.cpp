@@ -984,9 +984,25 @@ std::vector<HeroRow> attributeRows(const HeroInfo& h, const std::function<std::s
 		const auto [title, text] = perk(code);
 		out.push_back({title, std::to_string(int(v)), false, title, text});
 	};
+	// The info widget's attribute help (LiA game.exe 0x52c360, mode 0): two "%s %d" lines from "infoskill_N", then the
+	// text (GitHub #371). Strength and Dexterity are the pools' own factors (0x4a6d20, 0x4a6d30: the attribute over HP /
+	// MP Val 1), Intelligence the experience factor 1.04 ^ (Int - 25) and the spells' stamina price 25 / Int (0x4a6d40).
+	auto effect = [&](size_t at, int label, double value, bool percent) {
+		std::string name = str("infoskill_" + std::to_string(label));
+		name = name.substr(0, name.find_first_of("\r\n"));
+		if (!std::isfinite(value)) return;
+		// Truncated like the original's, but 29 / 25 is 116 %, not the 115 its last bit makes of it.
+		out[at].helpLines.push_back({name + " " + std::to_string(int(value * (percent ? 100.0 : 1.0) + 1e-3)) + (percent ? "%" : ""), ""});
+	};
 	row("strength", h.str);
+	effect(0, 0, double(h.str) / double(play::tuning().hpVal[0]), true);
+	effect(0, 1, double(h.maxLoad), false);
 	row("dexterity", h.dex);
+	effect(1, 2, double(h.dex) / double(play::tuning().mpVal[0]), true);
+	effect(1, 3, double(h.actions), false);
 	row("intelligence", h.intel);
+	effect(2, 4, std::pow(1.04, double(h.intel) - 25.0), true);
+	effect(2, 24, 25.0 / double(h.intel), true);
 	out.push_back({"", ""});
 	row("health", h.maxHp);
 	row("mana", h.maxMana);

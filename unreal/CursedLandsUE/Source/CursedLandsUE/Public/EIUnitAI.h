@@ -398,6 +398,9 @@ public:
 	void RestoreCalm(const struct FEISavedUnit& In);
 	void ResumeSavedAction(const struct FEISavedUnit& In, AEIUnit* AttackTarget, AEIUnit* BlowVictim, class AEILever* Lever = nullptr,
 		AEIUnit* CastBarTarget = nullptr);
+	// Its parts against another unit, also run alone once a guest's hero stands here again (CL-1114).
+	void ResumeSavedAttack(const struct FEISavedUnit& In, AEIUnit* AttackTarget);
+	void ResumeSavedBlow(const struct FEISavedUnit& In, AEIUnit* BlowVictim, AEIUnit* CastBarTarget);
 	void ResumeSavedFearWalk(const struct FEISavedUnit& In);
 	void RestoreSupportPost(const struct FEISavedUnit& In);
 	// The patrol's route cursor: a walk to point k saves k - 1, so the restored patrol walks to k again.
@@ -552,6 +555,7 @@ private:
 	friend class FEICampaignSavedStrikeTest;
 	friend class FEICampaignSavedDirectStrikeTest;
 	friend class FEICampaignSavedPetStrikeTest;
+	friend class FEICampaignPhysicalShotSnapshotTest;  // CL-1114: a guard's fight with a guest's hero in the save
 	friend class FEICampaignRaisedStrikeTest;
 	friend class FEIMeleeImpactBlockerTest;
 	friend class FEICampaignSupportPostTest;

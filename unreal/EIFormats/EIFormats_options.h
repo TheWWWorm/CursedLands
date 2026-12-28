@@ -232,6 +232,7 @@ inline const std::vector<Option>& table() {
 		{"sharper_art", 1, 2, ScreenGroup, 12, 0},
 		// CL-544: the System page's In background row (the Display page has no free row).
 		{"background_mode", 1, 5, RemakeGroup, 3, 0},
+		{"portable_saves", 1, 2, RemakeGroup, 4, 0},
 		// CL-543: the Interface page's Glow outline row (under the pointer by default).
 		{"hover_outline", 1, 3, InterfaceGroup, 7, 1},
 		// CL-543: the Interface page's Glow on characters to talk to row (off by default: the talk light stays).
@@ -264,7 +265,7 @@ inline bool applied(const std::string& name) {
 		"aim_press_once", "path_through", "start_zones", "smile_faces", "free_run", "stamina_regen", "lighting_mode", "rtx_upscaling", "pt_ray_reconstruction", "rtx_frame_generation", "fsr_upscaling", "fsr_quality", "fsr_frame_generation",
 		"auto_exit", "spell_double_tap_self", "cam_follow", "cam_pan_speed", "cam_rotate_speed", "cam_zoom_speed",
 		"background_mode", "hover_outline", "talk_outline", "travel_previews", "camera_style", "cam_see_through", "village_start_view", "cam_wasd", "control_mode", "character_light", "direct_first_person_actions", "selection_glow",
-		"confine_mouse", "sharper_art", "item_icon_fit", "ui_active_buttons", "skill_reset_button", "original_rune_layout", "hide_remake_hints", "unit_fog", "esc_menu_rise", "discord_presence",
+		"confine_mouse", "sharper_art", "item_icon_fit", "ui_active_buttons", "skill_reset_button", "original_rune_layout", "hide_remake_hints", "unit_fog", "esc_menu_rise", "discord_presence", "portable_saves",
 		"direct_fov_first", "direct_fov_third", "direct_mouse_first", "direct_mouse_third", "direct_invert_x", "direct_invert_y", "enemy_hp_bars", "direct_hints", "cursor_size", "pad_enabled", "pad_gyro", "pad_gyro_sensitivity", "pad_rumble", "pad_deadzone", "pad_cursor_speed", "pad_target_radius", "pad_wheel_pause", "pad_glyphs", "pad_swap_sticks", "pad_light", "direct_pad_x", "direct_pad_y", "direct_pad_deadzone", "direct_pad_curve", "direct_pad_invert_x", "direct_pad_invert_y"};
 	return std::any_of(std::begin(A), std::end(A), [&](const char* a) { return name == a; });
 }
@@ -301,7 +302,7 @@ inline std::vector<std::string> choices(const std::string& name) {
 	if (name == "character_light" || name == "selection_glow") return {"Auto", "Off", "On"};
 	if (name == "cam_see_through" || name == "village_start_view" || name == "cam_wasd" || name == "direct_first_person_actions"
 		|| name == "confine_mouse" || name == "sharper_art" || name == "item_icon_fit" || name == "ui_active_buttons" || name == "skill_reset_button" || name == "original_rune_layout"
-		|| name == "hide_remake_hints" || name == "show_player_status" || name == "unit_fog" || name == "esc_menu_rise" || name == "discord_presence" || name == "talk_outline" || name == "travel_previews") return {"Off", "On"};
+		|| name == "hide_remake_hints" || name == "show_player_status" || name == "unit_fog" || name == "esc_menu_rise" || name == "discord_presence" || name == "portable_saves" || name == "talk_outline" || name == "travel_previews") return {"Off", "On"};
 	if (name == "direct_pad_curve") return {"Linear", "Precision", "Fine"};
 	if (name == "pad_enabled" || name == "pad_wheel_pause" || name == "pad_swap_sticks" || name == "pad_light" || name == "pad_gyro" || name == "direct_pad_invert_x" || name == "direct_pad_invert_y") return {"Off", "On"};
 	if (name == "enemy_hp_bars") return {"Off", "Auto", "Always"};
@@ -749,6 +750,7 @@ inline bool commitWritesRow(const std::string& name, int incoming, int current, 
 // quality goes with a written FSR choice). Before, any save wrote the automatic pick and it became permanent.
 inline Values persisted(Values v, const std::set<std::string>& written) {
 	if (!written.count("pt_mode")) v.erase("pt_mode");
+	v.erase("portable_saves");  // held by the marker beside the Saved folder (EIFormats_portable.h), GitHub #372
 	for (const char* name : {"rtx_upscaling", "fsr_upscaling", "fsr_quality"}) {
 		const bool kept = written.count(name) || (std::string(name) == "fsr_quality" && written.count("fsr_upscaling"));
 		if (!kept) v.erase(name);

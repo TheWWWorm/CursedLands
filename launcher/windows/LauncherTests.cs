@@ -310,6 +310,26 @@ namespace CursedLands.Launcher
             installedClient.Startup.TryRequest("write", fallbackChoices);
             Check(File.ReadAllText(installedClient.Startup.PathName).Contains("volume_sfx=17") && File.ReadAllText(Path.Combine(portableSaved, "EIOptions.cfg")) == "volume_sfx=17\n", "Editing first-run graphics preserves the legacy options and unrelated preferences.");
             Check(File.ReadAllText(Path.Combine(installedClient.UserData, "EIOptions-GameFolder.txt")) == "original data location", "First-run graphics edits also retain the original game data locator.");
+            // GitHub #372: the game's own portable saves. The marker beside the game decides, the game moves the files.
+            string portableHome = Path.GetDirectoryName(portableSaved), portableMarker = Path.Combine(portableHome, GameClient.PortableMarker);
+            File.WriteAllText(portableMarker, "entering\n\n");
+            var entering = new GameClient(installation);
+            Check(entering.UserData == installedClient.UserData && entering.ProfileArguments().SequenceEqual(new[] { "-EIPortableHome=" + portableHome }), "Before the move the launcher edits the current options and leaves the folder to the game.");
+            File.WriteAllText(portableMarker, "on\n" + portableSaved + "\n");
+            var portableOn = new GameClient(installation);
+            Check(portableOn.UserData == portableSaved && !portableOn.CustomDirectory && portableOn.ProfileArguments().SequenceEqual(new[] { "-EIPortableHome=" + portableHome }), "Portable saves: launcher and game share the options in the game folder.");
+            var updatedState = new Dictionary<string, object>(installation.State);
+            string laterGame = Path.Combine(root, "game", "9.0.0"), laterMarker = Path.Combine(laterGame, "Engine", "Build", "InstalledProjectBuild.txt");
+            Updates.Extract(Package(scratch, "game", "9.0.0"), laterGame, CancellationToken.None);
+            Directory.CreateDirectory(Path.GetDirectoryName(laterMarker)); File.WriteAllText(laterMarker, "installed");
+            var beforeUpdate = updatedState["game"]; updatedState["game"] = new Dictionary<string, object> { { "version", "9.0.0" }, { "path", "game/9.0.0" } };
+            installation.Save(updatedState);
+            var afterUpdate = new GameClient(installation);
+            Check(afterUpdate.UserData == portableSaved && afterUpdate.ProfileArguments().SequenceEqual(new[] { "-EIPortableHome=" + portableHome }), "An update to a new folder keeps the portable saves.");
+            updatedState = new Dictionary<string, object>(installation.State); updatedState["game"] = beforeUpdate; installation.Save(updatedState);
+            Directory.Delete(laterGame, true); File.Delete(portableMarker);
+            var portableOff = new GameClient(installation);
+            Check(portableOff.UserData == installedClient.UserData && portableOff.PortableHome == "" && Data.Text(installation.State, "portable_home") == "", "Turned off, the launcher returns to the user folder.");
             Environment.SetEnvironmentVariable("CURSED_LANDS_USER_DIR", Path.Combine(scratch, "isolated profile"));
             var isolatedClient = new GameClient(installation);
             Check(isolatedClient.CustomDirectory && isolatedClient.UserData == Path.Combine(scratch, "isolated profile", "Saved") && isolatedClient.Startup.ReadText() == "", "An explicit QA profile never imports the player's settings.");

@@ -71,7 +71,7 @@ void AEICoopSessionPlayerController::ActivateLocalGameplay() {
     }
 }
 void AEICoopSessionPlayerController::CloseGameplay_Implementation(const FString& Error) {
-    GameplayActive=false;Failed=true;bHeldPresentation=false;CoopClient->Baseline=false;CoopClient->Error=Error;
+    GameplayActive=false;Failed=true;bHeldPresentation=false;HeldOrder.Reset();CoopClient->Baseline=false;CoopClient->Error=Error;
     ResetProjectileVisuals();
     LastHitFeedback=0;
     ResetHitFeedbackPresentation();
@@ -152,7 +152,15 @@ bool AEICoopSessionPlayerController::HUDHero(int64 Entity) const {
     auto Session=UEICoopSessionSubsystem::Get(this);return Session && Session->GameplayHero(Entity);
 }
 bool AEICoopSessionPlayerController::DispatchHUDRequest(const ei::coop::Command& Request) {
-    if(!HasGameplayBaseline())return false;
+    if(!HasGameplayBaseline()) {
+        // CL-1011: a roster change re-sends this world while its field stays on screen. A walk or stop
+        // the HUD accepted there waits for that refresh instead of being lost. An order with a target
+        // is still refused: the refresh replaces the views it was aimed through.
+        const bool bWalk=Request.action==ei::coop::Action::Move || Request.action==ei::coop::Action::Stop
+            || Request.action==ei::coop::Action::Swarm;
+        if(GetNetMode()!=NM_Client || !bWalk || Request.target || !HasGameplayPresentation())return false;
+        HeldOrder=Request;return true;
+    }
     if(GetNetMode()!=NM_Client){auto Session=UEICoopSessionSubsystem::Get(this);return Session && Session->QueueLocalGameplay(this,Request);}
     if(CoopClient->Outbound>=MAX_int64 || Request.actor>uint64(MAX_int64) || Request.target>uint64(MAX_int64))return false;
     if(!Request.additionalActors.empty()) {
@@ -190,6 +198,7 @@ void AEICoopSessionPlayerController::ClientSessionGameplayBegin_Implementation(c
     // camera due until activation, but only clear the log and start loading on the first header.
     if(bNewWorld) {
         bBaselineNewWorld=true;
+        HeldOrder.Reset();
         ResetProjectileVisuals();
     }
     LastHitFeedback=0;
@@ -330,6 +339,12 @@ void AEICoopSessionPlayerController::ClientSessionGameplayActive_Implementation(
     }
     bBaselineNewWorld=false;
     if (auto* Frontend = UEICoopFrontend::Get(this)) Frontend->GameplayActive(this);
+    // The host checks the waiting order against the refreshed roster, as any other.
+    if (HeldOrder) {
+        const ei::coop::Command Order=*HeldOrder;HeldOrder.Reset();
+        const bool bSent=DispatchHUDRequest(Order);
+        UE_LOG(LogTemp,Display,TEXT("Native session gameplay: held order sent after the refresh: %d"),int32(bSent));
+    }
 }
 void AEICoopSessionPlayerController::ClientSessionGameplayMetadata_Implementation(int64 Epoch,const TArray<FEICoopSessionView>& Rows) {
     if(GetNetMode()!=NM_Client || !HasGameplayBaseline() || Epoch!=CoopClient->Epoch || Rows.Num()>8)return;

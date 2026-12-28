@@ -233,6 +233,8 @@ public:
 	virtual const ei::unitview::Record* SeatMemberView(uint64 Unit, ei::unitview::Record& Local, EEISeatView Fields) const override;
 	virtual const FEICoopPanelDetails* SeatPanelDetails(uint64 Unit, FEICoopPanelDetails& Local) override;
 	virtual bool HUDPanelDetailsSupported() const override { return true; }
+	bool ScreenHoldsPause() const { return LeavePause.bClaimed || AimWheelPause.bClaimed; }
+	void YieldScreenPause() { LeavePause.Yield(); AimWheelPause.Yield(); }
 	virtual void SeatLeaveBoxOpened() override;
 	virtual void SeatLeaveAnswered(int32 Exit, bool bYes, bool bAsked) override;
 	virtual AActor* SeatMemberBody(uint64 Unit) const override;
@@ -380,7 +382,7 @@ private:
 	void ControlsSmoke();
 	ei::controls::ExitWatch ExitState;
 	float ExitCheckIn = 0.0f;
-	bool bLeavePausedBefore = false;
+	FEIPauseClaim LeavePause;
 	int32 LeaveBoxes = 0, ExitsLeft = 0;
 	bool bClockSynced = false;
 	bool bDialogueClock = false;  // a conversation was on at the last SyncClock (begin_dialogue_clock's edge)

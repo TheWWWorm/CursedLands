@@ -185,6 +185,7 @@ private:
 	bool Finish();
 	// After a commit: the message box for a choice that waits for a restart (FSR frame generation), then Close.
 	bool bRestartNotice = false;
+	bool bPortableNotice = false;  // the saves move at the next start (GitHub #372)
 	int32 RestartNotices = 0;
 	void CloseAfterNotices();
 	void Sound(const TCHAR* Path) const;

@@ -15,6 +15,10 @@ namespace CursedLands.Launcher
         public readonly Installation Installation;
         public readonly string UserData;
         public readonly bool CustomDirectory;
+        // The game's own "Keep saves in the game folder" (GitHub #372): the folder whose marker holds the choice.
+        // The game picks and moves its files itself, so it gets this folder and no profile switches.
+        public readonly string PortableHome = "";
+        public const string PortableMarker = "portable-saves.txt";
         public GameClient(Installation installation)
         {
             Installation = installation;
@@ -34,7 +38,30 @@ namespace CursedLands.Launcher
                 var next = new Dictionary<string, object>(installation.State);
                 next["profile_path"] = portable.Substring(installation.Root.Length + 1).Replace('\\', '/');
                 installation.Save(next);
-            } else UserData = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CursedLandsUE", "Saved");
+            } else {
+                UserData = Path.Combine(Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CursedLandsUE", "Saved");
+                PortableHome = FindPortableHome(portable == "" ? "" : Path.GetDirectoryName(portable));
+                // Until the game has moved them, "entering" still means the files in the user folder.
+                if (PortableHome != "" && !PortableState(PortableHome).StartsWith("entering", StringComparison.Ordinal)) UserData = Path.Combine(PortableHome, "Saved");
+            }
+        }
+        // An update unpacks into a new folder; the saves stay in the one they were turned portable in.
+        private string FindPortableHome(string active)
+        {
+            string kept = Data.Text(Installation.State, "portable_home"), home = "";
+            if (active != "" && File.Exists(Path.Combine(active, PortableMarker))) home = active;
+            else if (kept != "" && File.Exists(Path.Combine(Installation.Inside(Installation.Root, kept), PortableMarker))) home = Installation.Inside(Installation.Root, kept);
+            string relative = home == "" ? "" : home.Substring(Installation.Root.Length + 1).Replace('\\', '/');
+            if (relative == kept) return home;
+            var next = new Dictionary<string, object>(Installation.State);
+            if (relative == "") next.Remove("portable_home"); else next["portable_home"] = relative;
+            Installation.Save(next);
+            return home;
+        }
+        private static string PortableState(string home)
+        {
+            string word = File.ReadAllText(Path.Combine(home, PortableMarker)).Split('\n')[0].Trim();
+            return word == "on" || word == "leaving" ? word : "entering";
         }
         private GraphicsAdapter[] adapters;
         public GraphicsAdapter[] Adapters { get { return adapters ?? (adapters = GraphicsAdapter.Read()); } }
@@ -81,7 +108,7 @@ namespace CursedLands.Launcher
         }
         private StartupSettings startup;
         public StartupSettings Startup { get { return startup ?? (startup = new StartupSettings(Installation.Folder("game"), UserData,
-            CustomDirectory ? null : Path.Combine(Installation.Folder("game"), "CursedLandsUE", "Saved", "EIOptions.cfg"))); } }
+            CustomDirectory || PortableHome != "" ? null : Path.Combine(Installation.Folder("game"), "CursedLandsUE", "Saved", "EIOptions.cfg"))); } }
         public string SettingsStamp() { return File.Exists(Startup.PathName) ? Data.Hash(Startup.PathName) : "missing"; }
         public Dictionary<string, object> Prepare(Dictionary<string, object> response)
         { response["settings_stamp"] = SettingsStamp(); response["game_path"] = Installation.Game; return response; }
@@ -176,6 +203,7 @@ namespace CursedLands.Launcher
         {
             // Stable save directory across game updates and rollback. An explicit
             // profile isolates tests; neither recovery nor a probe relocates saves.
+            if (PortableHome != "") return new[] { "-EIPortableHome=" + PortableHome };
             var arguments = new List<string> { "-EIOptionsFile=" + Startup.PathName };
             if (CustomDirectory) arguments.Add("-UserDir=" + Directory.GetParent(UserData).FullName);
             return arguments.ToArray();

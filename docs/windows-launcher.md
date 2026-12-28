@@ -30,7 +30,9 @@ that every scene will run at a particular frame rate.
 
 Normal installations retain `%LOCALAPPDATA%/CursedLandsUE/Saved` and the game's
 save migration behavior. Existing portable profiles remain attached to their
-original folder across updates and rollback. Recovery uses a temporary raster
+original folder across updates and rollback. With the game's own Keep saves in
+the game folder setting on, the launcher reads the options beside the game and
+leaves the choice of folder to the game. Recovery uses a temporary raster
 configuration with vendor upscaling, frame generation and path tracing off;
 normal preferences and saves remain in place. Recovery still requires the
 packaged DirectX 12 renderer. Logs are available through the launcher's Logs

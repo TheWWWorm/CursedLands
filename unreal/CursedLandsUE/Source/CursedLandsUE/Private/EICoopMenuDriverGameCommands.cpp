@@ -76,7 +76,23 @@ static bool RunPartyTravelCommands(FCoopMenuDriverState& D, UWorld* World, const
 				Move.y = Args.Num() == 3 ? FCString::Atod(*Args[2]) : -At.Y / 100.;
 				Move.run = true;
 				if (!PC->SelectHUD(Companion)) Result = TEXT("selection refused");
-				else if (!PC->SubmitHUD(Move)) Result = TEXT("move refused");
+				else if (PC->SubmitHUD(Move))
+				{
+					// CL-1011: an order given during a roster refresh waits for it.
+					D.Report->SetBoolField(Label + TEXT("_held"), PC->HoldingOrder());
+					if (PC->HoldingOrder()) Result = TEXT("ok (held)");
+				}
+				else
+				{
+					// Name the check that refused: the HUD's own request, or the seat's live gameplay.
+					const auto* Actor = PC->HUDView(Companion);
+					const bool bRequest = Actor && PC->HUDSelection().request(*Actor, Move.action, nullptr, Move.x, Move.y, Move.run).has_value();
+					D.Report->SetBoolField(Label + TEXT("_refused_request"), !bRequest);
+					D.Report->SetBoolField(Label + TEXT("_refused_baseline"), !PC->HasGameplayBaseline());
+					D.Report->SetBoolField(Label + TEXT("_refused_active"), !PC->LocalGameplayActive());
+					Result = FString::Printf(TEXT("move refused (request %d, baseline %d, active %d)"),
+						int32(bRequest), int32(PC->HasGameplayBaseline()), int32(PC->LocalGameplayActive()));
+				}
 			}
 		}
 		else if (Cmd == TEXT("movecompanion")) Result = TEXT("no companion");

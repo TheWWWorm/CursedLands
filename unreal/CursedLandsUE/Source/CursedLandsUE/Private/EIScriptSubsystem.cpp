@@ -889,9 +889,13 @@ struct FEIScriptHost : public ei::script::Host, public ei::script::QueryFacts
 	bool InDanger() const
 	{
 		// ACC-2457ef6: game.exe's IsPlayerInDanger reads the party state 2, the one party rule
-		// (AEIUnitAI::InDangerAmong), here over the script's own units (a guest's heroes count as the host's).
-		const TArray<AEIUnit*> Mine = Own();
-		return AEIUnitAI::InDangerAmong(S.GetWorld(), [&Mine](const AEIUnit* P) { return Mine.Contains(P); });
+		// (AEIUnitAI::InDangerAmong), here over every player's units (vm.gd _in_danger walks each controller; CL-1113:
+		// only the host's were asked): the one list of the players' heroes, and what a guest commands beside its hero.
+		const TArray<AEIUnit*> Mine = S.PlayersHeroesHere();
+		return AEIUnitAI::InDangerAmong(S.GetWorld(), [&Mine](const AEIUnit* P)
+		{
+			return Mine.Contains(P) || (!P->bPet && !P->bScriptHidden && EICoopCommand::Commander(P) > 0);
+		});
 	}
 	// EI-Rebuild mode commands address any living unit with a brain.
 	// Keep the legacy mission interpreter's NPC-only behavior.

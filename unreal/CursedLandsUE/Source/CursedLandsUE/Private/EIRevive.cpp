@@ -30,6 +30,7 @@
 #include "Fonts/FontMeasure.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Misc/Paths.h"
+#include "Navigation/PathFollowingComponent.h"
 #include "Perception/AIPerceptionComponent.h"
 #include "Perception/AISense_Sight.h"
 #include "Rendering/SlateRenderer.h"

@@ -492,7 +492,8 @@ struct HeroRow {
 	bool red = false;
 	std::string helpTitle, helpText;
 	// Numbers drawn between the help's title and text (label left, value right): a body part's armour per
-	// damage type, "Armour:" then "   <type>:" "%.1f" for the first six (GitHub #132, the original's part help).
+	// damage type, "Armour:" then "   <type>:" "%.1f" for the first six (GitHub #132, the original's part help); an
+	// attribute's effects as whole lines without a value (GitHub #371).
 	std::vector<std::pair<std::string, std::string>> helpLines;
 };
 float partArmour(const std::array<float, 7>& natural, const std::vector<std::array<float, 7>>& layers);
@@ -504,7 +505,8 @@ std::vector<HeroRow> heroRows(const HeroInfo& h, const std::function<std::string
 // _hero_desc: the row under an 800 x 600 point of the hero widget, -1 for none.
 // _hero_rows "spells": Strength / Dexterity / Intelligence, a blank row,
 // Health / Stamina / Actions / Experience (each "%d" with its perk text as
-// help), then the load and overload rows.
+// help), then the load and overload rows. The three attributes' help also
+// shows what the attribute gives now (helpLines, GitHub #371).
 std::vector<HeroRow> attributeRows(const HeroInfo& h, const std::function<std::string(const std::string&)>& str, const PerkText& perk);
 int heroRowAt(float x, float y, int rows);
 

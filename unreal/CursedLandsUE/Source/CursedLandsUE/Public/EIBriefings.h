@@ -264,6 +264,7 @@ private:
 #if WITH_DEV_AUTOMATION_TESTS
 	friend class FEICampaignQuestItemStackTest;
 	friend class FEIGuestSpeakerTest;
+	friend class FEITalkRewardCloserTest;  // CursedLands.Coop.Guest.TalkRewardCopyReachesTheCloser (CL-1026)
 	friend class FEIShotMaskTest;  // AUD-334cafd
 	friend class FEITopicListGateTest;
 	friend class FEIZoneBriefingJoinTest;  // CursedLands.Campaign.Talk.ZoneBriefingWaitsForJoin (PAR-dffd762)

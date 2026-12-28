@@ -941,11 +941,7 @@ void AEIPlayGameMode::ShowEndOfGame()
 	auto Freeze = [this]
 	{
 		bEndOfGameTickWhenPaused = PrimaryActorTick.bTickEvenWhenPaused;
-		bEndOfGamePausedBefore = GetWorld()->IsPaused();
-		if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
-		{
-			PC->SetPause(true);
-		}
+		EndOfGamePause.Acquire(this);
 		SetTickableWhenPaused(true);
 	};
 	auto Thaw = [Self]
@@ -967,10 +963,7 @@ void AEIPlayGameMode::CloseEndOfGame()
 {
 	++EndOfGameClosed;
 	SetTickableWhenPaused(bEndOfGameTickWhenPaused);
-	if (APlayerController* PC = GetWorld()->GetFirstPlayerController())
-	{
-		PC->SetPause(bEndOfGamePausedBefore);
-	}
+	EndOfGamePause.Release(this);
 }
 
 void AEIPlayGameMode::EndOfGameTick()

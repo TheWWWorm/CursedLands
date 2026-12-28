@@ -494,6 +494,12 @@ void CoopOpeningAction(FEISavedUnit& Unit, const UEISaveGame& Scene, const FCoop
 	Unit.bControlled = false;
 	Unit.FollowParty = INDEX_NONE;
 	if (!CoopOpeningMapRef(Scene, Unit.FollowSpawn)) Unit.FollowSpawn = INDEX_NONE;
+	// Another player's hero is not in the recipient's scene (CL-1114).
+	Unit.AttackGuest.Reset();
+	Unit.PhaseBlowGuest.Reset();
+	Unit.PhaseCastBarGuest.Reset();
+	Unit.NoticedGuest.Reset();
+	Unit.HeardThreatGuest.Reset();
 
 	if (Unit.AttackParty != INDEX_NONE || !CoopOpeningMapRef(Scene, Unit.AttackSpawn) ||
 		(Unit.AttackPet.IsValid() && !Refs.ScenePets.Contains(Unit.AttackPet)))

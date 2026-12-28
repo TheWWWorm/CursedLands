@@ -813,9 +813,8 @@ void AEIPlayerController::SelectAllParty()
 // The authority owns the single-player pause while the zone confirmation is open.
 void AEIPlayerController::SeatLeaveBoxOpened()
 {
-	// The original pauses its single-player game under the box; the pause comes back as it was.
-	bLeavePausedBefore = IsPaused();
-	SetPause(true);
+	// The original pauses its single-player game under the box; a pause that is not the box's stays (CL-1106).
+	LeavePause.Acquire(this);
 	++LeaveBoxes;
 }
 
@@ -823,7 +822,7 @@ void AEIPlayerController::SeatLeaveAnswered(int32 Exit, bool bYes, bool bAsked)
 {
 	// A box the host could not show is simply not asked (its own exit check asks again).
 	if (!bAsked) return;
-	SetPause(bLeavePausedBefore && !bYes);
+	LeavePause.Release(this);
 	const UEIDaylightSubsystem* Day = UEIDaylightSubsystem::Get(this);
 	AEIPlayGameMode* M = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
 	// "leave_exit": ✓ leaves through it (Session.leave_zone); ✗ only closes.
@@ -832,6 +831,7 @@ void AEIPlayerController::SeatLeaveAnswered(int32 Exit, bool bYes, bool bAsked)
 	const auto Heroes = EILmp::ExitParty(*M, 0);
 	if (EILmp::LeaveExitAllowed(*M, Day->Zone, Exit, 0, Heroes))
 	{
+		SetPause(false);  // a running world takes the trip (AEIPlayGameMode::Tick)
 		++ExitsLeft;
 		EILmp::LeaveWithEveryone(*M, Day->Zone, Exit, 0);
 	}

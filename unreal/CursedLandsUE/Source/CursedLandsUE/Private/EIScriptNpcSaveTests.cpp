@@ -1441,6 +1441,51 @@ bool FEIPartyDangerPerOwnerTest::RunTest(const FString& Parameters)
 	FoeAI->Target = Guest;
 	TestTrue(TEXT("a hostile aiming at a party unit within its reach puts that party in danger (before: no)"), AEIUnitAI::PartyInDanger(Guest));
 	TestFalse(TEXT("the host's party stays safe"), AEIUnitAI::PartyInDanger(Host));
+	// CL-1113: the scripts' IsPlayerInDanger is one question over every player's party (vm.gd _in_danger walks each
+	// controller). It asked the host's units alone, so a guest's fight was none to the story.
+	auto Peer = MakeUnique<FEICoopSessionAuthority::FPeer>();
+	Peer->Owner = ei::cooprost::Owner{7};
+	Peer->Admitted = true;
+	Authority->Peers.Add(MoveTemp(Peer));
+	const auto ScriptDanger = [&World]
+	{
+		World.Script->RunSnippet(TEXT("GSSetVar(0,\"danger\",IsPlayerInDanger(0))"));
+		World.Script->Tick(ei::play::LogicTick);
+		return World.Script->Vars().FindRef(TEXT("danger")) == 1.0f;
+	};
+	TestEqual(TEXT("the guest's hero is here"), World.Script->GuestHeroesHere().Num(), 1);
+	TestTrue(TEXT("a hostile aiming at a guest's hero is danger to the script (before: no)"), ScriptDanger());
+	Guest->bScriptHidden = true;
+	TestFalse(TEXT("a hidden hero is not asked"), ScriptDanger());
+	Guest->bScriptHidden = false;
+	FoeAI->Target = Host;
+	Host->Stats.Hearing = 80.0f;
+	TestTrue(TEXT("one aiming at the host's hero is, as before"), ScriptDanger());
+	FoeAI->State = AEIUnitAI::EState::Idle;
+	FoeAI->Target.Reset();
+	TestFalse(TEXT("calm again: no danger to the script"), ScriptDanger());
+	AEIUnitAI* GuestAI = World.AI(6);
+	GuestAI->State = AEIUnitAI::EState::Fighting;
+	GuestAI->Target = Foe;
+	TestTrue(TEXT("a guest's hero fighting is danger to the script"), ScriptDanger());
+	GuestAI->State = AEIUnitAI::EState::Idle;
+	GuestAI->Target.Reset();
+	// Its follower: a unit it commands, not its hero (actor 4, on loan to nobody).
+	AEIUnit* Follower = World.Actors[4];
+	Follower->bPlayerUnit = true;
+	Follower->Side = 0;
+	Follower->MercNumber = 5;
+	Authority->MercOwners.Add(5, 7);
+	if (TestEqual(TEXT("the guest commands its companion"), int64(EICoopCommand::Commander(Follower)), int64(7)))
+	{
+		World.AI(4)->State = AEIUnitAI::EState::Fighting;
+		World.AI(4)->Target = Foe;
+		TestTrue(TEXT("a guest's companion fighting is danger to the script"), ScriptDanger());
+		World.AI(4)->State = AEIUnitAI::EState::Idle;
+		World.AI(4)->Target.Reset();
+	}
+	FoeAI->State = AEIUnitAI::EState::Fighting;
+	FoeAI->Target = Guest;
 	Guest->Stats.Hearing = 10.0f;
 	TestFalse(TEXT("out of the hero's reach it is no danger"), AEIUnitAI::PartyInDanger(Guest));
 	FoeAI->State = AEIUnitAI::EState::Idle;

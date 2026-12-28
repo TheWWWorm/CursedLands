@@ -660,6 +660,13 @@ struct FEISavedUnit
 	UPROPERTY() TArray<FGuid> HeardThreatPet;
 	UPROPERTY() FGuid AttackPet;
 	UPROPERTY() FGuid PhaseBlowPet;
+	// CL-1114: a menu session's guest hero has no party row, spawn index or pet key. Beside each of these locators its
+	// key, as in the shot and spell rows (UEICoopSessionSubsystem::SpellKeyOf). Empty: none, or an older save.
+	UPROPERTY() FString AttackGuest;
+	UPROPERTY() FString PhaseBlowGuest;
+	UPROPERTY() FString PhaseCastBarGuest;
+	UPROPERTY() TArray<FString> NoticedGuest;
+	UPROPERTY() TArray<FString> HeardThreatGuest;
 	// body_state phase "cast_target" / "cast_left": a paid cast's enemy-bar target and the seconds its relationship
 	// has left (AUD-bcf6aea). Zero left: none, or an older save.
 	UPROPERTY() int32 PhaseCastBarParty = -1;
@@ -936,8 +943,8 @@ struct FEISavedCoopGuest
 	UPROPERTY() FString CheckpointHost;
 	UPROPERTY() FString CheckpointWorld;
 	UPROPERTY() bool bReplaceCheckpoint = false;
-	// CL-234: a class hero on the campaign purse. The row holds only the player's hero (CampaignState.heroes);
-	// money, bag and story are the campaign's.
+	// CL-234: a class hero on the campaign purse. The row holds the player's hero (CampaignState.heroes) and
+	// the units it commands (CL-1070); money, bag and story are the campaign's.
 	UPROPERTY() bool bCampaignPurse = false;
 };
 

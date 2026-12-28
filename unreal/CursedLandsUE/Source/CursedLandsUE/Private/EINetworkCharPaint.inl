@@ -58,6 +58,25 @@ const auto CharHelp = [&](const FString& Title, const FString& Body)
 	D.Block(FVector4f(615, 110, 170, 30), Title, 0, FLinearColor::White, 2, 1);
 	D.Block(FVector4f(615, 140, 170, 280), Body, 0, NetText, 99, 1);
 };
+// An attribute row's help: what the attribute gives, a line each, then the text a blank row below (GitHub #371).
+const auto RowHelp = [&](const ei::camp::HeroRow& Row)
+{
+	if (Row.helpLines.empty()) return CharHelp(UTF8_TO_TCHAR(Row.helpTitle.c_str()), UTF8_TO_TCHAR(Row.helpText.c_str()));
+	const FString Title = UTF8_TO_TCHAR(Row.helpTitle.c_str()), Body = UTF8_TO_TCHAR(Row.helpText.c_str());
+	ShownHelp = Title;
+	D.Block(FVector4f(615, 110, 170, 30), Title, 0, FLinearColor::White, 2, 1);
+	float Y = 140;
+	for (const auto& [Label, Value] : Row.helpLines)
+	{
+		const FString Line = UTF8_TO_TCHAR(Label.c_str()), Amount = UTF8_TO_TCHAR(Value.c_str());
+		D.Text(FVector4f(615, Y, 170, 15), Line, 0, NetText, 0);
+		if (!Amount.IsEmpty()) D.Text(FVector4f(615, Y, 170, 15), Amount, 0, NetText, 2);
+		ShownHelp += TEXT("|") + Line + Amount;
+		Y += 15;
+	}
+	ShownHelp += TEXT("|") + Body;
+	D.Block(FVector4f(615, Y + 15, 170, 265 - (Y - 140)), Body, 0, NetText, 99, 1);
+};
 // _draw_backdrop: the campinfo surface in 200-wide columns.
 const auto Backdrop = [&](const TArray<float>& Cols)
 {
@@ -337,7 +356,7 @@ else
 	{
 		const int32 I = FCString::Atoi(*Hover.RightChop(7));
 		if (I >= 0 && size_t(I) < KitRows.size())
-			CharHelp(UTF8_TO_TCHAR(KitRows[size_t(I)].helpTitle.c_str()), UTF8_TO_TCHAR(KitRows[size_t(I)].helpText.c_str()));
+			RowHelp(KitRows[size_t(I)]);
 	}
 	else if (Hover.StartsWith(TEXT("kit:line:")))
 	{

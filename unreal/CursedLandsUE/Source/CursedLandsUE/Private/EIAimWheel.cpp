@@ -348,6 +348,7 @@ void AEICampaignViewController::FieldRemoveAimWheel()
 	}
 	bAimWheelOpen = false;
 	bAimWheelHoldsPause = false;  // A disappearing map takes its paused clock with it.
+	AimWheelPause.Yield();
 }
 
 void AEICampaignViewController::SeatAimWheelOpened()
@@ -356,11 +357,7 @@ void AEICampaignViewController::SeatAimWheelOpened()
 	// direct views (first and third person) paused as the tactical one is; Godot's _hold_pause(not direct) skipped them.
 	// A network game never pauses for the wheel.
 	bAimWheelHoldsPause = GetNetMode() == NM_Standalone && EIOptions::Get("pad_wheel_pause") != 0;
-	if (bAimWheelHoldsPause)
-	{
-		bAimWheelPausedBefore = IsPaused();
-		SetPause(true);
-	}
+	if (bAimWheelHoldsPause) AimWheelPause.Acquire(this);
 }
 
 void AEICampaignViewController::SeatAimWheelClosed()
@@ -368,7 +365,7 @@ void AEICampaignViewController::SeatAimWheelClosed()
 	if (bAimWheelHoldsPause)
 	{
 		bAimWheelHoldsPause = false;
-		SetPause(bAimWheelPausedBefore);
+		AimWheelPause.Release(this);
 	}
 }
 

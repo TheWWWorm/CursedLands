@@ -412,6 +412,8 @@ bool AEIPlayerController::SeatClockEnabled() const
 void AEIPlayerController::ApplyClockSector(int32 Sector)
 {
 	AEIPlayGameMode* ClockMode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
+	if (ClockMode) ClockMode->ClockTakesPause();
+	YieldScreenPause();
 	if (Sector == 0)
 	{
 		if (ClockMode) ClockMode->bClockKey = true;

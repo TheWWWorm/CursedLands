@@ -4534,14 +4534,17 @@ void AEIUnitAI::SetSupportPost(const FVector& Point)
 void AEIUnitAI::SaveActionState(FEISavedUnit& Out) const
 {
 	const AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
-	const auto Ref = [Mode](const AEIUnit* T, int32& Party, int32& Spawn, FGuid* Pet = nullptr)
+	const auto Ref = [Mode](const AEIUnit* T, int32& Party, int32& Spawn, FGuid& Pet, FString& Guest)
 	{
 		Party = Spawn = -1;
+		Pet.Invalidate();
+		Guest.Reset();
 		if (T && Mode)
 		{
 			Party = Mode->PartySaveRow(T);  // PAR-8ed5a32: the saved row, not the live index
 			Spawn = Party < 0 ? T->SpawnIndex : -1;
-			if (Pet && T->bPet) *Pet = T->PetId;
+			if (T->bPet) Pet = T->PetId;
+			else if (Party < 0 && Spawn < 0) Guest = Mode->GuestKeyOf(T);  // CL-1114
 		}
 	};
 	Out.PhaseZone = Mode ? Mode->CurrentZone : FString();
@@ -4569,13 +4572,16 @@ void AEIUnitAI::SaveActionState(FEISavedUnit& Out) const
 	}
 	Out.AttackPet.Invalidate();
 	Out.PhaseBlowPet.Invalidate();
+	Out.AttackGuest.Reset();
+	Out.PhaseBlowGuest.Reset();
+	Out.PhaseCastBarGuest.Reset();
 	// The paid cast's enemy-bar relationship (campaign_state.gd phase "cast_target" / "cast_left", AUD-bcf6aea).
 	Out.PhaseCastBarParty = Out.PhaseCastBarSpawn = -1;
 	Out.PhaseCastBarPet.Invalidate();
 	Out.PhaseCastBarLeft = 0.0f;
 	if (const AEIUnit* Bar = UICastTarget.Get(); Bar && Bar->IsAlive() && UICastUntil > GetWorld()->GetTimeSeconds())
 	{
-		Ref(Bar, Out.PhaseCastBarParty, Out.PhaseCastBarSpawn, &Out.PhaseCastBarPet);
+		Ref(Bar, Out.PhaseCastBarParty, Out.PhaseCastBarSpawn, Out.PhaseCastBarPet, Out.PhaseCastBarGuest);
 		Out.PhaseCastBarLeft = float(UICastUntil - GetWorld()->GetTimeSeconds());
 	}
 	Out.PhaseDirectIn = DirectImpactIn;
@@ -4597,10 +4603,12 @@ void AEIUnitAI::SaveActionState(FEISavedUnit& Out) const
 		{
 			int32 Party = -1, Spawn = -1;
 			FGuid Pet;
-			Ref(K, Party, Spawn, &Pet);  // a pet by its key, as the attack target (PAR-105bfef: before, lost as (-1, -1))
+			FString Guest;
+			Ref(K, Party, Spawn, Pet, Guest);  // a pet by its key, as the attack target (PAR-105bfef: before, lost as (-1, -1))
 			Out.NoticedParty.Add(Party);
 			Out.NoticedSpawn.Add(Spawn);
 			Out.NoticedPet.Add(Pet);
+			Out.NoticedGuest.Add(Guest);
 		}
 	}
 	// PAR-fafc114: the calls and noises still on their way to this unit (ei-rebuild AIMemory::Save's heard calls).
@@ -4610,12 +4618,14 @@ void AEIUnitAI::SaveActionState(FEISavedUnit& Out) const
 		{
 			int32 Party = -1, Spawn = -1;
 			FGuid Pet;
-			Ref(Net->SoundThreat(S), Party, Spawn, &Pet);
+			FString Guest;
+			Ref(Net->SoundThreat(S), Party, Spawn, Pet, Guest);
 			Out.HeardAt.Add(FVector2D(S.at.x, S.at.y));
 			Out.HeardTicks.Add(S.ticks);
 			Out.HeardThreatParty.Add(Party);
 			Out.HeardThreatSpawn.Add(Spawn);
 			Out.HeardThreatPet.Add(Pet);
+			Out.HeardThreatGuest.Add(Guest);
 		}
 	}
 	const auto SaveBlowDamage = [&Out](const FBlowDamage& Damage)
@@ -4630,7 +4640,7 @@ void AEIUnitAI::SaveActionState(FEISavedUnit& Out) const
 	if (bBlowCommitted && ImpactIn >= 0.0f)
 	{
 		Out.PhaseBlowIn = ImpactIn;
-		Ref(BlowTarget.Get(), Out.PhaseBlowParty, Out.PhaseBlowSpawn, &Out.PhaseBlowPet);
+		Ref(BlowTarget.Get(), Out.PhaseBlowParty, Out.PhaseBlowSpawn, Out.PhaseBlowPet, Out.PhaseBlowGuest);
 		Out.PhaseBlowReach2 = BlowReach2;
 		Out.bPhaseBlowLands = bBlowLands;
 		Out.bPhaseBlowBackstab = bBlowBackstab;
@@ -4640,7 +4650,7 @@ void AEIUnitAI::SaveActionState(FEISavedUnit& Out) const
 	else if (DetachedBlowIn >= 0.0f)
 	{
 		Out.PhaseBlowIn = DetachedBlowIn;
-		Ref(DetachedBlowTarget.Get(), Out.PhaseBlowParty, Out.PhaseBlowSpawn, &Out.PhaseBlowPet);
+		Ref(DetachedBlowTarget.Get(), Out.PhaseBlowParty, Out.PhaseBlowSpawn, Out.PhaseBlowPet, Out.PhaseBlowGuest);
 		Out.PhaseBlowReach2 = DetachedBlowReach2;
 		Out.bPhaseBlowLands = bDetachedLands;
 		Out.bPhaseBlowBackstab = bDetachedBackstab;
@@ -4664,7 +4674,7 @@ void AEIUnitAI::SaveActionState(FEISavedUnit& Out) const
 		? FVector(FollowCircle.x, FollowCircle.y, FollowCircle.r) : FVector::ZeroVector;
 	if (U && State == EState::Fighting)
 	{
-		Ref(Target.Get(), Out.AttackParty, Out.AttackSpawn, &Out.AttackPet);
+		Ref(Target.Get(), Out.AttackParty, Out.AttackSpawn, Out.AttackPet, Out.AttackGuest);
 		// GH-251: a player unit's attack (its order, or the Player motivation's own engage) is kept as well.
 		Out.bPhaseAttackOrder = U->bPlayerUnit && ActiveAttackOrder != 0;
 		Out.PhaseAttackAim = Out.bPhaseAttackOrder ? StrikeAim : -1;
@@ -4689,6 +4699,7 @@ void AEIUnitAI::SaveActionState(FEISavedUnit& Out) const
 		Out.bCalmWalk = State == EState::Walking;
 		Out.CalmWalkTo = LookSpot;
 	}
+	if (U && Mode) Mode->KeepWaitingFight(*U, Out);
 }
 
 void AEIUnitAI::ResumeSavedFearWalk(const FEISavedUnit& In)
@@ -4760,19 +4771,7 @@ void AEIUnitAI::ResumeSavedAction(const FEISavedUnit& In, AEIUnit* AttackTarget,
 	{
 		return;
 	}
-	// resume_ai_state: the AI's attack on its target again.
-	if (!U->bPlayerUnit && AttackTarget && AttackTarget->IsAlive() && !AttackTarget->bScriptHidden)
-	{
-		Fight(AttackTarget);
-	}
-	// GH-251: a player unit's attack goes on in the zone it was saved in (its target is that zone's unit): the
-	// player's order with its aim and run, else the engage it had taken by itself.
-	else if (U->bPlayerUnit && AttackTarget && AttackTarget != U && AttackTarget->IsAlive() && !AttackTarget->bScriptHidden
-		&& Mode && In.PhaseZone == Mode->CurrentZone)
-	{
-		if (In.bPhaseAttackOrder) OrderAttack(AttackTarget, In.PhaseAttackAim, In.bPhaseAttackRun);
-		else Fight(AttackTarget);
-	}
+	ResumeSavedAttack(In, AttackTarget);
 	// replay_restored: only in the zone it was saved in.
 	if (Mode && In.PhaseZone == Mode->CurrentZone)
 	{
@@ -4838,42 +4837,69 @@ void AEIUnitAI::ResumeSavedAction(const FEISavedUnit& In, AEIUnit* AttackTarget,
 				DirectStrikeViewDirection = View.GetSafeNormal();
 			}
 		}
-		// The enemy bars' relationships come back with the action (campaign_state.gd replays _pending_hit and
-		// _cast_bar_target / _cast_bar_until): a blow under way and a paid cast keep their target's bar (AUD-bcf6aea).
-		const double Now = GetWorld()->GetTimeSeconds();
-		if (CastBarTarget && CastBarTarget->IsAlive() && FMath::IsFinite(In.PhaseCastBarLeft) && In.PhaseCastBarLeft > 0.0f)
+		ResumeSavedBlow(In, BlowVictim, CastBarTarget);
+	}
+}
+
+void AEIUnitAI::ResumeSavedAttack(const FEISavedUnit& In, AEIUnit* AttackTarget)
+{
+	AEIUnit* U = Unit();
+	const AEIPlayGameMode* Mode = GetWorld()->GetAuthGameMode<AEIPlayGameMode>();
+	if (!U || !U->IsAlive()) return;
+	// resume_ai_state: the AI's attack on its target again.
+	if (!U->bPlayerUnit && AttackTarget && AttackTarget->IsAlive() && !AttackTarget->bScriptHidden)
+	{
+		Fight(AttackTarget);
+	}
+	// GH-251: a player unit's attack goes on in the zone it was saved in (its target is that zone's unit): the
+	// player's order with its aim and run, else the engage it had taken by itself.
+	else if (U->bPlayerUnit && AttackTarget && AttackTarget != U && AttackTarget->IsAlive() && !AttackTarget->bScriptHidden
+		&& Mode && In.PhaseZone == Mode->CurrentZone)
+	{
+		if (In.bPhaseAttackOrder) OrderAttack(AttackTarget, In.PhaseAttackAim, In.bPhaseAttackRun);
+		else Fight(AttackTarget);
+	}
+}
+
+void AEIUnitAI::ResumeSavedBlow(const FEISavedUnit& In, AEIUnit* BlowVictim, AEIUnit* CastBarTarget)
+{
+	AEIUnit* U = Unit();
+	if (!U || !U->IsAlive()) return;
+	// The enemy bars' relationships come back with the action (campaign_state.gd replays _pending_hit and
+	// _cast_bar_target / _cast_bar_until): a blow under way and a paid cast keep their target's bar (AUD-bcf6aea).
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (CastBarTarget && CastBarTarget->IsAlive() && FMath::IsFinite(In.PhaseCastBarLeft) && In.PhaseCastBarLeft > 0.0f)
+	{
+		UICastTarget = CastBarTarget;
+		UICastUntil = Now + In.PhaseCastBarLeft;
+	}
+	if (In.PhaseBlowIn >= 0.0f && FMath::IsFinite(In.PhaseBlowIn) && BlowVictim)
+	{
+		UIHitTarget = BlowVictim;
+		UIHitUntil = Now + In.PhaseBlowIn;
+	}
+	if (In.PhaseBlowIn >= 0.0f && BlowVictim && DetachedBlowIn < 0.0f)
+	{
+		DetachedBlowIn = In.PhaseBlowIn;
+		DetachedBlowTarget = BlowVictim;
+		DetachedBlowReach2 = In.PhaseBlowReach2;
+		bDetachedLands = In.bPhaseBlowLands;
+		if (AEIUnit* Striker = Unit()) Striker->bStrikeMiss = !bDetachedLands;  // AUD-d59c337: its frame sounds it
+		bDetachedBackstab = In.bPhaseBlowBackstab;
+		DetachedAim = In.PhaseBlowAim;
+		DetachedBlowDamage = {};
+		if (FMath::IsFinite(In.PhaseBlowRawDamage) && In.PhaseBlowRawDamage >= 1.0f
+			&& In.PhaseBlowDamageTypes.Num() == int32(DetachedBlowDamage.Types.size())
+			&& !In.PhaseBlowDamageTypes.ContainsByPredicate([](float Factor) { return !FMath::IsFinite(Factor); })
+			&& FMath::IsFinite(In.PhaseBlowBackstabFactor) && In.PhaseBlowBackstabFactor > 0.0f)
 		{
-			UICastTarget = CastBarTarget;
-			UICastUntil = Now + In.PhaseCastBarLeft;
-		}
-		if (In.PhaseBlowIn >= 0.0f && FMath::IsFinite(In.PhaseBlowIn) && BlowVictim)
-		{
-			UIHitTarget = BlowVictim;
-			UIHitUntil = Now + In.PhaseBlowIn;
-		}
-		if (In.PhaseBlowIn >= 0.0f && BlowVictim)
-		{
-			DetachedBlowIn = In.PhaseBlowIn;
-			DetachedBlowTarget = BlowVictim;
-			DetachedBlowReach2 = In.PhaseBlowReach2;
-			bDetachedLands = In.bPhaseBlowLands;
-			if (AEIUnit* Striker = Unit()) Striker->bStrikeMiss = !bDetachedLands;  // AUD-d59c337: its frame sounds it
-			bDetachedBackstab = In.bPhaseBlowBackstab;
-			DetachedAim = In.PhaseBlowAim;
-			DetachedBlowDamage = {};
-			if (FMath::IsFinite(In.PhaseBlowRawDamage) && In.PhaseBlowRawDamage >= 1.0f
-				&& In.PhaseBlowDamageTypes.Num() == int32(DetachedBlowDamage.Types.size())
-				&& !In.PhaseBlowDamageTypes.ContainsByPredicate([](float Factor) { return !FMath::IsFinite(Factor); })
-				&& FMath::IsFinite(In.PhaseBlowBackstabFactor) && In.PhaseBlowBackstabFactor > 0.0f)
-			{
-				DetachedBlowDamage.Raw = In.PhaseBlowRawDamage;
-				FMemory::Memcpy(DetachedBlowDamage.Types.data(), In.PhaseBlowDamageTypes.GetData(),
-					DetachedBlowDamage.Types.size() * sizeof(float));
-				DetachedBlowDamage.BackstabFactor = In.PhaseBlowBackstabFactor;
-				DetachedBlowDamage.bRanged = In.bPhaseBlowRanged;
-				DetachedBlowDamage.bAllLocations = In.bPhaseBlowAllLocations;
-				DetachedBlowDamage.bShotFlies = In.bPhaseBlowRanged && ei::play::shotCarriesBlow(U->Stats.HeldWeaponType);
-			}
+			DetachedBlowDamage.Raw = In.PhaseBlowRawDamage;
+			FMemory::Memcpy(DetachedBlowDamage.Types.data(), In.PhaseBlowDamageTypes.GetData(),
+				DetachedBlowDamage.Types.size() * sizeof(float));
+			DetachedBlowDamage.BackstabFactor = In.PhaseBlowBackstabFactor;
+			DetachedBlowDamage.bRanged = In.bPhaseBlowRanged;
+			DetachedBlowDamage.bAllLocations = In.bPhaseBlowAllLocations;
+			DetachedBlowDamage.bShotFlies = In.bPhaseBlowRanged && ei::play::shotCarriesBlow(U->Stats.HeldWeaponType);
 		}
 	}
 }

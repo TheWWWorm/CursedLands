@@ -5,6 +5,7 @@
 #include "EIDirectAim.h"
 #include "EIFormats_shops.h"
 #include "EIGameData.h"
+#include "EIHostilitySubsystem.h"
 #include "EIMapActor.h"
 #include "EIMissile.h"
 #include "EIPlayGameMode.h"
@@ -373,6 +374,114 @@ bool FEICampaignPhysicalShotSnapshotTest::RunTest(const FString& Parameters)
     TestEqual(TEXT("an absent guest's arrow still hits"), Npc->HP, StartingHP - 2.0f * Damage);
     const auto* Away = Mode->MakeSaveGame(false);
     TestTrue(TEXT("the shots that need its body are kept"), Away && Away->PhysicalShots.Num() == 2 && GuestRows(*Away).Num() == 2);
+
+    // CL-1114: the guard fights a hero, knows of it, has a blow on its way to it and a call against it to hear. A save
+    // named only the host's party there, so after a load the guard had nothing against a guest's hero.
+    auto Again = MakeUnique<FEICoopSessionAuthority::FPeer>();
+    Again->Owner = ei::cooprost::Owner{1};
+    Again->Admitted = true;
+    A.Peers.Add(MoveTemp(Again));
+    auto* Hostility = World->GetSubsystem<UEIHostilitySubsystem>();
+    if (!TestNotNull(TEXT("the hostility registry"), Hostility)) return false;
+    struct FFight {bool bAttack = false, bKnown = false, bBlow = false, bCall = false;};
+    const auto FightOf = [&](const AEIUnit* Hero)
+    {
+        FFight Out;
+        const auto* AI = Npc ? Cast<AEIUnitAI>(Npc->GetController()) : nullptr;
+        if (!AI || !Hero) return Out;
+        Out.bAttack = AI->CurrentTarget() == Hero;
+        Out.bKnown = AI->HasNoticed(Hero);
+        Out.bBlow = AI->DetachedBlowTarget == Hero && AI->DetachedBlowIn == 0.5f && AI->DetachedBlowDamage.Raw == Damage;
+        for (const auto& Sound : Hostility->SoundsFor(Npc)) Out.bCall |= Hostility->SoundThreat(Sound) == Hero;
+        return Out;
+    };
+    const auto All = [](const FFight& F) { return F.bAttack && F.bKnown && F.bBlow && F.bCall; };
+    const auto None = [](const FFight& F) { return !F.bAttack && !F.bKnown && !F.bBlow && !F.bCall; };
+    const auto Reread = [&](const UEISaveGame* From) -> const UEISaveGame*
+    {
+        TArray<uint8> Row;
+        return From && UGameplayStatics::SaveGameToMemory(const_cast<UEISaveGame*>(From), Row)
+            ? Cast<UEISaveGame>(UGameplayStatics::LoadGameFromMemory(Row)) : nullptr;
+    };
+    for (const bool bGuest : {false, true})
+    {
+        const auto Say = [bGuest](const TCHAR* What) { return FString(bGuest ? TEXT("a guest's hero: ") : TEXT("the host's hero: ")) + What; };
+        Clear();
+        Enter();
+        Npc = AddNpc();
+        AddHost();
+        AddGuest();
+        if (!TestTrue(Say(TEXT("the guard and both heroes")), Npc && Host && Guest)) return false;
+        HealthFixture(Npc);
+        HealthFixture(Host);
+        AEIUnit* Hero = bGuest ? Guest : Host;
+        auto* GuardAI = Cast<AEIUnitAI>(Npc->GetController());
+        if (!TestNotNull(Say(TEXT("the guard's mind")), GuardAI)) return false;
+        GuardAI->State = AEIUnitAI::EState::Fighting;
+        GuardAI->Target = Hero;
+        GuardAI->RestoreNoticed(Hero);
+        GuardAI->DetachedBlowIn = 0.5f;
+        GuardAI->DetachedBlowTarget = Hero;
+        GuardAI->bDetachedLands = true;
+        GuardAI->DetachedBlowDamage = {};
+        GuardAI->DetachedBlowDamage.Raw = Damage;
+        GuardAI->DetachedBlowDamage.Types[2] = 1.0f;
+        Hostility->RestoreSound(Npc, FVector2D(3.0, 4.0), 40, Hero);
+        if (!TestTrue(Say(TEXT("the fight is on")), All(FightOf(Hero)))) return false;
+        const UEISaveGame* Fought = Reread(Mode->MakeSaveGame(false));
+        if (!TestNotNull(Say(TEXT("the save reads back")), Fought)) return false;
+        const auto Restore = [&](const UEISaveGame& From)
+        {
+            Clear();
+            Enter();
+            Npc = AddNpc();
+            AddHost();
+            if (!Npc || !Host) return false;
+            HealthFixture(Npc);
+            HealthFixture(Host);
+            Mode->RestoreSnapshot(From, {});
+            return true;
+        };
+        if (!TestTrue(Say(TEXT("loaded")), Restore(*Fought))) return false;
+        TestTrue(Say(TEXT("the guard has nothing against the wrong hero")), bGuest ? None(FightOf(Host)) : All(FightOf(Host)));
+        const UEISaveGame* Early = Reread(Mode->MakeSaveGame(false));  // before the guest is back
+        AddGuest();
+        Mode->ResumeWaitingSpells();
+        const auto Check = [&](const TCHAR* When)
+        {
+            const FFight F = FightOf(bGuest ? Guest : Host);
+            TestTrue(Say(When) + TEXT(": the guard attacks it (guest before: nobody)"), F.bAttack);
+            TestTrue(Say(When) + TEXT(": knows of it"), F.bKnown);
+            TestTrue(Say(When) + TEXT(": its blow is on the way"), F.bBlow);
+            TestTrue(Say(When) + TEXT(": the call against it is still to be heard"), F.bCall);
+            TestTrue(Say(When) + TEXT(": and nothing against the other"), None(FightOf(bGuest ? Host : Guest)));
+        };
+        Check(TEXT("after the load"));
+        if (!TestTrue(Say(TEXT("the save made before the guest was back loads")), Early && Restore(*Early))) return false;
+        AddGuest();
+        Mode->ResumeWaitingSpells();
+        Check(TEXT("after a save made meanwhile"));
+        if (!bGuest) continue;
+        // A guard that found another enemy meanwhile keeps to it; one that died takes nothing up.
+        if (!TestTrue(Say(TEXT("loaded once more")), Restore(*Fought))) return false;
+        GuardAI = Cast<AEIUnitAI>(Npc->GetController());
+        GuardAI->State = AEIUnitAI::EState::Fighting;
+        GuardAI->Target = Host;
+        AddGuest();
+        Mode->ResumeWaitingSpells();
+        TestTrue(Say(TEXT("a guard busy with the host's hero stays on it, and knows of the guest's")),
+            GuardAI->CurrentTarget() == Host && FightOf(Guest).bKnown);
+        // Entering a zone again forgets the party's heroes; a guest's is one of them (GitHub #261).
+        FEISavedUnit Resident = Fought->Units[0];
+        AEIPlayGameMode::RevisitResidentRecord(Resident);
+        auto* Revisit = DuplicateObject<UEISaveGame>(Fought, GetTransientPackage());
+        Revisit->Units[0] = Resident;
+        if (!TestTrue(Say(TEXT("entered again")), Restore(*Revisit))) return false;
+        AddGuest();
+        Mode->ResumeWaitingSpells();
+        const FFight Left = FightOf(Guest);
+        TestTrue(Say(TEXT("a resident of a zone entered again has no attack, blow or notice left")), !Left.bAttack && !Left.bBlow && !Left.bKnown);
+    }
     return !HasAnyErrors();
 }
 

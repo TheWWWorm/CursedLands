@@ -477,6 +477,53 @@ struct FEICoopOnePageSeats
         return !Test.HasAnyErrors();
     }
 
+    // CL-1011: a player leaves a dedicated campaign and the server re-sends this world. The remaining
+    // guest's order on the held field waits for that refresh and goes out when it is active.
+    bool CheckHeldOrder(FAutomationTestBase& Test) const
+    {
+        AsGuest();
+        Guest->Player = NewObject<ULocalPlayer>(GEngine);
+        ON_SCOPE_EXIT { Guest->Player = nullptr; AsHost(); };
+        if (!AdmitGuest(Test)) return false;
+        // An active field needs its terrain, as the remaining guest's map has.
+        AsHost();
+        auto* Map = EICoopTestSeat::LoadGuestMap(World, Test);
+        if (!Map) return false;
+        AsGuest();
+        Guest->ReplicaMap = Map;
+        FEICoopSessionBaseline Refresh;
+        Refresh.Epoch = Epoch; Refresh.Baseline = 2; Refresh.Roster = 1; Refresh.Serial = 200;
+        Refresh.Owned = 51; Refresh.Host = 52; Refresh.LocalOwner = 1; Refresh.Count = 3;
+        Refresh.Zone = TEXT("gz1g"); Refresh.Map = Refresh.Mob = TEXT("zone1");
+        Guest->PendingGameplay = Refresh;
+        Guest->bBaselineNewWorld = false;
+        if (!Test.TestTrue(TEXT("refresh staged"), Guest->IncomingGameplay.begin(EICoopSessionWire::Header(Refresh)))
+            || !InstallRows(Test, Refresh, *Lead)) return false;
+        const auto* Hero = Guest->HUDView(Refresh.Owned);
+        if (!Test.TestTrue(TEXT("the held field's hero is selectable before activation"), Hero && Guest->HoldingPresentation()
+            && !Guest->HasGameplayBaseline() && Guest->SelectHUD(Refresh.Owned))) return false;
+        ei::coop::Command Move;
+        Move.action = ei::coop::Action::Move;
+        Move.actor = uint64(Refresh.Owned);
+        Move.x = Hero->feet[0] / 100. + 4.;
+        Move.y = -Hero->feet[1] / 100.;
+        Move.run = true;
+        const int64 Before = Guest->CoopClient->Outbound;
+        Test.TestTrue(TEXT("the HUD's order on the held field is accepted"), Guest->SubmitHUD(Move));
+        Test.TestEqual(TEXT("and waits for the refresh"), Guest->CoopClient->Outbound, Before);
+        {
+            // As BeginTravel: activation must not make the borrowed game instance's frontend take this guest.
+            UGameInstance* Game = World->GetGameInstance();
+            World->SetGameInstance(nullptr);
+            ON_SCOPE_EXIT { World->SetGameInstance(Game); };
+            Guest->ClientSessionGameplayEnd_Implementation(Epoch, Refresh.Baseline);
+            Guest->ClientSessionGameplayActive_Implementation(Epoch, Refresh.Baseline);
+        }
+        if (!Test.TestTrue(TEXT("the refresh is active"), Guest->LocalGameplayActive())) return false;
+        Test.TestEqual(TEXT("the waiting order is sent once"), Guest->CoopClient->Outbound, Before + 1);
+        return !Test.HasAnyErrors();
+    }
+
     bool CheckArrivalAgain(FAutomationTestBase& Test) const
     {
         AsHost();
@@ -1541,6 +1588,18 @@ bool FEICoopHeldAgainTest::RunTest(const FString& Parameters)
     FEICoopOnePageSeats S;
     ON_SCOPE_EXIT { S.Close(); };
     return S.Open(*this) && S.Spawn(*this) && S.CheckHeldAgain(*this);
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopHeldOrderTest, "CursedLands.Coop.Architecture.HeldOrder",
+    EAutomationTestFlags::ClientContext | EAutomationTestFlags::EngineFilter)
+bool FEICoopHeldOrderTest::RunTest(const FString& Parameters)
+{
+    const bool bWasMenu = EICoopSessionIdentity::MenuSession();
+    EICoopSessionIdentity::SetMenuSession(true);
+    ON_SCOPE_EXIT { EICoopSessionIdentity::SetMenuSession(bWasMenu); };
+    FEICoopOnePageSeats S;
+    ON_SCOPE_EXIT { S.Close(); };
+    return S.Open(*this) && S.Spawn(*this) && S.CheckHeldOrder(*this);
 }
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FEICoopArrivalAgainTest, "CursedLands.Coop.Architecture.ArrivalAgain",
